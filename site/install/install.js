@@ -1,6 +1,6 @@
 // The install page: tick a step and it stays ticked on this device, the bar counts what is done, and each code block has
 // a copy button. Plain script, no build, like the rest of the site.
-const KEY = "kitshn.install.done";
+const KEY = "kitshn.install.guided";
 const boxes = [...document.querySelectorAll("[data-step]")];
 const required = boxes.filter((box) => !("optional" in box.dataset));
 const text = document.querySelector(".progress-text");
@@ -21,8 +21,7 @@ function paint() {
     box.closest("li").classList.toggle("is-done", box.checked);
   }
   const count = required.filter((box) => box.checked).length;
-  text.textContent =
-    count === required.length ? "All done. Your first app is live." : `${count} of ${required.length} done`;
+  text.textContent = `${count} of ${required.length} checked`;
   bar.style.width = `${(count / required.length) * 100}%`;
 }
 
@@ -57,7 +56,7 @@ for (const button of document.querySelectorAll(".copy")) {
       await navigator.clipboard.writeText(code);
       button.textContent = "Copied ✓";
     } catch {
-      button.textContent = "Press Ctrl+C";
+      button.textContent = "Copy selection";
       getSelection().selectAllChildren(button.parentElement.querySelector("code"));
     }
     clearTimeout(timer);

@@ -6,6 +6,7 @@ kitshn is your personal cloud. Run applications, connect machines, share resourc
 
 ## Start with a task
 
+- [Install kitshn and share your first site](https://kitshn.com/install/) with one HTML file.
 - [Deploy an app from GitHub](docs/user/deploy-app.md) to Cloudflare or your own machine.
 - [Add a machine](docs/user/machines.md) and check which account runs remote commands.
 - [Use the CLI](docs/user/local-cli.md) to share a local server, read secrets or run a command.

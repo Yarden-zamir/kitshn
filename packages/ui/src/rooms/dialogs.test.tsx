@@ -1,6 +1,6 @@
 // Copy at the point of action: the pending move of a Folder says Folder, and a new card in a public Room warns that
 // everyone gains view.
-import { buildGraph, type MemberId } from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, buildGraph, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -42,6 +42,87 @@ describe("pending move dialog", () => {
 });
 
 describe("new card dialog", () => {
+  it.each(["group", "everyone"])(
+    "keeps an explicitly selected Room usable with hidden membership (%s)",
+    async (kind) => {
+      const owners = input.members.find((m) => m.id === "owners")!;
+      const partial = buildGraph({
+        ...input,
+        members: input.members.map((m) =>
+          m.id === owners.id && m.kind === "set" ? { ...m, memberIds: [] } : m,
+        ),
+        wires: input.wires.map((w) =>
+          w.id === "w-sites-you"
+            ? kind === "group"
+              ? { ...w, who: owners.id }
+              : { ...w, who: EVERYONE_MEMBER_ID, asks: owners.id }
+            : w,
+        ),
+      });
+      const snapshot = {
+        graph: input,
+        admin: false,
+        viewer: "dana",
+        pauseMode: "off",
+      } as unknown as RoomsSnapshot;
+      render(
+        <NewCardDialog
+          graph={partial}
+          snapshot={snapshot}
+          now={NOW}
+          run={vi.fn() as never}
+          onCreated={vi.fn()}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Sites" }));
+      await userEvent.type(screen.getByLabelText("Name"), "Lunch");
+      for (const name of ["Choose file", "Create card"])
+        expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false);
+    },
+  );
+  it.each(["pause", "off"] as const)(
+    "checks the selected Room before opening the picker on a partial map (%s)",
+    async (pauseMode) => {
+      const snapshot = { graph: input, admin: false, viewer: "dana", pauseMode } as unknown as RoomsSnapshot;
+      const onPick = vi.fn(async () => {});
+      render(
+        <NewCardDialog
+          graph={graph}
+          snapshot={snapshot}
+          now={NOW}
+          run={vi.fn() as never}
+          onCreated={vi.fn()}
+          onPick={onPick}
+          onClose={vi.fn()}
+        />,
+      );
+      const picker = screen.getByRole("button", { name: "Choose file" }) as HTMLButtonElement;
+      expect(picker.disabled).toBe(true);
+      const fileInput = screen.getByLabelText("Start from a file");
+      const file = new File(["notes"], "notes.txt");
+      expect(fileInput.hasAttribute("disabled")).toBe(true);
+      await userEvent.upload(fileInput, file);
+      expect(onPick).not.toHaveBeenCalled();
+      const room = screen.getByRole("button", { name: /Media/ });
+      expect(room.getAttribute("aria-pressed")).toBe("false");
+      await userEvent.click(room);
+      expect(picker.disabled).toBe(pauseMode === "pause");
+      if (pauseMode === "off") {
+        expect(room.getAttribute("aria-pressed")).toBe("true");
+        await userEvent.upload(fileInput, file);
+        expect(onPick).toHaveBeenCalledWith(
+          file,
+          [...graph.rooms.values()].find((r) => r.name === "Media")?.id,
+          "",
+          expect.any(Function),
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Private" }));
+        expect(picker.disabled).toBe(true);
+      }
+    },
+  );
   it("warns that everyone gains view when the Room is public", async () => {
     const snapshot = { graph: input, admin: true, pauseMode: "off" } as unknown as RoomsSnapshot;
     render(
@@ -51,6 +132,7 @@ describe("new card dialog", () => {
         now={NOW}
         run={vi.fn() as never}
         onCreated={vi.fn()}
+        onPick={vi.fn()}
         onClose={vi.fn()}
       />,
     );

@@ -3034,3 +3034,8 @@ button.card-heading-icon:is(:hover, :focus-visible) {
   font-size: 14px;
   border-radius: var(--r-tag);
 }
+
+.upload-ask-link {
+  color: inherit;
+  text-decoration: underline;
+}

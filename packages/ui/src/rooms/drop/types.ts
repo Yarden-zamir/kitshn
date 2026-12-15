@@ -46,11 +46,14 @@ export interface DropMachine {
 }
 
 export interface MatchContext {
+  /** A name supplied before matching, for defaults derived from the title. */
+  readonly title?: string;
   /** The Room under the drop. */
   readonly roomId: RoomId;
   readonly machines: readonly DropMachine[];
   /** The DNS zones of kitshn, for a default hostname. */
   readonly zones: readonly string[];
+  readonly occupiedHosts?: ReadonlySet<string>;
   /** The edge plugins that are on; null when unknown, which offers every built-in. */
   readonly edgePlugins: ReadonlySet<string> | null;
 }
@@ -108,6 +111,8 @@ export interface DropCandidate {
   readonly optionalInput?: readonly DropField[];
   readonly defaultTitle: string;
   readonly defaultHostname?: string;
+  /** An optional address to offer in the dialog. Only an explicit choice puts it in the draft. */
+  readonly suggestHostname?: (title: string) => string | undefined;
   readonly defaultPort?: number;
   /** The machines that can run it, for the machine picker; empty for an edge choice. */
   readonly machines?: readonly DropMachine[];

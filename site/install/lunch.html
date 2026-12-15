@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Where should we eat?</title>
+    <style>
+      body {
+        display: grid;
+        min-height: 100svh;
+        margin: 0;
+        place-items: center;
+        font: 1.1rem system-ui, sans-serif;
+        color: #19191b;
+        background: radial-gradient(#19191b22 1px, transparent 1px) 0 0 / 16px 16px #fff7d1;
+      }
+      main, button {
+        border: 2px solid;
+        border-radius: 14px;
+        box-shadow: 4px 4px;
+      }
+      main {
+        text-align: center;
+        background: white;
+        width: min(24rem, 72vw);
+        padding: 2rem 1.25rem;
+        overflow-wrap: anywhere;
+      }
+      h1 { font-size: 1.25rem; }
+      output { display: block; font-size: 2.5rem; font-weight: 900; margin: 1em 0; }
+      button {
+        padding: 0.7rem 1.4rem;
+        font: inherit;
+        font-weight: 700;
+        background: #ffd23f;
+        color: inherit;
+        cursor: pointer;
+      }
+      button:active { transform: translate(3px, 3px); box-shadow: 1px 1px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Where should we eat?</h1>
+      <output></output>
+      <button type="button">Pick another</button>
+    </main>
+    <script>
+      // Change these to your favorite places.
+      const choices = ["Falafel", "Tacos", "Noodles", "Pizza"];
+      const result = document.querySelector("output");
+      result.textContent = choices[0];
+      document.querySelector("button").onclick = () => {
+        const others = choices.filter((choice) => choice !== result.textContent);
+        result.textContent = others[Math.floor(Math.random() * others.length)] ?? choices[0];
+      };
+    </script>
+  </body>
+</html>

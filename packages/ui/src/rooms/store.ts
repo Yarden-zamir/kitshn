@@ -16,7 +16,7 @@ import {
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { OpTransportError } from "../lib/op.ts";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
 import { kernelGate, worstGate } from "./impact.ts";
@@ -189,7 +189,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [snapshot, setSnapshot] = useState<RoomsSnapshot | null>(null);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [undo, setUndo] = useState<readonly ChangeId[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | UploadNotice | null>(null);
   const [live, setLive] = useState<LiveStatus>("connecting");
   const [view, addOptimistic] = useOptimistic(
     snapshot,

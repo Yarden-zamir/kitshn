@@ -2,6 +2,7 @@
 // that a move, a hoist or a new Room gains or loses. Pure and synchronous: it runs `evaluateRule` and `effectiveAudience` of the core,
 // so the preview and the kernel cannot disagree (docs/v3/architecture.md section 2.2).
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   LEVELS,
   PRIVATE_ROOM_ID,
@@ -64,6 +65,8 @@ export interface GateOptions {
    * evaluation becomes `ALLOW` so the control stays enabled and the kernel decides.
    */
   readonly complete?: boolean;
+  /** On a partial map, enable a write with missing membership only when a visible Wire can confer it. */
+  readonly requireVisibleWire?: boolean;
   /** Current pause mode (`snapshot.pauseMode`). Pause and lockdown refuse every op that can raise access, and new Asks. */
   readonly pauseMode?: PauseMode;
 }
@@ -156,7 +159,18 @@ export function gateOf(
   const needs = verdict.missing.map(
     ({ requirement }) => `${requirement.level} on ${targetName(graph, asTarget(requirement))}`,
   );
-  return relax({ kind: "deny", reason: `Needs ${needs.join(", ")}.` });
+  const denial: Gate = { kind: "deny", reason: `Needs ${needs.join(", ")}.` };
+  if (options?.complete === false && options.requireVisibleWire) {
+    // A projected map omits intermediate memberships and can omit the leaves of an approver set.
+    const possible = (id: Wire["id"]) => {
+      const wire = graph.wires.get(id);
+      if (!wire) return false;
+      const kind = graph.members.get(wire.who)?.kind;
+      return wire.who === viewer || wire.who === EVERYONE_MEMBER_ID || kind === "set" || kind === "identity";
+    };
+    if (verdict.missing.some(({ conferredBy }) => !conferredBy.some(possible))) return denial;
+  }
+  return relax(denial);
 }
 
 /**

@@ -57,6 +57,8 @@ import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { uploadNotice } from "../lib/plugin-op.ts";
+import { UploadMessage } from "../rooms/UploadMessage.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import {
@@ -84,7 +86,7 @@ import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
-import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
+import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
@@ -93,7 +95,7 @@ import { SiteCardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { publicGate, kernelGate } from "../rooms/impact.ts";
+import { cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -152,11 +154,18 @@ const SITE_TABS: readonly { readonly id: SiteTab; readonly label: string }[] = [
 /** The rest of the drop code, loaded on the first drop on the map. */
 const loadDrop = () => import("../rooms/drop/pipeline.ts");
 
+/** Picker errors stay in the New Card dialog until the file has a matching choice. */
+interface FilePick {
+  readonly title: string;
+  readonly onError: (message: string) => void;
+}
+
 /** A drop on the map that waits for the person to pick or settle its choice in the drop dialog. */
 interface DropChoice {
   readonly candidates: readonly DropCandidate[];
   readonly roomId: RoomId;
   readonly ops: DropOps;
+  readonly fromPicker: boolean;
 }
 
 const cardsText = (count: number) => (count === 1 ? "1 card" : `${count} cards`);
@@ -254,7 +263,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [newCard, setNewCard] = useState(false);
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
   const [joining, setJoining] = useState(false);
-  /** The `+` menu of the topbar: New Room, New Card, New Member, Add machine. */
+  /** The `+` menu of the topbar: creation and publishing actions. */
   const [createMenu, setCreateMenu] = useState<MenuAnchor | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   /** The Member editor of an existing Member. */
@@ -611,10 +620,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** Prevents a second drop from overwriting the first while it is still reading or running at once. */
   const dropBusy = useRef(false);
 
-  const runDrop = async (roomId: RoomId, taken: TakenDrop) => {
+  const runDrop = async (roomId: RoomId, taken: TakenDrop, picker?: FilePick) => {
     if (ready === null) return;
     const graphNow = ready;
-    store.setNotice("Reading the drop…");
+    const report = picker?.onError ?? store.setNotice;
+    if (!picker) store.setNotice("Reading the drop…");
     // `plugins.list` answers owners only; anyone else matches against the machine cards (dropMachinesOf).
     const plugins =
       snapshot?.admin === true ? source.panels.plugins().catch(() => null) : Promise.resolve(null);
@@ -624,25 +634,33 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         // The cards that a failed drop could not take back (its message names them): selected, so they are easy to delete.
         const left = leftCards(error);
         if (left.length > 0) selectCards(new Set(left));
-        store.setNotice(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+        const notice = uploadNotice(error);
+        if (notice) store.setNotice({ ...notice, message: `${what}: ${notice.message}` });
+        else report(`${what}: ${error instanceof Error ? error.message : String(error)}`);
         return null;
       };
     const drop = await loadDrop().catch(failed("Could not load the drop code"));
     if (drop === null) return;
+    const context = drop.matchContextOf(graphNow, roomId, await plugins, window.location.hostname);
     const plan = await drop
-      .planDrop(taken, drop.matchContextOf(graphNow, roomId, await plugins), !demo)
+      .planDrop(taken, context, !demo && !picker, picker?.title)
       .catch(failed("Could not read the drop"));
     if (plan === null) return;
     if (plan.kind === "none") {
-      store.setNotice(
-        "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
+      report(
+        (taken.looseFiles.length || taken.entries.length) && context.edgePlugins?.has("files") === false
+          ? "File storage is off. Ask the owner to enable R2 in Cloudflare and run setup again."
+          : picker
+            ? "No plugin on this map can use that file. Choose another file."
+            : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
       );
       return;
     }
     if (plan.kind === "choose") {
       store.setNotice(null);
       const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
-      setDropChoice({ candidates: plan.candidates, roomId, ops });
+      if (picker) setNewCard(false);
+      setDropChoice({ candidates: plan.candidates, roomId, ops, fromPicker: !!picker });
       return;
     }
     const { choice } = plan;
@@ -654,13 +672,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (result !== null) dropDone(result, choice);
   };
 
-  const dropOn = async (roomId: RoomId, taken: TakenDrop) => {
+  const dropOn = async (roomId: RoomId, taken: TakenDrop, picker?: FilePick) => {
     if (dropBusy.current) {
-      store.setNotice("Wait for the current drop to finish.");
+      (picker?.onError ?? store.setNotice)("Wait for the current drop to finish.");
       return;
     }
     dropBusy.current = true;
-    await runDrop(roomId, taken).finally(() => {
+    await runDrop(roomId, taken, picker).finally(() => {
       dropBusy.current = false;
     });
   };
@@ -696,7 +714,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       id: "new-card",
       label: "New Card",
       icon: "card",
-      keywords: "add card secret value store file site",
+      keywords: "add card secret value store file site upload publish html",
       run: () => setNewCard(true),
     },
     {
@@ -1259,8 +1277,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Suspense fallback={null}>
             <DropDialog
               candidates={dropChoice.candidates}
+              fromPicker={dropChoice.fromPicker}
               roomId={dropChoice.roomId}
               rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}
+              publicRooms={publicRoomIds(ready, now)}
+              audienceComplete={snapshot?.admin === true}
               ops={dropChoice.ops}
               onDone={dropDone}
               onClose={() => setDropChoice(null)}
@@ -1277,6 +1298,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               map.current?.focusRoom(roomId);
               openCardPanel(cardId);
             }}
+            onPick={(file, roomId, title, onError) =>
+              dropOn(roomId, { looseFiles: [file], entries: [], plain: "", uriList: "" }, { title, onError })
+            }
             onClose={() => setNewCard(false)}
           />
         )}
@@ -1379,7 +1403,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <ToastRegion>
             <Toast
               action={
-                store.notice.includes(PASSKEY_START_PATH)
+                typeof store.notice === "string" && store.notice.includes(PASSKEY_START_PATH)
                   ? {
                       label: "Confirm passkey",
                       onClick: () => {
@@ -1394,7 +1418,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               }
               onDismiss={() => store.setNotice(null)}
             >
-              <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              {typeof store.notice === "string" ? (
+                <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              ) : (
+                <UploadMessage notice={store.notice} />
+              )}
             </Toast>
           </ToastRegion>
         )}
@@ -1790,9 +1818,22 @@ function CardPanel({
             startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
         )}
-        {driver === "site" && card.placeId === PLACE_EDGE_ID && (
-          <FileViewer onUpload={(file) => source.upload(card.id, file)} />
-        )}
+        {driver === "site" &&
+          card.placeId === PLACE_EDGE_ID &&
+          snapshot.pauseMode === "off" &&
+          cardOpGate(graph, snapshot.viewer, card, "control", "files.publish", now, {
+            ...gateOpts,
+            requireVisibleWire: true,
+          }).kind !== "deny" &&
+          (site && snapshot.siteReleases[card.id] ? (
+            <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
+          ) : (
+            <FileViewer
+              key={card.id}
+              frontPage={site}
+              onUpload={(file) => source.upload(card.id, file, site ? "index.html" : null)}
+            />
+          ))}
       </div>
     </OverlayPanel>
   );

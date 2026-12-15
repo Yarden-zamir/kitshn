@@ -59,6 +59,34 @@ export async function callExecOp<K extends ExecOpName>(
 /** A plugin op that did not run: its refusal, or the Ask that it waits on. */
 export class PluginOpRefused extends Error {}
 
+/** Older Workers can return an Ask for files.publish. Approval cannot replay the file body. */
+class UploadAsk extends PluginOpRefused {
+  readonly askId: string;
+
+  constructor(askId: string) {
+    super(
+      "Approval cannot upload this file. Check the destination and file contents, then upload again with direct access.",
+    );
+    this.askId = askId;
+  }
+}
+
+export function publishData(result: PluginOpResult) {
+  if (!result.ok && "askId" in result) throw new UploadAsk(result.askId);
+  return pluginData(result);
+}
+
+export interface UploadNotice {
+  readonly message: string;
+  readonly askId: string;
+}
+
+export function uploadNotice(error: unknown): UploadNotice | null {
+  if (!(error instanceof Error)) return null;
+  const ask = error instanceof UploadAsk ? error : error.cause;
+  return ask instanceof UploadAsk ? { message: error.message, askId: ask.askId } : null;
+}
+
 const refusalText = (result: PluginOpRefusal) =>
   "askId" in result
     ? "This change waits for an approval. It runs once someone approves the Ask."

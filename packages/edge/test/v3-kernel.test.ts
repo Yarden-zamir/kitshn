@@ -81,6 +81,9 @@ import {
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
+import { reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
+import { filesPlugin } from "../src/v3/plugins/files.ts";
+import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
@@ -1475,6 +1478,75 @@ describe("card.set_place", () => {
 });
 
 describe("card.set_capability", () => {
+  it("accepts a retained primary apex on the same Site and refuses a new claim after removal", async () => {
+    const current = await seed();
+    await runInDurableObject(stub(current), (instance, state) => {
+      instance.offlineZones = true;
+      putCard(
+        state.storage.sql,
+        legacyCard({
+          id: "site",
+          kind: "site",
+          roomId: "lab",
+          placeId: null,
+          body: { hostname: "example.com" },
+        }),
+      );
+    });
+    expect((await setConfig(current, "ana", "site", { file: "index.html" })).body).toMatchObject({
+      ok: true,
+    });
+    expect((await setConfig(current, "ana", "site", { hostname: null })).body.ok).toBe(true);
+    expect((await setConfig(current, "ana", "site", { hostname: "example.com" })).body.error?.code).toBe(
+      "refused",
+    );
+  });
+  it("uses configured addresses and zones for Sites even without reconciliation", async () => {
+    const current = await seed();
+    await runInDurableObject(stub(current), (instance) => {
+      instance.offlineZones = true;
+    });
+    for (const hostname of [
+      "pages.example.com",
+      "files.example.com",
+      "previous.example.com",
+      "outside.test",
+      "example.com",
+      "demo.example.com",
+      "extra.org",
+    ]) {
+      const workload = { driver: "site", hostname, file: "site.txt" };
+      const allowed = hostname === "demo.example.com" || hostname === "extra.org";
+      const changed = await setConfig(current, "ana", "site", workload);
+      expect(changed.body.ok, hostname).toBe(allowed);
+      if (!allowed) {
+        const created = await op(current, "ana", "card.create", {
+          name: "Test",
+          roomId: "private",
+          placeId: null,
+          capabilities: { workload },
+        });
+        expect(created.body.error?.code, hostname).toBe("refused");
+      }
+    }
+  });
+  it("keeps installation and session addresses out of Site creation and changes", async () => {
+    const current = await seed();
+    for (const hostname of ["KIT.example.com", "kitshn-s-office.example.com"]) {
+      const workload = { driver: "site", hostname, file: "site.txt" };
+      const created = await op(current, "ana", "card.create", {
+        name: "Lunch",
+        roomId: "private",
+        placeId: null,
+        capabilities: { workload },
+      });
+      const changed = await setConfig(current, "ana", "site", workload);
+      for (const result of [created, changed]) {
+        expect(result.body.error?.code).toBe("refused");
+        expect(result.body.error?.message).toMatch(/reserved host|session host/);
+      }
+    }
+  });
   it("never takes or shares a hostname that another card holds, whatever the caller holds (H6)", async () => {
     const object = await seed();
     // Ana owns the top Room, so she holds every zone and controls every card, and still cannot take app.example.com.
@@ -2362,6 +2434,69 @@ describe("plugin ops", () => {
     ).toEqual({ text: "replacement", contentType: "text/plain" });
   });
 
+  it("publishes and replaces the map's HTML page, then withdraws public and individual access", async () => {
+    const current = await seed();
+    const hostname = "lunch.example.com";
+    const created = await op(current, "ana", "card.create", {
+      name: "Lunch",
+      roomId: "private",
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname, name: "Lunch" } },
+    });
+    expect(created.body.ok).toBe(true);
+    const cardId = String(created.body.data?.cardId);
+    const contentType = "text/html; charset=utf-8";
+    const publish = (body: string) =>
+      request(current, "ana", "/op/files.publish", {
+        method: "POST",
+        body,
+        headers: { [INPUT_HEADER]: JSON.stringify({ cardId, path: "index.html", contentType }) },
+      });
+    const date = Math.floor(Date.now() / 1000);
+    const view = (member?: "ana" | "bob" | "stranger") =>
+      inDb(current, (sql) =>
+        resolveContent(
+          sql,
+          { kind: "host", hostname, pathname: "/" },
+          {
+            now: Date.now(),
+            login: member
+              ? {
+                  email: people[member].externalId,
+                  passkey: false,
+                  issuedAt: date,
+                  expiresAt: date + 3600,
+                  token: "test",
+                }
+              : null,
+          },
+        ),
+      );
+    expect((await publish("<p>First</p>")).ok).toBe(true);
+    expect((await view()).kind).toBe("private");
+    const owner = await view("ana");
+    if (owner.kind !== "objects") throw new Error("The owner could not open the first page");
+    const key = owner.keys[0]!;
+    const stored = () => runInDurableObject(stub(current), (instance) => instance.bucket.objects.get(key));
+    expect(await stored()).toEqual({ text: "<p>First</p>", contentType });
+    const everyone = await op(current, "ana", "wire.set", share(cardId));
+    expect(await view()).toMatchObject({ kind: "objects", public: true });
+    expect((await publish("<p>Updated 🍜</p>")).ok).toBe(true);
+    expect(await stored()).toEqual({ text: "<p>Updated 🍜</p>", contentType });
+    expect((await op(current, "ana", "wire.delete", { wireId: everyone.body.data?.wireId })).body.ok).toBe(
+      true,
+    );
+    expect((await view()).kind).toBe("private");
+    const friend = await op(current, "ana", "wire.set", { ...share(cardId), who: "bob" });
+    expect(await view("bob")).toEqual(owner);
+    expect((await view("stranger")).kind).toBe("private");
+    expect((await op(current, "ana", "wire.delete", { wireId: friend.body.data?.wireId })).body.ok).toBe(
+      true,
+    );
+    expect((await view("bob")).kind).toBe("private");
+    expect(await view("ana")).toEqual(owner);
+  });
+
   it("creates a single-file site and publishes to its configured address", async () => {
     const current = await seed();
     const create = (workload: JsonObject) =>
@@ -2418,6 +2553,52 @@ describe("plugin ops", () => {
 });
 
 describe("Cloudflare reconciler", () => {
+  it("keeps an existing primary apex Site's route, DNS and Access through upgrade", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      const hostname = "example.com";
+      const saveSite = (body: { hostname?: string }) =>
+        putCard(sql, legacyCard({ id: "site", kind: "site", placeId: null, roomId: "lab", body }));
+      saveSite({ hostname });
+      const registry = createRegistry([filesPlugin({ bucket: instance.bucket, cards: sqlCards(sql) })]);
+      const reconcile = (zone: string | null) =>
+        reconcileCloudflare({
+          sql,
+          graph: loadGraph(sql),
+          registry,
+          now: Date.now(),
+          expired: [],
+          config: {
+            client: instance.cf,
+            zone,
+            zoneId: "zone-1",
+            edgeScript: "kitshn",
+            tunnelOf: () => null,
+            teamName: null,
+            reservedHosts: new Set(["kit.example.com"]),
+          },
+        });
+      // Seed applied objects under the old R2 behavior, which skipped the tunnel zone check.
+      await reconcile(null);
+      const applied = () =>
+        CF_KINDS.flatMap((kind) => cfObjectsOfKind(sql, kind)).filter(
+          ({ key, applied }) => applied !== null && (key === hostname || key.startsWith("site:")),
+        );
+      const before = applied();
+      expect(new Set(before.map(({ kind }) => kind))).toEqual(
+        new Set(["worker_route", "dns", "access_app", "access_policy"]),
+      );
+      instance.cf.take();
+      await reconcile("EXAMPLE.com");
+      expect(instance.cf.take()).toEqual([]);
+      expect(applied()).toEqual(before);
+      saveSite({});
+      await reconcile("example.com");
+      expect(applied()).toEqual([]);
+    });
+  });
+
   it("runs after a Wire edit and not after a layout edit", async () => {
     const object = await seed();
     const changed = await op(object, "ana", "wire.set", {

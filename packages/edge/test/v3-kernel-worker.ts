@@ -274,7 +274,20 @@ export class TestKitshnV3 extends KitshnV3 {
     ];
   }
 
-  protected override createCloudflare(): CloudflareConfig {
+  offlineZones = false;
+  protected override createConnect() {
+    return this.offlineZones
+      ? {
+          hosts: ["Kit.example.com", "Previous.example.com"],
+          release: "test",
+          zone: "example.com",
+          extraZones: ["extra.org"],
+          reservedHosts: ["PAGES.example.com", "files.example.com"],
+        }
+      : null;
+  }
+  protected override createCloudflare(): CloudflareConfig | null {
+    if (this.offlineZones) return null;
     return {
       client: this.cf,
       zoneId: "zone-1",

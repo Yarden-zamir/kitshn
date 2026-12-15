@@ -63,6 +63,36 @@ export const addressCapabilities = (card: HasCapabilities) =>
 export const addressConfigs = (card: HasCapabilities): JsonObject[] =>
   addressCapabilities(card).map(({ config }) => config);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const texts = (value: unknown): string[] =>
+  typeof value === "string"
+    ? [value]
+    : Array.isArray(value)
+      ? value.filter((each): each is string => typeof each === "string")
+      : [];
+
+/** The lowercase host of one address: the host of a URL, else the text itself. null for an empty text or a bad URL. */
+function hostOf(text: string): string | null {
+  const trimmed = text.trim().toLowerCase();
+  if (!trimmed.includes("://")) return trimmed === "" ? null : trimmed;
+  return URL.canParse(trimmed) ? new URL(trimmed).hostname : null;
+}
+
+/** The hostnames that a card holds in the configs of its workload and external capabilities (`addressConfigs`). */
+export const cardHostnames = (card: HasCapabilities): string[] => [
+  ...new Set(addressConfigs(card).flatMap(configHostnames)),
+];
+
+/** The hostnames that one config names: `hostname`, `hostnames`, `address` and the kitshn 2 copy `v2.addresses`. */
+export function configHostnames(body: unknown): string[] {
+  if (!isRecord(body)) return [];
+  const v2 = isRecord(body["v2"]) ? body["v2"]["addresses"] : undefined;
+  const all = [body["hostname"], body["hostnames"], body["address"], v2].flatMap(texts);
+  return [...new Set(all.flatMap((text) => hostOf(text) ?? []))];
+}
+
 /**
  * The config of what runs the card: its workload, else its first external capability; null for neither. Deploys keep
  * their release state here (`deploy`, `repoId`, `appKey`).

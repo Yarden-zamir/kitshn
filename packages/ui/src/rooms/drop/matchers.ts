@@ -1,7 +1,7 @@
 // What each plugin offers for a drop. A handler per plugin reads the payload and answers its choices; the map shows
 // the highest-priority one first. `registerDropHandler` adds or replaces a handler, and the drop accepts of external
 // plugins (`PluginReport.accepts`) become choices too.
-import type { CardId, RoomId } from "@kitshn/core/client";
+import { SESSION_HOST_PREFIX, type CardId, type RoomId } from "@kitshn/core/client";
 import { acceptProblem } from "@kitshn/core/attest";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import type { PluginsList } from "@kitshn/edge/reads";
@@ -82,8 +82,14 @@ export function slug(title: string): string {
   return words.join("-").slice(0, 63).replace(/-+$/, "") || "app";
 }
 
-const hostnameFor = (title: string, ctx: MatchContext) =>
-  ctx.zones[0] === undefined ? undefined : `${slug(title)}.${ctx.zones[0]}`;
+function hostnameFor(title: string, ctx: MatchContext) {
+  const zone = ctx.zones[0]?.toLowerCase();
+  const label = slug(title);
+  if (!zone || ["kitshn", "pages", "files"].includes(label) || label.startsWith(SESSION_HOST_PREFIX))
+    return undefined;
+  const host = label + "." + zone;
+  return ctx.occupiedHosts?.has(host) ? undefined : host;
+}
 
 const edgeOn = (ctx: MatchContext, plugin: string) => ctx.edgePlugins === null || ctx.edgePlugins.has(plugin);
 
@@ -113,8 +119,34 @@ const asText = async (file: DroppedFile) => file.file.text();
 const filesHandler: DropHandler = {
   plugin: "files",
   async match(payload, ctx) {
-    if (!edgeOn(ctx, "files") || payload.files.length === 0) return [];
+    if (payload.files.length === 0) return [];
+    if (!edgeOn(ctx, "files")) {
+      const page = single(payload);
+      if (!page || !/\.html?$/i.test(page.path)) return [];
+      const unavailable =
+        "Site storage is off. Ask the owner to enable R2 in Cloudflare and run setup again.";
+      return [
+        {
+          plugin: "files",
+          id: "files:site",
+          cardLook: "site",
+          label: "Site",
+          description: "Publish this HTML page on your domain.",
+          defaultTitle: stem(page.path),
+          priority: 80,
+          needsInput: [],
+          unavailable,
+          run: async () => {
+            throw new Error(unavailable);
+          },
+        },
+      ];
+    }
     const out: DropCandidate[] = [];
+    const siteAddress = {
+      optionalInput: ["hostname"],
+      suggestHostname: (title: string) => hostnameFor(title, ctx),
+    } as const;
     const tooMany =
       payload.files.length > MAX_FILE_CARDS
         ? `A drop makes at most ${MAX_FILE_CARDS} file cards; this one has ${payload.files.length} files.`
@@ -142,7 +174,7 @@ const filesHandler: DropHandler = {
           description: "Publish the page as the front page (index.html) of a site.",
           priority: 80,
           needsInput: [],
-          optionalInput: ["hostname"],
+          ...siteAddress,
           defaultTitle: stem(one.path),
           run: (input, ops) =>
             deploySite(
@@ -160,7 +192,7 @@ const filesHandler: DropHandler = {
           description: "Turn the markdown into a styled page and publish it as a site.",
           priority: 80,
           needsInput: [],
-          optionalInput: ["hostname"],
+          ...siteAddress,
           defaultTitle: stem(one.path),
           run: async (input, ops) => {
             const page = markdownPage(input.title, await asText(one));
@@ -210,7 +242,7 @@ const filesHandler: DropHandler = {
           : `Publish ${index === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`,
       priority: index === null ? 40 : 100,
       needsInput: [],
-      optionalInput: ["hostname"],
+      ...siteAddress,
       defaultTitle: name,
       ...(tooBig === undefined ? {} : { unavailable: tooBig }),
       run: (input, ops) => deploySite(pages, input, ops),
@@ -290,7 +322,7 @@ function composeChoice(
   bundle: (input: DropInput) => Promise<{ readonly entries: readonly TarEntry[]; readonly file: string }>,
 ): DropCandidate {
   const machine = onMachine(ctx, "compose", ["hostname"]);
-  const defaultHostname = hostnameFor(base.defaultTitle, ctx);
+  const defaultHostname = hostnameFor(ctx.title ?? base.defaultTitle, ctx);
   const unavailable = base.unavailable ?? machine.unavailable;
   return {
     plugin: "compose",

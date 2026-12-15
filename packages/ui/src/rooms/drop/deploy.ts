@@ -7,7 +7,7 @@ import { isRelativePath } from "@kitshn/core/paths";
 import { contentType } from "../../../../kitshn/src/media.ts";
 import { isHiddenName } from "../../../../kitshn/src/names.ts";
 import type { PluginOpName } from "../../lib/op.ts";
-import { pluginData, PluginOpRefused } from "../../lib/plugin-op.ts";
+import { pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../../lib/op-passkey.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
@@ -27,8 +27,8 @@ const refusalOf = (result: { readonly askId: string } | { readonly error: { read
 export class DropFailed extends Error {
   readonly leftCardIds: readonly CardId[];
   readonly leftFolderId?: RoomId;
-  constructor(message: string, leftCardIds: readonly CardId[], leftFolderId?: RoomId) {
-    super(message);
+  constructor(message: string, leftCardIds: readonly CardId[], leftFolderId?: RoomId, cause?: unknown) {
+    super(message, { cause });
     this.leftCardIds = leftCardIds;
     if (leftFolderId !== undefined) this.leftFolderId = leftFolderId;
   }
@@ -66,6 +66,7 @@ async function undoOnFailure(ops: DropOps, work: (made: Made) => Promise<DropRes
       `${message} The drop could not take back ${items.join(", ")}: delete ${items.length === 1 ? "it" : "them"} on the map before you drop again.`,
       left,
       leftFolder,
+      error,
     );
   }
 }
@@ -98,7 +99,7 @@ async function createFolder(ops: DropOps, made: Made, parentRoomId: RoomId, name
 }
 
 const call = async (ops: DropOps, name: PluginOpName, input: unknown, bytes: Blob | null = null) =>
-  pluginData(await ops.plugin(name, input, bytes));
+  (name === "files.publish" ? publishData : pluginData)(await ops.plugin(name, input, bytes));
 
 const needs = <T>(value: T | null, what: string): T => {
   if (value === null) throw new Error(`Pick ${what} first.`);

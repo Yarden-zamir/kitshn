@@ -1,7 +1,7 @@
 // `+ New Card`: one card from a preset of capabilities in a chosen Room (`card.create`, no machine). Defaults to
-// Private for owners, or the first Room the viewer can create in.
+// Private for owners. A partial map needs an explicit destination.
 import type { CardId, Graph, JsonObject, RoomId } from "@kitshn/core/client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -71,13 +71,22 @@ export interface NewCardDialogProps {
   readonly run: ReturnType<typeof useRooms>["run"];
   /** Opens the new card's panel and focuses its Room. */
   readonly onCreated: (cardId: CardId, roomId: RoomId) => void;
+  readonly onPick: (
+    file: File,
+    roomId: RoomId,
+    title: string,
+    onError: (message: string) => void,
+  ) => Promise<void>;
   readonly onClose: () => void;
 }
 
-export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }: NewCardDialogProps) {
+export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, onClose }: NewCardDialogProps) {
   const rooms = mapRooms(graph);
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
-  const gateFor = (targetRoomId: RoomId) =>
+  const picker = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
+  // Default only to a Room with visible authority. Private cannot be chosen implicitly on a partial denial.
+  const gateFor = (targetRoomId: RoomId, complete = true) =>
     kernelGate(
       graph,
       snapshot.viewer,
@@ -86,31 +95,35 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
         input: { name: "New card", roomId: targetRoomId, placeId: null, capabilities: {} },
       }),
       now,
-      gateOpts,
+      { complete, requireVisibleWire: true, pauseMode: snapshot.pauseMode },
     );
 
   const [choice, setChoice] = useState<Choice>("vault");
   const [name, setName] = useState("");
-  const [roomId, setRoomId] = useState<RoomId>(() => {
+  const [selectedRoom, setSelectedRoom] = useState<RoomId | null>(null);
+  const [defaultRoom] = useState<RoomId>(() => {
     // Prefer Private whenever the viewer can create there (including behind a passkey or Ask) so an owner never
     // accidentally drops a new card into a shared Room.
-    if (gateFor(PRIVATE_ROOM_ID).kind !== "deny") return PRIVATE_ROOM_ID;
+    if (graph.rooms.has(PRIVATE_ROOM_ID) && gateFor(PRIVATE_ROOM_ID).kind !== "deny") return PRIVATE_ROOM_ID;
     const room =
       rooms.find((each) => gateFor(each.id).kind === "allow") ??
       rooms.find((each) => gateFor(each.id).kind !== "deny");
     return room?.id ?? PRIVATE_ROOM_ID;
   });
 
+  const roomId = selectedRoom ?? (snapshot.admin ? defaultRoom : null);
   const title = name.trim();
   const badFileName = choice === "file" && title !== "" && !isValidFileName(title);
-  const gate = gateFor(roomId);
-  const ready = title !== "" && !badFileName && gate.kind !== "deny";
+  const gate = roomId === null ? null : gateFor(roomId, snapshot.admin);
+  const canPick = !reading && gate !== null && gate.kind !== "deny";
+  const ready = canPick && title !== "" && !badFileName;
 
   /**
    * Closes at once: the map draws the new card as a ghost in its Room until the Worker answers, and the store shows a
    * refusal or an Ask as the map notice.
    */
   const create = async () => {
+    if (roomId === null) return;
     onClose();
     const created = await run("card.create", {
       name: title,
@@ -124,11 +137,14 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
   return (
     <Dialog
       open
+      busy={reading}
       onClose={onClose}
       heading="New Card"
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button disabled={reading} onClick={onClose}>
+            Cancel
+          </Button>
           <Button type="submit" form={FORM_ID} variant="primary" disabled={!ready}>
             Create card
           </Button>
@@ -144,6 +160,37 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
         }}
       >
         <div className="new-card-section">
+          <Button disabled={!canPick} onClick={() => picker.current?.click()}>
+            <Icon name="file" />
+            {reading ? "Reading file…" : "Choose file"}
+          </Button>
+          <input
+            hidden
+            ref={picker}
+            type="file"
+            disabled={!canPick}
+            aria-label="Start from a file"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file || !canPick || roomId === null) return;
+              setPickError(null);
+              setReading(true);
+              void onPick(file, roomId, title, setPickError).finally(() => setReading(false));
+            }}
+          />
+          {pickError && (
+            <p role="alert" className="matrix-alert">
+              {pickError}
+            </p>
+          )}
+          <span className="matrix-note">
+            {roomId === null
+              ? "Choose a Room below to start. This map shows only part of the audience."
+              : "Review how to use your file before uploading, or start with a preset below."}
+          </span>
+        </div>
+        <div className="new-card-section">
           <span className="label">Preset</span>
           <div className="new-card-kinds" role="group" aria-label="Preset">
             {PRESET_LOOKS.map((each) => (
@@ -152,6 +199,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
                 type="button"
                 className="new-card-kind"
                 aria-pressed={choice === each}
+                disabled={reading}
                 onClick={() => setChoice(each)}
               >
                 <span className="new-card-kind-icon" aria-hidden="true">
@@ -165,6 +213,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
         <Field
           label="Name"
           value={name}
+          disabled={reading}
           maxLength={MAX_NAME}
           autoFocus
           onChange={(event) => setName(event.target.value)}
@@ -181,7 +230,8 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
                 type="button"
                 className={cx("room-pill", "new-card-room")}
                 aria-pressed={room.id === roomId}
-                onClick={() => setRoomId(room.id)}
+                disabled={reading}
+                onClick={() => setSelectedRoom(room.id)}
               >
                 <RoomSwatch room={room} />
                 <span className="clip">{roomLabel(graph, room)}</span>
@@ -194,12 +244,12 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
             ? "Private inherits the Wires of the top Room, kitshn."
             : "The card takes the Wires of its Room."}
         </p>
-        {publicRoomIds(graph, now).has(roomId) && (
+        {roomId !== null && publicRoomIds(graph, now).has(roomId) && (
           <p className="everyone-danger" role="note">
             Everyone gains view: anyone on the internet sees this card, because its Room is public.
           </p>
         )}
-        {gate.kind !== "allow" && <GateTag gate={gate} />}
+        {gate && gate.kind !== "allow" && <GateTag gate={gate} />}
       </form>
     </Dialog>
   );

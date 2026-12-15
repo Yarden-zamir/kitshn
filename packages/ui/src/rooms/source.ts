@@ -17,7 +17,7 @@ import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/s
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
-import { pluginData } from "../lib/plugin-op.ts";
+import { pluginData, publishData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
@@ -137,7 +137,7 @@ export interface RoomsSource {
   /** The compiled recipes that production deploys stored. */
   readonly recipes: RecipesSource;
   /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
-  readonly upload: (cardId: CardId, file: File) => Promise<void>;
+  readonly upload: (cardId: CardId, file: File, path: "index.html" | null) => Promise<void>;
   /** The metadata of each card's web address, cached for the page. */
   readonly siteMeta: SiteMetaStore;
   /** Device invites and revokes (the `device` kernel plugin). */
@@ -275,12 +275,12 @@ export const httpRoomsSource: RoomsSource = {
   async linkRepo(cardId, repo) {
     pluginData(await callPluginOpWithPasskey("github.link_repo", { cardId, repo }));
   },
-  async upload(cardId, file) {
+  async upload(cardId, file, path) {
     const input = {
       cardId,
-      path: null,
-      contentType: file.type === "" ? "application/octet-stream" : file.type,
+      path,
+      contentType: path === null ? file.type || "application/octet-stream" : "text/html; charset=utf-8",
     };
-    pluginData(await callPluginOpWithPasskey("files.publish", input, file));
+    publishData(await callPluginOpWithPasskey("files.publish", input, file));
   },
 };

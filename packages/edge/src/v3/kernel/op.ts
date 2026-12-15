@@ -148,6 +148,7 @@ import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
+import { FilesData, siteHostnames } from "../plugins/files.ts";
 import {
   CapabilityError,
   checkNewCard,
@@ -245,6 +246,14 @@ export interface PluginCaller {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Only addresses the existing Site actually serves can survive an update at the primary apex. */
+export function retainedSiteHosts(graph: Graph, cardId: CardId) {
+  const previous = graph.cards.get(cardId)?.capabilities.workload?.config;
+  return previous?.driver === "site" && Schema.is(FilesData)(previous)
+    ? siteHostnames(previous).map((host) => host.toLowerCase())
+    : [];
+}
 
 /** The hostnames that the configs of a write name. */
 const configsHostnames = (configs: Iterable<JsonObject>) => [
@@ -427,6 +436,8 @@ export interface PluginRun {
   readonly joinsMachines?: boolean;
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
   readonly zones?: readonly string[];
+  /** Check the same reserved names and managed zones as a deploy before writing an address. */
+  readonly validateCardHostname?: (host: string, managed: boolean, retainedSite: boolean) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
 }
@@ -727,6 +738,17 @@ async function run(
   if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
   // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
   const claim = writtenClaim(call);
+  // Other capabilities may point to an external address. Only managed Sites need their zone checked here.
+  const workload =
+    call.op === "card.create"
+      ? call.input.capabilities.workload
+      : call.op === "card.set_capability" && call.input.capability === "workload"
+        ? call.input.config
+        : undefined;
+  const siteHosts = workload?.driver === "site" ? configHostnames(workload) : [];
+  const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
+  for (const host of claim?.hostnames ?? [])
+    plugins.validateCardHostname?.(host, siteHosts.includes(host), retained.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
   if (taken !== null)
     throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);

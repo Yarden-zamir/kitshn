@@ -167,6 +167,15 @@ section[id] {
 .step p {
   margin: 0.5rem 0;
 }
+.step-main,
+.step .see,
+.extras p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.step .actions {
+  margin-block: 1rem;
+}
 
 /* A code block, and its copy button. */
 .code {
@@ -177,6 +186,8 @@ section[id] {
 .code pre {
   margin: 0;
   padding-right: 5rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* On a phone a command runs wider than its box and scrolls, so the code starts below the Copy button, not under it. */
 @media (max-width: 720px) {
@@ -284,27 +295,6 @@ section[id] {
 .see-term b {
   color: var(--green);
 }
-.see-tree {
-  padding: 0.6rem 0.8rem;
-  font: 0.78rem/1.6 var(--mono);
-  background: var(--surface);
-}
-.see-tree p {
-  margin: 0;
-}
-.see-tree .in {
-  padding-left: 1em;
-}
-.see-tree .in2 {
-  padding-left: 2em;
-}
-.see-tree .in3 {
-  padding-left: 3em;
-}
-.see-tree .on {
-  font-weight: 800;
-  background: var(--tint);
-}
 .see-map {
   display: grid;
   place-items: center;
@@ -336,17 +326,6 @@ section[id] {
   border: 1.5px solid var(--ink);
   border-radius: var(--pill);
 }
-/* The green direct-Wire pill of a card that a Wire of Everyone makes public, as in the app. */
-.see-public {
-  margin-left: 0.3rem;
-  padding: 0 0.35rem;
-  font-family: var(--mono);
-  font-size: 0.66rem;
-  font-style: normal;
-  background: var(--green);
-  border: 1.5px solid var(--ink);
-  border-radius: 4px;
-}
 .see-card {
   padding: 0.15rem 0.5rem;
   font-size: 0.75rem;
@@ -355,12 +334,6 @@ section[id] {
   border: 1.5px solid var(--ink);
   border-radius: 7px;
   box-shadow: 2px 2px 0 0 var(--ink);
-}
-
-.step .code-label {
-  margin: 0.8rem 0 0.3rem;
-  font-size: 0.82rem;
-  font-weight: 800;
 }
 
 .extras {

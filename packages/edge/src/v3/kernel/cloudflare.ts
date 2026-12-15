@@ -150,10 +150,14 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
       }
       // Only the daemon of a machine holds its session host (K-637).
       if (isSessionHost(lower)) return [];
-      if (target.kind === "worker" || target.kind === "tunnel") {
+      if (target.kind === "worker" || target.kind === "tunnel" || target.kind === "r2") {
         if (config.reservedHosts.has(lower)) return [];
+        // Older Sites could claim the primary apex. Keep reconciling their R2 objects while
+        // validateCardHostname still refuses new claims. Removing the address retires them normally.
+        const existingSiteApex = target.kind === "r2" && lower === config.zone?.toLowerCase();
         if (
           config.zone !== null &&
+          !existingSiteApex &&
           tunnelHostProblem(lower, config.zone, config.reservedHosts, extraZoneNames) !== null
         )
           return [];

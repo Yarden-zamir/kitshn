@@ -576,9 +576,8 @@ export interface RoomsMapProps {
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
   /**
-   * Files, a folder, links or text dragged from outside the page and dropped on a Room or Folder (on the open canvas:
-   * the first Room the viewer may add to). The map refuses a drop during a pause or on a Room that the viewer cannot
-   * add cards to, so this only hears drops that can make cards.
+   * Files, a folder, links or text from outside the page. An explicit drop picks its Room or Folder.
+   * The open canvas only takes drops for Private. Pause and the card creation gate apply to both.
    */
   readonly onDrop: (roomId: RoomId, taken: TakenDrop) => void;
   /** The pending Asks that the viewer answers: a move among them draws on the map. */
@@ -2866,36 +2865,46 @@ export function RoomsMap(props: RoomsMapProps) {
     outsideDepth.current = 0;
     setOutsideDrag(null);
   };
-  /** Whether the viewer may add a card to `roomId`: the gate of `card.create`, which a pause refuses too. */
-  const createGate = (roomId: RoomId) =>
-    kernelGate(
-      graph,
-      snapshot.viewer,
-      { op: "card.create", input: { name: "New card", roomId, placeId: null, capabilities: {} } },
-      now,
-      gateOpts,
-    );
-  /** What an outside drop at `point` does: it lands in the Room or Folder under it, or on the open canvas in the first Room the viewer may add to. */
+  /** An open canvas drop never chooses a shared Room. Even Private can inherit Everyone from kitshn. */
   const outsideAt = (at: Point): OutsideDrag => {
     if (snapshot.pauseMode !== "off") return { roomId: null, text: PAUSED_DROP, blocked: true, at };
-    const roomId =
-      outsideDropAt(at) ??
-      boxes.find((box) => !box.isPrivate && createGate(box.room.id).kind !== "deny")?.room.id ??
-      null;
-    if (roomId === null) {
-      const hasRooms = boxes.some((box) => !box.isPrivate);
+    const target = outsideDropAt(at);
+    const roomId = target ?? PRIVATE_ROOM_ID;
+    if (target === null && (!graph.rooms.has(roomId) || publicRooms.has(roomId))) {
       return {
-        roomId,
-        text: hasRooms
-          ? "You cannot add cards to any Room here"
-          : "No Room here takes a drop: make a Room first",
+        roomId: null,
+        text: publicRooms.has(roomId)
+          ? "Everyone can view Private. Drop directly on the Room you want"
+          : "Private is unavailable. Drop directly on a Room you control",
         blocked: true,
         at,
       };
     }
-    const gate = createGate(roomId);
+    const gate = kernelGate(
+      graph,
+      snapshot.viewer,
+      { op: "card.create", input: { name: "New card", roomId, placeId: null, capabilities: {} } },
+      now,
+      // A partial map can defer an explicit choice to the Worker. Require a visible grant for an implicit one.
+      target === null ? undefined : gateOpts,
+    );
     if (gate.kind === "deny")
-      return { roomId, text: `${roomName(roomId)}: ${gate.reason}`, blocked: true, at };
+      return {
+        roomId,
+        text:
+          target === null
+            ? `${gate.reason} Drop directly on a Room you control`
+            : `${roomName(roomId)}: ${gate.reason}`,
+        blocked: true,
+        at,
+      };
+    if (target === null && !snapshot.admin)
+      return {
+        roomId: null,
+        text: "Cannot verify who can see Private. Drop directly on the Room you want",
+        blocked: true,
+        at,
+      };
     return { roomId, text: `Drop into ${roomName(roomId)}`, blocked: false, at };
   };
   const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>

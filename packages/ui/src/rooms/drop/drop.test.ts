@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { CardId, RoomId } from "@kitshn/core/client";
+import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import {
   canRunImmediately,
@@ -8,7 +8,9 @@ import {
   matchDropPayload,
   registerDropHandler,
 } from "./matchers.ts";
+import { uploadNotice } from "../../lib/plugin-op.ts";
 import { DropFailed } from "./deploy.ts";
+import { planDrop } from "./pipeline.ts";
 import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
 import { composePorts, parseEnv } from "./text.ts";
@@ -152,6 +154,12 @@ describe("files", () => {
     }
   });
 
+  it("explains the missing storage before creating an HTML card", async () => {
+    const choices = await matchDropPayload(loose(file("lunch.html")), ctx({ edgePlugins: new Set() }));
+    expect(choices[0]?.unavailable).toContain("enable R2");
+    expect(canRunImmediately(choices)).toBeNull();
+  });
+
   it("an .html file is a site first, published as index.html", async () => {
     const payload = loose(file("landing.html", "<h1>Hi</h1>", "text/html"));
     expect(await ids(payload)).toEqual(["files:site", "files:file"]);
@@ -162,6 +170,24 @@ describe("files", () => {
     expect(calls.map((each) => each.name)).toEqual(["card.create", "files.publish"]);
     expect(calls[0]?.input).toMatchObject({ capabilities: { workload: { driver: "site" } } });
     expect(calls[1]?.input).toMatchObject({ path: "index.html", contentType: "text/html; charset=utf-8" });
+  });
+
+  it("suggests an address from the current Site name and a visible zone, never as a default", async () => {
+    for (const payload of [
+      loose(file("index.htm")),
+      loose(file("notes.md")),
+      folder("blog", file("index.html")),
+    ]) {
+      const site = await pick(payload, "files:site");
+      expect(site.suggestHostname?.("New Name")).toBe("new-name.example.com");
+      for (const name of ["Kitshn", "pages", "files", "kitshn-s-laptop"])
+        expect(site.suggestHostname?.(name)).toBeUndefined();
+      const taken = await pick(payload, "files:site", ctx({ occupiedHosts: new Set(["taken.example.com"]) }));
+      expect(taken.suggestHostname?.("Taken")).toBeUndefined();
+      expect(input(site).hostname).toBeNull();
+      const noZone = await pick(payload, "files:site", ctx({ zones: [] }));
+      expect(noZone.suggestHostname?.("New Name")).toBeUndefined();
+    }
   });
 
   it("a .md file is a styled site from markdown first, and a file second", async () => {
@@ -252,6 +278,18 @@ describe("files", () => {
     expect(error).toBeInstanceOf(DropFailed);
     expect((error as DropFailed).leftCardIds).toEqual(["card1"]);
     expect((error as DropFailed).message).toContain("card1");
+  });
+
+  it("keeps the upload Ask alongside cleanup instructions when rollback fails", async () => {
+    const site = await pick(folder("blog", file("index.html")), "files:site");
+    const { ops } = fakeOps({ "card.delete": new Error("no") });
+    const error = await site
+      .run(input(site), {
+        ...ops,
+        plugin: async () => ({ ok: false, askId: "a" as AskId }),
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(uploadNotice(error)).toEqual({ askId: "a", message: expect.stringContaining("card1") });
   });
 
   it("checks every site path before it makes the card", async () => {
@@ -409,6 +447,19 @@ describe("compose", () => {
     );
     expect(await ids(pulls)).toEqual(["compose:file", "files:file"]);
     expect((await pick(pulls, "compose:file")).defaultPort).toBe(5432);
+    const plan = await planDrop(
+      { looseFiles: pulls.files.map((each) => each.file), entries: [], plain: "", uriList: "" },
+      ctx(),
+      false,
+      "My Lunch",
+    );
+    expect(plan).toMatchObject({
+      kind: "choose",
+      candidates: [
+        { id: "compose:file", defaultTitle: "My Lunch", defaultHostname: "my-lunch.example.com" },
+        { id: "files:file", defaultTitle: "My Lunch" },
+      ],
+    });
     const builds = loose(file("compose.yml", composeText));
     expect(await ids(builds)).toEqual(["files:file", "compose:file"]);
     expect((await pick(builds, "compose:file")).unavailable).toContain("drop its whole folder");

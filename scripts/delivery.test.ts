@@ -401,3 +401,85 @@ test("deploy-only retries recheck both tags immediately before each installation
     );
   }
 });
+
+test("production guide waits for bootstrap publication while PR previews and cleanup remain independent", () => {
+  const jobs = workflow("kitshn-site").jobs;
+  const release = "https://github.com/Yarden-zamir/kitshn/releases/download/edge";
+  expect(readFileSync(join(root, "site/install/index.html"), "utf8")).toContain(
+    release + "/kitshn-install.sh",
+  );
+  expect(readFileSync(join(root, "packages/edge/public/install"), "utf8")).toContain(release + "/" + worker);
+  expect(jobs.bootstrap).toMatchObject({
+    if: "github.event_name != 'pull_request'",
+    permissions: { contents: "read" },
+  });
+  expect(jobs.deploy).toMatchObject({
+    needs: "bootstrap",
+    if: "!cancelled() && (github.event_name == 'pull_request' || needs.bootstrap.result == 'success')",
+    uses: "./.github/workflows/kitshn-deploy.yml",
+  });
+});
+
+test("the guide requires both public files from one matching release", () => {
+  const check = workflow("kitshn-site").jobs.bootstrap!.steps.find((step) => step.id === "downloads")!.run!;
+  sandbox("exit 1", (dir) => {
+    const installer = "kitshn-install.sh";
+    const source = join(dir, "packages/edge/public");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "install"), "guided");
+    const release = join(dir, "published");
+    mkdirSync(release);
+    const publish = (script: string, bundle: string) => {
+      writeFileSync(join(release, installer), script);
+      writeFileSync(join(release, worker), bundle);
+      const sums = shell(release, ["-c", "sha256sum kitshn* > SHA256SUMS"], {});
+      expect(sums.status, sums.output).toBe(0);
+    };
+    writeFileSync(
+      join(dir, "curl"),
+      `#!/bin/bash
+set -eu
+url=\${!#}
+case "$url" in
+  https://github.com/Yarden-zamir/kitshn/releases/download/edge/*) ;;
+  *) exit 1 ;;
+esac
+cat "$FIXTURE/published/\${url##*/}"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(dir, "sleep"),
+      `#!/bin/bash
+echo wait >> "$FIXTURE/calls"
+if [[ -f "$FIXTURE/next" ]]; then
+  mv "$FIXTURE/next" "$FIXTURE/published/kitshn-edge.tar.gz"
+else
+  exit 1
+fi
+`,
+      { mode: 0o755 },
+    );
+    const run = () => shell(dir, ["-c", check], { FIXTURE: dir });
+    publish("old", "before");
+    expect(run().status).not.toBe(0);
+    publish("guided", "current");
+    writeFileSync(join(release, installer), "old");
+    expect(run().status).not.toBe(0);
+    publish("guided", "current");
+    writeFileSync(join(release, worker), "before");
+    expect(run().status).not.toBe(0);
+    writeFileSync(join(dir, "next"), "current");
+    const recovered = run();
+    expect(recovered.status, recovered.output).toBe(0);
+    expect(existsSync(join(dir, "next"))).toBe(false);
+    const ready = run();
+    expect(ready.status, ready.output).toBe(0);
+    expect(ready.calls).toBe(recovered.calls);
+    rmSync(join(release, worker));
+    expect(run().status).not.toBe(0);
+    publish("guided", "current");
+    rmSync(join(release, "SHA256SUMS"));
+    expect(run().status).not.toBe(0);
+  });
+});
