@@ -23,8 +23,10 @@ import {
   AS_MACHINE_FLAG,
   COMPLETION_SHELLS,
   HELP_FLAG,
+  commandFirst,
   commandNames,
-  flagsOf,
+  prefixValueFlag,
+  flagsFor,
   specsNamed,
   type Completes,
   type FlagSpec,
@@ -266,21 +268,34 @@ export interface Parsed {
 export function planCompletion(typed: readonly string[], scope: Scope): Plan & Parsed {
   const words = typed.map(shellUnquote);
   const current = words.at(-1) ?? "";
-  const before = words.slice(0, -1);
+  const before = commandFirst(words.slice(0, -1));
   let command: string | null = null;
   let server: string | null = null;
   let asMachine = false;
   const positionals: string[] = [];
   let pending: FlagSpec | null = null;
-  const specs = () => (command === null ? [] : specsNamed(command, scope));
+  const specs = () => {
+    if (command === null) return [];
+    const matches = specsNamed(command, scope);
+    if (!positionals.length || matches.length < 2) return matches;
+    const setup =
+      command === "ssh" ? positionals[0] === "install" : command === "skill" && positionals[0] !== "show";
+    return matches.filter((spec) => (spec.scope === "daemon") === setup);
+  };
   const flags = (): FlagSpec[] => [
-    ...(command === null ? [] : specs().flatMap(flagsOf)),
-    ...(scope === "daemon" ? [AS_MACHINE_FLAG] : []),
+    ...(command === null && scope === "daemon" ? [AS_MACHINE_FLAG] : []),
+    ...specs().flatMap((spec) =>
+      flagsFor(
+        spec,
+        scope,
+        positionals.length === 0
+          ? undefined
+          : (spec.subcommands?.find((sub) => sub.name === positionals[0])?.name ?? ""),
+      ),
+    ),
   ];
-  // `--server <url>` takes a value anywhere on the line, also before the command.
-  const known = (): FlagSpec[] => [SERVER_FLAG, ...flags()];
   const parsed = () => ({ command, server, asMachine });
-  for (const word of before) {
+  for (const [index, word] of before.entries()) {
     if (pending !== null) {
       if (pending.name === "server") server = word;
       pending = null;
@@ -290,7 +305,10 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
     if (word === "--") return { ...NONE, ...parsed() };
     if (word.startsWith("-") && word !== "-") {
       if (word === `--${AS_MACHINE_FLAG.name}`) asMachine = true;
-      const flag = flagOf(word, known());
+      const flag =
+        command === null
+          ? prefixValueFlag(word, before[index + 1] ?? current, scope)
+          : flagOf(word, [SERVER_FLAG, ...flags()]);
       if (word.startsWith("--server=")) server = word.slice("--server=".length);
       else if (flag?.value !== undefined && !word.includes("=")) pending = flag;
       continue;
@@ -299,9 +317,16 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
     else positionals.push(word);
   }
   if (command !== null && specs().length === 0) return { ...NONE, ...parsed() };
-  if (pending !== null) return { ...planOf(pending.completes, current, positionals, scope), ...parsed() };
+  if (pending !== null) {
+    const plan = planOf(pending.completes, current, positionals, scope);
+    // A prefix may select a local path, but cannot establish a caller for remote suggestions.
+    return { ...plan, dynamic: command === null ? null : plan.dynamic, ...parsed() };
+  }
   if (current.startsWith("-")) {
-    const global = command === null ? [HELP_FLAG, { name: "version", about: "print the version" }] : [];
+    const global =
+      command === null
+        ? [HELP_FLAG, ...(scope === "daemon" ? [{ name: "version", about: "print the version" }] : [])]
+        : [];
     return { ...NONE, candidates: flagCandidates([...flags(), ...global]), ...parsed() };
   }
   if (command === null) return { ...NONE, candidates: commandCandidates(scope), ...parsed() };

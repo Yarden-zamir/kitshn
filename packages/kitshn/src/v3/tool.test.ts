@@ -82,6 +82,26 @@ describe("kitshn tool list", () => {
 });
 
 describe("kitshn tool call", () => {
+  it.each([["--arg", "_intent=old"], ['{"_intent":"old"}'], ["--input", "in.json"], ["--input", "-"]])(
+    "rejects a second intent from %s before any request",
+    async (...input) => {
+      const json = '{"_intent":"old"}';
+      writeFileSync(join(dir, "in.json"), json);
+      const code = await cli(
+        ["tool", "call", "state.read", ...input, "--intent", "new"],
+        () => ({ json: null }),
+        { stdin: async () => json },
+      );
+      expect(code).toBe(2);
+      expect(err.join(" ")).toContain("--intent");
+      expect(server?.calls).toEqual([]);
+    },
+  );
+  it("preserves one embedded reason and refuses a second reason via --arg", () => {
+    const input = '{"_intent":"old"}';
+    expect(toolArguments(input, ["x=1"])).toEqual({ _intent: "old", x: 1 });
+    expect(() => toolArguments(input, ["_intent=new"])).toThrow("--intent");
+  });
   it("merges each --arg over the JSON input, adds --intent as _intent, and prints the op data", async () => {
     const code = await cli(
       [

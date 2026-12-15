@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { ESBUILD, childEnv, esbuildArgv, insideRepo, readBundle, workerNeedsBundle } from "../build.ts";
-import { CliError, errorText, fail } from "../cli-error.ts";
+import { CliError, errorText, fail, usage } from "../cli-error.ts";
 import { WORKER_ASSETS } from "../recipe.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
 import { Schema } from "effect";
@@ -437,6 +437,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   const field = pluginFieldOf(app);
   if (field !== "compose" && field !== "cf-app" && field !== "site")
     return fail(`kitshn try runs compose, cf-app and site apps; ${key} is a ${field} app.`);
+  if (field === "compose" && !options.build)
+    return usage("--no-build applies only to Site and Worker builds. Omit it to run Compose with --build.");
   if (
     field === "compose" &&
     app.compose!.port !== undefined &&

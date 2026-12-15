@@ -5,13 +5,12 @@
 import { spawn } from "node:child_process";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { EXIT, callData, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
-import { expiresInMs } from "./recipe.ts";
+import { ttlSecondsOf } from "./syntax.ts";
+export { ttlSecondsOf } from "./syntax.ts";
 import { machineOf, type Remote } from "./remote.ts";
 
 /** The bounds of the Worker (`CLIPBOARD_*` of plugins/clipboard.ts), checked here too so a refusal comes early. */
 export const MAX_CLIP_BYTES = 262_144;
-const MIN_TTL_SECONDS = 5;
-const MAX_TTL_SECONDS = 900;
 const DEFAULT_TTL = "2m";
 
 /** The clipboard of this computer. */
@@ -122,28 +121,6 @@ export function systemClipboard(
     read: () => firstWorking(commands.read, toolEnv, null),
     write: async (text) => void (await firstWorking(commands.write, toolEnv, text)),
   };
-}
-
-/** `--ttl` in seconds: `30s`, `2m` or `15m`. */
-export function ttlSecondsOf(text: string): number {
-  const notDuration = () => usage(`--ttl takes a duration such as 30s, 2m or 15m, not ${text}.`);
-  let seconds: number;
-  if (text.endsWith("s")) {
-    const digits = text.slice(0, -1);
-    if (digits === "" || ![...digits].every((char) => char >= "0" && char <= "9")) return notDuration();
-    seconds = Number(digits);
-  } else {
-    try {
-      seconds = expiresInMs(text) / 1000;
-    } catch {
-      return notDuration();
-    }
-  }
-  if (!Number.isInteger(seconds) || seconds < MIN_TTL_SECONDS || seconds > MAX_TTL_SECONDS)
-    return usage(
-      `--ttl takes whole seconds from ${MIN_TTL_SECONDS}s to ${MAX_TTL_SECONDS / 60}m, not ${text}.`,
-    );
-  return seconds;
 }
 
 const durationText = (seconds: number) => (seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`);

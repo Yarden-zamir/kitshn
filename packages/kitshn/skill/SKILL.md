@@ -142,7 +142,7 @@ Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3
 ### Recover a deploy
 
 - If a key fails validation, check its source and preview policy. After a store change, `kitshn redeploy web-prod` refreshes the values. A GitHub parameter can require another workflow dispatch.
-- For a machine build, check that the daemon is online. Read `kitshn logs web-prod --tail 50` and `kitshn stats web-prod`. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
+- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` only for Compose history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
 - To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 - For a Site, check **Releases** after activation. A route can still await verification. If cleanup fails, keep the new Site active and retry the printed `release.activate` command with the same identity. Finish cleanup before another release.
 - Before you [move a Worker or Compose app to a site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.
@@ -152,6 +152,10 @@ Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3
 ### Before you start
 
 Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
+
+**Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Use an HTTP or HTTPS URL without embedded credentials for `--server`. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
+
+Use `restart box --service api` and `rollback box --release r-41` to select a service or revision. Pass JSON to `op`. Use `tool call <tool> --arg key=value` for named tool arguments. Only `op` supports `--passkey` for a direct operation call. Put the remote command after `--`, as in `kitshn run box -- df -h`.
 
 ```sh
 export KITSHN_SERVER=https://kitshn.example.com
@@ -173,7 +177,7 @@ kitshn asks
 kitshn asks wait ask-123 --timeout 300
 ```
 
-- Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. A refusal or failure exits 1. Bad arguments exit 2.
+- Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. For `tool call`, omit this flag if you already supplied `_intent` in the input. A refusal or failure exits 1. Bad arguments exit 2.
 - For a [local Worker deploy with assets](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. Each new upload needs its own one-time approval.
 - If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. After approval, read `ask.read` and follow its next instruction. A workflow or detached Job can start automatically. Check its outcome before you repeat any call.
 - To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Approve once and repeat the exact call. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
@@ -186,6 +190,10 @@ A timed decision grants access beyond the immediate request. Check its targets, 
 ### On a joined machine
 
 To set up a host, follow [Add a machine](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md). The map command installs both services. A bare `kitshn join` only registers the machine.
+
+For `status` and `mesh`, select the daemon with either `--socket` or `--data`. An explicit selection overrides `KITSHN_PLUGINS_SOCKET` and prevents fallback to the group socket. On Windows use `--socket`. For `status`, use `--config` to select the matching `machine.json` when the daemon belongs to a different machine.
+
+For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only when an attested caller cannot read `machine.json` and calls through the daemon. On Windows use `--socket`. Direct calls reject either flag.
 
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 

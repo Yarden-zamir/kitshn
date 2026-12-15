@@ -2,6 +2,7 @@
 // 6.1) from a shell, with the same credentials as every other command. `kitshn mcp` (mcp-stdio.ts) sends its messages
 // through `postMcp` too.
 import { INTENT_ARG } from "@kitshn/core/client";
+import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
 import { askLink, type Credentials, type Fetch } from "./client.ts";
 import { AskedError, EXIT, isRecord, usage, type CliIo } from "./common.ts";
@@ -101,15 +102,17 @@ export function toolArguments(json: string | undefined, args: readonly string[])
     try {
       input = JSON.parse(json);
     } catch {
-      return usage(`The tool input is not JSON: ${json.length > 200 ? `${json.slice(0, 200)}…` : json}`);
+      return usage("The tool input is not JSON.");
     }
   }
   if (!isRecord(input)) return usage('The tool input is a JSON object, such as {"cardId": "web"}.');
   const merged = Object.assign(Object.create(null) as Record<string, unknown>, input);
   for (const pair of args) {
     const equals = pair.indexOf("=");
-    if (equals < 1) return usage(`--arg takes key=value, not ${pair}.`);
-    Object.defineProperty(merged, pair.slice(0, equals), {
+    if (equals < 1) return usage("--arg takes key=value.");
+    const key = pair.slice(0, equals);
+    if (key === INTENT_ARG && Object.hasOwn(merged, INTENT_ARG)) return usage(INTENT_CONFLICT);
+    Object.defineProperty(merged, key, {
       value: argValue(pair.slice(equals + 1)),
       enumerable: true,
       writable: true,
@@ -130,10 +133,8 @@ export async function toolCall(
   args: Record<string, unknown>,
   options: { readonly json: boolean; readonly intent: string | undefined },
 ): Promise<number> {
-  const withIntent =
-    options.intent === undefined || Object.hasOwn(args, INTENT_ARG)
-      ? args
-      : { ...args, [INTENT_ARG]: options.intent };
+  if (options.intent !== undefined && Object.hasOwn(args, INTENT_ARG)) return usage(INTENT_CONFLICT);
+  const withIntent = options.intent === undefined ? args : { ...args, [INTENT_ARG]: options.intent };
   const result = await request(target, "tools/call", { name, arguments: withIntent });
   const structured = structuredOf(result);
   if (isRecord(structured) && typeof structured["askId"] === "string") {

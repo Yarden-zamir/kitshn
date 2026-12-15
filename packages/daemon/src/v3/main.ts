@@ -1,6 +1,14 @@
 // The daemon binary starts here (`node scripts/build.ts`). K-629: the update gate runs before the daemon
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
+import {
+  commandFirst,
+  commandIndex,
+  isAppRun,
+  isServerUrl,
+  serverUrlError,
+  readSocketProblem,
+} from "kitshn/commands";
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
@@ -23,13 +31,6 @@ export type SetupCommand = (typeof SETUP_COMMANDS)[number];
 const isSetupCommand = (name: string): name is SetupCommand =>
   (SETUP_COMMANDS as readonly string[]).includes(name);
 
-/**
- * `kitshn run <machine|card> -- <command>` of the app CLI. The daemon's `kitshn run`, which the service files start,
- * takes only flags, so a first argument that is no flag, or a `--`, names the app command.
- */
-const isAppRun = (rest: readonly string[]) =>
-  rest.includes("--") || (rest[0] !== undefined && !rest[0].startsWith("-"));
-
 export interface DaemonConfig {
   readonly os: Platform;
   /** The private data folder of the daemon: markers, backups, the link socket. */
@@ -42,7 +43,9 @@ export interface DaemonConfig {
   readonly server: string | null;
   /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows. */
   readonly pluginSocket: string;
-  /** `--socket` or `KITSHN_PLUGINS_SOCKET` named `pluginSocket`, so the CLI never looks for another socket. */
+  /** An explicit selector on a read must never result in a direct call. */
+  readonly requireDaemon?: boolean;
+  /** A flag or KITSHN_PLUGINS_SOCKET selected the socket, so never try another. */
   readonly pluginSocketNamed: boolean;
 }
 
@@ -68,6 +71,7 @@ export type Command =
    */
   | {
       readonly kind: "app";
+      readonly originalArgv?: readonly string[];
       readonly argv: readonly string[];
       readonly machineFile: string;
       readonly pluginSocket: string;
@@ -112,29 +116,6 @@ const isHelp = (args: readonly string[]) => {
   return own.includes("--help") || own.includes("-h");
 };
 const AS_MACHINE = "--as-machine";
-const HELP_OR_VERSION: ReadonlySet<string> = new Set(["--help", "-h", "--version", "-v"]);
-/** The flags of the daemon commands that take a value, so a value never reads as the command. */
-const VALUE_FLAGS: ReadonlySet<string> = new Set(["--server", "--config", "--data", "--socket"]);
-
-/**
- * The words with the command first: `kitshn --as-machine state` and `kitshn --json --config f state` read as
- * `kitshn state --as-machine ...`, so the flags of a command may come before it. Known limit: only the value flags of
- * the daemon commands (`VALUE_FLAGS`) take their value here, so `kitshn --dir x deploy` still needs the command first.
- */
-function commandFirst(argv: readonly string[]): readonly string[] {
-  let index = 0;
-  while (
-    index < argv.length &&
-    argv[index]!.startsWith("-") &&
-    argv[index] !== "--" &&
-    !HELP_OR_VERSION.has(argv[index]!)
-  )
-    index += VALUE_FLAGS.has(argv[index]!) ? 2 : 1;
-  const word = argv[index];
-  if (index === 0 || word === undefined || word.startsWith("-")) return argv;
-  return [word, ...argv.slice(0, index), ...argv.slice(index + 1)];
-}
-
 /** The command of this start from its arguments and environment. The defaults are the paths of kitshn 2. */
 export function parseCommand(
   argv: ReadonlyArray<string>,
@@ -151,9 +132,23 @@ export function parseCommand(
       return { kind: "usage", error: `unexpected argument ${rest.join(" ")}`, command: "version" };
     return { kind: "version", json };
   }
+  if (name?.startsWith("-") && isHelp(words)) {
+    const args = words.filter((word) => word !== "--help" && word !== "-h");
+    const index = commandIndex(args);
+    return { kind: "help", command: index === undefined ? null : args[index]! };
+  }
+  if (name === AS_MACHINE && rest.length > 0)
+    return { kind: "usage", command: null, error: "Name a command after --as-machine." };
   if (name === undefined || name === AS_MACHINE || name === "--help" || name === "-h")
     return { kind: "help", command: null };
+  if (name === "help" && rest.filter((word) => !word.startsWith("-")).length > 1)
+    return { kind: "usage", command: "help", error: "help takes one command." };
   if (name === "help") {
+    if (
+      rest.some((word) => word.startsWith("-") && !["--help", "-h", AS_MACHINE].includes(word)) ||
+      rest.filter((word) => word === AS_MACHINE).length > 1
+    )
+      return { kind: "usage", command: "help", error: "Use kitshn help [command]." };
     // `kitshn help --help` is the help of help; `kitshn help --as-machine run` the help of run.
     const target = rest.find((word) => !word.startsWith("-"));
     return { kind: "help", command: target ?? (isHelp(rest) ? "help" : null) };
@@ -193,7 +188,7 @@ export function parseCommand(
     };
     return name === "ssh-shim"
       ? { kind: "ssh-shim", argv: rest, ...files }
-      : { kind: "app", argv: words, ...files };
+      : { kind: "app", argv: words, ...(words === argv ? {} : { originalArgv: argv }), ...files };
   }
   if (isHelp(rest)) return { kind: "help", command: name };
   const usage = (error: string): Command => ({ kind: "usage", error, command: name });
@@ -201,6 +196,7 @@ export function parseCommand(
   try {
     parsed = parseArgs({
       args: rest,
+      tokens: true,
       allowPositionals: true,
       options: {
         data: { type: "string" },
@@ -211,23 +207,38 @@ export function parseCommand(
         "as-machine": { type: "boolean" },
       },
     });
-  } catch (error) {
-    return usage(error instanceof Error ? error.message : String(error));
+  } catch {
+    return usage("Invalid flag or missing value.");
   }
+  const seen = new Set<string>();
+  for (const token of parsed.tokens) {
+    if (token.kind === "option-terminator") return usage(`${name} takes no command after --.`);
+    if (token.kind !== "option") continue;
+    if (seen.has(token.name)) return usage(`Pass --${token.name} only once.`);
+    seen.add(token.name);
+    if (token.value === "") return usage(`--${token.name} needs a value.`);
+  }
+  if ((name === "status" || name === "mesh") && seen.has("server"))
+    return usage(`${name} takes no --server.`);
+  if (name === "mesh" && seen.has("config"))
+    return usage("mesh takes no --config. Use --socket to select the daemon.");
   const positionals = name === "inspect" ? parsed.positionals.slice(1) : parsed.positionals;
-  if (positionals.length > 0) return usage(`unexpected argument ${positionals.join(" ")}`);
+  if (positionals.length > 0) return usage(`${name} takes no extra arguments.`);
   const { values } = parsed;
   if (name === "run" && values.json !== undefined) return usage("run takes no --json");
   if ((name === "run" || name === "status" || name === "mesh") && values["as-machine"] !== undefined)
     return usage(`${name} takes no --as-machine`);
   if (!isPlatform(os)) return usage(`kitshn has no daemon for ${os}`);
 
-  const server = values.server ?? (env["KITSHN_SERVER"] || null);
-  if (server !== null) {
-    const protocol = URL.canParse(server) ? new URL(server).protocol : null;
-    if (protocol !== "https:" && protocol !== "http:")
-      return usage(`the server ${server} is no http or https address`);
+  const readData = name !== "run" && values.data !== undefined;
+  if (name !== "run") {
+    const problem = readSocketProblem(seen);
+    if (problem) return usage(problem);
+    if (readData && os === "win32") return usage("Use --socket to select a daemon on Windows.");
   }
+  const server = values.server ?? (env["KITSHN_SERVER"] || null);
+  if (server !== null && !isServerUrl(server))
+    return usage(serverUrlError(values.server === undefined ? "KITSHN_SERVER" : "--server"));
   const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
   const path = os === "win32" ? win32 : posix;
   const machineFile = values.config ?? paths.config;
@@ -239,8 +250,9 @@ export function parseCommand(
     keyFile: path.join(path.dirname(machineFile), "machine.key"),
     server,
     // `KITSHN_LOCAL_SOCKET` names the kitshn 2 socket (`kitshn.sock`), never the plugin socket.
-    pluginSocket: values.socket ?? pluginSocketOf(os, env, data),
-    pluginSocketNamed: values.socket !== undefined || Boolean(env["KITSHN_PLUGINS_SOCKET"]),
+    pluginSocket: values.socket ?? (readData ? defaultPluginSocket(os, data) : pluginSocketOf(os, env, data)),
+    pluginSocketNamed: readData || values.socket !== undefined || Boolean(env["KITSHN_PLUGINS_SOCKET"]),
+    ...(isReadCommand(name) && (readData || values.socket !== undefined) ? { requireDaemon: true } : {}),
   };
   if (name === "run") return { kind: "run", config };
   if (name === "status" || name === "mesh") return { kind: name, config, json: values.json ?? false };
@@ -324,10 +336,17 @@ async function main() {
       process.exit(await cli.runMachineCommand(command, cli.processIo(VERSION)));
       return;
     }
-    case "setup":
+    case "setup": {
+      const { validateCommand } = await import("kitshn/grammar");
+      const problem = validateCommand(process.argv.slice(2), "daemon");
+      if (problem !== null) {
+        console.error(`kitshn: ${problem} Run kitshn ${command.name} --help.`);
+        process.exit(2);
+      }
       // It loads only here, so `kitshn run` keeps its small start (K-629).
       await (await import("./setup-cli.ts")).runSetupCommand(command.name, command.args);
       return;
+    }
     case "job-shim":
       await (await import("./job-shim.ts")).runJobShim(command.folder);
       process.exit(0);

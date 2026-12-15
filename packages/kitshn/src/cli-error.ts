@@ -16,3 +16,15 @@ export function errorText(error: unknown): string {
       : null;
   return cause ? `${String(error)}: ${cause}` : String(error);
 }
+
+/** Bad arguments, which exit 2. `synopsis`: the CLI prints the synopsis of the command after the message. */
+export class UsageError extends CliError {
+  readonly synopsis: boolean;
+  constructor(message: string, synopsis = true) {
+    super(message);
+    this.synopsis = synopsis;
+  }
+}
+export const usage = (text: string): never => {
+  throw new UsageError(text);
+};

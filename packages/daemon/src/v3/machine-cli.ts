@@ -6,7 +6,7 @@
 // machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
 import type { CliIo, Fetch } from "kitshn/v3";
-import { CliError, errorText } from "kitshn/cli-error";
+import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { shellLine, wantsColor } from "kitshn/help";
 import { processInput } from "kitshn/process-io";
 import { existsSync, readFileSync } from "node:fs";
@@ -321,11 +321,15 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
   const read = readMachine(config.machineFile);
   if (!read.ok) throw new CliError(`${read.problem}.`);
   const { machine } = read;
-  const fingerprint = await keyFingerprint(config.keyFile);
-  const pending = existsSync(`${config.keyFile}.rekey`);
   // The split-user setup: the daemon of another OS user listens on GROUP_PLUGIN_SOCKET.
   const socket = daemonSocketOf(config, io.exists);
   const daemon = await askStatus(socket, io.statusTimeoutMs ?? STATUS_TIMEOUT_MS);
+  if (daemon !== null && daemon.machineId !== machine.machineId)
+    throw new CliError(
+      "The daemon and machine.json identify different machines. Use --config with the selected daemon's machine.json.",
+    );
+  const fingerprint = await keyFingerprint(config.keyFile);
+  const pending = existsSync(`${config.keyFile}.rekey`);
   if (json) {
     io.out(
       JSON.stringify({
@@ -406,6 +410,7 @@ export const GROUP_PLUGIN_SOCKET = "/run/kitshn-plugins/plugins.sock";
 
 /** The files of a command that calls kitshn (`DaemonConfig`, or the app command of main.ts). */
 interface MachineFiles {
+  readonly requireDaemon?: boolean;
   readonly machineFile: string;
   readonly pluginSocket: string;
   readonly pluginSocketNamed: boolean;
@@ -482,6 +487,16 @@ async function routeOf(
   rerun: readonly string[] | null = null,
 ): Promise<Route> {
   const read = readMachine(files.machineFile);
+  if (
+    files.requireDaemon &&
+    (read.ok ||
+      acts === AS_MACHINE ||
+      hasOwnCredential(io.env) ||
+      (!io.env["KITSHN_ATTEST"] && !io.env["KITSHN_ATTEST_FILE"]))
+  )
+    throw new UsageError(
+      "--socket and --data require an attested call through the daemon. Omit them for a direct call.",
+    );
   if (read.ok) {
     // The keychain is read only when nothing else names an identity (the order of `machineEnv`).
     const bare = acts === null && attestOf(io.env) === null && !hasOwnCredential(io.env);
@@ -657,7 +672,18 @@ async function app(
   files: MachineFiles & { readonly data?: string },
   io: MachineIo,
   shim = false,
+  originalArgv = argv,
 ): Promise<number> {
+  if (!shim) {
+    const { validateCommand } = await import("kitshn/grammar");
+    const problem = validateCommand(originalArgv, "daemon");
+    if (problem !== null) {
+      const { usageHint } = await import("kitshn/help");
+      const hint = argv[0] && !argv[0].startsWith("-") ? usageHint(argv[0], "daemon", argv[1]) : "";
+      io.err(`kitshn: ${problem}${hint ? "\n" + hint : ""}`);
+      return 2;
+    }
+  }
   const { runCli, runSshShim, COMMANDS, COMPLETE_COMMAND, SERVER_COMMANDS, SSH_PROXY_FLAG, isLocalSshAgent } =
     await import("kitshn/v3");
   // The ProxyCommand of `kitshn ssh` joins the Session of its parent, so it needs no identity.
@@ -784,13 +810,13 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
       case "inspect":
         return await read(command, io);
       case "app":
-        return await app(command.argv, command, io);
+        return await app(command.argv, command, io, false, command.originalArgv);
       case "ssh-shim":
         return await app(command.argv, command, io, true);
     }
   } catch (error) {
     if (!(error instanceof CliError) && !(error instanceof SyntaxError)) throw error;
     io.err(`kitshn: ${error.message}`);
-    return 1;
+    return error instanceof UsageError ? 2 : 1;
   }
 }

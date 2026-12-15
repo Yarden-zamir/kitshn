@@ -1,3 +1,4 @@
+import { UsageError } from "../cli-error.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -128,6 +129,12 @@ describe("kitshn try: which app runs how", () => {
     expect(existsSync(up.env["KITSHN_SOCKET_DIR"]!)).toBe(false);
     expect(fake.listening()).toBe(false);
     expect(out).toEqual(["kitshn: route check: 200 text/html"]);
+  });
+
+  it("rejects --no-build before starting Compose or reading environment files", async () => {
+    const fake = fakeDeps();
+    await expect(tryApp(web, options({ build: false }), io, fake.deps)).rejects.toThrow(UsageError);
+    expect(fake.started).toEqual([]);
   });
 
   it("checks the recipe port of a Compose app and starts no door", async () => {
@@ -408,6 +415,23 @@ describe("kitshn try: an Active Site", () => {
 });
 
 describe("kitshn try: the CLI", () => {
+  it("reports --no-build on Compose as a usage error without starting a process", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApp, compose } from "kitshn";\nexport default defineApp(compose({ file: "compose.yaml", hostname: "web" }));\n',
+    });
+    const fake = fakeDeps();
+    const code = await runCli(["try", "--no-build"], {
+      env: {},
+      cwd: dir,
+      ...io,
+      write: () => {},
+      tryDeps: fake.deps,
+    });
+    expect(code, err.join(" ")).toBe(EXIT.usage);
+    expect(err.join(" ")).toContain("--no-build");
+    expect(fake.started).toEqual([]);
+  });
   it("runs try from the recipe and maps the result to the exit code", async () => {
     files({
       "kitshn.recipe.ts": `import { defineApp, site } from "kitshn";\nexport default defineApp(site({ output: "dist" }));\n`,

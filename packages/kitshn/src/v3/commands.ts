@@ -39,32 +39,45 @@ export type Completes =
   | { readonly values: readonly string[] };
 
 export interface FlagSpec {
+  readonly requiresTarget?: true;
   /** The long name, without `--`. */
   readonly name: string;
   readonly short?: string;
   /** The placeholder of its value; a flag with none is a switch. */
   readonly value?: string;
   readonly multiple?: true;
+  /** Subcommand names that use this flag. An empty name means the parent form. */
+  readonly only?: readonly string[];
   readonly about: string;
   readonly completes?: Completes;
 }
 
-export interface SubSpec {
+interface Operands {
+  /** Positional count after the command or subcommand. Defaults to zero. */
+  readonly arity?: number | readonly [min: number, max: number];
+  /** A command or completion words may follow the literal -- separator. */
+  readonly passthrough?: true;
+}
+
+export interface SubSpec extends Operands {
   readonly name: string;
   readonly about: string;
   readonly args?: readonly Completes[];
 }
 
-export interface CommandSpec {
+export interface CommandSpec extends Operands {
   readonly name: string;
   readonly scope: Scope;
   readonly group: Group;
   /** One line for the overview. */
   readonly summary: string;
-  /** Calls kitshn, so it takes `--server`, `--passkey` and `--intent` and needs an identity. */
+  /** Calls Kitshn and needs an identity for remote operations. */
   readonly server: boolean;
+  /** Limit shared server flags to those consumed by this handler. */
+  readonly serverFlags?: readonly string[];
   /** The synopsis lines, without the leading `kitshn `. */
   readonly usage: readonly string[];
+  /** Required unless the parent declares its own arity. */
   readonly subcommands?: readonly SubSpec[];
   /** What each positional completes to, when the first word is no subcommand. */
   readonly args?: readonly Completes[];
@@ -75,9 +88,22 @@ export interface CommandSpec {
   readonly hidden?: true;
 }
 
+/** Validate the fetch destination before setup can touch any local files. */
+export function isServerUrl(text: string): boolean {
+  if (!URL.canParse(text)) return false;
+  const url = new URL(text);
+  return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
+}
+export const serverUrlError = (source: "--server" | "KITSHN_SERVER") =>
+  source + " takes an HTTP or HTTPS URL without embedded credentials.";
+
 /** The flags of every command that calls kitshn. */
 export const SERVER_FLAGS: readonly FlagSpec[] = [
-  { name: "server", value: "url", about: "the kitshn server (default: KITSHN_SERVER)" },
+  {
+    name: "server",
+    value: "url",
+    about: "the HTTP or HTTPS URL of the kitshn server (default: KITSHN_SERVER)",
+  },
   { name: "passkey", about: "call through the passkey route (after kitshn login --passkey)" },
   { name: "intent", value: "text", about: "tell the approver why, if the call waits for approval" },
 ];
@@ -122,15 +148,24 @@ const SOCKET: FlagSpec = {
   about: "the plugin socket (default: KITSHN_PLUGINS_SOCKET)",
   completes: "file",
 };
+/** On server reads both flags select the same daemon socket. */
+export function readSocketProblem(seen: ReadonlySet<string>) {
+  if (!seen.has("socket") && !seen.has("data")) return null;
+  if (seen.has("as-machine")) return "--as-machine reads machine.json directly. Omit --socket and --data.";
+  if (seen.has("socket") && seen.has("data")) return "Select the daemon with either --socket or --data.";
+  return null;
+}
+
 /** The identity of a read command of the daemon binary. */
 const IDENTITY_NOTES = [
   "It acts as you after kitshn login, or as this machine with --as-machine.",
+  "Use --socket or --data only for an attested call through the daemon when machine.json is unreadable. On Windows use --socket.",
   "Scripts: KITSHN_TOKEN=<id>:<secret>, or KITSHN_ATTEST / KITSHN_ATTEST_FILE (through the daemon on KITSHN_PLUGINS_SOCKET for a user that cannot read machine.json).",
 ];
 const DAEMON_SERVER: FlagSpec = {
   name: "server",
   value: "url",
-  about: "the kitshn server (default: machine.json)",
+  about: "the HTTP or HTTPS URL of the kitshn server (default: machine.json)",
 };
 
 export const COMMAND_SPECS: readonly CommandSpec[] = [
@@ -202,10 +237,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       },
     ],
     notes: [
+      "Without --app, deploy targets every app in the recipe. To validate without deploying, use kitshn check.",
       "With --wait-for-approval, choose Once at each link. The CLI retries only that call. A timeout exits 3.",
       "A production deploy also keeps the subscriptions of the recipe in step, as you: it creates, changes and deletes the ones that it made before.",
     ],
-    examples: ["kitshn deploy", "kitshn deploy --app api --wait-for-approval 120"],
+    examples: ["kitshn deploy", "kitshn deploy --app web", "kitshn deploy --app api --wait-for-approval 120"],
   },
   {
     name: "apply",
@@ -236,6 +272,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "deploy an app again with its current store values",
     server: true,
+    arity: 1,
     usage: ["redeploy <card> [--rebuild]"],
     args: ["card"],
     flags: [{ name: "rebuild", about: "build the images again" }],
@@ -247,6 +284,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "start a release that the machine keeps, with no rebuild",
     server: true,
+    arity: 1,
     usage: ["rollback <card> [--release <tag>] [--dir <app>]"],
     args: ["card"],
     flags: [
@@ -261,6 +299,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "restart the running containers of a Compose app",
     server: true,
+    arity: 1,
     usage: ["restart <card> [--service <name>]"],
     args: ["card"],
     flags: [{ name: "service", value: "name", about: "restart only this Compose service" }],
@@ -272,15 +311,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "the logs of a card",
     server: true,
-    usage: ["logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]"],
+    arity: 1,
+    usage: ["logs <card> [--plugin <kind>] [--live | --tail <n>] [--dir <app>]"],
     args: ["card"],
     flags: [
       { name: "plugin", value: "kind", about: "the plugin of the card, such as compose" },
       { name: "live", about: "follow new lines" },
-      { name: "tail", value: "n", about: "how many lines (1 to 5000, default 200)" },
+      { name: "tail", value: "n", about: "Compose history only (1 to 5000 lines, default 200)" },
       DIR,
     ],
-    examples: ["kitshn logs my-app-prod", "kitshn logs my-app-prod --live --tail 50"],
+    examples: ["kitshn logs my-app-prod", "kitshn logs my-app-prod --plugin compose --tail 50"],
   },
   {
     name: "stats",
@@ -288,6 +328,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "CPU, memory and disk of a machine or a Compose app",
     server: true,
+    arity: 1,
     usage: ["stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]"],
     args: ["card"],
     flags: [
@@ -313,6 +354,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "publish a file, or share a local port for a while",
     server: true,
+    arity: 1,
     usage: [
       "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]",
       "share <file> --card <id>",
@@ -340,6 +382,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "run a command as the machine daemon’s OS user",
     server: true,
+    arity: [1, Infinity],
+    passthrough: true,
     usage: [
       "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json [--timeout <s>]] -- <command...>",
       "run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] -- <command...>",
@@ -371,6 +415,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "run an Action of a card",
     server: true,
+    arity: [2, Infinity],
     usage: [
       "do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json [--timeout <s>]]",
     ],
@@ -391,6 +436,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "open an SSH session as the daemon’s OS user",
     server: true,
+    arity: [1, Infinity],
+    passthrough: true,
     usage: ["ssh [<user>@]<machine> [--user <name>] [-- <command...>]"],
     args: ["machine"],
     flags: [{ name: "user", value: "name", about: "must match the daemon’s OS user" }],
@@ -405,6 +452,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "forward a TCP port of a machine to localhost",
     server: true,
+    arity: 2,
     usage: ["forward <machine> <port>[:<local>]"],
     args: ["machine"],
     flags: [],
@@ -416,6 +464,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "connect to a port card on localhost",
     server: true,
+    arity: 1,
     usage: ["connect <port card> [--port <local>]"],
     args: ["card"],
     flags: [{ name: "port", value: "local", about: "the local port" }],
@@ -427,6 +476,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "copy a file or folder to or from a machine",
     server: true,
+    arity: 2,
     usage: ["cp <from> <to>"],
     args: ["cp-end", "cp-end"],
     flags: [],
@@ -439,6 +489,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "send a file to a machine's kitshn inbox",
     server: true,
+    arity: 2,
     usage: ["send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]"],
     args: ["file", "machine"],
     flags: [
@@ -454,17 +505,23 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Machines & remote",
     summary: "the Jobs of a card or machine",
     server: true,
-    usage: ["jobs <card> [<jobId>] [--json]", "jobs logs|attach|stop <card> <jobId> [--follow] [--stdin]"],
+    arity: [1, 2],
+    usage: [
+      "jobs <card> [<jobId>] [--json]",
+      "jobs logs <card> <jobId> [--follow]",
+      "jobs attach <card> <jobId> [--stdin]",
+      "jobs stop <card> <jobId>",
+    ],
     subcommands: [
-      { name: "logs", about: "read the output of a Job", args: ["card"] },
-      { name: "attach", about: "attach to a running Job", args: ["card"] },
-      { name: "stop", about: "stop a Job", args: ["card"] },
+      { name: "logs", arity: 2, about: "read the output of a Job", args: ["card"] },
+      { name: "attach", arity: 2, about: "attach to a running Job", args: ["card"] },
+      { name: "stop", arity: 2, about: "stop a Job", args: ["card"] },
     ],
     args: ["card"],
     flags: [
-      JSON_FLAG,
-      { name: "follow", about: "with logs: follow new output" },
-      { name: "stdin", about: "with attach: send stdin" },
+      { ...JSON_FLAG, only: [""] },
+      { name: "follow", only: ["logs"], about: "with logs: follow new output" },
+      { name: "stdin", only: ["attach"], about: "with attach: send stdin" },
     ],
     examples: ["kitshn jobs my-box", "kitshn jobs logs my-box j-123 --follow"],
   },
@@ -483,13 +540,24 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "vault delete <store> <KEY>",
     ],
     subcommands: [
-      { name: "list", about: "the stores that you see, or the key names of one store", args: ["store"] },
-      { name: "run", about: "run a command with the keys of stores in its env", args: ["stores"] },
-      { name: "get", about: "print one value, with no newline", args: ["store", "store-key"] },
-      { name: "set", about: "set a key from stdin", args: ["store", "store-key"] },
-      { name: "delete", about: "delete a key", args: ["store", "store-key"] },
+      {
+        name: "list",
+        arity: [0, 1],
+        about: "the stores that you see, or the key names of one store",
+        args: ["store"],
+      },
+      {
+        name: "run",
+        arity: [1, Infinity],
+        passthrough: true,
+        about: "run a command with the keys of stores in its env",
+        args: ["stores"],
+      },
+      { name: "get", arity: 2, about: "print one value, with no newline", args: ["store", "store-key"] },
+      { name: "set", arity: 2, about: "set a key from stdin", args: ["store", "store-key"] },
+      { name: "delete", arity: 2, about: "delete a key", args: ["store", "store-key"] },
     ],
-    flags: [{ name: "raw", about: "with set: keep the trailing newline" }],
+    flags: [{ name: "raw", only: ["set"], about: "with set: keep the trailing newline" }],
     examples: [
       "kitshn vault list personal",
       "kitshn vault run personal,work -- npm test",
@@ -541,24 +609,43 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Secrets & devices",
     summary: "an SSH agent whose keys stay on another machine",
     server: true,
+    arity: 0,
+    passthrough: true,
     usage: [
       "ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]",
       "ssh-agent init [--data <dir>] [--comment <label>] [--force]",
-      "ssh-agent list [--target <machine>] [--json]",
+      "ssh-agent list [--target <machine> | --data <dir>] [--json]",
     ],
     subcommands: [
       { name: "init", about: "make the key that this machine's daemon signs with" },
       { name: "list", about: "the keys of a machine, or of this machine" },
     ],
     flags: [
-      { name: "target", value: "machine", about: "the machine that holds the keys", completes: "machine" },
-      { name: "socket", value: "path", about: "the agent socket", completes: "file" },
-      { name: "ask-timeout", value: "s", about: "how long a signature waits for its Ask (default 120)" },
-      { name: "env", about: "print SSH_AUTH_SOCK for a shell" },
-      { name: "data", value: "dir", about: "with init: the data folder of the daemon", completes: "dir" },
-      { name: "comment", value: "label", about: "with init: the key comment" },
-      { name: "force", about: "with init: replace the key" },
-      JSON_FLAG,
+      {
+        name: "target",
+        only: ["", "list"],
+        value: "machine",
+        about: "the machine that holds the keys",
+        completes: "machine",
+      },
+      { name: "socket", only: [""], value: "path", about: "the agent socket", completes: "file" },
+      {
+        name: "ask-timeout",
+        only: [""],
+        value: "s",
+        about: "how long a signature waits for its Ask (default 120)",
+      },
+      { name: "env", only: [""], about: "print SSH_AUTH_SOCK for a shell" },
+      {
+        name: "data",
+        only: ["init", "list"],
+        value: "dir",
+        about: "with init or local list: the data folder of the daemon",
+        completes: "dir",
+      },
+      { name: "comment", only: ["init"], value: "label", about: "with init: the key comment" },
+      { name: "force", only: ["init"], about: "with init: replace the key" },
+      { ...JSON_FLAG, only: ["list"] },
     ],
     examples: [
       "kitshn ssh-agent --target my-box -- git push",
@@ -572,8 +659,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Secrets & devices",
     summary: "a git credential helper with short-lived GitHub tokens",
     server: true,
-    usage: ["git-cred [--write] get"],
-    subcommands: [{ name: "get", about: "answer git's credential request on stdin" }],
+    usage: ["git-cred [--write] get", "git-cred store|erase"],
+    subcommands: [
+      { name: "get", about: "answer git's credential request on stdin" },
+      { name: "store", about: "ignore storage requests" },
+      { name: "erase", about: "ignore removal requests" },
+    ],
     flags: [{ name: "write", about: "a token that can push" }],
     examples: [
       "git config --global credential.https://github.com.helper '!kitshn git-cred'",
@@ -586,6 +677,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Secrets & devices",
     summary: "sign in as yourself in the browser",
     server: true,
+    serverFlags: ["server", "passkey"],
     usage: ["login [--passkey] [--server <url>]"],
     flags: [],
     examples: ["kitshn login", "kitshn login --passkey", "kitshn login --server https://kitshn.example.com"],
@@ -601,6 +693,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Tools & API",
     summary: "call any kernel or plugin op",
     server: true,
+    arity: [1, 2],
     usage: ["op <name> [<json input> | --input <file|->] [--body <file>]"],
     args: ["op"],
     flags: [
@@ -624,24 +717,32 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Tools & API",
     summary: "list or call the MCP tools of kitshn",
     server: true,
+    serverFlags: ["server"],
     usage: [
       "tool list [--json]",
       "tool call <tool> [<json> | --input <file|->] [--arg key=value]... [--json]",
     ],
     subcommands: [
       { name: "list", about: "the MCP tools, one per line" },
-      { name: "call", about: "call one MCP tool", args: ["tool"] },
+      { name: "call", arity: [1, 2], about: "call one MCP tool", args: ["tool"] },
     ],
     flags: [
       JSON_FLAG,
       {
+        ...SERVER_FLAGS.find((flag) => flag.name === "intent")!,
+        only: ["call"],
+        about: "with call: tell the approver why. Omit this flag when the input includes _intent",
+      },
+      {
         name: "input",
+        only: ["call"],
         value: "file|-",
         about: "read the JSON input from a file, or stdin with -",
         completes: "file",
       },
       {
         name: "arg",
+        only: ["call"],
         value: "key=value",
         multiple: true,
         about: "set one argument (a JSON literal, else text)",
@@ -659,6 +760,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Tools & API",
     summary: "the one stdio MCP server of this machine: the tools of kitshn and of the local mesh",
     server: true,
+    serverFlags: ["server"],
     usage: ["mcp"],
     flags: [],
     notes: [
@@ -672,9 +774,15 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Tools & API",
     summary: "your pending Asks, or wait for one",
     server: true,
-    usage: ["asks [--json]", "asks wait <askId|link> [--timeout <s>]"],
-    subcommands: [{ name: "wait", about: "wait: exit 0 approved, 1 denied, 3 still waiting", args: ["ask"] }],
-    flags: [JSON_FLAG, { name: "timeout", value: "s", about: "with wait: how long to wait, in seconds" }],
+    arity: 0,
+    usage: ["asks [--json]", "asks wait <askId|link> [--timeout <s>] [--json]"],
+    subcommands: [
+      { name: "wait", arity: 1, about: "wait: exit 0 approved, 1 denied, 3 still waiting", args: ["ask"] },
+    ],
+    flags: [
+      JSON_FLAG,
+      { name: "timeout", only: ["wait"], value: "s", about: "with wait: how long to wait, in seconds" },
+    ],
     examples: ["kitshn asks", "kitshn asks wait ask-123 --timeout 300"],
   },
   {
@@ -684,7 +792,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "the Rooms, cards, places, Wires and Asks you reach",
     server: true,
     usage: ["state [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
-    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn state", "kitshn state --as-machine --json"],
     notes: IDENTITY_NOTES,
   },
@@ -694,9 +802,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Tools & API",
     summary: "the diagnostics of a card, or of the whole kitshn",
     server: true,
+    arity: [0, 1],
     usage: ["inspect [<card>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
     args: ["card"],
-    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn inspect", "kitshn inspect my-app-prod --json"],
     notes: IDENTITY_NOTES,
   },
@@ -707,7 +816,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "the edge and machine plugins and their ops",
     server: true,
     usage: ["plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
-    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn plugins"],
     notes: IDENTITY_NOTES,
   },
@@ -718,7 +827,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "the ops that you can call",
     server: true,
     usage: ["ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
-    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DATA, SOCKET, DAEMON_SERVER],
     examples: ["kitshn ops", "kitshn ops --json"],
     notes: IDENTITY_NOTES,
   },
@@ -729,7 +838,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Daemon & setup",
     summary: "this machine, its key and its daemon",
     server: false,
-    usage: ["status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]"],
+    usage: ["status [--json] [--config <machine.json>] [--data <folder> | --socket <path>]"],
     flags: [JSON_FLAG, DATA, CONFIG, SOCKET],
     examples: ["kitshn status", "kitshn status --json"],
   },
@@ -739,8 +848,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Daemon & setup",
     summary: "the http://<card>.kitshn.localhost URLs this machine reaches",
     server: false,
-    usage: ["mesh [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]"],
-    flags: [JSON_FLAG, DATA, CONFIG, SOCKET],
+    usage: ["mesh [--json] [--data <folder> | --socket <path>]"],
+    flags: [JSON_FLAG, DATA, SOCKET],
     examples: ["kitshn mesh"],
     notes: [
       "The mesh is on by default (port 4783); KITSHN_MESH_PORT=off on the daemon service turns it off.",
@@ -752,8 +861,9 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Daemon & setup",
     summary: "join this machine to kitshn",
     server: false,
+    arity: 1,
     usage: ["join <code> --server <address>"],
-    flags: [{ name: "server", value: "address", about: "the kitshn server" }],
+    flags: [{ name: "server", value: "address", about: "the HTTP or HTTPS URL of the kitshn server" }],
     examples: ["kitshn join <code> --server https://kitshn.example.com"],
     notes: [
       "Run as the account that will own the daemon. After registration, run kitshn service install and kitshn skill install. The map command includes these steps.",
@@ -765,6 +875,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Daemon & setup",
     summary: "make a new machine key with the key code of its panel",
     server: false,
+    arity: 1,
     usage: ["rekey <code>"],
     flags: [],
     examples: ["kitshn rekey <code>"],
@@ -788,9 +899,9 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "logs", about: "show the daemon or tunnel log" },
     ],
     flags: [
-      { name: "tunnel", about: "the tunnel service instead of the daemon" },
-      { name: "follow", short: "f", about: "with logs: follow new lines" },
-      { name: "lines", value: "n", about: "with logs: how many lines (default 100)" },
+      { name: "tunnel", only: ["logs", "restart"], about: "the tunnel service instead of the daemon" },
+      { name: "follow", only: ["logs"], short: "f", about: "with logs: follow new lines" },
+      { name: "lines", only: ["logs"], value: "n", about: "with logs: how many lines (default 100)" },
     ],
     examples: ["kitshn service install", "kitshn service logs --follow", "kitshn service restart --tunnel"],
   },
@@ -816,7 +927,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "install", about: "install it globally, or in this repo with --repo" },
       { name: "check", about: "exit 1 when a copy is from another release" },
     ],
-    flags: [{ name: "repo", about: "with install: into this repo" }],
+    flags: [{ name: "repo", only: ["install"], about: "with install: into this repo" }],
     examples: ["kitshn skill install", "kitshn skill install --repo"],
   },
   {
@@ -870,6 +981,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Shell",
     summary: "print the shell completion script",
     server: false,
+    arity: 1,
     usage: ["completion zsh|bash|fish"],
     args: ["shell"],
     flags: [],
@@ -889,6 +1001,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Shell",
     summary: "show help for kitshn or one command",
     server: false,
+    arity: [0, 1],
     usage: ["help [<command>]"],
     args: ["command"],
     flags: [],
@@ -900,6 +1013,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Shell",
     summary: "answer one Tab press (the completion scripts call it)",
     server: false,
+    arity: 0,
+    passthrough: true,
     usage: ["__complete --shell zsh|bash|fish -- <words...>"],
     flags: [],
     examples: [],
@@ -928,7 +1043,72 @@ export const commandNames = (scope: Scope, withHidden = false): readonly string[
 export const flagsOf = (spec: CommandSpec): readonly FlagSpec[] => [
   ...spec.flags,
   ...(spec.server && spec.scope === "app"
-    ? SERVER_FLAGS.filter((flag) => !spec.flags.some((own) => own.name === flag.name))
+    ? SERVER_FLAGS.filter(
+        (flag) =>
+          (spec.serverFlags === undefined || spec.serverFlags.includes(flag.name)) &&
+          !spec.flags.some((own) => own.name === flag.name),
+      )
     : []),
   HELP_FLAG,
 ];
+
+/** The same available flags feed offline help, validation and shell completion. */
+export function flagsFor(spec: CommandSpec, scope: Scope, sub?: string): readonly FlagSpec[] {
+  if (scope === "daemon" && spec.name === "help") return [AS_MACHINE_FLAG, HELP_FLAG];
+  if (spec.name === "__complete")
+    return [{ name: "shell", value: "shell", completes: "shell", about: "shell requesting completion" }];
+  const flags = flagsOf(spec).filter((flag) => {
+    if (spec.name === "ssh-agent" && sub === "init" && SERVER_FLAGS.some((f) => f.name === flag.name))
+      return false;
+    return sub === undefined || !flag.only || flag.only.includes(sub);
+  });
+  const applicable =
+    scope === "daemon" &&
+    spec.scope === "app" &&
+    spec.server &&
+    spec.name !== "login" &&
+    !(spec.name === "ssh-agent" && sub === "init")
+      ? [...flags.slice(0, -1), AS_MACHINE_FLAG, HELP_FLAG]
+      : flags;
+  if (spec.name !== "ssh-agent") return applicable;
+  return applicable.map((flag) =>
+    SERVER_FLAGS.some((server) => server.name === flag.name) || flag.name === "as-machine"
+      ? { ...flag, only: ["", "list"], requiresTarget: true, about: flag.about + " (with --target only)" }
+      : flag,
+  );
+}
+
+// Both entry points must agree on which word names the command, even when a flag value is itself a command.
+const prefixFlags = (scope: Scope) => {
+  const flags = new Map<string, FlagSpec>();
+  for (const spec of specsOf(scope)) {
+    for (const flag of flagsOf(spec)) {
+      const key = "--" + flag.name;
+      if (flag.value !== undefined && !flags.has(key)) flags.set(key, flag);
+    }
+  }
+  return flags;
+};
+const valueFlags = { app: prefixFlags("app"), daemon: prefixFlags("daemon") };
+
+export function prefixValueFlag(word: string, next: string | undefined, scope: Scope) {
+  // ssh-agent has a boolean --env. Every other --env takes KEY=VALUE.
+  if (word === "--env" && (next === "ssh-agent" || next?.startsWith("-"))) return;
+  return valueFlags[scope].get(word);
+}
+export function commandIndex(words: readonly string[]): number | undefined {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--" || word === "--help" || word === "-h" || word === "--version" || word === "-v") return;
+    if (word === "-" || !word.startsWith("-")) return i;
+    if (prefixValueFlag(word, words[i + 1], "daemon")) i++;
+  }
+  return undefined;
+}
+export function commandFirst(argv: readonly string[]): readonly string[] {
+  const index = commandIndex(argv);
+  if (!index) return argv;
+  return [argv[index]!, ...argv.slice(0, index), ...argv.slice(index + 1)];
+}
+/** A daemon run has flags alone. A positional target or a separator selects the app form. */
+export const isAppRun = (rest: readonly string[]) => rest.includes("--") || commandIndex(rest) !== undefined;

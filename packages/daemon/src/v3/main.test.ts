@@ -105,6 +105,40 @@ describe("the command of a daemon v3 start", () => {
     });
   });
 
+  it.each(["run", "status", "mesh", "state", "inspect", "ops", "plugins"])(
+    "names the source of an invalid server for %s without printing the value",
+    (name) => {
+      const env = { KITSHN_SERVER: "ftp://private.example" };
+      const result = parseCommand([name], env, "linux", "/h");
+      expect(result).toMatchObject({ kind: "usage", error: expect.stringContaining("KITSHN_SERVER") });
+      if (result.kind !== "usage") throw Error("expected usage");
+      expect(result.error).not.toMatch(/--server|private/);
+      if (name !== "status" && name !== "mesh") {
+        expect(parseCommand([name, "--server", "https://example.invalid"], env, "linux", "/h").kind).toBe(
+          name,
+        );
+        expect(parseCommand([name, "--server", "ftp://private.example"], {}, "linux", "/h")).toMatchObject({
+          kind: "usage",
+          error: expect.stringMatching(/^--server /),
+        });
+      }
+    },
+  );
+
+  it.each(["mesh", "status"])("honors explicit daemon selection on %s", (name) => {
+    const env = { KITSHN_PLUGINS_SOCKET: "/ambient.sock" };
+    expect(parseCommand([name, "--data", "/selected"], env, "linux", "/h")).toMatchObject({
+      config: { pluginSocket: "/selected/plugins.sock", pluginSocketNamed: true },
+    });
+    expect(parseCommand([name, "--socket", "/other", "--data", "/selected"], env, "linux", "/h").kind).toBe(
+      "usage",
+    );
+    expect(parseCommand([name, "--data", "/selected"], env, "win32", "C:/h").kind).toBe("usage");
+    const bad = parseCommand([name, "--example_private"], env, "linux", "/h");
+    expect(bad.kind).toBe("usage");
+    expect(JSON.stringify(bad)).not.toContain("example_private");
+  });
+
   it("uses Windows paths on Windows", () => {
     expect(
       parseCommand(["run", "--config", "C:\\k\\machine.json"], {}, "win32", "C:\\Users\\u"),
@@ -161,6 +195,14 @@ describe("the command of a daemon v3 start", () => {
       kind: "status",
       json: true,
     });
+    expect(parseCommand(["mesh", "--config", "/other/machine.json"], {}, "linux", "/h")).toMatchObject({
+      kind: "usage",
+      error: "mesh takes no --config. Use --socket to select the daemon.",
+    });
+    expect(parseCommand(["mesh", "--socket", "/other.sock"], {}, "linux", "/h")).toMatchObject({
+      kind: "mesh",
+      config: { pluginSocket: "/other.sock" },
+    });
     expect(parseCommand(["mesh", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "mesh", json: true });
     expect(parseCommand(["state"], {}, "linux", "/h")).toMatchObject({ kind: "state", json: false });
     expect(parseCommand(["ops", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "ops", json: true });
@@ -205,6 +247,17 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["state", "--socket", "/nonexistent.sock"], {}, "linux", "/h")).toMatchObject({
       config: { pluginSocket: "/nonexistent.sock", pluginSocketNamed: true },
     });
+    expect(
+      parseCommand(
+        ["state", "--data", "/selected"],
+        { KITSHN_PLUGINS_SOCKET: "/ambient.sock" },
+        "linux",
+        "/h",
+      ),
+    ).toMatchObject({
+      config: { pluginSocket: "/selected/plugins.sock", pluginSocketNamed: true, requireDaemon: true },
+    });
+    expect(parseCommand(["state", "--data", "other"], {}, "win32", "C:\\Users\\u").kind).toBe("usage");
     expect(parseCommand(["state"], { KITSHN_SERVER: "" }, "linux", "/h")).toMatchObject({
       config: { server: null },
     });
@@ -249,6 +302,21 @@ describe("the command of a daemon v3 start", () => {
       expect(parseCommand([name!, ...args], {}, "linux", "/h")).toEqual({ kind: "setup", name, args });
   });
 
+  it.each([
+    ["--dir deploy check", "check"],
+    ["--app deploy try", "try"],
+    ["--as-machine run box uptime", "run"],
+    ["--env ssh-agent --target box", "ssh-agent"],
+    ["--app web deploy", "deploy"],
+  ])("keeps the original words and routes %s to %s", (line, name) => {
+    const originalArgv = line.split(" ");
+    expect(parseCommand(originalArgv, {}, "linux", "/h")).toMatchObject({
+      kind: "app",
+      originalArgv,
+      argv: [name, ...originalArgv.filter((w) => w !== name)],
+    });
+  });
+
   it("sends every other name to the app CLI", () => {
     // The app CLI owns its command list (machine-cli.ts).
     expect(parseCommand(["nope"], {}, "linux", "/h")).toMatchObject({ kind: "app", argv: ["nope"] });
@@ -257,7 +325,7 @@ describe("the command of a daemon v3 start", () => {
   it("refuses a name that neither the daemon nor the app CLI knows", async () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["nope"]), m.io)).toBe(2);
-    expect(m.err[0]).toBe("kitshn: unknown command nope.\nRun kitshn --help to see all commands.");
+    expect(m.err[0]).toBe("kitshn: unknown command.\nRun kitshn --help to see all commands.");
     expect(await runMachineCommand(m.app(["valut", "list"]), m.io)).toBe(2);
     expect(m.err.at(-1)).toContain("Did you mean:\n  kitshn vault");
     expect(m.calls).toEqual([]);
@@ -440,7 +508,11 @@ function joined(env: Record<string, string> = {}, answers: Record<string, unknow
   };
   const command = (argv: string[]) => {
     const parsed = parseCommand(
-      [...argv, "--config", join(folder, "machine.json"), "--data", folder],
+      [
+        ...argv,
+        ...(argv[0] === "mesh" ? [] : ["--config", join(folder, "machine.json")]),
+        ...(argv[0] === "status" || argv[0] === "mesh" ? ["--data", folder] : []),
+      ],
       {},
       "linux",
       folder,
@@ -851,6 +923,49 @@ describe("kitshn status (no kitshn 2 socket)", () => {
     expect(await checks).toEqual({ pingMs: 12, sshProblem: null });
   });
 
+  it.each(["--data", "--socket"])(
+    "requires the selected daemon and config to identify the same machine with %s",
+    async (selector) => {
+      const local = joined();
+      const selected = joined();
+      writeFileSync(
+        join(local.folder, "machine.json"),
+        JSON.stringify({ ...machine, machineId: "other-machine" }),
+      );
+      await serveDaemon(selected.folder);
+      for (const json of [false, true]) {
+        for (const folder of [local.folder, selected.folder]) {
+          const command = parseCommand(
+            [
+              "status",
+              selector,
+              selector === "--data" ? selected.folder : join(selected.folder, "plugins.sock"),
+              "--config",
+              join(folder, "machine.json"),
+              ...(json ? ["--json"] : []),
+            ],
+            {},
+            "linux",
+            local.folder,
+          );
+          if (command.kind !== "status") throw Error(command.kind);
+          const code = await runMachineCommand(command, local.io);
+          if (folder === local.folder) {
+            expect(code).toBe(1);
+            expect(local.out).toEqual([]);
+            expect(local.err.pop()).toContain("--config");
+          } else {
+            expect(code).toBe(0);
+            const output = local.out.pop()!;
+            if (json)
+              expect(JSON.parse(output)).toMatchObject({ machineId: "m1", daemon: { machineId: "m1" } });
+            else expect(output).toContain("machine  m1");
+          }
+        }
+      }
+    },
+  );
+
   it("reads machine.json and asks the daemon on the plugin socket", async () => {
     const m = joined();
     await serveDaemon(m.folder);
@@ -878,7 +993,17 @@ describe("kitshn status (no kitshn 2 socket)", () => {
   it("asks the group socket of the split-user setup when this user has no socket of its own", async () => {
     const m = joined();
     const io = { ...m.io, exists: (path: string) => path === GROUP_PLUGIN_SOCKET };
+    const implicit = parseCommand(
+      ["status", "--config", join(m.folder, "machine.json")],
+      {},
+      "linux",
+      m.folder,
+    );
+    if (implicit.kind !== "status") throw new Error(implicit.kind);
+    expect(await runMachineCommand(implicit, io)).toBe(1);
+    // The fixture passes --data explicitly. A missing selected daemon must not fall back.
     expect(await runMachineCommand(m.command(["status"]), io)).toBe(1);
+    expect(m.out[1]).toContain(`no answer on ${join(m.folder, "plugins.sock")}`);
     expect(m.out[0]).toContain(`not running (no answer on ${GROUP_PLUGIN_SOCKET})`);
   });
 
@@ -1131,14 +1256,41 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     expect(m.calls).toEqual([]);
   });
 
-  it("kitshn ops lists the MCP tools through the daemon", async () => {
-    const m = await agentUser("missing", {
-      "/mcp": () => Response.json({ result: { tools: [{ name: "card.move" }] } }),
-    });
-    expect(await runMachineCommand(m.command(["ops"]), m.io)).toBe(0);
-    expect(m.out).toEqual(["card.move"]);
-    expect(m.sent[0]).toMatchObject({ url: "https://kit.example/mcp", headers: m.asSubject });
+  it.each(["state", "inspect", "plugins", "ops"])(
+    "rejects ignored daemon selectors on direct %s reads",
+    async (name) => {
+      const m = joined({ KITSHN_TOKEN: "id:secret" });
+      for (const flag of ["--socket", "--data"]) {
+        expect(await runMachineCommand(m.command([name, flag, "/other"]), m.io)).toBe(2);
+      }
+      expect(m.calls).toEqual([]);
+    },
+  );
+  it("rejects socket selection without a daemon route even when machine.json is missing", async () => {
+    for (const env of [{ KITSHN_TOKEN: "id:secret" }, { KITSHN_SERVER: "https://kit.example" }]) {
+      const m = joined(env);
+      rmSync(join(m.folder, "machine.json"));
+      expect(await runMachineCommand(m.command(["ops", "--socket", "/other.sock"]), m.io)).toBe(2);
+      expect(m.calls).toEqual([]);
+    }
   });
+
+  it.each(["--socket", "--data"])(
+    "kitshn ops lists the MCP tools through the daemon selected with %s",
+    async (flag) => {
+      const m = await agentUser("missing", {
+        "/mcp": () => Response.json({ result: { tools: [{ name: "card.move" }] } }),
+      });
+      expect(
+        await runMachineCommand(
+          m.command(["ops", flag, flag === "--data" ? m.folder : join(m.folder, "plugins.sock")]),
+          m.io,
+        ),
+      ).toBe(0);
+      expect(m.out).toEqual(["card.move"]);
+      expect(m.sent[0]).toMatchObject({ url: "https://kit.example/mcp", headers: m.asSubject });
+    },
+  );
 
   it("prints the refusal of the daemon for an expired attestation", async () => {
     const m = await agentUser("missing");
@@ -1483,7 +1635,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
       const m = await agentUser("unreadable", {
         "/op/state.read": () => Response.json(answers["/op/state.read"]),
       });
-      expect(await runMachineCommand(m.command(["state", "--json"]), m.io)).toBe(0);
+      expect(await runMachineCommand(m.command(["state", "--json", "--data", m.folder]), m.io)).toBe(0);
       expect(JSON.parse(m.out[0]!)).toEqual(state);
       expect(m.sent).toEqual([
         {

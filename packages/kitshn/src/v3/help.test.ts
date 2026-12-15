@@ -135,7 +135,7 @@ describe("errors that name the next command", () => {
     expect(await runCli(["valut", "list"], io([], err))).toBe(EXIT.usage);
     expect(err).toEqual([`kitshn: ${unknownCommand("valut", "app")}`]);
     expect(err[0]).toBe(
-      "kitshn: unknown command valut.\nDid you mean:\n  kitshn vault\nRun kitshn --help to see all commands.",
+      "kitshn: unknown command.\nDid you mean:\n  kitshn vault\nRun kitshn --help to see all commands.",
     );
   });
 

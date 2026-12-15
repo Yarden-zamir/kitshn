@@ -2,10 +2,9 @@
 // help of one command, the short usage that follows a bad argument, and the "did you mean" of an unknown command.
 // It imports only the registry, so the daemon binary loads it with no app CLI (K-629).
 import {
-  AS_MACHINE_FLAG,
   GROUPS,
   commandNames,
-  flagsOf,
+  flagsFor,
   specsNamed,
   specsOf,
   type CommandSpec,
@@ -73,12 +72,7 @@ const flagLabel = (flag: FlagSpec) =>
   `${flag.short === undefined ? "    " : `-${flag.short}, `}--${flag.name}${flag.value === undefined ? "" : ` <${flag.value}>`}`;
 
 function specHelp(spec: CommandSpec, scope: Scope, style: Style): string[] {
-  const own = flagsOf(spec);
-  // The daemon binary takes --as-machine on every app command that calls kitshn; --help stays last.
-  const flags =
-    scope === "daemon" && spec.server && spec.scope === "app"
-      ? [...own.slice(0, -1), AS_MACHINE_FLAG, ...own.slice(-1)]
-      : own;
+  const flags = flagsFor(spec, scope);
   const lines = [`${style.bold(`kitshn ${spec.name}`)} - ${spec.summary}`, "", style.bold("Usage")];
   for (const usage of spec.usage) lines.push(`  kitshn ${usage}`);
   if (spec.subcommands !== undefined && spec.subcommands.length > 0) {
@@ -156,7 +150,7 @@ export function suggest(word: string, candidates: readonly string[]): string | n
 export function unknownCommand(word: string, scope: Scope): string {
   const close = suggest(word, commandNames(scope));
   return [
-    `unknown command ${shellQuote(word)}.`,
+    "unknown command.",
     ...(close === null ? [] : [`Did you mean:`, `  kitshn ${close}`]),
     "Run kitshn --help to see all commands.",
   ].join("\n");

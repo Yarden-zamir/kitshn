@@ -233,8 +233,8 @@ describe("kitshn send --offline", () => {
     closeSync(big);
     const cases: Array<[readonly string[], string]> = [
       [["send", "big.bin", "box", "--offline"], "send --offline takes at most 100 MiB"],
-      [["send", "a.txt", "box", "--offline", "--ttl", "30m"], "takes 1h to 14d, not 30m"],
-      [["send", "a.txt", "box", "--offline", "--ttl", "15d"], "takes 1h to 14d, not 15d"],
+      [["send", "a.txt", "box", "--offline", "--ttl", "30m"], "takes 1h to 14d."],
+      [["send", "a.txt", "box", "--offline", "--ttl", "15d"], "takes 1h to 14d."],
       [["send", "a.txt", "box", "--offline", "--ttl", "soon"], "--ttl takes a duration"],
       [["send", "a.txt", "box", "--ttl", "2d"], "--ttl goes with send --offline"],
       [["clip", "--offline"], "--offline goes with send, not clip"],

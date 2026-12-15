@@ -1,28 +1,52 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { pathsFor, type Platform } from "../service.ts";
+import { buildCli, invoke, isolatedEnv } from "./binary-fixture.ts";
+
+const folder = mkdtempSync(join(tmpdir(), "k3-"));
+const binary = join(folder, "kitshn");
+const cli = join(folder, "kitshn.mjs");
+beforeAll(() => {
+  const build = spawnSync("bun", ["build", "src/v3/main.ts", "--compile", `--outfile=${binary}`], {
+    cwd: new URL("../..", import.meta.url).pathname,
+    encoding: "utf8",
+    env: isolatedEnv(folder),
+    timeout: 45_000,
+  });
+  expect(build.status, build.stderr).toBe(0);
+}, 60_000);
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe("the compiled daemon", () => {
   // A module that main.ts loads and that imports a value of main.ts waits for the entry, which waits for it: from source
   // every command runs, but the release binary hangs, and an update strands the machine. So each kind of command that
   // loads its own modules runs here once: `run` (daemon.ts), `status` (machine-cli.ts) and a setup command
   // (setup-cli.ts).
-  const folder = mkdtempSync(join(tmpdir(), "k3-"));
-  const binary = join(folder, "kitshn");
   const machineFile = join(folder, "machine.json");
-  beforeAll(() => {
-    const build = spawnSync("bun", ["build", "src/v3/main.ts", "--compile", `--outfile=${binary}`], {
-      cwd: new URL("../..", import.meta.url).pathname,
-      encoding: "utf8",
-    });
-    expect(build.status, build.stderr).toBe(0);
-  }, 60_000);
-  afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
   const run = (...args: string[]) =>
-    spawnSync(binary, args, { encoding: "utf8", env: { ...process.env, HOME: folder }, timeout: 20_000 });
+    spawnSync(binary, args, { encoding: "utf8", env: isolatedEnv(folder), cwd: folder, timeout: 20_000 });
+
+  it("rejects an unsupported join URL without replacing a pending key", () => {
+    const home = mkdtempSync(join(folder, "join-"));
+    const env = isolatedEnv(home);
+    const config = pathsFor(process.platform as Platform, env, home).config;
+    mkdirSync(dirname(config), { recursive: true });
+    const pending = join(dirname(config), "machine.key.rekey");
+    writeFileSync(pending, "pending");
+    const result = spawnSync(binary, ["join", "example", "--server", "ftp://example.invalid"], {
+      env,
+      cwd: home,
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    expect(readFileSync(pending, "utf8") === "pending").toBe(true);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--server");
+  });
 
   it("starts: it reaches its machine files instead of hanging on the import of its modules", () => {
     const ran = run("run", "--data", folder, "--config", machineFile);
@@ -60,3 +84,185 @@ describe("the compiled daemon", () => {
     expect(readFileSync(join(app, "kitshn-env.d.ts"), "utf8")).toContain("defineApp");
   });
 });
+
+describe.each([
+  { name: "npm CLI", executable: ["node", cli] },
+  { name: "compiled daemon", executable: [binary] },
+])("$name argument handling", ({ name, executable }) => {
+  if (name === "npm CLI") beforeAll(() => buildCli(folder, cli), 60_000);
+
+  it.each([
+    "--as-machine --help",
+    "--dir foo --help",
+    "--server https://example.invalid -h",
+    "--help deploy",
+  ])("shows offline help for %s", async (line) => {
+    const result = await invoke(executable, line, "offline");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("deploy");
+    expect(result.calls).toEqual([]);
+  });
+  it("shows help for a subcommand without a server or login", async () => {
+    const result = await invoke(executable, "asks wait arbitrary --help", "offline");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("asks wait");
+    expect(result.calls).toEqual([]);
+  });
+
+  it("offers ssh-agent after the boolean --env and --target prefix", async () => {
+    const result = await invoke(
+      executable,
+      ["__complete", "--shell", "bash", "--", "--env", "--target", "box", "ssh-a"],
+      "offline",
+    );
+    expect(result.code).toBe(0);
+    expect(result.stdout.split("\n")).toContain("ssh-agent");
+    expect(result.calls).toEqual([]);
+  });
+
+  it("checks grammar before resolving the caller's identity", async () => {
+    const result = await invoke(executable, "deploy web", "invalid");
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.stderr).toContain("--app <key>");
+    expect(result.calls).toEqual([]);
+  });
+
+  it.each([
+    "--",
+    "-- deploy",
+    "- restart",
+    "- inspect",
+    "run box echo --detach",
+    "vault run personal df -h",
+    "share 0",
+    "logs box --plugin bad/name",
+    "op state.read {bad",
+    "do box bad/name",
+    "cp a b",
+    "example_private",
+    "deploy --example_private",
+    "deploy --app --example_private",
+    "clip --clear --ttl example_private",
+    "send a box --offline --ttl example_private",
+    "share 5173 --ttl example_private",
+    "tool call state.read --arg _intent=old --intent new",
+    'tool call state.read {"_intent":"old"} --intent new',
+    "--server example_private deploy",
+    "deploy --server example_private",
+    "deploy --server ftp://example.invalid",
+    "deploy --server https://example_private@example.invalid",
+    "clip --ttl bad",
+    "ssh-agent --target box --ask-timeout abc",
+  ])("refuses %s before identity selection", async (line) => {
+    const result = await invoke(executable, line, "invalid");
+    expect(result.stdout + result.stderr).not.toContain("example_private");
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.calls).toEqual([]);
+  });
+  it.each([
+    ["deploy web", /--app <key>/],
+    ["deploy --check", /\bkitshn check\b/],
+    ["restart box api", /--service/],
+    ["rollback box r-41", /--release/],
+    ["op jobs.list --arg cardId=box", /JSON|tool call/],
+    ["tool call state.read --passkey", /--passkey/],
+    ["op state.read --passkey --passkey", /--passkey/],
+    ["logs box --plugin cf-app --tail 1", /--tail/],
+    ["check --json", /--json/],
+    ["run box df -h", /--/],
+    ["run box ls -la", /Pass -- before/],
+    ["ssh box sh -c x", /Pass -- before/],
+    ["vault run personal cmd --foreign", /Pass -- before/],
+  ] as const)("rejects %s before running a recipe or sending any request", async (command, hint) => {
+    const result = await invoke(executable, command);
+    expect({ code: result.code, calls: result.calls, evaluated: result.evaluated }, result.stderr).toEqual({
+      code: 2,
+      calls: [],
+      evaluated: false,
+    });
+    expect(result.stderr).toMatch(hint);
+  });
+
+  it.each(["store", "erase"])("accepts Git's %s callback with --write", async (action) => {
+    const result = await invoke(executable, ["git-cred", "--write", action]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.calls).toEqual([]);
+    expect(result.stdout).toBe("");
+  });
+
+  it.each(["deploy --app web", "--app web deploy"])("%s requests approval for web alone", async (line) => {
+    const result = await invoke(executable, line);
+    expect(result.code, result.stderr).toBe(3);
+    expect(result.evaluated).toBe(true);
+    expect(result.calls).toMatchObject([
+      { path: "/op/deploy.context" },
+      { path: "/op/release.deploy", input: { cardId: "web" } },
+    ]);
+  });
+
+  it.each([
+    ["restart box --service api", "/op/compose.restart", { cardId: "box", service: "api" }],
+    ["rollback box --release r-41", "/op/compose.rollback", { cardId: "box", releaseTag: "r-41" }],
+    ["op state.read --passkey", "/op/passkey/state.read", {}],
+    ["logs box --plugin compose --tail 1", "/op/compose.logs", { cardId: "box", tail: 1 }],
+  ] as const)("preserves the requested arguments for %s", async (command, path, input) => {
+    const result = await invoke(executable, command);
+    expect(result.code, result.stderr).toBe(3);
+    expect(result.calls.filter((call) => call.path !== "/op/deploy.context")).toMatchObject([
+      { path, input },
+    ]);
+  });
+
+  it("keeps repeated tool arguments", async () => {
+    const result = await invoke(executable, "tool call card.move --arg cardId=box --arg toRoomId=home");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.calls).toMatchObject([
+      {
+        path: "/mcp",
+        input: {
+          method: "tools/call",
+          params: { name: "card.move", arguments: { cardId: "box", toRoomId: "home" } },
+        },
+      },
+    ]);
+  });
+
+  it.each([{ argv: ["df", "-h"] }, { argv: ["echo", "--as-machine", "--help", "--", "two words"] }])(
+    "passes $argv through after --",
+    async ({ argv }) => {
+      const result = await invoke(executable, ["run", "box", "--", ...argv]);
+      expect(result.code, result.stderr).toBe(3);
+      expect(result.calls).toMatchObject([
+        { path: "/op/state.read" },
+        { path: "/op/exec.run", input: { cardId: "place-1", argv } },
+      ]);
+    },
+  );
+});
+
+it.each([
+  "state --as-machine --socket /other.sock",
+  "inspect --as-machine --data /other",
+  "plugins --data /other --socket /other.sock",
+  "run box echo --as-machine",
+  "ssh box echo --as-machine",
+  "vault run personal echo --as-machine",
+  "help --bogus",
+  "help deploy --json",
+  "--as-machine --bogus",
+  "help -- deploy",
+  "--server https://example.invalid join example",
+])("rejects %s before daemon dispatch", async (line) => {
+  const result = await invoke([binary], line, "invalid");
+  expect(result.code, result.stderr).toBe(2);
+  expect(result.calls).toEqual([]);
+});
+
+it.each(["--as-machine state --as-machine", "--as-machine deploy --as-machine"])(
+  "the daemon rejects duplicate identity flags before routing %s",
+  async (command) => {
+    const result = await invoke([binary], command, "offline");
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.stderr).toContain("--as-machine");
+  },
+);

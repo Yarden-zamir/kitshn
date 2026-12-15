@@ -8,8 +8,6 @@ import { basename, resolve } from "node:path";
 import {
   BEAM_OP,
   DROP_DEFAULT_TTL_SECONDS,
-  DROP_MAX_TTL_SECONDS,
-  DROP_MIN_TTL_SECONDS,
   DROP_OP,
   MAX_BEAM_BYTES,
   MAX_DROP_BYTES,
@@ -20,7 +18,8 @@ import {
 } from "../beam.ts";
 import { fail } from "../cli-error.ts";
 import { EXIT, callData, dataOf, isRecord, safeText, usage, type CliIo } from "./common.ts";
-import { expiresInMs } from "./recipe.ts";
+import { dropTtlOf } from "./syntax.ts";
+export { dropTtlOf } from "./syntax.ts";
 import { grantOf, machineOf, openSession, sessionRoute, stderrOf, type Remote } from "./remote.ts";
 import { pumpJob, sessionKey } from "./session.ts";
 import { bytesText } from "./stats.ts";
@@ -73,20 +72,6 @@ function resultOf(stdout: string, machine: string): BeamResult {
   )
     return result as unknown as BeamResult;
   return fail(`${machine} answered no result for ${BEAM_OP}: ${safeText(stdout.slice(0, 200))}`);
-}
-
-/** `--ttl` of an offline drop in seconds: `1h` to `14d`. */
-export function dropTtlOf(text: string): number {
-  let ms: number;
-  try {
-    ms = expiresInMs(text);
-  } catch {
-    return usage(`--ttl takes a duration such as 1h, 2d or 7d, not ${text}.`);
-  }
-  const seconds = ms / 1000;
-  if (seconds < DROP_MIN_TTL_SECONDS || seconds > DROP_MAX_TTL_SECONDS)
-    return usage(`--ttl of send --offline takes 1h to 14d, not ${text}.`);
-  return seconds;
 }
 
 /** A whole number of days, hours or minutes, as `--ttl` takes it. */
