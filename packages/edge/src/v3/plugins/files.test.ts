@@ -41,7 +41,7 @@ const cards = cardsOf(
 const body = (text: string) => new Response(text).body!;
 
 describe("files", () => {
-  it("only reconciles R2 addresses within the configured zones and outside installation hosts", () => {
+  it("keeps configured R2 apex addresses and skips reserved and outside names", () => {
     const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
     const graph = world([], {
       site: {
@@ -62,6 +62,7 @@ describe("files", () => {
       extraZones: [{ name: "extra.org", id: "second" }],
     });
     expect(exposures.map(({ hostname, zoneId }) => [hostname, zoneId])).toEqual([
+      ["example.com", ZONE],
       ["app.example.com", ZONE],
       ["extra.org", "second"],
     ]);
