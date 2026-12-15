@@ -195,7 +195,8 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
-    if (share.public)
+    const publicEnd = share.public ? Date.now() + ttl : null;
+    if (publicEnd !== null)
       await setup("wire.set", {
         wireId: null,
         targetKind: "card",
@@ -206,19 +207,22 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
         needsPasskey: false,
         asks: null,
         // The card goes when the command ends; the end of the Wire also holds if the command dies first.
-        endsAt: Date.now() + ttl,
+        endsAt: publicEnd,
       });
     if (signalled) {
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
+    const remaining = publicEnd === null ? ttl : publicEnd - Date.now();
+    if (remaining <= 0) return fail("The public share expired during setup.");
     io.out(`https://${hostname}`);
     if (isRecord(shared) && shared["online"] === false)
       io.err(
         `kitshn: nothing listens on port ${share.port} yet; the address shows the offline page until it does.`,
       );
-    io.err(`kitshn: Ctrl-C to stop; expires in ${ttlText}.`);
-    const reason = await waitForStop(io, ttl, signalPromise);
+    const duration = ttl - remaining >= 1000 ? Math.ceil(remaining / 1000) + "s" : ttlText;
+    io.err(`kitshn: Ctrl-C to stop; expires in ${duration}.`);
+    const reason = await waitForStop(io, remaining, signalPromise);
     io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${label}.`);
     return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
   } catch (error) {

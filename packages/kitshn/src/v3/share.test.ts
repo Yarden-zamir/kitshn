@@ -118,7 +118,9 @@ describe("kitshn share <port> with no --card", () => {
     expect(wire["endsAt"]).toBeGreaterThanOrEqual(before + 30 * 60_000);
     expect(wire["endsAt"]).toBeLessThanOrEqual(Date.now() + 30 * 60_000);
     expect(input("card.delete")).toEqual({ cardId: "lp-1" });
-    expect(waited).toEqual([30 * 60_000]);
+    expect(waited).toHaveLength(1);
+    expect(waited[0]).toBeLessThanOrEqual(30 * 60_000);
+    expect(waited[0]).toBeGreaterThan(29 * 60_000);
     expect(out).toEqual(["https://5173-my-box.example.com"]);
     expect(err.join("\n")).toContain("Ctrl-C to stop; expires in 30m");
     expect(err.at(-1)).toBe("kitshn: 30m passed; removing localhost:5173 on My Box (lp-1).");
@@ -235,6 +237,33 @@ describe("temporary share recovery", () => {
     };
   });
   const setup = (result: Reply) => answers({ "card.create": run({ cardId }), "localhost.share": result });
+  it.each([true, false])(
+    "keeps the original public Wire deadline after waiting (denied %s)",
+    async (denied) => {
+      const timers: number[] = [];
+      const wires: unknown[] = [];
+      const code = await cli(
+        [...wait, "--public"],
+        (call) => {
+          if (call.path === "/op/wire.set") {
+            wires.push(call.input);
+            return wires.length === 1 ? ask(askId) : run({});
+          }
+          if (call.path === "/op/ask.read")
+            return run({ ...approved(), op: "wire.set", state: denied ? "denied" : "approved" });
+          return run({ cardId });
+        },
+        { sleep: async (ms) => void timers.push(ms) },
+      );
+      expect(code).toBe(denied ? EXIT.failed : EXIT.ok);
+      expect(paths().slice(-2)).toEqual(["localhost.stop", "card.delete"]);
+      expect(wires).toHaveLength(denied ? 1 : 2);
+      if (!denied) {
+        expect(wires[0]).toEqual(wires[1]);
+        expect(timers[0]).toBeLessThanOrEqual(3600000);
+      } else expect(timers).toEqual([]);
+    },
+  );
   it("reports a pending Ask without starting a timer or deleting the card", async () => {
     const timers: number[] = [];
     expect(await cli(argv, setup(ask(askId)), { sleep: async (ms) => void timers.push(ms) })).toBe(

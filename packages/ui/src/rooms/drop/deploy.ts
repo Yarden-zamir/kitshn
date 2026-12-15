@@ -35,7 +35,7 @@ export class DropFailed extends Error {
   readonly leftFolderId?: RoomId;
   constructor(message: string, leftCardIds: readonly CardId[], leftFolderId?: RoomId, cause?: unknown) {
     super(message, { cause });
-    this.leftCardIds = leftCardIds;
+    this.leftCardIds = [...leftCardIds];
     if (leftFolderId !== undefined) this.leftFolderId = leftFolderId;
   }
 }
@@ -253,13 +253,20 @@ export async function deployWorker(moduleCode: string, input: DropInput, ops: Dr
 
 // ── machine shares ─────────────────────────────────────────────────────────
 
-/** Keep the original arguments in the dialog. Closing it discards the continuation. */
-export class DropApproval extends DropFailed {
+/** Preserve the review link even when continuation is no longer available. */
+export class DropReview extends DropFailed {
   readonly askId: string;
-  readonly check: () => Promise<DropResult>;
-  constructor(message: string, cards: readonly CardId[], askId: string, check: () => Promise<DropResult>) {
+  constructor(message: string, cards: readonly CardId[], askId: string) {
     super(message, cards);
     this.askId = askId;
+  }
+}
+
+/** Keep the original arguments in the dialog. Closing it discards the continuation. */
+export class DropApproval extends DropReview {
+  readonly check: () => Promise<DropResult>;
+  constructor(message: string, cards: readonly CardId[], askId: string, check: () => Promise<DropResult>) {
+    super(message, cards, askId);
     this.check = check;
   }
 }
@@ -274,14 +281,17 @@ async function step<T>(
 ): Promise<DropResult> {
   const kept = made.cards.length ? ` Kept card ${made.cards.join(", ")}.` : "";
   const uncertain = (message: string) =>
-    new DropFailed(
-      `${name} is unconfirmed.${kept} ${message} Check Activity and the map before trying again.`,
-      made.cards,
-    );
+    name === "github.resolve_repo"
+      ? new PluginOpRefused(message)
+      : new DropFailed(
+          `${name} is unconfirmed.${kept} ${message} Check Activity and the map before trying again.`,
+          made.cards,
+        );
   let result;
   try {
     result = await send();
   } catch (error) {
+    if (error instanceof PluginOpRefused) throw error;
     throw uncertain(error instanceof Error ? error.message : String(error));
   }
   if (result.ok) return next(result.data);
@@ -304,7 +314,12 @@ async function step<T>(
         if (!status?.ok) throw pending("Could not read the Ask.");
         const decision = approvalDecision(status.data, askId, name);
         if (decision === "pending") throw pending(`${name} still needs approval.`);
-        if (decision === "verify") throw pending("Check the Ask and Activity. No change was retried.");
+        if (decision === "verify")
+          throw new DropReview(
+            "Check the Ask and Activity. No change was retried." + kept + limit,
+            made.cards,
+            askId,
+          );
         return undoOnFailure(
           ops,
           async () => {

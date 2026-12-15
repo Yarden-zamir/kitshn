@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DropDialog } from "./DropDialog.tsx";
 import { deployLocalhost, deployRepo, DropApproval, DropFailed } from "./deploy.ts";
+import { demoDropOps, DEMO_DROP } from "./pipeline.ts";
+import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import type { DropOps } from "./types.ts";
 
 const cardId = "test-card" as CardId;
@@ -40,61 +42,96 @@ function fixture() {
 }
 
 describe("permanent map drops", () => {
-  it("checks the Ask in the dialog and continues the same offline share", async () => {
+  it("leaves failed lookups and demo drops retryable without claiming an uncertain write", async () => {
     const { ops, kernel, plugin } = fixture();
-    kernel
-      .mockResolvedValueOnce(ok({ cardId }))
-      .mockResolvedValueOnce(ok({ askId, op: "localhost.share", state: "pending" }))
-      .mockResolvedValueOnce(ok(approval("localhost.share")));
-    plugin.mockResolvedValueOnce(ask).mockResolvedValueOnce(ok({ online: false }));
-    const onDone = vi.fn();
-    const user = userEvent.setup();
-    render(
-      <DropDialog
-        roomId={input.roomId}
-        candidates={[
-          {
-            plugin: "localhost",
-            id: "localhost:share",
-            cardLook: "local-port",
-            label: "Share",
-            description: "Share local server",
-            priority: 100,
-            needsInput: ["hostname"],
-            defaultHostname: hostname,
-            defaultPort: 5173,
-            defaultTitle: input.title,
-            machines: [{ id: input.machineId, name: "Laptop", online: true, plugins: null, accepts: [] }],
-            run: deployLocalhost,
-          },
-        ]}
-        ops={ops}
-        onDone={onDone}
-        onClose={vi.fn()}
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: "Deploy Share" }));
-    expect(screen.getByRole("status").textContent).toContain(cardId);
-    expect(screen.getByRole("link").getAttribute("href")).toBe("/ask/test-ask");
-    expect((screen.getByLabelText("Address") as HTMLInputElement).disabled).toBe(true);
-    const check = screen.getByRole("button", { name: "Check approval" });
-    await user.click(check);
-    expect(plugin).toHaveBeenCalledTimes(1);
-    await user.click(check);
-    expect(kernel.mock.calls.map(([name]) => name)).toEqual(["card.create", "ask.read", "ask.read"]);
-    expect(kernel).toHaveBeenNthCalledWith(1, "card.create", {
-      name: "Dev",
-      roomId: "team",
-      placeId: "Laptop",
-      capabilities: { workload: { driver: "local-port", hostname } },
-    });
-    const expected = ["localhost.share", { cardId, hostname, port: 5173 }, null];
-    expect(plugin.mock.calls).toEqual([expected, expected]);
-    expect(onDone.mock.calls[0]?.[0]).toEqual({
-      cardIds: [cardId],
-      notice: expect.stringMatching(/offline.*5173.*stays/),
-    });
+    plugin
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ok: false, error: { code: "internal", message: "try again" } });
+    for (let i = 0; i < 2; i++)
+      await expect(deployRepo(repo, input, ops)).rejects.toBeInstanceOf(PluginOpRefused);
+    expect(kernel).not.toHaveBeenCalled();
+    for (const run of [
+      () => deployRepo(repo, input, demoDropOps),
+      () => deployLocalhost(input, demoDropOps),
+    ]) {
+      const result = await run().catch((err: unknown) => err);
+      expect(result).toBeInstanceOf(PluginOpRefused);
+      expect(result).toMatchObject({ message: DEMO_DROP });
+    }
   });
+  it.each([true, false])(
+    "keeps the review link and resumes only an unused approval (used %s)",
+    async (used) => {
+      const { ops, kernel, plugin } = fixture();
+      kernel
+        .mockResolvedValueOnce(ok({ cardId }))
+        .mockResolvedValueOnce(ok({ askId, op: "localhost.share", state: "pending" }))
+        .mockResolvedValueOnce(ok({ ...approval("localhost.share"), used }));
+      plugin.mockResolvedValueOnce(ask).mockResolvedValueOnce(ok({ online: false }));
+      const onDone = vi.fn();
+      const user = userEvent.setup();
+      render(
+        <DropDialog
+          roomId={input.roomId}
+          candidates={[
+            {
+              plugin: "localhost",
+              id: "localhost:share",
+              cardLook: "local-port",
+              label: "Share",
+              description: "Share local server",
+              priority: 100,
+              needsInput: ["hostname"],
+              defaultHostname: hostname,
+              defaultPort: 5173,
+              defaultTitle: input.title,
+              machines: [{ id: input.machineId, name: "Laptop", online: true, plugins: null, accepts: [] }],
+              run: deployLocalhost,
+            },
+          ]}
+          ops={ops}
+          onDone={onDone}
+          onClose={vi.fn()}
+        />,
+      );
+      const address = screen.getByLabelText("Address");
+      await user.clear(address);
+      await user.type(address, "bad.example.a1");
+      await user.click(screen.getByRole("button", { name: "Deploy Share" }));
+      expect(kernel).not.toHaveBeenCalled();
+      expect(screen.getByText(/Use a lower-case name/)).toBeTruthy();
+      await user.clear(address);
+      await user.type(address, hostname);
+      await user.click(screen.getByRole("button", { name: "Deploy Share" }));
+      expect(screen.getByRole("status").textContent).toContain(cardId);
+      expect(screen.getByRole("link").getAttribute("href")).toBe("/ask/test-ask");
+      expect((screen.getByLabelText("Address") as HTMLInputElement).disabled).toBe(true);
+      const check = screen.getByRole("button", { name: "Check approval" });
+      await user.click(check);
+      expect(plugin).toHaveBeenCalledTimes(1);
+      await user.click(check);
+      if (used) {
+        expect(screen.getByRole("alert").textContent).not.toContain("Keep this dialog open");
+        expect(screen.getByRole("link").getAttribute("href")).toBe("/ask/test-ask");
+        expect(screen.queryByRole("button", { name: "Check approval" })).toBeNull();
+        expect(plugin).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(kernel.mock.calls.map(([name]) => name)).toEqual(["card.create", "ask.read", "ask.read"]);
+      expect(kernel).toHaveBeenNthCalledWith(1, "card.create", {
+        name: "Dev",
+        roomId: "team",
+        placeId: "Laptop",
+        capabilities: { workload: { driver: "local-port", hostname } },
+      });
+      const expected = ["localhost.share", { cardId, hostname, port: 5173 }, null];
+      expect(plugin.mock.calls).toEqual([expected, expected]);
+      expect(onDone.mock.calls[0]?.[0]).toEqual({
+        cardIds: [cardId],
+        notice: expect.stringMatching(/offline.*5173.*stays/),
+      });
+    },
+  );
   it("resolves before creating, then links the created card", async () => {
     const { ops, calls, plugin } = fixture();
     await deployRepo(repo, input, ops);

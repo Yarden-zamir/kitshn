@@ -1,6 +1,6 @@
 // The choice for a drop on the map: shown when more than one plugin takes it, or when its choice needs a machine, a
 // hostname or a port. The highest-priority choice is picked first; Deploy runs it and shows its progress.
-import type { CardId, RoomId } from "@kitshn/core/client";
+import { HOSTNAME as PORT_HOSTNAME, type CardId, type RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
 import { UploadMessage } from "../../rooms/UploadMessage.tsx";
@@ -8,7 +8,7 @@ import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
 import { Tag } from "../../primitives/Tag.tsx";
-import { DropApproval, DropFailed } from "./deploy.ts";
+import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
 import type { DropCandidate, DropField, DropInput, DropOps, DropResult } from "./types.ts";
 import "./drop.css";
 
@@ -57,7 +57,7 @@ function problemsOf(choice: DropCandidate, draft: Draft): Partial<Record<DropFie
   if (choice.needsInput.includes("machine") && draft.machineId === null) out.machine = "Pick a machine.";
   const hostname = draft.hostname.trim();
   if (choice.needsInput.includes("hostname") && hostname === "") out.hostname = "Give it an address.";
-  else if (hostname !== "" && !HOSTNAME.test(hostname))
+  else if (hostname !== "" && !(choice.plugin === "localhost" ? PORT_HOSTNAME : HOSTNAME).test(hostname))
     out.hostname = "Use a lower-case name such as app.example.com.";
   const port = draft.port.trim();
   const portNumber = Number(port);
@@ -142,7 +142,7 @@ export function DropDialog({
     } catch (error) {
       setApproval(error instanceof DropApproval ? error : null);
       setAlert(
-        error instanceof DropApproval
+        error instanceof DropReview
           ? error
           : (uploadNotice(error) ?? (error instanceof Error ? error.message : String(error))),
       );
