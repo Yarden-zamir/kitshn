@@ -948,10 +948,15 @@ async function deployApp(
         const link = askLink(client.server, askId);
         const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
         if (approvalMs === null) {
-          if (cfApp.assets)
+          if (cfApp.assets) {
+            const note =
+              name === FIELD_TARGETS["cf-app"].deploy
+                ? "A new upload needs its own approval. This link only covers the previous upload."
+                : "The asset session needs approval before upload.";
             throw new AskedError(
-              `${name} waits for approval: ${link}${warning}\nRun the deploy with --wait-for-approval 120 to keep the same upload. Choose Once at each approval link.`,
+              `${name} waits for approval: ${link}${warning}\n${note} Run the deploy with --wait-for-approval 120 and choose Once at each link it prints.`,
             );
+          }
           return dataOf(client, name, answer);
         }
         io.err(`kitshn: ${label}${name} waits for approval: ${link}${warning}`);

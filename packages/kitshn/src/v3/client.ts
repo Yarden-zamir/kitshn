@@ -151,7 +151,7 @@ export function opClient(
     options.signal?.throwIfAborted();
     try {
       const response = await fetcher(url, init).catch((error: unknown) => {
-        if (name === "ask.read" && !options.signal?.aborted)
+        if (name === "ask.read" && options.signal && !options.signal.aborted)
           throw new TransientHttpError("Could not read the Ask.", { cause: error });
         throw error;
       });

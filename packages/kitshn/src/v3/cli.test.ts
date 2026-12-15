@@ -806,6 +806,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         expect(code, err.join("\n")).toBe(EXIT.asked);
         expect(op("ask.read")).toBeUndefined();
         expect(err.join("\n")).toContain("--wait-for-approval");
+        expect(err.join("\n")).toContain("A new upload needs its own approval");
         await server.close();
       }
       expect(inputs).toMatchObject([{ assets: { jwt: "first" } }, { assets: { jwt: "second" } }]);
