@@ -1478,6 +1478,29 @@ describe("card.set_place", () => {
 });
 
 describe("card.set_capability", () => {
+  it("accepts a retained primary apex on the same Site and refuses a new claim after removal", async () => {
+    const current = await seed();
+    await runInDurableObject(stub(current), (instance, state) => {
+      instance.offlineZones = true;
+      putCard(
+        state.storage.sql,
+        legacyCard({
+          id: "site",
+          kind: "site",
+          roomId: "lab",
+          placeId: null,
+          body: { hostname: "example.com" },
+        }),
+      );
+    });
+    expect((await setConfig(current, "ana", "site", { file: "index.html" })).body).toMatchObject({
+      ok: true,
+    });
+    expect((await setConfig(current, "ana", "site", { hostname: null })).body.ok).toBe(true);
+    expect((await setConfig(current, "ana", "site", { hostname: "example.com" })).body.error?.code).toBe(
+      "refused",
+    );
+  });
   it("uses configured addresses and zones for Sites even without reconciliation", async () => {
     const current = await seed();
     await runInDurableObject(stub(current), (instance) => {

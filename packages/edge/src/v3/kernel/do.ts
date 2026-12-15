@@ -1540,7 +1540,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return zoneRequirements(graph, claimedHostnames(sql, graph), claim, op);
   }
 
-  private validateCardHostname(host: string, managed: boolean): void {
+  private validateCardHostname(host: string, managed: boolean, retainedSite = false): void {
     const cf = this.cloudflare();
     // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
     if (isSessionHost(host))
@@ -1554,7 +1554,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (host === this.deployment()?.host.toLowerCase() || reserved.has(host))
       throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
     const zone = cf?.zone ?? connect?.zone;
-    if (managed && zone) {
+    // An upgrade may retain the primary apex of an existing Site. Reserved and session hosts always fail above.
+    if (managed && zone && !(retainedSite && host === zone.toLowerCase())) {
       const extraZoneNames = cf?.extraZones?.map((zone) => zone.name) ?? connect?.extraZones ?? [];
       const problem = tunnelHostProblem(host, zone, reserved, extraZoneNames);
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
@@ -3417,7 +3418,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
-      validateCardHostname: (host, managed) => this.validateCardHostname(host, managed),
+      validateCardHostname: (host, managed, retainedSite) =>
+        this.validateCardHostname(host, managed, retainedSite),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {
