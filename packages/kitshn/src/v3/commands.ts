@@ -23,11 +23,14 @@ export type Group = (typeof GROUPS)[number];
 export type Completes =
   | "machine"
   | "card"
+  | "member"
+  | "level"
   | "action-card"
   | "action"
   | "store"
   | "stores"
   | "store-key"
+  | "wire-op"
   | "op"
   | "tool"
   | "room"
@@ -176,6 +179,9 @@ const TARGET_KIND: FlagSpec = {
   completes: { values: ["card", "action", "room", "member"] },
   about: "limit to card, action, room or member",
 };
+const ACCESS_CONDITIONS = ["grant", "edit"] as const;
+const ACCESS_CHANGES = [...ACCESS_CONDITIONS, "revoke"];
+
 export const COMMAND_SPECS: readonly CommandSpec[] = [
   {
     name: "ls",
@@ -398,6 +404,75 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       JSON_FLAG,
     ],
     examples: ["kitshn stats my-box", "kitshn stats my-app-prod --window 24h"],
+  },
+  {
+    name: "access",
+    scope: "app",
+    group: "Publish & access",
+    summary: "see who can use a card and manage its access",
+    server: true,
+    arity: 1,
+    args: ["card"],
+    usage: [
+      "access <card> [--json]",
+      "access grant <card> <member> --level <level> (--until <time> | --permanent) [flags]",
+      "access edit <wire-id> [flags]",
+      "access revoke <wire-id> [--preview] [--json]",
+    ],
+    subcommands: [
+      { name: "grant", arity: 2, args: ["card", "member"], about: "create a Wire for one Member" },
+      { name: "edit", arity: 1, about: "change at least one condition on an existing Wire" },
+      { name: "revoke", arity: 1, about: "remove one Wire by its exact ID" },
+    ],
+    flags: [
+      JSON_FLAG,
+      { name: "preview", only: ACCESS_CHANGES, about: "review a change without submitting it" },
+      {
+        name: "level",
+        only: ACCESS_CONDITIONS,
+        value: "level",
+        completes: "level",
+        about: "view, use or control",
+      },
+      {
+        name: "until",
+        only: ACCESS_CONDITIONS,
+        value: "time",
+        about: "expire at a future time with a timezone, such as 2099-01-01T12:00Z",
+      },
+      { name: "permanent", only: ACCESS_CONDITIONS, about: "set no expiry" },
+      {
+        name: "op",
+        only: ACCESS_CONDITIONS,
+        value: "pattern",
+        multiple: true,
+        completes: "wire-op",
+        about: "replace the operation list with these patterns (repeat once per pattern)",
+      },
+      { name: "unrestricted", only: ACCESS_CONDITIONS, about: "clear the operation filter for this level" },
+      {
+        name: "approver",
+        only: ACCESS_CONDITIONS,
+        value: "member",
+        completes: "member",
+        about: "require approval from this Member",
+      },
+      { name: "no-approver", only: ACCESS_CONDITIONS, about: "clear the approver" },
+      { name: "require-passkey", only: ACCESS_CONDITIONS, about: "require a passkey to use this Wire" },
+      { name: "no-require-passkey", only: ACCESS_CONDITIONS, about: "clear the Wire’s passkey requirement" },
+      { ...SERVER_FLAGS.find((flag) => flag.name === "intent")!, only: ACCESS_CHANGES },
+    ],
+    examples: [
+      "kitshn access groceries",
+      "kitshn access grant groceries alex --level use --until 2099-01-01T12:00Z --op action.search --preview",
+      "kitshn access edit wire-1 --require-passkey --preview",
+      "kitshn access revoke wire-1 --preview",
+    ],
+    notes: [
+      "Use the exact Wire ID for edits and revocations. Edits keep conditions you omit.",
+      "Use action.<name> for an Action and secrets.read.<key> or values.read.<key> for one key.",
+      "Other Wires may still grant access. Run kitshn access <card> again to check.",
+    ],
   },
   {
     name: "share",

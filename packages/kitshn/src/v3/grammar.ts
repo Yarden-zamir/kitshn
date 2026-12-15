@@ -1,4 +1,5 @@
 // Validate before identity selection. Only the words on our side of -- belong to Kitshn.
+import { parseAccess, type AccessFlags } from "./access.ts";
 import { ACTION_NAME, INTENT_ARG } from "@kitshn/core/client";
 import {
   INTENT_CONFLICT,
@@ -161,6 +162,15 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     if (name === "send") return "send needs a file and a machine.";
     if (name === "vault") return `${label} needs ${operands[0] ? "a key" : "a store"}.`;
     return `${label} needs ${min === 1 ? "an argument" : min + " arguments"}.`;
+  }
+  if (name === "access") {
+    try {
+      // optionsOf and the token checks above establish the flag types and multiplicity.
+      parseAccess(rest, v as AccessFlags);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Invalid access conditions.";
+    }
   }
   if (spec.scope === "daemon") {
     if (spec.server || name === "status" || name === "mesh") return readSocketProblem(seen);
