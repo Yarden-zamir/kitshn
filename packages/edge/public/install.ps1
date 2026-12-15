@@ -8,8 +8,16 @@
         $path = Join-Path $root $file
         & "$system\curl.exe" -q -fsSL --proto '=https' -o $path $url
         if ($LASTEXITCODE -ne 0) { throw "kitshn: could not download $file." }
-        if ($sha256 -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $sha256) {
-            throw "kitshn: checksum mismatch for $file."
+        if ($sha256) {
+            $stream = [IO.File]::OpenRead($path)
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try {
+                $digest = [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '')
+                if ($digest -ne $sha256) { throw "kitshn: checksum mismatch for $file." }
+            } finally {
+                $stream.Dispose()
+                $hash.Dispose()
+            }
         }
     }
 
