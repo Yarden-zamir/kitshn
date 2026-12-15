@@ -1375,6 +1375,11 @@ export type AdapterOperations = {
       }>;
     };
   };
+  readonly "secrets.names": {
+    readonly input: { readonly cardId: string; readonly _passive: true };
+    readonly output: { readonly keys: globalThis.ReadonlyArray<string> };
+    readonly passive: true;
+  };
   readonly "secrets.read": {
     readonly input: { readonly cardId: string; readonly key: string };
     readonly output: { readonly value: string };

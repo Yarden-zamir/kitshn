@@ -1,6 +1,6 @@
 // Shell completion: `kitshn completion <shell>` prints a script, and the script runs the hidden
 // `kitshn __complete --shell <shell> -- <words...>` on each Tab. The static part comes from the command registry
-// (commands.ts). Names from kitshn (machines, cards, Actions, stores, keys, ops, tools, Rooms, Asks) come with the
+// (commands.ts). Names from kitshn (machines, cards, Actions, stores, ops, tools, Rooms, Asks) come with the
 // identity the command line would use, within `REMOTE_TIMEOUT_MS`, and stay in a short cache, so rapid Tabs answer at
 // once. A Tab never prints an error, never waits on an Ask and never asks to log in: any failure completes nothing.
 import { createHash, randomBytes } from "node:crypto";
@@ -34,11 +34,11 @@ import {
 } from "./commands.ts";
 import { choicesFor, describeTarget, findTargets, type DiscoveryParam } from "@kitshn/core/discovery";
 import { discoverySupport, paramHint, passiveState } from "./discover.ts";
-import { AskedError, isRecord } from "./common.ts";
+import { AskedError, callData, isRecord } from "./common.ts";
 import type { McpTarget } from "./tool.ts";
-import { configOf, readState } from "./remote.ts";
+import { readState } from "./remote.ts";
 import type { OpClient } from "./client.ts";
-import { isVault, slugOf } from "./vault.ts";
+import { isVault, matchingStores, slugOf } from "./vault.ts";
 
 export type Shell = "zsh" | "bash" | "fish";
 export const isShell = (value: string | undefined): value is Shell =>
@@ -446,7 +446,7 @@ export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateN
   };
 }
 
-/** One metadata check per Tab, one passive snapshot at most. Never call secrets.list for a name. */
+/** One metadata check per Tab, one passive snapshot at most. Key names require their own advertised passive read. */
 export async function remoteSource(
   client: OpClient,
   mcp: McpTarget,
@@ -466,9 +466,11 @@ export async function remoteSource(
       return [...state.myAsks, ...state.asksToAnswer].map((ask) => ({ id: ask.id, op: ask.op }));
     },
     keys: async (cardId) => {
-      const card = (await read()).cards.find((c) => c.id === cardId);
-      const keys = card && configOf(card, "values_meta")["keys"];
-      return isRecord(keys) ? Object.keys(keys) : [];
+      const meta = catalog.tools.find((tool) => tool.name === "secrets.names")?.["_meta"];
+      if (!isRecord(meta) || meta["kitshn.com/passive"] !== 1) return [];
+      const data = await callData(client, "secrets.names", { cardId, _passive: true });
+      const keys = isRecord(data) && data["keys"];
+      return Array.isArray(keys) && keys.every((key) => typeof key === "string") ? keys : [];
     },
     tools: async () => {
       return catalog.tools.flatMap((tool) => {
@@ -500,18 +502,6 @@ function storeCandidates(state: StateNames): Candidate[] {
   }));
 }
 
-/** The card id that a store word names, as `findStore` of vault.ts reads it, or the word itself. */
-function storeIdOf(state: StateNames, word: string): string {
-  const stores = state.cards.filter((card) => card.vault);
-  const named = stores.filter(
-    (store) =>
-      store.id === word ||
-      store.title.toLowerCase() === word.toLowerCase() ||
-      slugOf(store.title) === slugOf(word),
-  );
-  return named.length === 1 ? named[0]!.id : word;
-}
-
 /** The candidates of one dynamic kind. */
 export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): Promise<Candidate[]> {
   switch (dynamic.kind) {
@@ -531,7 +521,9 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
     }
     case "store-key": {
       const state = await source.state();
-      return (await source.keys(storeIdOf(state, dynamic.store))).map((value) => ({ value }));
+      const matches = matchingStores(state.cards, dynamic.store, (card) => card.vault);
+      if (matches.length > 1) return [];
+      return (await source.keys(matches[0]?.id ?? dynamic.store)).map((value) => ({ value }));
     }
     case "ask":
       return (await source.asks()).map((ask) => ({ value: ask.id, about: ask.op }));
@@ -690,7 +682,7 @@ function readEntry(file: string): unknown {
 
 /**
  * A source whose answers stay `CACHE_TTL_MS` in `<dir>/<key>-<entry>.json`, mode 0600 in a 0700 folder of this user.
- * The Asks of `asks wait` pass through uncached.
+ * Asks and vault key names pass through uncached.
  */
 export function cachedSource(
   source: NameSource,
@@ -731,7 +723,7 @@ export function cachedSource(
   };
   return {
     state: () => cached("state", source.state),
-    keys: (cardId) => cached(`keys\n${cardId}`, () => source.keys(cardId)),
+    keys: source.keys,
     tools: () => cached("tools", source.tools),
     asks: source.asks,
     ...(source.params ? { params: source.params } : {}),

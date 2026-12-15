@@ -25,6 +25,10 @@ function memoryRows() {
     get: (cardId, key) => rows.get(id(cardId, key)) ?? null,
     put: (value) => void rows.set(id(value.cardId, value.key), value),
     delete: (cardId, key) => void rows.delete(id(cardId, key)),
+    keyKinds: (cardId) =>
+      [...rows.values()]
+        .filter((row) => row.cardId === cardId)
+        .map(({ key, encrypted }) => ({ key, encrypted })),
     keys: (cardId) => [...rows.values()].filter((row) => row.cardId === cardId).map((row) => row.key),
   };
   return { rows, port };
@@ -177,6 +181,24 @@ describe("universal secrets and values", () => {
     // `view` never reads a value.
     expect(runs("viewer", "secrets.read", read("API_KEY"))).toBe(false);
     expect(runs("viewer", "values.read", read("REGION"))).toBe(false);
+  });
+
+  it("lists only current names authorized for the actual key kind without annotations", async () => {
+    const { set, call, rows } = setup();
+    const names = (memberId: string) =>
+      call("secrets.names", { cardId: "app", _passive: true }, { memberId });
+    await set("API_KEY", "secret");
+    await set("REGION", "eu", false);
+    await set("REGION", "test", false, true);
+    expect(await names("owner")).toEqual({ keys: ["API_KEY", "REGION"] });
+    expect(await names("api")).toEqual({ keys: ["API_KEY"] });
+    expect(await names("region")).toEqual({ keys: ["REGION"] });
+    for (const who of ["viewer", "asker", "step", EVERYONE_MEMBER_ID])
+      await expect(names(who)).rejects.toMatchObject({ code: "refused" });
+    rows.delete("app/API_KEY");
+    expect(await names("owner")).toEqual({ keys: ["REGION"] });
+    await set("API_KEY", "plain", false);
+    await expect(names("api")).rejects.toMatchObject({ code: "refused" });
   });
 
   it("secrets.list shows a narrow Wire only the keys that it may read, never the names of their siblings", async () => {

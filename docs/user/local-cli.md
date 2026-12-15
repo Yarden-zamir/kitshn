@@ -88,7 +88,7 @@ eval "$(kitshn completion bash)"
 kitshn completion fish | source
 ```
 
-Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits up to 1.5 seconds. It checks for passive read support, then reuses eligible names for up to 15 seconds while the server confirms the same caller and map. It never reads store values or creates or consumes an Ask. If support is unavailable, enter the exact ID.
+Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits up to 1.5 seconds. It checks for passive read support, then reuses eligible names for up to 15 seconds while the server confirms the same caller and map. Tab checks key names directly on each request. If the server lacks passive key lookup, type the key yourself. Tab never reads store values or creates or consumes an Ask. If support is unavailable, enter the exact ID.
 
 ## Keep secrets off your disk: `kitshn vault`
 

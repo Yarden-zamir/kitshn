@@ -141,7 +141,7 @@ describe("createRegistry", () => {
       ...valuesPlugins({
         masterKey: "k".repeat(32),
         cards,
-        rows: { get: () => null, put() {}, delete() {}, keys: () => [] },
+        rows: { get: () => null, put() {}, delete() {}, keys: () => [], keyKinds: () => [] },
         graph: () => {
           throw new Error("no graph in this test");
         },

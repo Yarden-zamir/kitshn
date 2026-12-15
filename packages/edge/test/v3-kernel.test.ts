@@ -1863,11 +1863,16 @@ describe("/mcp", () => {
     expect(byName.get("secrets.set")?.annotations.readOnlyHint).toBe(false);
   });
 
-  it("advertises passive support only on the scoped read, without running a tool", async () => {
+  it("advertises passive support only on scoped reads, without running a tool", async () => {
     const object = await seed();
     const { result } = await rpc(object, "agent", { id: 1, method: "tools/list" });
     const tools = result?.tools as { name: string; _meta?: Record<string, unknown> }[];
-    expect(tools.filter((tool) => tool._meta?.["kitshn.com/passive"] === 1)).toMatchObject([
+    expect(
+      tools
+        .filter((tool) => tool._meta?.["kitshn.com/passive"] === 1)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    ).toMatchObject([
+      { name: "secrets.names", inputSchema: { properties: { _passive: { enum: [true] } } } },
       { name: "state.read", inputSchema: { properties: { _passive: { enum: [true] } } } },
     ]);
   });
@@ -4762,6 +4767,16 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       };
       const key = { cardId: "vault", key: "TOKEN" };
       const value = "synthetic-secret-value";
+      expect(
+        (
+          await op(object, "ana", "values.set", {
+            cardId: "vault",
+            key: "REGION",
+            value: "eu",
+            preview: false,
+          })
+        ).body.ok,
+      ).toBe(true);
       expect((await op(object, "ana", "secrets.set", { ...key, value, preview: false })).body.ok).toBe(true);
       await inDb(object, (sql) =>
         putCard(
@@ -4803,9 +4818,19 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
         ).toMatchObject({ search: { title: "Search" } });
         expect(JSON.stringify(state)).not.toContain(value);
         expect(await read("agent", "state.read")).toEqual(result);
+        expect(await read("ana", "secrets.names", { cardId: "vault" })).toMatchObject({
+          ok: true,
+          data: { keys: ["REGION", "TOKEN"] },
+        });
+        expect(await read("agent", "secrets.names", { cardId: "vault" })).toMatchObject({
+          ok: false,
+          error: { code: "refused" },
+        });
+
         for (const who of ["ana", "agent"] as const) {
           for (const [name, args] of [
             ["secrets.read", key],
+            ["secrets.list", { cardId: "vault" }],
             ["action.run", { cardId: "groceries", action: "search" }],
             ["diagnostics.read", { cardId: "app" }],
             ["room.create", { name: "Groceries", parentRoomId: "team" }],

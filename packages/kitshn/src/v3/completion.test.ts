@@ -319,6 +319,26 @@ const lines = async (shell: Shell, words: readonly string[], names: NameSource |
   (await tab(shell, words, names)).lines;
 
 describe("names from kitshn", () => {
+  it("resolves unannotated cards by title, prefers exact IDs and skips ambiguous names", async () => {
+    const calls: string[] = [];
+    const names = source(calls);
+    const state = await names.state();
+    const card = state.cards.find((item) => item.id === "web")!;
+    const lookup = {
+      ...names,
+      state: async () => ({
+        ...state,
+        cards: [
+          ...state.cards,
+          { ...card, id: "flags", title: "Build App" },
+          { ...card, id: "second", title: "Web" },
+        ],
+      }),
+    };
+    for (const word of ["build-app", "flags", "Web"]) await lines("bash", ["vault", "get", word, ""], lookup);
+    expect(calls).toEqual(["state", "keys flags", "keys flags"]);
+  });
+
   it("completes machines, cards with Actions, Actions, stores, keys, ops, Rooms and Asks", async () => {
     // A name that two machines share completes as the place id, so the command finds the one meant.
     expect(await lines("zsh", ["run", ""])).toEqual(["box\tonline", "p-pi\toffline", "p-pi2\tonline"]);
@@ -399,13 +419,13 @@ describe("the completion cache", () => {
     await cached.keys("s-personal");
     await cached.asks();
     await cached.asks();
-    expect(calls).toEqual(["state", "keys s-personal", "asks", "asks"]);
+    expect(calls).toEqual(["state", "keys s-personal", "keys s-personal", "asks", "asks"]);
     now += CACHE_TTL_MS;
     await cached.state();
     expect(calls.at(-1)).toBe("state");
     expect(statSync(join(dir, "cache")).mode & 0o777).toBe(0o700);
     const files = readdirSync(join(dir, "cache"));
-    expect(files).toHaveLength(2);
+    expect(files).toHaveLength(1);
     for (const file of files) expect(statSync(join(dir, "cache", file)).mode & 0o777).toBe(0o600);
   });
 
@@ -486,18 +506,22 @@ describe("kitshn __complete", () => {
     login: { read: async () => null, write: async () => "none" },
   });
 
-  it("completes names with no Ask allowed, and caches names only, never values", async () => {
+  it("refreshes authorized key names and ignores stale annotations", async () => {
+    let keys = ["TOKEN", "REGION"];
+    let supported = true;
     server = await fakeKitshn((call) => {
       if (call.path === "/op/state.read") return run(STATE);
-      if (call.path === "/op/secrets.list")
-        return run({ keys: [{ key: "MODE", secret: false, value: "value-secret" }] });
+      if (call.path === "/op/secrets.names") return run({ keys });
       return {
         json: {
           jsonrpc: "2.0",
           id: 1,
           result: {
             _meta: { "kitshn.com/discovery-scope": "scope1" },
-            tools: [{ name: "state.read", description: "Read\nmore", _meta: { "kitshn.com/passive": 1 } }],
+            tools: [
+              { name: "secrets.names", _meta: supported ? { "kitshn.com/passive": 1 } : {} },
+              { name: "state.read", description: "Read\nmore", _meta: { "kitshn.com/passive": 1 } },
+            ],
           },
         },
       };
@@ -508,7 +532,7 @@ describe("kitshn __complete", () => {
     expect(
       await runCli(["__complete", "--shell", "zsh", "--", "vault", "get", "flags", ""], io(out, err, env)),
     ).toBe(EXIT.ok);
-    expect(out).toEqual([":", "MODE"]);
+    expect(out).toEqual([":", "TOKEN", "REGION"]);
     expect(await runCli(["__complete", "--shell", "fish", "--", "tool", "call", ""], io(out, err, env))).toBe(
       EXIT.ok,
     );
@@ -523,15 +547,29 @@ describe("kitshn __complete", () => {
     const saved = readdirSync(cache)
       .map((file) => readFileSync(join(cache, file), "utf8"))
       .join("\n");
-    expect(saved).toContain("MODE");
+    expect(saved).not.toContain("TOKEN");
+    expect(saved).not.toContain("REGION");
     expect(saved).not.toContain("value-secret");
     expect(saved).not.toContain('secret"');
-    expect(server.calls.map((call) => call.path)).toEqual(["/mcp", "/op/state.read", "/mcp"]);
+    expect(server.calls.map((call) => call.path)).toEqual([
+      "/mcp",
+      "/op/state.read",
+      "/op/secrets.names",
+      "/mcp",
+    ]);
     expect(server.calls[1]?.input).toEqual({ _passive: true });
-    // The next Tab checks the scope again, then reads the local labels.
-    const before = server.calls.length;
-    await runCli(["__complete", "--shell", "zsh", "--", "vault", "get", "flags", ""], io([], err, env));
-    expect(server.calls.slice(before).map((c) => c.path)).toEqual(["/mcp"]);
+    expect(server.calls[2]?.input).toEqual({ cardId: "v-flags", _passive: true });
+    for (const advertised of [true, false]) {
+      supported = advertised;
+      keys = advertised ? [] : ["OLD_SERVER"];
+      const before = server.calls.length;
+      const next: string[] = [];
+      await runCli(["__complete", "--shell", "zsh", "--", "vault", "get", "flags", ""], io(next, err, env));
+      expect(next).toEqual([":"]);
+      expect(server.calls.slice(before).map((c) => c.path)).toEqual(
+        advertised ? ["/mcp", "/op/secrets.names"] : ["/mcp"],
+      );
+    }
   });
 
   it("prints no error and exits 0 offline or signed out", async () => {

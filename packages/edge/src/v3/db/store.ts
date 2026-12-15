@@ -1078,6 +1078,15 @@ export const valueKeys = (sql: SqlStorage, cardId: string): ReadonlyArray<string
     .toArray()
     .map((row) => row.key);
 
+export const valueKeyKinds = (sql: SqlStorage, cardId: string) =>
+  sql
+    .exec<{ key: string; encrypted: number }>(
+      `SELECT key, encrypted FROM "values" WHERE card_id = ? ORDER BY key`,
+      cardId,
+    )
+    .toArray()
+    .map(({ key, encrypted }) => ({ key, encrypted: bool(encrypted) }));
+
 export const deleteValue = (sql: SqlStorage, cardId: string, key: string): void => {
   sql.exec(`DELETE FROM "values" WHERE card_id = ? AND key = ?`, cardId, key);
 };

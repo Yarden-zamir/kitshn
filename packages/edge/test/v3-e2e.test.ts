@@ -1586,6 +1586,7 @@ describe("first-owner bootstrap", () => {
       for (const [path, body] of [
         ["/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }],
         ["/op/state.read", { _passive: true }],
+        ["/op/secrets.names", { cardId: "vault", _passive: true }],
       ] as const) {
         const reply = await routeKernel(
           await request(who, path, { method: "POST", body: JSON.stringify(body) }),
