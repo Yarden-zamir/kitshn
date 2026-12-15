@@ -17,6 +17,7 @@
     "./history": "./src/history.ts",
     "./logs": "./src/logs.ts",
     "./machine": "./src/machine.ts",
+    "./media": "./src/media.ts",
     "./paths": "./src/paths.ts",
     "./plugin-names": "./src/plugin-names.ts",
     "./subscription-rules": "./src/subscription-rules.ts"

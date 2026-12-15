@@ -12,7 +12,7 @@ import type {
   OpResult,
   PauseMode,
 } from "@kitshn/core/client";
-import { contentType } from "../../../kitshn/src/media.ts";
+import { contentType } from "@kitshn/core/media";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";

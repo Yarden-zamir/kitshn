@@ -32,9 +32,9 @@ import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
 import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { contentType } from "../media.ts";
+import { contentType } from "@kitshn/core/media";
 import { skillText } from "../skill.ts";
-import { isHiddenName } from "../names.ts";
+import { isHiddenName } from "@kitshn/core/paths";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
   askLink,

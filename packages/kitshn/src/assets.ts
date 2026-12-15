@@ -5,8 +5,8 @@ import { extname, join, relative } from "node:path";
 import { fail } from "./cli-error.ts";
 import { headersWarnings, redirectsWarnings } from "./headers.ts";
 import { pickSiteIcon } from "./icon.ts";
-import { contentType } from "./media.ts";
-import { isHiddenName } from "./names.ts";
+import { contentType } from "@kitshn/core/media";
+import { isHiddenName } from "@kitshn/core/paths";
 
 /**
  * The files of a static site. It skips dotfiles and dot folders (.git holds the checkout token) and does

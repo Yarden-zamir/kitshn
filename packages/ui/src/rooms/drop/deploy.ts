@@ -9,9 +9,8 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
-import { isRelativePath } from "@kitshn/core/paths";
-import { contentType } from "../../../../kitshn/src/media.ts";
-import { isHiddenName } from "../../../../kitshn/src/names.ts";
+import { isHiddenName, isRelativePath } from "@kitshn/core/paths";
+import { contentType } from "@kitshn/core/media";
 import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
 import { pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../../lib/op-passkey.ts";
