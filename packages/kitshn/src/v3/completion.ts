@@ -25,7 +25,7 @@ import {
   HELP_FLAG,
   commandFirst,
   commandNames,
-  prefixValueFlags,
+  prefixValueFlag,
   flagsFor,
   specsNamed,
   type Completes,
@@ -294,9 +294,8 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
       ),
     ),
   ];
-  const known = () => (command === null ? prefixValueFlags(scope) : [SERVER_FLAG, ...flags()]);
   const parsed = () => ({ command, server, asMachine });
-  for (const word of before) {
+  for (const [index, word] of before.entries()) {
     if (pending !== null) {
       if (pending.name === "server") server = word;
       pending = null;
@@ -306,7 +305,10 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
     if (word === "--") return { ...NONE, ...parsed() };
     if (word.startsWith("-") && word !== "-") {
       if (word === `--${AS_MACHINE_FLAG.name}`) asMachine = true;
-      const flag = flagOf(word, known());
+      const flag =
+        command === null
+          ? prefixValueFlag(word, before[index + 1] ?? current, scope)
+          : flagOf(word, [SERVER_FLAG, ...flags()]);
       if (word.startsWith("--server=")) server = word.slice("--server=".length);
       else if (flag?.value !== undefined && !word.includes("=")) pending = flag;
       continue;

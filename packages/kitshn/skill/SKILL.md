@@ -153,7 +153,7 @@ Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3
 
 Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
 
-**Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
+**Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Use an HTTP or HTTPS URL without embedded credentials for `--server`. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
 
 Use `restart box --service api` and `rollback box --release r-41` to select a service or revision. Pass JSON to `op`. Use `tool call <tool> --arg key=value` for named tool arguments. Only `op` supports `--passkey` for a direct operation call. Put the remote command after `--`, as in `kitshn run box -- df -h`.
 

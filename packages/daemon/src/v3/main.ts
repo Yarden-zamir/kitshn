@@ -1,7 +1,14 @@
 // The daemon binary starts here (`node scripts/build.ts`). K-629: the update gate runs before the daemon
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
-import { commandFirst, commandIndex, isAppRun, readSocketProblem } from "kitshn/commands";
+import {
+  commandFirst,
+  commandIndex,
+  isAppRun,
+  isServerUrl,
+  SERVER_URL_ERROR,
+  readSocketProblem,
+} from "kitshn/commands";
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
@@ -230,10 +237,7 @@ export function parseCommand(
     if (readData && os === "win32") return usage("Use --socket to select a daemon on Windows.");
   }
   const server = values.server ?? (env["KITSHN_SERVER"] || null);
-  if (server !== null) {
-    const protocol = URL.canParse(server) ? new URL(server).protocol : null;
-    if (protocol !== "https:" && protocol !== "http:") return usage("--server takes an HTTP or HTTPS URL.");
-  }
+  if (server !== null && !isServerUrl(server)) return usage(SERVER_URL_ERROR);
   const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
   const path = os === "win32" ? win32 : posix;
   const machineFile = values.config ?? paths.config;

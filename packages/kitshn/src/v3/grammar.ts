@@ -11,6 +11,8 @@ import {
 } from "./syntax.ts";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
+  isServerUrl,
+  SERVER_URL_ERROR,
   readSocketProblem,
   commandIndex,
   isAppRun,
@@ -149,8 +151,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   const has = (f: string) => seen.has(f);
   const v = parsed.values;
-  if (typeof v.server === "string" && !URL.canParse(v.server))
-    return "--server takes a URL such as https://kitshn.example.com.";
+  if (typeof v.server === "string" && !isServerUrl(v.server)) return SERVER_URL_ERROR;
   if (at >= 0 && form.passthrough && (!tail.length || !tail[0])) return "Name a command after --.";
   if (at >= 0 && !form.passthrough) return `${label} takes no command after --.`;
   const arity = form.arity ?? 0;

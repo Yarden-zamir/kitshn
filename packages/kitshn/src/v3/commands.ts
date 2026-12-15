@@ -88,9 +88,21 @@ export interface CommandSpec extends Operands {
   readonly hidden?: true;
 }
 
+/** Validate the fetch destination before setup can touch any local files. */
+export function isServerUrl(text: string): boolean {
+  if (!URL.canParse(text)) return false;
+  const url = new URL(text);
+  return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
+}
+export const SERVER_URL_ERROR = "--server takes an HTTP or HTTPS URL without embedded credentials.";
+
 /** The flags of every command that calls kitshn. */
 export const SERVER_FLAGS: readonly FlagSpec[] = [
-  { name: "server", value: "url", about: "the kitshn server (default: KITSHN_SERVER)" },
+  {
+    name: "server",
+    value: "url",
+    about: "the HTTP or HTTPS URL of the kitshn server (default: KITSHN_SERVER)",
+  },
   { name: "passkey", about: "call through the passkey route (after kitshn login --passkey)" },
   { name: "intent", value: "text", about: "tell the approver why, if the call waits for approval" },
 ];
@@ -152,7 +164,7 @@ const IDENTITY_NOTES = [
 const DAEMON_SERVER: FlagSpec = {
   name: "server",
   value: "url",
-  about: "the kitshn server (default: machine.json)",
+  about: "the HTTP or HTTPS URL of the kitshn server (default: machine.json)",
 };
 
 export const COMMAND_SPECS: readonly CommandSpec[] = [
@@ -850,7 +862,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: false,
     arity: 1,
     usage: ["join <code> --server <address>"],
-    flags: [{ name: "server", value: "address", about: "the kitshn server" }],
+    flags: [{ name: "server", value: "address", about: "the HTTP or HTTPS URL of the kitshn server" }],
     examples: ["kitshn join <code> --server https://kitshn.example.com"],
     notes: [
       "Run as the account that will own the daemon. After registration, run kitshn service install and kitshn skill install. The map command includes these steps.",
@@ -1066,19 +1078,29 @@ export function flagsFor(spec: CommandSpec, scope: Scope, sub?: string): readonl
 }
 
 // Both entry points must agree on which word names the command, even when a flag value is itself a command.
-export const prefixValueFlags = (scope: Scope) =>
-  specsOf(scope)
-    .flatMap(flagsOf)
-    .filter((flag) => flag.value !== undefined);
-const valueFlags = new Set(prefixValueFlags("daemon").map((flag) => "--" + flag.name));
+const prefixFlags = (scope: Scope) => {
+  const flags = new Map<string, FlagSpec>();
+  for (const spec of specsOf(scope)) {
+    for (const flag of flagsOf(spec)) {
+      const key = "--" + flag.name;
+      if (flag.value !== undefined && !flags.has(key)) flags.set(key, flag);
+    }
+  }
+  return flags;
+};
+const valueFlags = { app: prefixFlags("app"), daemon: prefixFlags("daemon") };
+
+export function prefixValueFlag(word: string, next: string | undefined, scope: Scope) {
+  // ssh-agent has a boolean --env. Every other --env takes KEY=VALUE.
+  if (word === "--env" && (next === "ssh-agent" || next?.startsWith("-"))) return;
+  return valueFlags[scope].get(word);
+}
 export function commandIndex(words: readonly string[]): number | undefined {
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
     if (word === "--" || word === "--help" || word === "-h" || word === "--version" || word === "-v") return;
     if (word === "-" || !word.startsWith("-")) return i;
-    // ssh-agent has a boolean --env. Every other --env takes KEY=VALUE.
-    if (word === "--env" && (words[i + 1] === "ssh-agent" || words[i + 1]?.startsWith("-"))) continue;
-    if (valueFlags.has(word)) i++;
+    if (prefixValueFlag(word, words[i + 1], "daemon")) i++;
   }
   return undefined;
 }

@@ -21,6 +21,29 @@ describe("local argument checks", () => {
       expect(validateCommand(line.split(" "), "daemon")).toContain("Pass -- before");
     },
   );
+  it("requires an HTTP or HTTPS server before join", () => {
+    for (const protocol of ["http", "https"])
+      expect(
+        validateCommand(["join", "code", "--server", protocol + "://example.invalid"], "daemon"),
+      ).toBeNull();
+    for (const server of [
+      "ftp://example.invalid",
+      "file:///tmp/example",
+      "https://user@example.invalid",
+      "example.invalid",
+    ])
+      expect(validateCommand(["join", "code", "--server", server], "daemon")).toContain("--server");
+  });
+  it("distinguishes a boolean --env prefix from a name=value pair before the command", () => {
+    for (const scope of ["app", "daemon"] as const) {
+      const plan = planCompletion(["--env", "--target", "box", ""], scope);
+      expect(plan.command).toBeNull();
+      expect(plan.dynamic).toBeNull();
+      expect(plan.candidates.map((c) => c.value)).toContain("ssh-agent");
+      expect(planCompletion(["--env", "A=1", ""], scope).command).toBeNull();
+      expect(planCompletion(["--env", "A=1", "run", "--"], scope).command).toBe("run");
+    }
+  });
   it("plans prefix value flags like dispatch", () => {
     for (const scope of ["app", "daemon"] as const) {
       expect(planCompletion(["--dir", ""], scope)).toMatchObject({

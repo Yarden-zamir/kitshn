@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { pathsFor, type Platform } from "../service.ts";
 import { buildCli, invoke, isolatedEnv } from "./binary-fixture.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "k3-"));
@@ -28,6 +29,24 @@ describe("the compiled daemon", () => {
 
   const run = (...args: string[]) =>
     spawnSync(binary, args, { encoding: "utf8", env: isolatedEnv(folder), cwd: folder, timeout: 20_000 });
+
+  it("rejects an unsupported join URL without replacing a pending key", () => {
+    const home = mkdtempSync(join(folder, "join-"));
+    const env = isolatedEnv(home);
+    const config = pathsFor(process.platform as Platform, env, home).config;
+    mkdirSync(dirname(config), { recursive: true });
+    const pending = join(dirname(config), "machine.key.rekey");
+    writeFileSync(pending, "pending");
+    const result = spawnSync(binary, ["join", "example", "--server", "ftp://example.invalid"], {
+      env,
+      cwd: home,
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    expect(readFileSync(pending, "utf8") === "pending").toBe(true);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--server");
+  });
 
   it("starts: it reaches its machine files instead of hanging on the import of its modules", () => {
     const ran = run("run", "--data", folder, "--config", machineFile);
@@ -90,6 +109,17 @@ describe.each([
     expect(result.calls).toEqual([]);
   });
 
+  it("offers ssh-agent after the boolean --env and --target prefix", async () => {
+    const result = await invoke(
+      executable,
+      ["__complete", "--shell", "bash", "--", "--env", "--target", "box", "ssh-a"],
+      "offline",
+    );
+    expect(result.code).toBe(0);
+    expect(result.stdout.split("\n")).toContain("ssh-agent");
+    expect(result.calls).toEqual([]);
+  });
+
   it("checks grammar before resolving the caller's identity", async () => {
     const result = await invoke(executable, "deploy web", "invalid");
     expect(result.code, result.stderr).toBe(2);
@@ -116,6 +146,8 @@ describe.each([
     'tool call state.read {"_intent":"old"} --intent new',
     "--server example_private deploy",
     "deploy --server example_private",
+    "deploy --server ftp://example.invalid",
+    "deploy --server https://example_private@example.invalid",
     "clip --ttl bad",
     "ssh-agent --target box --ask-timeout abc",
   ])("refuses %s before identity selection", async (line) => {
