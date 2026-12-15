@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import type { CardId } from "@kitshn/core/client";
+import { httpRoomsSource } from "../rooms/source.ts";
 import { FileViewer } from "./FileViewer.tsx";
 
 it("previews a replacement and requires an explicit click for each edit to the same page", async () => {
@@ -17,6 +19,30 @@ it("previews a replacement and requires an explicit click for each edit to the s
     expect(upload).toHaveBeenCalledExactlyOnceWith(file);
     await screen.findByText("UPLOADED");
     upload.mockClear();
+  }
+});
+
+it("links a legacy Ask and waits for a new upload with direct access", async () => {
+  const send = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => Response.json({ ok: false, askId: "file/1" }, { status: 202 }));
+  try {
+    const { container } = render(
+      <FileViewer
+        frontPage
+        onUpload={(file) => httpRoomsSource.upload("lunch" as CardId, file, "index.html")}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.upload(container.querySelector("input")!, new File(["test"], "a.html", { type: "text/html" }));
+    await user.click(screen.getByRole("button", { name: "Replace index.html" }));
+    const link = await screen.findByRole("link", { name: /Open the Ask/ });
+    expect(link.getAttribute("href")).toBe("/ask/file%2F1");
+    expect(screen.getByRole("alert").textContent).toContain("upload again with direct access");
+    expect(screen.queryByText("UPLOADED")).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    send.mockRestore();
   }
 });
 

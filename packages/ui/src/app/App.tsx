@@ -57,6 +57,8 @@ import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { uploadNotice } from "../lib/plugin-op.ts";
+import { UploadMessage } from "../rooms/UploadMessage.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import {
@@ -632,7 +634,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         // The cards that a failed drop could not take back (its message names them): selected, so they are easy to delete.
         const left = leftCards(error);
         if (left.length > 0) selectCards(new Set(left));
-        report(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+        const notice = uploadNotice(error);
+        if (notice) store.setNotice({ ...notice, message: `${what}: ${notice.message}` });
+        else report(`${what}: ${error instanceof Error ? error.message : String(error)}`);
         return null;
       };
     const drop = await loadDrop().catch(failed("Could not load the drop code"));
@@ -1398,7 +1402,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <ToastRegion>
             <Toast
               action={
-                store.notice.includes(PASSKEY_START_PATH)
+                typeof store.notice === "string" && store.notice.includes(PASSKEY_START_PATH)
                   ? {
                       label: "Confirm passkey",
                       onClick: () => {
@@ -1413,7 +1417,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               }
               onDismiss={() => store.setNotice(null)}
             >
-              <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              {typeof store.notice === "string" ? (
+                <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              ) : (
+                <UploadMessage notice={store.notice} />
+              )}
             </Toast>
           </ToastRegion>
         )}

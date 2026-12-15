@@ -23,6 +23,18 @@ describe("httpRoomsSource", () => {
       contentType: path === null ? "application/octet-stream" : "text/html; charset=utf-8",
     });
   });
+  it("preserves the unbound upload refusal without retrying", async () => {
+    const message = "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
+    const send = vi.fn(async () =>
+      Response.json({ ok: false, error: { code: "refused", message } }, { status: 403 }),
+    );
+    vi.stubGlobal("fetch", send);
+    await expect(
+      httpRoomsSource.upload("lunch" as CardId, new File(["test"], "a.bin"), null),
+    ).rejects.toThrow(message);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("reads GET /api/state into a snapshot whose accounts and sets hold only the members that the viewer sees", async () => {
     vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": stateBody() })));
     const snapshot = await httpRoomsSource.load();

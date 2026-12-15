@@ -334,6 +334,25 @@ describe("drops from outside the page", () => {
     },
   );
 
+  it.each(["photo.png", "index.html"])("keeps the upload Ask link for a drop of %s", async (name) => {
+    const fetch = workerOps().mockImplementation(async () =>
+      Response.json({ ok: false, askId: "upload 1" }, { status: 202 }),
+    );
+    const { call } = renderApp({ demo: false });
+    const games = await room("Games");
+    const { dt } = transfer({ files: [new File(["test"], name)] });
+    pointAt(games);
+    dragOver(games, dt);
+    fireEvent.drop(games, { dataTransfer: dt });
+    if (name === "index.html")
+      await userEvent.click(await screen.findByRole("button", { name: "Deploy Site" }));
+    const link = await screen.findByRole("link", { name: /Open the Ask/ });
+    expect(link.getAttribute("href")).toBe("/ask/upload%201");
+    expect(link.parentElement?.textContent).toContain("Approval cannot upload this file");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledWith("card.delete", expect.anything());
+  });
+
   it("runs a drop with one choice and nothing to settle at once, and selects its card", async () => {
     const fetch = workerOps();
     const { call } = renderApp({ demo: false });

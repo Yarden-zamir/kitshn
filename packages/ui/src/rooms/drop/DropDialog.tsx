@@ -2,6 +2,8 @@
 // hostname or a port. The highest-priority choice is picked first; Deploy runs it and shows its progress.
 import type { CardId, RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
+import { uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
+import { UploadMessage } from "../../rooms/UploadMessage.tsx";
 import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
@@ -81,7 +83,7 @@ export function DropDialog({
   const [roomId, setRoomId] = useState(dropRoomId);
   const [sending, setSending] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [alert, setAlert] = useState<string | null>(null);
+  const [alert, setAlert] = useState<string | UploadNotice | null>(null);
   /** Shows the problems only after a first Deploy, so a fresh dialog is not all red. */
   const [tried, setTried] = useState(false);
   /** The person typed a name, so another choice keeps it instead of its own default. */
@@ -126,7 +128,7 @@ export function DropDialog({
       onDone(result, choice);
       onClose();
     } catch (error) {
-      setAlert(error instanceof Error ? error.message : String(error));
+      setAlert(uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)));
       if (error instanceof DropFailed) setStuck(true);
       setProgress(null);
     } finally {
@@ -311,7 +313,7 @@ export function DropDialog({
         )}
         {alert !== null && (
           <p className="matrix-alert" role="alert">
-            {alert}
+            <UploadMessage notice={alert} />
           </p>
         )}
       </form>

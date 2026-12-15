@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { CardId, RoomId } from "@kitshn/core/client";
+import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import {
   canRunImmediately,
@@ -8,6 +8,7 @@ import {
   matchDropPayload,
   registerDropHandler,
 } from "./matchers.ts";
+import { uploadNotice } from "../../lib/plugin-op.ts";
 import { DropFailed } from "./deploy.ts";
 import { planDrop } from "./pipeline.ts";
 import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
@@ -277,6 +278,18 @@ describe("files", () => {
     expect(error).toBeInstanceOf(DropFailed);
     expect((error as DropFailed).leftCardIds).toEqual(["card1"]);
     expect((error as DropFailed).message).toContain("card1");
+  });
+
+  it("keeps the upload Ask alongside cleanup instructions when rollback fails", async () => {
+    const site = await pick(folder("blog", file("index.html")), "files:site");
+    const { ops } = fakeOps({ "card.delete": new Error("no") });
+    const error = await site
+      .run(input(site), {
+        ...ops,
+        plugin: async () => ({ ok: false, askId: "a" as AskId }),
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(uploadNotice(error)).toEqual({ askId: "a", message: expect.stringContaining("card1") });
   });
 
   it("checks every site path before it makes the card", async () => {

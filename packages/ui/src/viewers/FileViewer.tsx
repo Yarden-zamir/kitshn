@@ -1,5 +1,7 @@
 // Drag-and-drop file upload with a local preview before the upload starts.
 import { useEffect, useRef, useState } from "react";
+import { uploadNotice, type UploadNotice } from "../lib/plugin-op.ts";
+import { UploadMessage } from "../rooms/UploadMessage.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Tag } from "../primitives/Tag.tsx";
@@ -16,7 +18,7 @@ type Upload =
   | { readonly status: "idle" }
   | { readonly status: "sending" }
   | { readonly status: "done" }
-  | { readonly status: "failed"; readonly message: string };
+  | { readonly status: "failed"; readonly message: string | UploadNotice };
 
 const MEDIA = ["image", "video", "audio"] as const;
 const isText = (file: File) =>
@@ -83,7 +85,10 @@ export function FileViewer({ onUpload, frontPage = false }: FileViewerProps) {
       await onUpload(file);
       setUpload({ status: "done" });
     } catch (error) {
-      setUpload({ status: "failed", message: String(error) });
+      setUpload({
+        status: "failed",
+        message: uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)),
+      });
     }
   };
 
@@ -124,7 +129,7 @@ export function FileViewer({ onUpload, frontPage = false }: FileViewerProps) {
       </div>
       {upload.status === "failed" && (
         <p role="alert" className="field-error">
-          {upload.message}
+          <UploadMessage notice={upload.message} />
         </p>
       )}
       {file && (
