@@ -10,6 +10,7 @@
     ".": "./src/index.ts",
     "./client": "./src/client.ts",
     "./discovery": "./src/discovery.ts",
+    "./dotenv": "./src/dotenv.ts",
     "./active-site": "./src/active-site.ts",
     "./attest": "./src/attest.ts",
     "./backups": "./src/backups.ts",

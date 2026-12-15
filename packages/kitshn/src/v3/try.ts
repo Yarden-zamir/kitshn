@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnv } from "node:util";
+import { parseEnv } from "@kitshn/core/dotenv";
 import { ESBUILD, childEnv, esbuildArgv, insideRepo, readBundle, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail, usage } from "../cli-error.ts";
 import { WORKER_ASSETS } from "../recipe.ts";
@@ -148,12 +148,13 @@ export function localEnv(
 
 /** The values of `.env.local`, then each `--env KEY=VALUE` over them. */
 export function localValues(file: string | null, flags: readonly string[]): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (const [name, value] of Object.entries(file === null ? {} : parseEnv(file)))
-    if (value !== undefined) values[name] = value;
+  const { entries, invalid } = parseEnv(file ?? "");
+  if (invalid > 0)
+    fail(`Check ${LOCAL_ENV_FILE} for invalid KEY=VALUE assignments or unclosed quotes (${invalid} found).`);
+  const values = Object.fromEntries(entries);
   for (const flag of flags) {
     const equals = flag.indexOf("=");
-    if (equals < 1) fail(`--env takes KEY=VALUE; ${flag} is not.`);
+    if (equals < 1) fail("--env takes KEY=VALUE.");
     values[flag.slice(0, equals)] = flag.slice(equals + 1);
   }
   return values;
