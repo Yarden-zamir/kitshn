@@ -1,12 +1,18 @@
 // The executors of the drop choices: each checks its input, makes its card with `card.create`, then calls the ops of
-// its plugin exactly as the CLI does (packages/kitshn/src/v3/cli.ts). A drop that fails after it made cards takes
-// them back, so a retry makes no duplicate. `httpDropOps` talks to the Worker; tests pass fakes.
-import { externalCapability, type CardId, type JsonObject, type RoomId } from "@kitshn/core/client";
+// its plugin. A refused drop tries to remove its cards. Pending and unconfirmed shares and repo links keep theirs.
+import {
+  approvalDecision,
+  ASK_RECOVERY_LIMIT,
+  externalCapability,
+  type CardId,
+  type JsonObject,
+  type RoomId,
+} from "@kitshn/core/client";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { contentType } from "../../../../kitshn/src/media.ts";
 import { isHiddenName } from "../../../../kitshn/src/names.ts";
-import type { PluginOpName } from "../../lib/op.ts";
+import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
 import { pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../../lib/op-passkey.ts";
 import { grantOf } from "../../lib/stream.ts";
@@ -40,15 +46,16 @@ interface Made {
   folder: RoomId | null;
 }
 
-/**
- * Runs `work`. When it fails, the cards and the Folder that it made go again (best effort) and the error goes on; any
- * card or Folder that does not go is named in a `DropFailed`, so the dialog does not make it again.
- */
-async function undoOnFailure(ops: DropOps, work: (made: Made) => Promise<DropResult>): Promise<DropResult> {
-  const made: Made = { cards: [], folder: null };
+/** A DropFailed already accounts for its cards. Roll back other failures once, naming any leftovers. */
+async function undoOnFailure(
+  ops: DropOps,
+  work: (made: Made) => Promise<DropResult>,
+  made: Made = { cards: [], folder: null },
+): Promise<DropResult> {
   try {
     return await work(made);
   } catch (error) {
+    if (error instanceof DropFailed) throw error;
     const left: CardId[] = [];
     for (const cardId of made.cards.toReversed()) {
       const deleted = await ops.kernel("card.delete", { cardId }).catch(() => null);
@@ -63,7 +70,7 @@ async function undoOnFailure(ops: DropOps, work: (made: Made) => Promise<DropRes
     const message = error instanceof Error ? error.message : String(error);
     const items = leftFolder === undefined ? left : [...left, `folder ${leftFolder}`];
     throw new DropFailed(
-      `${message} The drop could not take back ${items.join(", ")}: delete ${items.length === 1 ? "it" : "them"} on the map before you drop again.`,
+      `${message} Cleanup is unconfirmed for ${items.join(", ")}. Check Activity and the map before deleting anything or dropping again.`,
       left,
       leftFolder,
       error,
@@ -246,18 +253,127 @@ export async function deployWorker(moduleCode: string, input: DropInput, ops: Dr
 
 // ── machine shares ─────────────────────────────────────────────────────────
 
+/** Keep the original arguments in the dialog. Closing it discards the continuation. */
+export class DropApproval extends DropFailed {
+  readonly askId: string;
+  readonly check: () => Promise<DropResult>;
+  constructor(message: string, cards: readonly CardId[], askId: string, check: () => Promise<DropResult>) {
+    super(message, cards);
+    this.askId = askId;
+    this.check = check;
+  }
+}
+
+/** Only a definitive refusal allows rollback. A missing answer may follow a committed write. */
+async function step<T>(
+  ops: DropOps,
+  made: Made,
+  name: string,
+  send: () => Promise<Exclude<PluginOpResult, { ok: true }> | { ok: true; data: T }>,
+  next: (data: T) => Promise<DropResult>,
+): Promise<DropResult> {
+  const kept = made.cards.length ? ` Kept card ${made.cards.join(", ")}.` : "";
+  const uncertain = (message: string) =>
+    new DropFailed(
+      `${name} is unconfirmed.${kept} ${message} Check Activity and the map before trying again.`,
+      made.cards,
+    );
+  let result;
+  try {
+    result = await send();
+  } catch (error) {
+    throw uncertain(error instanceof Error ? error.message : String(error));
+  }
+  if (result.ok) return next(result.data);
+  if ("error" in result) {
+    if (result.error.unconfirmed || result.error.code === "internal") throw uncertain(result.error.message);
+    throw new PluginOpRefused(result.error.message);
+  }
+  const { askId } = result;
+  const limit = result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "";
+  const pending = (message: string): DropApproval => {
+    let checking = false;
+    return new DropApproval(
+      `${message}${kept}${limit} Keep this dialog open to continue.`,
+      made.cards,
+      askId,
+      async () => {
+        if (checking) throw new DropFailed("This approval was already checked.", made.cards);
+        checking = true;
+        const status = await ops.kernel("ask.read", { askId }).catch(() => null);
+        if (!status?.ok) throw pending("Could not read the Ask.");
+        const decision = approvalDecision(status.data, askId, name);
+        if (decision === "pending") throw pending(`${name} still needs approval.`);
+        if (decision === "verify") throw pending("Check the Ask and Activity. No change was retried.");
+        return undoOnFailure(
+          ops,
+          async () => {
+            if (decision !== "retryExact") throw new PluginOpRefused(`${name} approval ${decision}.`);
+            return step(ops, made, name, send, next);
+          },
+          made,
+        );
+      },
+    );
+  };
+  throw pending(`${name} needs approval.`);
+}
+
+function deployCard(
+  ops: DropOps,
+  made: Made,
+  input: DropInput,
+  placeId: CardId | null,
+  capabilities: Readonly<Record<string, JsonObject>>,
+  finish: (cardId: CardId) => Promise<DropResult>,
+) {
+  const request = { name: input.title.slice(0, 120), roomId: input.roomId, placeId, capabilities };
+  return step(
+    ops,
+    made,
+    "card.create",
+    () => ops.kernel("card.create", request),
+    async (data) => {
+      if (!data?.cardId)
+        throw new DropFailed("Card creation is unconfirmed. Check the map before trying again.", []);
+      made.cards.push(data.cardId);
+      return finish(data.cardId);
+    },
+  );
+}
+
 /** A local server of a machine at a hostname (`localhost.share`). */
 export async function deployLocalhost(input: DropInput, ops: DropOps): Promise<DropResult> {
   const machineId = needs(input.machineId, "a machine");
   const hostname = needs(input.hostname, "a hostname");
   const port = needs(input.port, "a port");
-  return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, input.title, machineId, {
-      workload: { driver: "local-port", hostname },
-    });
-    await call(ops, "localhost.share", { cardId, hostname, port });
-    return { cardIds: [cardId] };
-  });
+  return undoOnFailure(ops, (made) =>
+    deployCard(
+      ops,
+      made,
+      input,
+      machineId,
+      {
+        workload: { driver: "local-port", hostname },
+      },
+      (cardId) => {
+        const request = { cardId, hostname, port };
+        return step(
+          ops,
+          made,
+          "localhost.share",
+          () => ops.plugin("localhost.share", request, null),
+          async (data) => ({
+            cardIds: [cardId],
+            notice:
+              typeof data === "object" && data !== null && "online" in data && data.online === false
+                ? `${hostname} is offline. Start the server on port ${port}. The card stays on the map.`
+                : `Shared ${hostname}. The card stays on the map until you delete it.`,
+          }),
+        );
+      },
+    ),
+  );
 }
 
 /** A TCP or UDP port of a machine at a hostname (`ports.set`). `kitshn connect` reads `port` and `protocol`. */
@@ -281,16 +397,30 @@ export async function deployPort(
 // ── github ─────────────────────────────────────────────────────────────────
 
 /**
- * A `repo` card: a card, then `github.link_repo`, which takes the id that GitHub gives the repo, so a rename cannot
- * redirect it. Only an owner may link a repo, so the lookup runs first and a refusal leaves no card behind.
+ * Check the repo before making a card. Only github.link_repo writes its GitHub identity.
  */
 export async function deployRepo(repo: string, input: DropInput, ops: DropOps): Promise<DropResult> {
   ops.progress?.(`Looking up ${repo}`);
-  await call(ops, "github.resolve_repo", { repo });
-  const made: Made = { cards: [], folder: null };
-  const cardId = await createCard(ops, made, input.roomId, input.title, null, {});
-  await call(ops, "github.link_repo", { cardId, repo });
-  return { cardIds: [cardId] };
+  const lookup = { repo };
+  return undoOnFailure(ops, (made) =>
+    step(
+      ops,
+      made,
+      "github.resolve_repo",
+      () => ops.plugin("github.resolve_repo", lookup, null),
+      () =>
+        deployCard(ops, made, input, null, {}, (cardId) => {
+          const request = { cardId, repo };
+          return step(
+            ops,
+            made,
+            "github.link_repo",
+            () => ops.plugin("github.link_repo", request, null),
+            async () => ({ cardIds: [cardId] }),
+          );
+        }),
+    ),
+  );
 }
 
 // ── external plugins ───────────────────────────────────────────────────────

@@ -210,3 +210,147 @@ describe("the target of kitshn share", () => {
     expect(() => portOf("70000")).toThrow("names no port");
   });
 });
+
+describe("temporary share recovery", () => {
+  const cardId = "test-card";
+  const askId = "test-ask";
+  const hostname = "app.example.com";
+  const argv = ["share", "5173", "--room", "team", "--machine", "Laptop", "--hostname", hostname];
+  const wait = [...argv, "--wait-for-approval", "5"];
+  const approved = () => ({
+    askId,
+    op: "localhost.share",
+    state: "approved",
+    job: null,
+    used: false,
+    expiresAt: Date.now() + 60000,
+    answer: { duration: "once" },
+    nextAction: { kind: "retryExact" },
+  });
+  beforeEach(() => {
+    state = {
+      ...STATE,
+      places: [{ placeId: "Laptop", name: "Laptop", connected: true }],
+      rooms: [{ id: "team", name: "team" }],
+    };
+  });
+  const setup = (result: Reply) => answers({ "card.create": run({ cardId }), "localhost.share": result });
+  it("reports a pending Ask without starting a timer or deleting the card", async () => {
+    const timers: number[] = [];
+    expect(await cli(argv, setup(ask(askId)), { sleep: async (ms) => void timers.push(ms) })).toBe(
+      EXIT.asked,
+    );
+    expect(paths()).toEqual(["card.create", "localhost.share"]);
+    expect(err.join("\n")).toContain(`${server!.url}/ask/test-ask`);
+    expect(err.join("\n")).toContain("test-card");
+    expect(timers).toEqual([]);
+  });
+  it("resumes exactly once on the same card, shows offline and expires", async () => {
+    const timers: number[] = [];
+    const inputs: unknown[] = [];
+    expect(
+      await cli(
+        wait,
+        (call) => {
+          if (call.path === "/op/ask.read") return run(approved());
+          if (call.path === "/op/localhost.share") {
+            inputs.push(call.input);
+            return inputs.length === 1 ? ask(askId) : run({ online: false });
+          }
+          return run({ cardId });
+        },
+        { sleep: async (ms) => void timers.push(ms) },
+      ),
+    ).toBe(EXIT.ok);
+    expect(paths()).toEqual([
+      "card.create",
+      "localhost.share",
+      "ask.read",
+      "localhost.share",
+      "localhost.stop",
+      "card.delete",
+    ]);
+    expect(input("card.create")).toMatchObject({ roomId: "team", placeId: "Laptop" });
+    const request = { cardId, hostname, port: 5173 };
+    expect(inputs).toEqual([request, request]);
+    expect(input("ask.read")).toEqual({ askId });
+    expect(input("card.delete")).toEqual({ cardId });
+    expect(timers).toEqual([3600000]);
+    expect(out).toEqual([`https://${hostname}`]);
+    expect(err.join("\n")).toMatch(/5173.*offline/);
+  });
+  it("compensates denial without replay", async () => {
+    expect(
+      await cli(wait, (call) =>
+        call.path === "/op/ask.read"
+          ? run({ ...approved(), state: "denied", nextAction: { kind: "stop" } })
+          : setup(ask(askId))(call),
+      ),
+    ).toBe(EXIT.failed);
+    expect(paths()).toEqual(["card.create", "localhost.share", "ask.read", "card.delete"]);
+    expect(err.join("\n")).toContain("denied");
+  });
+  it.each([
+    { used: true },
+    { askId: "other" },
+    { op: "other" },
+    { job: "job" },
+    { nextAction: null },
+    { expiresAt: 1 },
+    { answer: { duration: "always" } },
+  ])("does not replay or delete on ambiguous approval %j", async (change) => {
+    expect(
+      await cli(wait, (call) =>
+        call.path === "/op/ask.read" ? run({ ...approved(), ...change }) : setup(ask(askId))(call),
+      ),
+    ).toBe(EXIT.failed);
+    expect(paths()).toEqual(["card.create", "localhost.share", "ask.read"]);
+    expect(err.join("\n")).toContain("test-card");
+  });
+  it("keeps evidence when the share reply is lost", async () => {
+    expect(await cli(argv, setup({ json: null, status: 502 }))).toBe(EXIT.failed);
+    expect(paths()).toEqual(["card.create", "localhost.share"]);
+    expect(err.join("\n")).toContain("test-card");
+    expect(out).toEqual([]);
+  });
+  it("retains the card on an explicitly unconfirmed error", async () => {
+    expect(
+      await cli(
+        argv,
+        setup({
+          json: { ok: false, error: { code: "refused", message: "Unknown outcome", unconfirmed: true } },
+        }),
+      ),
+    ).toBe(EXIT.failed);
+    expect(paths()).toEqual(["card.create", "localhost.share"]);
+  });
+});
+
+it("reports a disconnected share without repeating or deleting it", async () => {
+  const code = await cli(["share", "5173"], answers(), {
+    fetch: async (url, init) => {
+      const response = await fetch(url, init);
+      if (url.pathname === "/op/localhost.share") throw new TypeError("connection lost");
+      return response;
+    },
+  });
+  expect(code).toBe(EXIT.failed);
+  expect(paths()).toEqual(["card.create", "localhost.share"]);
+  expect(err.join("\n")).toMatch(/lp-1[\s\S]*connection lost/);
+});
+
+it("does not suggest repeating an unconfirmed delete", async () => {
+  const code = await cli(["share", "5173"], answers({ "card.delete": { json: null, status: 502 } }), {
+    sleep: async () => {},
+  });
+  expect(code).toBe(EXIT.failed);
+  expect(paths()).toEqual([
+    "card.create",
+    "localhost.share",
+    "localhost.stop",
+    "card.delete",
+    "command.status",
+  ]);
+  expect(err.at(-1)).toContain("lp-1");
+  expect(err.at(-1)).not.toContain("kitshn op card.delete");
+});

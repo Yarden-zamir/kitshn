@@ -482,12 +482,17 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: 1,
     usage: [
-      "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]",
+      "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]",
       "share <file> --card <id>",
       "share localhost:<port> --card <id> --hostname <name>",
     ],
     args: ["file"],
     flags: [
+      {
+        name: "wait-for-approval",
+        value: "s",
+        about: "wait for one-time approval of each temporary share step",
+      },
       { name: "ttl", value: "dur", about: "how long a port share lives (default 1h)" },
       { name: "machine", value: "name", about: "the machine that runs the port", completes: "machine" },
       { name: "room", value: "room", about: "the Room of the temporary card", completes: "room" },

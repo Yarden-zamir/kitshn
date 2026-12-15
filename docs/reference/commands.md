@@ -312,12 +312,12 @@ kitshn access revoke wire-1 --preview
 ### `share` (npm and daemon)
 
 ~~~text
-kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]
+kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]
 kitshn share <file> --card <id>
 kitshn share localhost:<port> --card <id> --hostname <name>
 ~~~
 
-**Flags**  `--ttl <dur>`, `--machine <name>`, `--room <room>`, `--hostname <name>`, `--public`, `--card <id>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--wait-for-approval <s>`, `--ttl <dur>`, `--machine <name>`, `--room <room>`, `--hostname <name>`, `--public`, `--card <id>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 

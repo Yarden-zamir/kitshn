@@ -278,6 +278,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return "share needs --card for a file.";
   if (name === "share" && has("card") && operands[0]!.startsWith("localhost:") && !has("hostname"))
     return "A localhost card needs --hostname.";
+  if (name === "share" && has("card") && has("wait-for-approval"))
+    return "--wait-for-approval only works for temporary port shares.";
   if (name === "share" && has("card") && ["ttl", "room", "public", "machine"].some(has))
     return "--ttl, --public, --room and --machine only work without --card.";
   if (name === "ssh-agent") {

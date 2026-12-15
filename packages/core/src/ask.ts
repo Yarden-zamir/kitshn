@@ -194,3 +194,22 @@ export async function askBinding(
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", hmac, message));
   return [...mac].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+
+/** A client may repeat only its own outstanding call. Older or incomplete replies are observational. */
+export function approvalDecision(data: unknown, askId: string, op: string, now = Date.now()) {
+  const record = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!record(data) || data["askId"] !== askId || data["op"] !== op) return "verify";
+  if (data["state"] === "pending") return "pending";
+  if (data["job"] !== null || data["used"] !== false) return "verify";
+  if (data["state"] === "denied" || data["state"] === "expired") return data["state"];
+  return data["state"] === "approved" &&
+    typeof data["expiresAt"] === "number" &&
+    data["expiresAt"] > now &&
+    record(data["answer"]) &&
+    data["answer"]["duration"] === "once" &&
+    record(data["nextAction"]) &&
+    data["nextAction"]["kind"] === "retryExact"
+    ? "retryExact"
+    : "verify";
+}

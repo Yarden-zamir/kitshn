@@ -277,6 +277,8 @@ kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
 
 The temporary card inherits the machine’s Room unless you pass `--room`. Choose a joined machine with `--machine`. Ctrl-C or expiry deletes the card. The public Wire expires on the server even if the CLI dies. In that case, check the map for a leftover card.
 
+Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per step. Choose Once at the Ask link. The CLI repeats only the approved step when `ask.read` returns `retryExact`. If the CLI exits with approval pending or loses the reply, check the Ask, Activity and the card before starting another share. No cleanup timer runs after exit.
+
 ### Replace a file at its existing address
 
 Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. For an imported file on a supporting server, the CLI binds the request to the current file revision, address, access and SHA-256 digest. If approval is required, wait for the decision and repeat the same command with the same file. The Worker verifies the staged bytes and rechecks access before switching the original link. A changed file or destination needs a new review. Imported pages cannot use this path. Ordinary uploads require direct access. Older servers may replace files without checking the revision or digest. Check the destination before retrying an interrupted upload. Check the returned address before announcing a release.

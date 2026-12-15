@@ -667,7 +667,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** A drop made its cards: select them and say so. The kernel calls already refreshed the map. */
   const dropDone = (result: DropResult, choice: DropCandidate) => {
     if (result.cardIds.length > 0) selectCards(new Set(result.cardIds));
-    store.setNotice(`Made ${choice.label}: ${cardsText(result.cardIds.length)} on the map.`);
+    store.setNotice(result.notice ?? `Made ${choice.label}: ${cardsText(result.cardIds.length)} on the map.`);
   };
 
   /**

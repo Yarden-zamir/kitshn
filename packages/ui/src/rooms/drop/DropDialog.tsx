@@ -8,7 +8,7 @@ import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
 import { Tag } from "../../primitives/Tag.tsx";
-import { DropFailed } from "./deploy.ts";
+import { DropApproval, DropFailed } from "./deploy.ts";
 import type { DropCandidate, DropField, DropInput, DropOps, DropResult } from "./types.ts";
 import "./drop.css";
 
@@ -90,7 +90,8 @@ export function DropDialog({
   const [tried, setTried] = useState(false);
   /** The person typed a name, so another choice keeps it instead of its own default. */
   const [titleEdited, setTitleEdited] = useState(false);
-  /** A failed drop left cards that it could not take back: another Deploy would make them again. */
+  /** Pending or unconfirmed work must not restart from card creation. */
+  const [approval, setApproval] = useState<DropApproval | null>(null);
   const [stuck, setStuck] = useState(false);
 
   const choice = candidates.find((each) => each.id === chosenId) ?? first;
@@ -120,7 +121,7 @@ export function DropDialog({
 
   const deploy = async () => {
     setTried(true);
-    if (!ready) return;
+    if (!ready && (!approval || sending)) return;
     setSending(true);
     setAlert(null);
     setProgress("Starting");
@@ -133,12 +134,19 @@ export function DropDialog({
       port: port === "" ? null : Number(port),
     };
     try {
-      const result = await choice.run(input, { ...ops, progress: setProgress });
+      const result = approval
+        ? await approval.check()
+        : await choice.run(input, { ...ops, progress: setProgress });
       onDone(result, choice);
       onClose();
     } catch (error) {
-      setAlert(uploadNotice(error) ?? (error instanceof Error ? error.message : String(error)));
-      if (error instanceof DropFailed) setStuck(true);
+      setApproval(error instanceof DropApproval ? error : null);
+      setAlert(
+        error instanceof DropApproval
+          ? error
+          : (uploadNotice(error) ?? (error instanceof Error ? error.message : String(error))),
+      );
+      setStuck(error instanceof DropFailed);
       setProgress(null);
     } finally {
       setSending(false);
@@ -156,15 +164,15 @@ export function DropDialog({
       footer={
         <>
           <Button onClick={onClose} disabled={sending}>
-            Cancel
+            {stuck ? "Close" : "Cancel"}
           </Button>
           <Button
             type="submit"
             form={FORM_ID}
             variant="primary"
-            disabled={sending || stuck || choice.unavailable !== undefined}
+            disabled={sending || (stuck && !approval) || choice.unavailable !== undefined}
           >
-            {sending ? "Deploying…" : `Deploy ${choice.label}`}
+            {sending ? "Deploying…" : approval ? "Check approval" : `Deploy ${choice.label}`}
           </Button>
         </>
       }
@@ -189,7 +197,7 @@ export function DropDialog({
                   aria-pressed={each.id === choice.id}
                   // Focusable with its reason, so a keyboard or a screen reader still learns why it cannot run.
                   aria-disabled={each.unavailable !== undefined || stuck ? true : undefined}
-                  disabled={sending}
+                  disabled={sending || stuck}
                   onClick={() => choose(each)}
                 >
                   <span className="drop-choice-head">
@@ -215,7 +223,7 @@ export function DropDialog({
           label="Name"
           value={draft.title}
           maxLength={MAX_TITLE}
-          disabled={sending}
+          disabled={sending || stuck}
           autoFocus
           onChange={(event) => {
             setTitleEdited(true);
@@ -233,7 +241,7 @@ export function DropDialog({
                   type="button"
                   className="room-pill"
                   aria-pressed={machine.id === draft.machineId}
-                  disabled={sending}
+                  disabled={sending || stuck}
                   onClick={() => setDraft({ ...draft, machineId: machine.id })}
                 >
                   <span className="clip">{machine.name}</span>
@@ -250,7 +258,7 @@ export function DropDialog({
             value={draft.hostname}
             className="mono"
             placeholder="app.example.com"
-            disabled={sending}
+            disabled={sending || stuck}
             {...(site && !choice.unavailable && shown("hostname") === null
               ? { "aria-describedby": "drop-site-address" }
               : {})}
@@ -264,7 +272,7 @@ export function DropDialog({
               <Button
                 size="sm"
                 className="drop-suggestion"
-                disabled={sending}
+                disabled={sending || stuck}
                 onClick={() => {
                   setDraft({ ...draft, hostname: suggestion });
                   addressField.current?.focus();
@@ -286,7 +294,7 @@ export function DropDialog({
             value={draft.port}
             inputMode="numeric"
             className="mono"
-            disabled={sending}
+            disabled={sending || stuck}
             onChange={(event) => setDraft({ ...draft, port: event.target.value })}
             error={shown("port")}
           />
@@ -301,7 +309,7 @@ export function DropDialog({
                   type="button"
                   className="room-pill"
                   aria-pressed={room.id === roomId}
-                  disabled={sending}
+                  disabled={sending || stuck}
                   onClick={() => setRoomId(room.id)}
                 >
                   <span className="clip">{room.name}</span>
@@ -325,7 +333,7 @@ export function DropDialog({
           </p>
         )}
         {alert !== null && (
-          <p className="matrix-alert" role="alert">
+          <p className={approval ? "drop-note" : "matrix-alert"} role={approval ? "status" : "alert"}>
             <UploadMessage notice={alert} />
           </p>
         )}

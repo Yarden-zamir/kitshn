@@ -181,6 +181,8 @@ kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
 
 The temporary card inherits the machine’s Room unless you pass `--room`. Choose a joined machine with `--machine`. Ctrl-C or expiry deletes the card. The public Wire expires on the server even if the CLI dies. In that case, check the map for a leftover card.
 
+Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per step. Choose Once at the Ask link. The CLI repeats only the approved step when `ask.read` returns `retryExact`. If the CLI exits with approval pending or loses the reply, check the Ask, Activity and the card before starting another share. No cleanup timer runs after exit.
+
 ### Address and lifetime
 
 The default machine is this joined machine, else the only online machine. The address defaults to `<port>-<machine>.<zone>`. Override it with `--hostname`. The default lifetime is one hour, with a maximum of seven days. A card that waits for approval can remain on the map.

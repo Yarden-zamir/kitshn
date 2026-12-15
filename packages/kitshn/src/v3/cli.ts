@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  approvalDecision,
   jobSpecHash,
   PLACE_EDGE_ID,
   type SiteRelease,
@@ -750,21 +751,7 @@ async function waitForWorkerApproval(target: remote.Remote, name: string, askId:
   if (signal.aborted || state === "pending")
     throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
-  // Prose is display-only. A legacy or unknown response cannot authorize another deploy.
-  if (
-    state !== "approved" ||
-    !isRecord(data) ||
-    data["askId"] !== askId ||
-    data["op"] !== name ||
-    data["job"] !== null ||
-    data["used"] !== false ||
-    typeof data["expiresAt"] !== "number" ||
-    data["expiresAt"] <= Date.now() ||
-    !isRecord(data["answer"]) ||
-    data["answer"]["duration"] !== "once" ||
-    !isRecord(data["nextAction"]) ||
-    data["nextAction"]["kind"] !== "retryExact"
-  )
+  if (approvalDecision(data, askId, name) !== "retryExact")
     return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
 }
 
@@ -1891,9 +1878,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "share": {
+        const wait = values["wait-for-approval"];
         const what = rest[0] ?? usage("share needs a file, a port or localhost:<port>.");
         const port = values.card === undefined ? portOf(what) : null;
         if (port === null) {
+          if (wait !== undefined) return usage("--wait-for-approval only works for temporary port shares.");
           if (
             values.ttl !== undefined ||
             values.public === true ||
@@ -1904,6 +1893,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           return await share(client, mcp, io, what, required("card"), values.hostname);
         }
         return await shareEphemeral(target, {
+          ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),
           port,
           ttl: values.ttl,
           room: values.room,
