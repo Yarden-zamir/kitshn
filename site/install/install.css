@@ -128,11 +128,39 @@ section[id] {
   list-style: none;
   counter-reset: step;
 }
-#deploy .flowsteps {
-  counter-reset: step 4;
+#guided {
+  scroll-margin-top: 10rem;
 }
-#machine .flowsteps {
-  counter-reset: step 8;
+.tools {
+  margin: 0.2rem 0 0 1.9rem;
+}
+details summary {
+  cursor: pointer;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tools p {
+  margin: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+.platform {
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.8rem;
+  border: var(--bw) solid var(--ink);
+  border-radius: 8px;
+}
+.platform summary {
+  text-decoration: none;
+}
+.platform[open] {
+  background: var(--tint);
+}
+#lunch-file[draggable="true"] {
+  cursor: grab;
+}
+#lunch-file:active {
+  cursor: grabbing;
 }
 .step {
   display: grid;
@@ -168,8 +196,7 @@ section[id] {
   margin: 0.5rem 0;
 }
 .step-main,
-.step .see,
-.extras p {
+.step .see {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -254,22 +281,6 @@ section[id] {
   font-size: 0.78rem;
   color: var(--muted);
 }
-.see-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.4rem;
-}
-.see-row i {
-  padding: 0 0.5rem;
-  font-size: 0.75rem;
-  font-style: normal;
-  font-weight: 800;
-  background: var(--green);
-  border: 1.5px solid var(--ink);
-  border-radius: var(--pill);
-  color: #000000;
-}
 .see-btn {
   justify-self: start;
   padding: 0 0.6rem;
@@ -336,18 +347,6 @@ section[id] {
   box-shadow: 2px 2px 0 0 var(--ink);
 }
 
-.extras {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.2rem;
-}
-.extras .card {
-  min-width: 0;
-  padding: 1.1rem 1.2rem 0.8rem;
-}
-.extras p {
-  color: var(--muted);
-}
 @media (max-width: 960px) {
   .step {
     grid-template-columns: minmax(0, 1fr);
@@ -355,9 +354,6 @@ section[id] {
   }
   .see {
     max-width: 22rem;
-  }
-  .extras {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 560px) {

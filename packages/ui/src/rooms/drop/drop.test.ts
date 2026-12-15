@@ -10,6 +10,7 @@ import {
 } from "./matchers.ts";
 import { uploadNotice } from "../../lib/plugin-op.ts";
 import { DropFailed } from "./deploy.ts";
+import { takeDataTransfer } from "./take.ts";
 import { planDrop } from "./pipeline.ts";
 import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
@@ -158,6 +159,34 @@ describe("files", () => {
     const choices = await matchDropPayload(loose(file("lunch.html")), ctx({ edgePlugins: new Set() }));
     expect(choices[0]?.unavailable).toContain("enable R2");
     expect(canRunImmediately(choices)).toBeNull();
+  });
+
+  it("takes a cross-window page through Site review without fetching or running it", async () => {
+    const html = "<!doctype html>\n<title>Lunch & café</title>";
+    const drag = (data: string) =>
+      takeDataTransfer({
+        items: [],
+        files: [],
+        getData: (type: string) => (type === "text/plain" ? data : ""),
+      } as unknown as DataTransfer);
+    const header = "data:text/html;name=lunch.html;charset=utf-8,";
+    const taken = drag(header + encodeURIComponent(html));
+    expect(taken.looseFiles[0]?.name).toBe("lunch.html");
+    const plan = await planDrop(taken, ctx(), true);
+    expect(plan.kind).toBe("choose");
+    if (plan.kind !== "choose") throw Error();
+    const site = plan.candidates[0]!;
+    expect(site.id).toBe("files:site");
+    const { ops, calls } = fakeOps();
+    await site.run(input(site), ops);
+    expect(await calls[1]?.bytes?.text()).toBe(html);
+    for (const bad of [
+      header + "%zz",
+      header + "a".repeat(1_048_576),
+      header.replace("lunch", "../private"),
+      "https://example.com/lunch.html",
+    ])
+      expect(drag(bad).looseFiles).toHaveLength(0);
   });
 
   it("an .html file is a site first, published as index.html", async () => {

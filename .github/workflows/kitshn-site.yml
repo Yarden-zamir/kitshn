@@ -16,7 +16,7 @@ permissions:
   id-token: write
 
 jobs:
-  # Site-only pushes have no edge run. Verify both public downloads against one release manifest.
+  # Site-only pushes have no edge run. Verify both installers and the Worker against one release manifest.
   bootstrap:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -35,13 +35,17 @@ jobs:
         shell: bash
         run: |
           release=https://github.com/Yarden-zamir/kitshn/releases/download/edge
-          expected=$(sha256sum < packages/edge/public/install | cut -d ' ' -f1)
           download() { curl -fsSL --max-time 30 "$release/$1"; }
           ready() {
-            local sums worker
+            local sums worker script file expected
             sums=$(download SHA256SUMS) || return 1
-            grep -Fxq "$expected  kitshn-install.sh" <<< "$sums" || return 1
-            download kitshn-install.sh | cmp -s - packages/edge/public/install || return 1
+            for script in install install.ps1; do
+              file=kitshn-install.sh
+              if [[ $script == install.ps1 ]]; then file=kitshn-install.ps1; fi
+              expected=$(sha256sum < "packages/edge/public/$script" | cut -d ' ' -f1) || return 1
+              grep -Fxq "$expected  $file" <<< "$sums" || return 1
+              download "$file" | cmp -s - "packages/edge/public/$script" || return 1
+            done
             worker=$(download kitshn-edge.tar.gz | sha256sum | cut -d ' ' -f1) || return 1
             grep -Fxq "$worker  kitshn-edge.tar.gz" <<< "$sums"
           }

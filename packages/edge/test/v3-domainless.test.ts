@@ -55,6 +55,10 @@ describe("workers.dev map", () => {
       { KITSHN_ZONE: "workers.dev" },
     ])
       expect(config(invalid)).toBeNull();
+    expect(config({ KITSHN_ZONE: "example.com", CLOUDFLARE_ZONE_ID: "zone" })).toMatchObject({
+      zoneId: "zone",
+      adminHost: settings.KITSHN_HOST,
+    });
     expect(
       config({ KITSHN_HOST: "kitshn.example.com", KITSHN_ZONE: "example.com", CLOUDFLARE_ZONE_ID: "zone" }),
     ).toMatchObject({ zoneId: "zone" });

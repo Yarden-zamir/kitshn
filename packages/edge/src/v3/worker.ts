@@ -357,15 +357,16 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     if (env.KITSHN_V3_RECONCILE !== "1" || !env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID)
       return null;
     const extraZones = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES);
-    if (/^kitshn\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/i.test(env.KITSHN_HOST)) {
+    if (!env.KITSHN_ZONE || !env.CLOUDFLARE_ZONE_ID) {
       if (
+        !/^kitshn\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/i.test(env.KITSHN_HOST) ||
         env.KITSHN_ZONE !== "" ||
         env.CLOUDFLARE_ZONE_ID !== "" ||
         extraZones.length > 0 ||
         env.KITSHN_OLD_HOST
       )
         return null;
-    } else if (!env.KITSHN_ZONE || !env.CLOUDFLARE_ZONE_ID) return null;
+    }
     const machines = () => placeMachines(loadGraph(this.ctx.storage.sql));
     return {
       client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),

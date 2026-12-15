@@ -32,5 +32,17 @@ export function takeDataTransfer(dt: DataTransfer): TakenDrop {
   }
   // A browser without entries still lists the files.
   if (entries.length === 0 && looseFiles.length === 0) looseFiles.push(...Array.from(dt.files));
-  return { entries, looseFiles, uriList: dt.getData("text/uri-list"), plain: dt.getData("text/plain") };
+  const plain = dt.getData("text/plain");
+  // A small, self-contained HTML drag from another window. Never fetch a dropped URL.
+  if (!entries.length && !looseFiles.length && plain.length <= 1_048_576) {
+    const page = /^data:text\/html;name=([a-z0-9_-]{1,80}\.html);charset=utf-8,(.*)$/i.exec(plain);
+    if (page) {
+      try {
+        looseFiles.push(new File([decodeURIComponent(page[2]!)], page[1]!, { type: "text/html" }));
+      } catch {
+        // Invalid escapes leave the original drop intact.
+      }
+    }
+  }
+  return { entries, looseFiles, uriList: dt.getData("text/uri-list"), plain };
 }

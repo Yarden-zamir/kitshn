@@ -55,9 +55,29 @@ install_hint() {
   say "  with the package manager of this system: $*"
 }
 
+# Guided setup uses the system jq when available. Otherwise keep a verified copy only for this run.
+fetch_jq() {
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) asset=linux-amd64; digest=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+    Linux-aarch64 | Linux-arm64) asset=linux-arm64; digest=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+    Darwin-x86_64) asset=macos-amd64; digest=e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0 ;;
+    Darwin-arm64) asset=macos-arm64; digest=2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e ;;
+    *) die "Install jq for this platform, then run setup again." ;;
+  esac
+  say "Getting a temporary copy of jq from jqlang."
+  curl -fsSL "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-$asset" -o "$WORK/jq" ||
+    die "Could not download jq. Install jq and run setup again."
+  if command -v sha256sum >/dev/null; then sum=$(sha256sum <"$WORK/jq")
+  else sum=$(shasum -a 256 <"$WORK/jq"); fi
+  [ "${sum%% *}" = "$digest" ] || die "Could not verify the jq download."
+  chmod 700 "$WORK/jq"
+  PATH=$WORK:$PATH
+}
+
 missing=""
 packages=""
 for tool in curl jq tar base64; do
+  if [ "${1:-}" = --interactive ] && [ "$tool" = jq ]; then continue; fi
   command -v "$tool" >/dev/null 2>&1 && continue
   missing="${missing:+$missing, }$tool"
   # base64 comes with coreutils; the other tools have packages of their own name.
@@ -69,31 +89,39 @@ $(
   # shellcheck disable=SC2086 # one word per package
   install_hint $packages
 )"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
 # Read only from the controlling terminal. Standard input may still contain the rest of this script.
 if [ "${1:-}" = --interactive ]; then
   set +x
+  command -v jq >/dev/null || fetch_jq
   command -v stty >/dev/null || die "interactive setup needs stty. Run it in a local terminal."
   ( : </dev/tty ) 2>/dev/null || die "run interactive setup in a local terminal."
   exec 3</dev/tty
   tty_state=$(stty -g <&3) || die "run interactive setup in a local terminal."
-  printf 'Cloudflare domain (for example example.com): ' >&2
+  printf 'Cloudflare domain (press Enter for a free workers.dev address): ' >&2
   read -r domain <&3 || die "setup cancelled."
   domain=$(printf '%s' "$domain" | jq -Rr 'ascii_downcase')
-  printf '%s' "$domain" | jq -Rse 'length <= 246 and test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z][a-z0-9-]{0,61}[a-z0-9]$")' >/dev/null ||
+  printf '%s' "$domain" | jq -Rse 'length == 0 or length <= 246 and test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z][a-z0-9-]{0,61}[a-z0-9]$")' >/dev/null ||
     die "enter your domain without https:// or a path, for example example.com."
-  KITSHN_HOST=kitshn.$domain
+  case "$domain" in
+    "") KITSHN_HOST=workers.dev ;;
+    workers.dev | *.workers.dev) die "Leave the domain blank to use workers.dev." ;;
+    *) KITSHN_HOST=kitshn.$domain ;;
+  esac
   printf 'Owner email for sign-in: ' >&2
   read -r KITSHN_OWNER_EMAILS <&3 || die "setup cancelled."
   KITSHN_OWNER_EMAILS=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rr 'ascii_downcase')
   printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rse 'test("^[^@,[:space:]]+@[^@,[:space:]]+[.][^@,[:space:]]+$")' >/dev/null ||
     die "enter one email address where you can receive a sign-in code."
-  trap 'stty "$tty_state" <&3' EXIT
+  trap 'stty "$tty_state" <&3; rm -rf "$WORK"' EXIT
   trap 'exit 1' HUP INT TERM
   stty -echo <&3
   printf 'Cloudflare account API token (hidden): ' >&2
   read -r CLOUDFLARE_API_TOKEN <&3 || die "setup cancelled."
   stty "$tty_state" <&3
-  trap - EXIT HUP INT TERM
+  trap - HUP INT TERM
+  trap 'rm -rf "$WORK"' EXIT
   printf '\n' >&2
 fi
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
@@ -109,8 +137,6 @@ case "${KITSHN_V3_BACKUP-0}" in 0 | 1) ;; *) die "set KITSHN_V3_BACKUP to 0 or 1
 [ "${KITSHN_SET_STORES_KEY:-}" != 1 ] || [ -n "${KITSHN_STORES_KEY:-}" ] ||
   die "KITSHN_SET_STORES_KEY=1 replaces the stored key with KITSHN_STORES_KEY. Set KITSHN_STORES_KEY too."
 
-WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
 
 # api METHOD PATH [JSON]: prints the result. On an error it prints the Cloudflare errors and the
 # permission that the call needs ($NEED), then stops.
@@ -203,16 +229,6 @@ if [ "$TOKEN_KIND" = account ]; then
   TOKEN_PAGE="https://dash.cloudflare.com/$ACCOUNT/api-tokens"
 fi
 [ "$TOKEN_STATUS" = active ] || die "the API token is $TOKEN_STATUS, not active."
-NEED='"Zone > Zone > Read"'
-# Every zone of the account, page by page: Cloudflare gives at most 50 a page.
-zones=$(list_all "/zones?account.id=$ACCOUNT")
-zone_for() {
-  printf '%s' "$zones" | jq -r --arg host "$1" '[.[] | . as $z | select($z.name == $host or ($host | endswith("." + $z.name)))] | sort_by(.name | length) | last | .id // empty'
-}
-ZONE=$(zone_for "$KITSHN_HOST")
-[ -n "$ZONE" ] || die "no zone of this account contains $KITSHN_HOST. Add the domain to Cloudflare first (K-1111)."
-ZONE_NAME=$(printf '%s' "$zones" | jq -r --arg id "$ZONE" '.[] | select(.id == $id) | .name')
-kept "account $ACCOUNT, zone $ZONE_NAME, $TOKEN_KIND token"
 # K-1806: Worker log search is optional, so a token without it gets a warning, not a stop.
 now=$(($(date +%s) * 1000))
 status=$(curl -sS -o "$WORK/out" -w '%{http_code}' -X POST "$API/accounts/$ACCOUNT/workers/observability/telemetry/query" \
@@ -256,7 +272,63 @@ worker_settings() {
 }
 worker=$(worker_revision)
 settings=$(worker_settings "$worker")
+saved_host=$(printf '%s' "$settings" | jq -r '.bindings[]? | select(.name == "KITSHN_HOST") | .text // empty | ascii_downcase')
+saved_zone=$(printf '%s' "$settings" | jq -r '.bindings[]? | select(.name == "KITSHN_ZONE") | .text // empty')
+workers_address() {
+  info=$(api GET "/accounts/$ACCOUNT/workers/subdomain") || die "Check Workers & Pages at https://dash.cloudflare.com/$ACCOUNT/workers and choose a workers.dev subdomain."
+  label=$(printf '%s' "$info" | jq -er '.subdomain | strings | select(test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))') ||
+    die "Choose a workers.dev subdomain in Workers & Pages at https://dash.cloudflare.com/$ACCOUNT/workers, then rerun setup."
+  printf '%s.%s.workers.dev' "$SCRIPT" "$label"
+}
+# Keep the original map address when adding a publishing domain later.
+workers_dev=false
+ZONE=""
+ZONE_NAME=""
+zones='[]'
+custom_hosts=""
+case "$KITSHN_HOST:$saved_host" in
+  workers.dev:* | *.workers.dev:* | *:*.workers.dev)
+    workers_dev=true
+    address=$(workers_address)
+    [ "$settings" = "{}" ] || [ "$saved_host" = "$address" ] || die "This account already uses $saved_host. Run setup with its original address."
+    if [ "${1:-}" != --interactive ]; then
+      [ "$KITSHN_HOST" = "$address" ] || die "Use the existing map address $address."
+      domain=""
+    fi
+    KITSHN_HOST=$address
+    domain=${domain:-$saved_zone}
+    [ -z "$saved_zone" ] || [ "$saved_zone" = "$domain" ] || die "This map already uses $saved_zone for publishing."
+    [ -n "$domain" ] || [ -z "${KITSHN_ZONES:-}" ] || die "Set up a publishing domain before adding more zones."
+    ;;
+  *) custom_hosts=$KITSHN_HOST ;;
+esac
+zone_for() {
+  printf '%s' "$zones" | jq -r --arg host "$1" '[.[] | . as $z | select($z.name == $host or ($host | endswith("." + $z.name)))] | sort_by(.name | length) | last | .id // empty'
+}
+if [ "$workers_dev" = false ] || [ -n "${domain:-}" ]; then
+  NEED='"Zone > Zone > Read"'
+  zones=$(list_all "/zones?account.id=$ACCOUNT")
+  lookup=$KITSHN_HOST
+  if [ "$workers_dev" = true ]; then lookup=$domain; fi
+  ZONE=$(zone_for "$lookup")
+  [ -n "$ZONE" ] || die "no zone of this account contains $lookup. Add the domain to Cloudflare first (K-1111)."
+  ZONE_NAME=$(printf '%s' "$zones" | jq -r --arg id "$ZONE" '.[] | select(.id == $id) | .name')
+  if [ "${1:-}" = --interactive ]; then
+    [ "$ZONE_NAME" = "$domain" ] || die "enter the Cloudflare zone $ZONE_NAME, then run setup again."
+    if [ "$workers_dev" = false ] && [ "$settings" != "{}" ]; then
+      [ "$(zone_for "$saved_host")" = "$ZONE" ] || die "this account already runs kitshn at $saved_host. Use its Cloudflare zone."
+      KITSHN_HOST=$saved_host
+      custom_hosts=$saved_host
+    fi
+  fi
+  kept "zone $ZONE_NAME"
+  custom_hosts="${custom_hosts:+$custom_hosts }pages.$ZONE_NAME files.$ZONE_NAME"
+fi
+kept "account $ACCOUNT, map $KITSHN_HOST, $TOKEN_KIND token"
 check_worker() {
+  if [ "$workers_dev" = true ]; then
+    [ "$(workers_address)" = "$KITSHN_HOST" ] || die "The workers.dev address changed during setup."
+  fi
   NEED='"Account > Workers Scripts > Edit"'
   current_worker=$(worker_revision)
   [ "$current_worker" = "$worker" ] || die "Worker $SCRIPT changed during setup. Review the current Worker and run setup again."
@@ -320,7 +392,7 @@ read_access() {
   APPS=$(list_all "/accounts/$ACCOUNT/access/apps")
   POLICIES=$(list_all "/accounts/$ACCOUNT/access/policies")
   if [ "$1" != --interactive ]; then check_passkey; return; fi
-  for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
+  for host in "$KITSHN_HOST" ${ZONE_NAME:+"pages.$ZONE_NAME" "files.$ZONE_NAME"}; do
     printf '%s' "$APPS" | jq -e --arg h "$host" "$host_match"'
       any(.[] | select(((.name // "") | startswith("kitshn ")) | not);
         any((.domain, .self_hosted_domains[]?, .destinations[]?.uri) | strings; covers($h)))' >/dev/null &&
@@ -380,22 +452,18 @@ check_dns() {
 
 if [ "${1:-}" = --interactive ]; then
   guided_owner=$KITSHN_OWNER_EMAILS
-  [ "$ZONE_NAME" = "$domain" ] || die "enter the Cloudflare zone $ZONE_NAME, then run setup again."
   if [ "$settings" != "{}" ]; then
-    existing_host=$(printf '%s' "$settings" | jq -r '.bindings[] | select(.name == "KITSHN_HOST") | .text // empty | ascii_downcase')
+    printf '%s' "$saved_host" | jq -Rse 'test("^([a-z0-9-]+[.])+[a-z0-9-]+$")' >/dev/null || die "Invalid saved map address."
     existing_owners=$(printf '%s' "$settings" | jq -r '.bindings[] | select(.name == "OWNER_EMAILS") | .text // empty')
-    printf '%s' "$existing_host" | jq -Rse 'test("^([a-zA-Z0-9-]+[.])+[a-zA-Z0-9-]+$")' >/dev/null &&
-      [ "$(zone_for "$existing_host")" = "$ZONE" ] || die "this account already runs kitshn at $existing_host. Use its Cloudflare zone."
     printf '%s' "$existing_owners" | jq -Rse --arg owner "$KITSHN_OWNER_EMAILS" '
       split(",") | any(.[]; (gsub("^\\s+|\\s+$"; "") | ascii_downcase) == $owner)' >/dev/null ||
       die "use an original owner email. Manage owners on the existing map."
-    KITSHN_HOST=$existing_host
     KITSHN_OWNER_EMAILS=$existing_owners
   fi
   read_access "$1"
   NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'
-  routes=$(api GET "/zones/$ZONE/workers/routes")
-  for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
+  if [ -n "$ZONE" ]; then routes=$(api GET "/zones/$ZONE/workers/routes"); fi
+  for host in $custom_hosts; do
     printf '%s' "$routes" | jq -e --arg h "$host" --arg script "$SCRIPT" "$host_match"'
       any(.[] | select(.script and .script != $script); .pattern | covers($h))' >/dev/null &&
       die "a Workers Route covers $host or one of its paths. Choose another domain."
@@ -407,7 +475,8 @@ if [ "${1:-}" = --interactive ]; then
     fi
   done
   say "Map: https://$KITSHN_HOST    Owners: $KITSHN_OWNER_EMAILS"
-  say "This installs or updates the kitshn Worker, keeps its existing token or stores the first one, and uses pages.$ZONE_NAME and files.$ZONE_NAME."
+  say "This installs or updates the kitshn Worker and keeps its existing token or stores the first one."
+  if [ -n "$ZONE" ]; then say "Publishing uses pages.$ZONE_NAME and files.$ZONE_NAME."; fi
   say "It creates or reuses the kitshn bucket if R2 is enabled."
   say "It updates Access for the whole team $TEAM, including passkeys and a one-month inactive seat limit."
   printf 'Continue with this account? [y/N] ' >&2
@@ -705,10 +774,13 @@ PASSKEY_AUD=$(with_old "$tag" /op/passkey)
 # the script makes them with the machines policy only (the passkey paths with none) and never changes
 # their policies later (K-1205). The Worker reads who logged in from the cookie that Access sets for the
 # whole host.
-PAGES_LOGIN_AUD=$(app "pages.$ZONE_NAME/login" "kitshn pages login" 720h "$machines_policy")
-PAGES_PASSKEY_AUD=$(app "pages.$ZONE_NAME/login/passkey" "kitshn pages login (passkey)" 24h "")
-FILES_LOGIN_AUD=$(app "files.$ZONE_NAME/login" "kitshn files login" 720h "$machines_policy")
-FILES_PASSKEY_AUD=$(app "files.$ZONE_NAME/login/passkey" "kitshn files login (passkey)" 24h "")
+PAGES_LOGIN_AUD="" PAGES_PASSKEY_AUD="" FILES_LOGIN_AUD="" FILES_PASSKEY_AUD=""
+if [ -n "$ZONE" ]; then
+  PAGES_LOGIN_AUD=$(app "pages.$ZONE_NAME/login" "kitshn pages login" 720h "$machines_policy")
+  PAGES_PASSKEY_AUD=$(app "pages.$ZONE_NAME/login/passkey" "kitshn pages login (passkey)" 24h "")
+  FILES_LOGIN_AUD=$(app "files.$ZONE_NAME/login" "kitshn files login" 720h "$machines_policy")
+  FILES_PASSKEY_AUD=$(app "files.$ZONE_NAME/login/passkey" "kitshn files login (passkey)" 24h "")
+fi
 
 say "6. R2 bucket"
 NEED='"Account > Workers R2 Storage > Edit"'
@@ -953,14 +1025,12 @@ else
   say "           $backup_key"
   [ "$backup_flag" != 0 ] || say "  backups stay off until you run the bootstrap with KITSHN_V3_BACKUP=1 (K-1815)"
 fi
-# The workers.dev address would skip Access. The Worker refuses requests without an Access token
-# anyway, but kitshn keeps that address off.
-api POST "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/subdomain" '{"enabled":false,"previews_enabled":false}' >/dev/null
-kept "workers.dev address off"
+# Only a map with hostname-based Access on this exact workers.dev address may enable it.
+api POST "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/subdomain" "{\"enabled\":$workers_dev,\"previews_enabled\":false}" >/dev/null
 
 say "8. Addresses (K-1208, K-1003, K-1102)"
 NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'
-for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
+for host in $custom_hosts; do
   domains=$(api GET "/accounts/$ACCOUNT/workers/domains?hostname=$host")
   domain=$(printf '%s' "$domains" | jq -r --arg h "$host" 'map(select(.hostname == $h)) | .[0].service // empty')
   if [ "$domain" = "$SCRIPT" ]; then
@@ -998,7 +1068,9 @@ say "Then open https://$KITSHN_HOST and log in with your email code and the pass
 if [ -z "$DEPLOY_OWNER_IDS" ]; then
   say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner, then grant the repo access on your map."
 fi
-if [ -z "$R2" ]; then
+if [ -z "$ZONE" ]; then
+  say "To publish sites later, rerun setup with an active Cloudflare domain. Your map address stays the same."
+elif [ -z "$R2" ]; then
   say "To publish a site, enable R2 at https://dash.cloudflare.com/$ACCOUNT/r2/overview and run setup again."
 else
   say "To make your first site, open https://kitshn.com/install/#deploy"

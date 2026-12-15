@@ -15,13 +15,13 @@
 
     New-Item -ItemType Directory -Path $root | Out-Null
     try {
-        Write-Host 'Downloading temporary tools for kitshn setup (about 200 MB)...'
-        Download 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2' 'git.tar.bz2' '72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875'
+        Write-Host 'Downloading temporary tools for kitshn setup (about 72 MB)...'
+        Download 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe' 'tools.7z.exe' '61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391'
         Download 'https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe' 'jq.exe' 'a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627'
         Download 'https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh' 'install'
         $tools = 'bash','base64','cat','cp','cut','cygpath','date','grep','head','mkdir','mktemp','rm','sleep','stty','tr' |
             ForEach-Object { "usr/bin/$_.exe" }
-        & "$system\tar.exe" -xf "$root\git.tar.bz2" -C $root 'usr/bin/*.dll' @tools
+        & "$system\tar.exe" -xf "$root\tools.7z.exe" -C $root 'usr/bin/*.dll' @tools
         if ($LASTEXITCODE -ne 0) { throw 'kitshn: could not unpack the temporary tools.' }
 
         # Use relative paths for native Windows programs, including curl multipart fields.

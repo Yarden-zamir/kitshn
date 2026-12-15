@@ -52,6 +52,7 @@ class Cloudflare(BaseHTTPRequestHandler):
             result = {
                 "/user/tokens/verify": {"status": "active"},
                 "/accounts": [{"id": "acc"}],
+                "/workers/subdomain": {"subdomain": "studio"},
                 "/zones": [{"id": "zone", "name": "example.com"}],
                 "/access/organizations": {"auth_domain": "team.cloudflareaccess.com"},
                 "/access/identity_providers": [{"type": "onetimepin"}],
@@ -79,7 +80,7 @@ class Cloudflare(BaseHTTPRequestHandler):
     do_PUT = do_POST = do_PATCH = do_GET
 
 
-def run(root, answer, expected):
+def run(root, answer, expected, domain="Example.com"):
     writes.clear()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("KITSHN_", "CLOUDFLARE_"))}
     env.update(TMP=str(root), TEMP=str(root), NO_PROXY="127.0.0.1")
@@ -88,7 +89,7 @@ def run(root, answer, expected):
         "& ([scriptblock]::Create([IO.File]::ReadAllText('entry.ps1')))",
     ], cwd=str(root), env=env, dimensions=(60, 200))
     proc.fileobj.settimeout(120)
-    prompts = [("Cloudflare domain", "Example.com"), ("Owner email", "Owner@example.com"),
+    prompts = [("Cloudflare domain", domain), ("Owner email", "Owner@example.com"),
                ("token (hidden)", token), ("[y/N]", answer)]
     output = ""
     try:
@@ -123,6 +124,7 @@ with tempfile.TemporaryDirectory(prefix="Windows setup ") as directory, HTTPServ
     threading.Thread(target=server.serve_forever, daemon=True).start()
     run(root, "n", "setup cancelled before making changes")
     run(root, "y", "Installed kitshn smoke at https://kitshn.example.com")
+    run(root, "y", "Installed kitshn smoke at https://kitshn.studio.workers.dev", domain="")
     (root / "jq.exe").write_bytes(b"corrupt")
     run(root, "", "checksum mismatch for jq.exe")
     server.shutdown()

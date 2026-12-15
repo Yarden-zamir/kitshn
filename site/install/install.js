@@ -1,5 +1,4 @@
-// The install page: tick a step and it stays ticked on this device, the bar counts what is done, and each code block has
-// a copy button. Plain script, no build, like the rest of the site.
+// The install page: tick a step and it stays ticked on this device, the bar counts what is done, and the example page can be dragged into a Room. Plain script, no build, like the rest of the site.
 const KEY = "kitshn.install.guided";
 const boxes = [...document.querySelectorAll("[data-step]")];
 const required = boxes.filter((box) => !("optional" in box.dataset));
@@ -47,19 +46,24 @@ document.querySelector(".progress-reset").addEventListener("click", () => {
 });
 paint();
 
-for (const button of document.querySelectorAll(".copy")) {
-  let timer = 0;
-  button.addEventListener("click", async () => {
-    // A command split with backslashes is copied as one line, so no line ending can break it in the shell.
-    const code = button.parentElement.querySelector("code").textContent.replace(/\s*\\\r?\n\s*/g, " ");
-    try {
-      await navigator.clipboard.writeText(code);
-      button.textContent = "Copied ✓";
-    } catch {
-      button.textContent = "Copy selection";
-      getSelection().selectAllChildren(button.parentElement.querySelector("code"));
-    }
-    clearTimeout(timer);
-    timer = setTimeout(() => (button.textContent = "Copy"), 2000);
-  });
+if (/^Win/i.test(navigator.userAgentData?.platform || navigator.platform)) {
+  document.getElementById("unix").open = false;
+  document.getElementById("windows").open = true;
 }
+
+// Drag data must be ready synchronously. Browsers can discard File objects between origins.
+const lunch = document.getElementById("lunch-file");
+fetch(lunch.href, { redirect: "error" })
+  .then((response) => (response.ok ? response.text() : ""))
+  .then((html) => {
+    if (!html.startsWith("<!doctype html>")) return;
+    const data = "data:text/html;name=lunch.html;charset=utf-8," + encodeURIComponent(html);
+    lunch.addEventListener("dragstart", (event) => {
+      event.dataTransfer.clearData();
+      event.dataTransfer.effectAllowed = "copy";
+      event.dataTransfer.setData("text/plain", data);
+    });
+    lunch.draggable = true;
+    lunch.textContent = "Drag to map or download lunch.html";
+  })
+  .catch(() => {}); // The normal download link still works.
