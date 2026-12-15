@@ -12,6 +12,7 @@ import type {
   OpResult,
   PauseMode,
 } from "@kitshn/core/client";
+import { contentType } from "../../../kitshn/src/media.ts";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
@@ -279,7 +280,7 @@ export const httpRoomsSource: RoomsSource = {
     const input = {
       cardId,
       path,
-      contentType: path === null ? file.type || "application/octet-stream" : "text/html; charset=utf-8",
+      contentType: path === null ? contentType(file.name, file.type) : "text/html; charset=utf-8",
     };
     publishData(await callPluginOpWithPasskey("files.publish", input, file));
   },
