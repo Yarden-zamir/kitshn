@@ -22,6 +22,7 @@ import {
   SECRETS_READ_ALL,
   VALUES_READ_ALL,
   type Target,
+  type Wire,
   type WireId,
   type Grant,
   type OpOutput,
@@ -837,6 +838,14 @@ export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: 
   ]);
 }
 
+export function previousWireEffect(
+  graph: Graph,
+  wire: Wire,
+  verb: "Replace" | "Remove" | "Replace or remove",
+) {
+  return `${verb} ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`;
+}
+
 /** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
 export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">, publicWire: boolean) {
   const effects: string[] = [];
@@ -933,10 +942,7 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
   }
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);
-    if (wire)
-      effects.push(
-        `Replace or remove ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`,
-      );
+    if (wire) effects.push(previousWireEffect(graph, wire, "Replace or remove"));
   }
   if (spec.requirements.length > 1 && !moves.has(spec.op))
     for (const need of spec.requirements)

@@ -111,6 +111,53 @@ describe("read-only Wire preview", () => {
     expect(graph.wires.size).toBe(2);
   });
 
+  it("shows inherited Site changes for both journals on Room withdrawal", () => {
+    const review = previewWire(graphOf(), withdraw("reading"), context);
+    if (review.kind !== "direct") throw Error("expected direct");
+    expect(
+      review.targets
+        .filter((t) => t.current.site)
+        .map((t) => [t.target.targetId, t.current.site?.public, t.resulting.site?.public]),
+    ).toEqual([
+      ["first", true, false],
+      ["second", true, false],
+    ]);
+    expect(review.effects.join(" ")).toContain("Remove");
+  });
+  it("distinguishes a removed Wire from a Wire outside a partial view", () => {
+    const expectedWire = wire("gone", onCard("first"), "bob");
+    expect(previewWire(graphOf(), withdraw("gone"), { ...context, expectedWire })).toEqual({
+      kind: "blocked",
+      reason: "stale",
+    });
+    expect(
+      previewWire(graphOf(), withdraw("gone"), { ...context, memberId: M("bob"), expectedWire }),
+    ).toEqual({ kind: "unavailable" });
+  });
+  it("shows the approval still required after caller proof", () => {
+    const graph = graphOf(
+      wire("ask-key", onCard("first"), "bob", {
+        level: "control",
+        ops: ["wire.set"],
+        asks: "alice",
+        needsPasskey: true,
+      }),
+    );
+    expect(previewWire(graph, propose(), { ...context, memberId: M("bob") })).toMatchObject({
+      kind: "caller-proof",
+      afterProof: { kind: "approval", approverId: "alice", oneUse: true },
+    });
+  });
+  it("lists a login once even with overlapping grants and explains replacement", () => {
+    const graph = graphOf(wire("edit", onCard("first"), "bob", { level: "use" }));
+    const review = previewWire(graph, propose({ needsPasskey: true, level: "control" }), context);
+    if (review.kind !== "direct") throw Error("expected direct");
+    expect(review.targets[0]?.resulting.site?.plainLogin.filter((id) => id === "bob")).toHaveLength(1);
+    expect(previewWire(graph, propose({ wireId: W("edit"), level: "view" }), context)).toMatchObject({
+      effects: expect.arrayContaining([expect.stringContaining("Replace")]),
+    });
+  });
+
   it("withdraws only the exact Wire and keeps inherited public reading and the other grant", () => {
     const direct = wire("editor", onCard("first"), "bob", { level: "use" });
     const graph = graphOf(direct, wire("shared", onRoom("work"), "bob"));
@@ -233,7 +280,7 @@ describe("read-only Wire preview", () => {
       context,
     );
     if (result.kind !== "direct") throw Error("expected direct edit");
-    expect(result.effects).toEqual([]);
+    expect(result.effects).toEqual(["Replace bob · use on first"]);
     expect(result.targets.map((t) => t.target.targetId)).toEqual(["second", "first"]);
     for (const target of result.targets)
       expect(target.resulting.grants.some((g) => g.wireId === existing.id)).toBe(false);
@@ -246,7 +293,10 @@ describe("read-only Wire preview", () => {
     const caller = { ...context, memberId: M("bob") };
     const grant = propose({ endsAt: 150 });
     expect(previewWire(graph, propose(), caller)).toMatchObject({ kind: "blocked", reason: "above-caller" });
-    expect(previewWire(graph, grant, caller).kind).toBe("caller-proof");
+    expect(previewWire(graph, grant, caller)).toMatchObject({
+      kind: "caller-proof",
+      afterProof: { kind: "direct" },
+    });
     expect(previewWire(graph, grant, { ...caller, passkey: true }).kind).toBe("direct");
     expect(previewWire(graph, grant, { ...caller, now: 150 })).toMatchObject({ reason: "invalid-expiry" });
     expect(previewWire(graph, propose(), { ...context, pauseMode: "lockdown" })).toMatchObject({

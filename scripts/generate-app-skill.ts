@@ -19,6 +19,7 @@ const guides: Record<string, string[]> = {
   "local-cli": [
     "Before you start",
     "Find a card or Action",
+    "Review card access",
     "Call ops and handle approvals",
     "On a joined machine",
     "Keep secrets off your disk: `kitshn vault`",

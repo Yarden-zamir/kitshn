@@ -443,6 +443,63 @@ describe("recovering a command", () => {
       opScope: "op",
     });
 
+  it("keeps two reviewed grants independent across lost replies, refusal and concurrent retries", async () => {
+    const object = await seed();
+    const change = (cardId: string) => ({ ...share(cardId), who: "bob", level: "use" });
+    const preview = (cardId: string) =>
+      op(object, "agent", "state.access", {
+        _passive: true,
+        call: { op: "wire.set", input: change(cardId) },
+      });
+    const write = (cardId: string) =>
+      send(
+        object,
+        "agent",
+        "wire.set",
+        { reviewedWire: { viewerId: "agent", expectedWire: null }, input: change(cardId) },
+        cardId,
+      );
+    const read = (cardId: string) => op(object, "ana", "state.access", { _passive: true, cardId });
+    expect((await preview("app")).body.data).toMatchObject({ kind: "unavailable", partial: true });
+    // A visible approver on another Wire is a known Member even with a partial map.
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("visible-recipient", { who: "agent", level: "view", asks: "bob", ops: ["state.read"] }),
+      ),
+    );
+    for (const id of ["app", "worker"]) {
+      expect((await preview(id)).body).toMatchObject({
+        ok: true,
+        data: { kind: "approval", caller: "agent", partial: true },
+      });
+      expect((await read(id)).body.data?.wires).toEqual([]);
+      await write(id);
+    }
+    const first = (await lookup(object, "app")).data?.askId;
+    const second = (await lookup(object, "worker")).data?.askId;
+    expect(typeof first).toBe("string");
+    expect(typeof second).toBe("string");
+    expect(second).not.toBe(first);
+    expect((await op(object, "ana", "ask.answer", { askId: second, answer: "deny" })).body.ok).toBe(true);
+    await answer(object, String(first));
+    expect((await send(object, "ana", "command.status", { requestId: "one" })).data).toMatchObject({
+      op: "ask.answer",
+      outcome: "confirmed",
+    });
+    await preview("app");
+    expect((await read("app")).body.data?.wires).toEqual([]);
+    const [a, b] = await Promise.all([write("app"), write("app")]);
+    expect(a.ok).toBe(true);
+    expect(b).toEqual(a);
+    expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed", result: a.data });
+    expect((await write("worker")).ok).toBe(false);
+    expect((await read("app")).body.data?.wires).toMatchObject([
+      { who: "bob", level: "use", id: a.data?.wireId },
+    ]);
+    expect((await read("worker")).body.data?.wires).toEqual([]);
+  });
+
   it("joins concurrent calls, resumes once and prefers the requester's own receipt", async () => {
     const object = await seed();
     const [a, b] = await Promise.all([submit(object), submit(object)]);
@@ -2045,6 +2102,7 @@ describe("/mcp", () => {
         .sort((a, b) => a.name.localeCompare(b.name)),
     ).toMatchObject([
       { name: "secrets.names", inputSchema: { properties: { _passive: { enum: [true] } } } },
+      { name: "state.access" },
       { name: "state.read", inputSchema: { properties: { _passive: { enum: [true] } } } },
     ]);
   });

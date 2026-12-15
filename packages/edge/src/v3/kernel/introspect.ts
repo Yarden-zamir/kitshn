@@ -391,6 +391,13 @@ const impact = {
   pendingProposals: Schema.NullOr(Schema.Array(Schema.String)),
   targets: Schema.Array(Schema.Struct({ target: TargetView, current: Audience, resulting: Audience })),
 };
+const approvalFields = {
+  kind: Schema.Literal("approval"),
+  approverId: Schema.String,
+  oneUse: Schema.Boolean,
+  approverNeedsPasskey: Schema.Boolean,
+};
+const directFields = { kind: Schema.Literal("direct") };
 const AccessResult = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("card"),
@@ -417,13 +424,12 @@ const AccessResult = Schema.Union([
       "caller-proof",
     ]),
   }),
-  Schema.Struct({ kind: Schema.Literals(["direct", "caller-proof"]), ...impact }),
+  Schema.Struct({ ...directFields, ...impact }),
+  Schema.Struct({ ...approvalFields, ...impact }),
   Schema.Struct({
-    kind: Schema.Literal("approval"),
+    kind: Schema.Literal("caller-proof"),
+    afterProof: Schema.Union([Schema.Struct(directFields), Schema.Struct(approvalFields)]),
     ...impact,
-    approverId: Schema.String,
-    oneUse: Schema.Boolean,
-    approverNeedsPasskey: Schema.Boolean,
   }),
 ]);
 

@@ -42,6 +42,20 @@ To review a detached Action on the map, run `kitshn draft groceries search area=
 
 Discovery never runs the app. Running `kitshn do groceries search area=dairy` is a separate request that can have effects or need approval. If you know the exact ID and inputs, you can use `do` directly. Older servers that lack passive reads still accept direct calls. Use `kitshn inspect` on a joined machine for diagnostics.
 
+## Review card access
+
+Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A partial view can omit grants. Check the caller and server before making a change.
+
+```sh
+kitshn access grant journal alex --level use --op action.search --until 2099-01-01T12:00Z --preview
+kitshn access edit wire-123 --require-passkey --preview
+kitshn access revoke wire-123 --preview
+```
+
+Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. An operation filter alone does not grant Site editor sign-in.
+
+Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require an exact Wire ID. If the Wire changed, look up access again. Check each Ask separately and verify remaining access after each change. Other Wires can still grant access.
+
 ## Call ops and handle approvals
 
 Use the identity that the caller supplied. On a joined machine, `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` identifies an agent. Use `--as-machine` only with explicit authority to act as the whole machine.

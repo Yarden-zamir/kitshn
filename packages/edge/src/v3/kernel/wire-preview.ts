@@ -5,6 +5,8 @@ import {
   GraphError,
   asTarget,
   buildGraph,
+  cardTarget,
+  inheritanceChain,
   canUsePasskey,
   canonicalJson,
   checkK105,
@@ -29,7 +31,7 @@ import {
 } from "@kitshn/core";
 import { activeConfigOf, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
-import { decodeSpec, requestedWireEffects } from "./asks.ts";
+import { decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
 import { pickApprover, type Caller } from "./op.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
 
@@ -100,8 +102,8 @@ function sitePolicy(graph: Graph, target: Target, { now, pauseMode }: WirePrevie
   const anonymous = { level: grants.activeSite.everyoneLevel, principalId: null };
   return {
     public: access.bypass,
-    plainLogin: login.plain?.allow.map((entry) => entry.leafId) ?? [],
-    passkeyLogin: login.passkey?.allow.map((entry) => entry.leafId) ?? [],
+    plainLogin: [...new Set(login.plain?.allow.map((entry) => entry.leafId))],
+    passkeyLogin: [...new Set(login.passkey?.allow.map((entry) => entry.leafId))],
     collections: Object.entries(config.collections ?? {}).map(([name, collection]) => {
       const rules = rulesOf(collection);
       return { name, rules, publicRead: access.bypass && readScope(rules.read, anonymous) === "all" };
@@ -159,7 +161,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   const members = new Set(visible?.members.map((m) => m.id) ?? graph.members.keys());
   const wires = new Set(visible?.wires.map((w) => w.id) ?? graph.wires.keys());
   const oldId = call.input.wireId;
-  if (oldId !== null && !wires.has(oldId)) return unavailable;
+  if (oldId !== null && !wires.has(oldId)) return full && expectedWire ? blocked("stale") : unavailable;
   const old = oldId === null ? undefined : graph.wires.get(oldId);
   const next = call.op === "wire.set" ? call.input : undefined;
   if (next) {
@@ -183,11 +185,14 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   }
   if (expectedWire && (!old || canonicalJson(expectedWire) !== canonicalJson(old))) return blocked("stale");
   const gate = decision(graph, call, context);
+  let route;
   if (gate === "caller-proof") {
     if (!canUsePasskey(caller.verifier)) return blocked("missing-access");
     const proved = decision(graph, call, { ...context, passkey: true });
     if (typeof proved === "string") return blocked(proved);
+    route = { kind: "caller-proof", afterProof: proved } as const;
   } else if (typeof gate === "string") return blocked(gate);
+  else route = gate;
 
   // A synthetic id never leaves this calculation, including when another Wire uses the preferred id.
   let id = oldId ?? ("preview" as WireId);
@@ -214,6 +219,18 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   const audience = (snapshot: Graph, target: Target) =>
     accessAudience(snapshot, target, context, full, wires, snapshot === after ? { id, oldId } : undefined);
   const targets = new Map(kernelRequirements(graph, call).map((need) => [targetKey(need), asTarget(need)]));
+  if (full && [...targets.values()].some((target) => target.targetKind === "room")) {
+    for (const card of graph.cards.values()) {
+      if (!activeConfigOf(card)) continue;
+      const target = cardTarget(card.id);
+      if (
+        inheritanceChain(graph, target)
+          .slice(1)
+          .some((parent) => targets.has(targetKey(parent)))
+      )
+        targets.set(targetKey(target), target);
+    }
+  }
   const recipient = next && graph.members.get(next.who);
   const effects =
     next && recipient && (recipient.kind === "leaf" ? receivesWire(next, recipient.verifier) : full)
@@ -223,6 +240,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
           receivesWire(next, "everyone") && leavesOf(graph, next.who).has(EVERYONE_MEMBER_ID),
         )
       : [];
+  if (old) effects.unshift(previousWireEffect(graph, old, next ? "Replace" : "Remove"));
   const pendingProposals = next
     ? context.pending?.flatMap((row) => {
         if (row.caller !== memberId || row.state !== "pending" || row.expiresAt <= now) return [];
@@ -231,7 +249,7 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
       })
     : undefined;
   return {
-    ...(gate === "caller-proof" ? ({ kind: "caller-proof" } as const) : gate),
+    ...route,
     caller: memberId,
     partial: !full,
     previous: old ?? null,
