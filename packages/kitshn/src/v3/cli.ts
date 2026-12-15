@@ -102,6 +102,7 @@ import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
+import { access } from "./access-cli.ts";
 import { discover } from "./discover.ts";
 import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
@@ -1796,6 +1797,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       timeoutMs: timeoutOf(values.timeout),
     };
     switch (command) {
+      case "access":
+        return await access(client, mcp, io, rest, values);
       case "ls":
       case "show":
       case "whoami":
