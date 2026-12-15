@@ -152,6 +152,28 @@ kitshn do riffle migrate step=14 --detach
 
 A manual run checks your own Wires: the level of the Action on the card, `control` with `secrets.read.*` on each of its stores, and for an `http` Action the read of each key that it sends. A Wire can grant one Action only, with `ops: ["action.<name>"]`. A hidden Action runs by name like any other.
 
+## Find an Action from TypeScript
+
+Import `kitshn/discovery` in a client with the caller’s current `state.read` result. These helpers run locally. Searching for Groceries never runs a product search or opens an Ask.
+
+```ts
+import { choicesFor, describeTarget, findTargets, type VisibleState } from "kitshn/discovery";
+
+function quantityInput(visible: VisibleState) {
+  const cards = findTargets(visible, { kind: "card", text: "Groceries" });
+  if (!cards.exact) return cards; // Show the matches and let the caller pick an ID.
+  const action = describeTarget(visible, { kind: "action", cardId: cards.exact.id, id: "set" });
+  const quantity = action?.params.quantity;
+  return quantity ? choicesFor(quantity, {}, visible) : null;
+}
+```
+
+An exact ID takes precedence. A unique name or host can also identify a card. Check `resolution` for `"ambiguous"` or `"none"` before offering suggestions. Use `roomId` or `placeId` to narrow the search. Pass the returned `cursor` with the same query and snapshot for the next page. The default page holds 25 matches, at most 100 with `limit`.
+
+For an Action picker, call `choicesFor({ type: "target", query: { kind: "action" } }, { cardId }, visible)` with the selected card ID. Clear the previous selection when the card changes. Hidden Actions stay out of suggestions. You can describe one by its exact card ID and Action name.
+
+An Action parameter supplies an enum, an integer range or a text pattern and length limit. A visible Action can still require approval or be refused. If you already know the exact inputs, call `action.run` directly. The server checks the current definition and your access on every run.
+
 ## How a schedule or a trigger runs
 
 - kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it. A later write that leaves an Action as it was keeps its `grantedBy` and webhook token, unless that Member lost access.

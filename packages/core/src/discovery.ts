@@ -1,0 +1,343 @@
+// Pure reads over a single caller's snapshot. A match says nothing about authority to run an operation.
+import { ACTION_NAME, externalPluginOf, isJsonObject } from "./card.ts";
+import { addressConfigs, cardLook } from "./card-look.ts";
+import type { HasCapabilities } from "./card.js";
+
+type Named = { readonly id: string; readonly name: string };
+type VisibleCard = {
+  readonly id: string;
+  readonly roomId: string;
+  readonly placeId: string | null;
+} & (
+  | (Named & HasCapabilities & { readonly look?: string })
+  | { readonly title: string; readonly look: string; readonly configs: Readonly<Record<string, unknown>> }
+);
+
+/** The common fields of state.read, the map snapshot and the CLI's readState projection. */
+export interface VisibleState {
+  readonly cards: readonly VisibleCard[];
+  readonly rooms: readonly Named[];
+  readonly places?: readonly { readonly placeId: string; readonly name: string }[];
+  readonly members?: readonly Named[];
+}
+
+type Label = { readonly id: string; readonly label: string };
+type Context = {
+  readonly room: Label | null;
+  readonly place: Label | null;
+};
+type CardMatch = Label & Context & { readonly kind: "card"; readonly look: string };
+/** An Action's id is its name on this card. */
+type ActionMatch = Label &
+  Context & {
+    readonly kind: "action";
+    readonly cardId: string;
+    readonly cardLabel: string;
+  };
+export type DiscoveryTarget = CardMatch | ActionMatch | (Label & { readonly kind: "room" | "member" });
+
+export interface TargetQuery {
+  readonly text?: string;
+  readonly kind?: DiscoveryTarget["kind"];
+  readonly cardId?: string;
+  readonly roomId?: string;
+  readonly placeId?: string;
+  readonly cursor?: number | null;
+  readonly limit?: number;
+}
+
+export interface TargetPage {
+  readonly matches: readonly DiscoveryTarget[];
+  readonly cursor: number | null;
+  readonly resolution: "none" | "ambiguous" | "exact";
+  /** Resolved over the entire filtered snapshot, independent of the page. */
+  readonly exact: DiscoveryTarget | null;
+}
+
+export type DiscoveryParam =
+  | { readonly type: "enum"; readonly values: readonly string[] }
+  | { readonly type: "int"; readonly min: number; readonly max: number }
+  | { readonly type: "string"; readonly pattern: string; readonly maxLength?: number };
+
+type ActionDescription = ActionMatch & {
+  readonly actionKind: "command" | "http";
+  readonly hidden: boolean;
+  readonly level: "use" | "control";
+  readonly params: Readonly<Record<string, DiscoveryParam>>;
+};
+type CardDescription = CardMatch & {
+  readonly hosts: readonly string[];
+  readonly actions: readonly ActionMatch[];
+};
+export type TargetDescription =
+  CardDescription | ActionDescription | (Label & { readonly kind: "room" | "member" });
+
+const title = (card: VisibleCard) => ("title" in card ? card.title : card.name) || card.id;
+
+function contextOf(visible: VisibleState) {
+  const rooms = new Map(visible.rooms.map(({ id, name }) => [id, { id, label: name }]));
+  const places = new Map((visible.places ?? []).map(({ placeId: id, name }) => [id, { id, label: name }]));
+  // The map has no separate list of places. state.read lists only machines there, excluding the edge.
+  for (const card of visible.cards) {
+    if ("configs" in card ? card.look === "place" : card.capabilities.place !== undefined)
+      places.set(card.id, { id: card.id, label: title(card) });
+  }
+  return (card: VisibleCard): CardMatch => ({
+    kind: "card",
+    id: card.id,
+    label: title(card),
+    look: "configs" in card ? card.look : (card.look ?? cardLook(card)),
+    room: rooms.get(card.roomId) ?? null,
+    place: card.placeId === null ? null : (places.get(card.placeId) ?? null),
+  });
+}
+
+// Follow configHostnames in the kernel. Keep only the host, never a URL's credentials, path or query.
+function hostOf(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim().toLowerCase();
+  if (!text.includes("://")) return /^[a-z0-9._-]+$/.test(text) ? text : null;
+  return URL.canParse(text) ? new URL(text).hostname || null : null;
+}
+
+function hostsOf(card: VisibleCard): string[] {
+  const configs =
+    "configs" in card
+      ? Object.keys(card.configs)
+          .filter((key) => key === "workload" || externalPluginOf(key) !== null)
+          .map((key) => card.configs[key])
+      : addressConfigs(card);
+  const hosts = new Set<string>();
+  for (const config of configs) {
+    if (!isJsonObject(config)) continue;
+    const legacy = isJsonObject(config.v2) ? config.v2.addresses : undefined;
+    for (const value of [config.hostname, config.hostnames, config.address, legacy].flat()) {
+      const host = hostOf(value);
+      if (host) hosts.add(host);
+    }
+  }
+  return [...hosts];
+}
+
+function paramOf(value: unknown): DiscoveryParam | null {
+  if (!isJsonObject(value)) return null;
+  const { type, min, max, values, pattern, maxLength } = value;
+  if (
+    type === "int" &&
+    typeof min === "number" &&
+    typeof max === "number" &&
+    Number.isSafeInteger(min) &&
+    Number.isSafeInteger(max) &&
+    min <= max
+  )
+    return { type, min, max };
+  if (
+    type === "enum" &&
+    Array.isArray(values) &&
+    values.length > 0 &&
+    values.length <= 50 &&
+    values.every((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 256)
+  )
+    return { type, values: [...values] };
+  if (type === "string" && typeof pattern === "string" && pattern.length > 0 && pattern.length <= 256) {
+    if (maxLength === undefined) return { type, pattern };
+    if (typeof maxLength === "number" && Number.isInteger(maxLength) && maxLength >= 1 && maxLength <= 1024)
+      return { type, pattern, maxLength };
+  }
+  return null;
+}
+
+function* actionsOf(card: VisibleCard, target: CardMatch, directId?: string) {
+  const config = "configs" in card ? card.configs.actions : card.capabilities.actions?.config;
+  if (!isJsonObject(config)) return;
+  for (const [id, action] of Object.entries(config)) {
+    if (!ACTION_NAME.test(id) || !isJsonObject(action)) continue;
+    const { title, hidden, level, kind } = action;
+    if (hidden !== undefined && typeof hidden !== "boolean") continue;
+    if (directId === undefined ? hidden : id !== directId) continue;
+    if (typeof title !== "string" || !title || (level !== "use" && level !== "control")) continue;
+    if (kind !== undefined && kind !== "command" && kind !== "http") continue;
+    const match: ActionMatch = {
+      kind: "action",
+      id,
+      label: title,
+      cardId: target.id,
+      cardLabel: target.label,
+      room: target.room,
+      place: target.place,
+    };
+    yield { match, action, level, actionKind: kind ?? "command", hidden: hidden === true } as const;
+  }
+}
+
+/** Filter before paging. A suggestion, even the only one, never resolves a partial query. */
+export function findTargets(visible: VisibleState, query: TargetQuery | string = {}): TargetPage {
+  const {
+    text = "",
+    kind,
+    roomId,
+    placeId,
+    cardId,
+    cursor,
+    limit,
+  } = typeof query === "string" ? { text: query } : query;
+  const start = cursor && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0;
+  const size = limit && Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 100) : 25;
+  const matches: DiscoveryTarget[] = [];
+  const term = text.toLowerCase();
+  const host = hostOf(text);
+  let count = 0;
+  let best = 0;
+  let exact: DiscoveryTarget | null = null;
+  function add(target: DiscoveryTarget, hosts: readonly string[] = []) {
+    const id = target.id.toLowerCase();
+    const label = target.label.toLowerCase();
+    const byHost = host !== null && hosts.includes(host);
+    if (!byHost && !id.includes(term) && !label.includes(term) && !hosts.some((item) => item.includes(term)))
+      return;
+    if (count++ >= start && matches.length < size) matches.push(target);
+    if (!term) return;
+    // An Action title is presentation text. Only its declared name identifies it on the card.
+    const byName = target.kind !== "action" && label === term;
+    const rank = target.id === text ? 2 : byName || byHost ? 1 : 0;
+    if (rank > best) {
+      best = rank;
+      exact = target;
+    } else if (rank === best) exact = null;
+  }
+  if (!kind || kind === "card" || kind === "action") {
+    const summarize = contextOf(visible);
+    for (const card of visible.cards) {
+      if (!card.id || (cardId !== undefined && card.id !== cardId)) continue;
+      const match = summarize(card);
+      if (roomId !== undefined && match.room?.id !== roomId) continue;
+      if (placeId !== undefined && match.place?.id !== placeId) continue;
+      if (kind !== "action") add(match, term ? hostsOf(card) : []);
+      if (kind !== "card") for (const { match: action } of actionsOf(card, match)) add(action);
+    }
+  }
+  if (roomId === undefined && placeId === undefined && cardId === undefined) {
+    if (!kind || kind === "room")
+      for (const { id, name } of visible.rooms) if (id) add({ kind: "room", id, label: name });
+    if (!kind || kind === "member")
+      for (const { id, name } of visible.members ?? []) if (id) add({ kind: "member", id, label: name });
+  }
+  return {
+    matches,
+    cursor: count > start + size ? start + size : null,
+    resolution: best === 0 ? "none" : exact === null ? "ambiguous" : "exact",
+    exact,
+  };
+}
+
+export type DiscoveryRef =
+  | { readonly kind: "card" | "room" | "member"; readonly id: string }
+  | { readonly kind: "action"; readonly cardId: string; readonly id: string };
+
+/** An exact card id, or a scoped reference. Only a direct card + Action name can describe a hidden Action. */
+export function describeTarget(
+  visible: VisibleState,
+  id: string | { readonly kind: "card"; readonly id: string },
+): CardDescription | null;
+export function describeTarget(
+  visible: VisibleState,
+  id: Extract<DiscoveryRef, { kind: "action" }>,
+): ActionDescription | null;
+export function describeTarget(visible: VisibleState, id: string | DiscoveryRef): TargetDescription | null;
+export function describeTarget(visible: VisibleState, id: string | DiscoveryRef): TargetDescription | null {
+  const ref = typeof id === "string" ? ({ kind: "card", id } as const) : id;
+  if (!ref.id) return null;
+  if (ref.kind === "room" || ref.kind === "member") {
+    const entry = (ref.kind === "room" ? visible.rooms : visible.members)?.find((item) => item.id === ref.id);
+    return entry ? { kind: ref.kind, id: entry.id, label: entry.name } : null;
+  }
+  const cardId = ref.kind === "action" ? ref.cardId : ref.id;
+  const card = visible.cards.find((item) => item.id === cardId);
+  if (!card || !cardId) return null;
+  const target = contextOf(visible)(card);
+  if (ref.kind === "card")
+    return {
+      ...target,
+      hosts: hostsOf(card),
+      actions: Array.from(actionsOf(card, target), ({ match }) => match),
+    };
+  if (ref.kind !== "action") return null;
+  for (const { match, action, level, actionKind, hidden } of actionsOf(card, target, ref.id)) {
+    const raw = action.params === undefined ? {} : action.params;
+    if (!isJsonObject(raw)) return null;
+    const params: Record<string, DiscoveryParam> = {};
+    for (const [name, value] of Object.entries(raw)) {
+      const param = paramOf(value);
+      if (!ACTION_NAME.test(name) || !param) return null;
+      params[name] = param;
+    }
+    return { ...match, level, actionKind, hidden, params };
+  }
+  return null;
+}
+
+type LookupParents = Pick<TargetQuery, "cardId" | "roomId" | "placeId">;
+export type ChoiceInput =
+  | DiscoveryParam
+  | {
+      readonly type: "target";
+      readonly query: Omit<TargetQuery, keyof LookupParents> & { readonly kind: DiscoveryTarget["kind"] };
+    }
+  | { readonly type: "path" }
+  | { readonly type: "unavailable" | "restricted" };
+
+export type InputChoices =
+  | { readonly kind: "enum"; readonly values: readonly string[] }
+  | { readonly kind: "int"; readonly min: number; readonly max: number }
+  | { readonly kind: "string"; readonly pattern: string; readonly maxLength: number }
+  | (TargetPage & { readonly kind: "targets" })
+  | { readonly kind: "path" | "unavailable" | "restricted" };
+
+/** Static Action declarations need no snapshot. Paths stay on the originating device.
+ * A target lookup only takes exact parent ids, never arbitrary form values or a previous selection. */
+export function choicesFor<const T extends readonly string[]>(
+  input: { readonly type: "enum"; readonly values: T },
+  parents: LookupParents,
+  visible: VisibleState | null,
+): { readonly kind: "enum"; readonly values: T };
+export function choicesFor(
+  input: ChoiceInput,
+  parents: LookupParents,
+  visible: VisibleState | null,
+): InputChoices;
+export function choicesFor(
+  input: ChoiceInput,
+  parents: LookupParents,
+  visible: VisibleState | null,
+): InputChoices {
+  switch (input.type) {
+    case "enum":
+      return { kind: "enum", values: input.values };
+    case "int":
+      return { kind: "int", min: input.min, max: input.max };
+    case "string":
+      return { kind: "string", pattern: input.pattern, maxLength: input.maxLength ?? 256 };
+    case "target": {
+      if (
+        !visible ||
+        (input.query.kind === "member" && !visible.members) ||
+        (input.query.kind === "action" && !parents.cardId)
+      )
+        return { kind: "unavailable" };
+      const { cardId, roomId, placeId } = parents;
+      return {
+        kind: "targets",
+        ...findTargets(visible, {
+          ...input.query,
+          ...(cardId === undefined ? {} : { cardId }),
+          ...(roomId === undefined ? {} : { roomId }),
+          ...(placeId === undefined ? {} : { placeId }),
+        }),
+      };
+    }
+    case "path":
+    case "restricted":
+    case "unavailable":
+      return { kind: input.type };
+  }
+}
