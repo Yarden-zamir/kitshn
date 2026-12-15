@@ -106,10 +106,13 @@ async function request(who: Who, path: string, init: RequestInit = {}) {
 const send = async (who: Who, path: string, init: RequestInit = {}) =>
   worker.fetch(await request(who, path, init), who === "dev" ? DEV_ENV : v3Env);
 
-const op = async (who: Who, name: string, input: unknown) => {
+const op = async (who: Who, name: string, input: unknown, requestId?: string) => {
   const response = await send(who, `/op/${name}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(requestId ? { "x-kitshn-request-id": requestId } : {}),
+    },
     body: JSON.stringify(legacyOpInput(name, input)),
   });
   return { status: response.status, body: (await response.json()) as { ok: boolean; data?: unknown } };
@@ -2408,6 +2411,7 @@ describe("hosts of the production Worker", () => {
     );
     expect(deployVersion.status).toBe(200);
     expect(deployVersion.headers.get("x-kitshn-passive-state")).toBe("1");
+    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe("state.access,state.file_destination");
     expect(await deployVersion.text()).toBe("abc123def456\n");
 
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
@@ -4177,7 +4181,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         stdin: false,
         key: thumbprint,
       };
-      const asked = await op("partner", "exec.run", base);
+      const asked = await op("partner", "exec.run", base, "interactive-run");
+      expect(asked.body).toHaveProperty("requestRecovery", "unavailable");
       expect(asked.status).toBe(202);
       const view = (await (
         await send("owner", `/api/asks/${String(asked.body["askId" as "ok"])}`)
@@ -4366,9 +4371,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     await askingWires(["exec.run", "secrets.inject"]);
     try {
       const call = { cardId: "vps-1", argv: ["backup.sh"], detach: true, secrets: ["my-secrets"] };
-      const asked = await op("partner", "exec.run", call);
+      const asked = await op("partner", "exec.run", call, "backup-request");
       expect(asked.status).toBe(202);
       const askId = (asked.body as { askId?: string }).askId;
+      expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
+        nextAction: { kind: "wait", onApproval: "startJob" },
+      });
       expect(daemon.messages.some((message) => message.type === "job-start")).toBe(false);
       expect((await approveOnce(askId)).body).toEqual({
         ok: true,
@@ -4376,7 +4384,25 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       });
       const started = await daemon.next("job-start");
       expect(started).toMatchObject({ spec: { kind: "run", argv: ["backup.sh"], env: {} }, wait: null });
-      // The approval was the call: the same call again makes a new Ask.
+      const read = async (who: "partner" | "owner") => (await op(who, "ask.read", { askId })).body.data;
+      expect(await read("owner")).toMatchObject({
+        nextAction: { kind: "followJob", cardId: "vps-1", jobId: started.jobId },
+      });
+      expect(await read("partner")).toMatchObject({
+        nextAction: { kind: "verify", reason: "jobUnavailable" },
+      });
+      await inObject((sql) =>
+        sql.exec("UPDATE asks SET spec=json_remove(spec, '$.jobId') WHERE id=?", askId),
+      );
+      expect(await read("owner")).toMatchObject({ nextAction: { kind: "verify", reason: "jobUnavailable" } });
+      expect((await op("partner", "command.status", { requestId: "backup-request" })).body.data).toEqual({
+        op: "exec.run",
+        outcome: "ask",
+        askId,
+      });
+      expect((await op("partner", "exec.run", call, "backup-request")).status).toBe(403);
+      expect(daemon.messages.filter((message) => message.type === "job-start")).toHaveLength(1);
+      // A new intention still makes a new Ask.
       expect((await op("partner", "exec.run", call)).status).toBe(202);
       const stored = await inObject((sql) =>
         JSON.parse(sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id = ?", askId).one().spec),
@@ -4420,6 +4446,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         used: true,
         job,
         next: job,
+        nextAction: { kind: "verify", reason: "unconfirmed" },
       });
       expect((await approveOnce(askId)).status).not.toBe(200);
       expect(daemon.messages.filter((m) => m.type === "job-start")).toHaveLength(1);
@@ -5269,6 +5296,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     try {
       const { thumbprint } = await sessionKey();
       const base = { cardId: "groceries", params: { service: "web" }, key: thumbprint };
+      for (const route of ["action.run", "action.restart"]) {
+        const mixed = await op("partner", route, { ...base, action: "restart", body: { quantity: 2 } });
+        expect(mixed.status).toBe(400);
+      }
       const asked = await op("partner", "action.restart", base);
       expect(asked.status).toBe(202);
       const view = (await (

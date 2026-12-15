@@ -74,15 +74,27 @@ export function matching(entries: readonly PaletteEntry[], query: string): Palet
 export interface PaletteProps {
   readonly entries: readonly PaletteEntry[] | null;
   readonly onClose: () => void;
+  readonly onImport?: (text: string) => string | null;
 }
 
-export function Palette({ entries, onClose }: PaletteProps) {
+export function Palette({ entries, onClose, onImport }: PaletteProps) {
   const [query, setQuery] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const command = (text: string) => onImport && /\bkitshn\s+do\b|^\s*kitshn\s+--/.test(text);
+  const review = (text: string) => {
+    if (!onImport) return;
+    const problem = onImport(text);
+    if (!problem) onClose();
+    else {
+      setQuery("");
+      setError(problem);
+    }
+  };
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const matches = matching(entries ?? [], query);
+  const matches = error || command(query) ? [] : matching(entries ?? [], query);
   const shown = matches.slice(0, limit);
   const current = Math.min(active, shown.length - 1);
   // The groups in the order of `shown`, so the arrow keys move down the list as it reads.
@@ -113,9 +125,21 @@ export function Palette({ entries, onClose }: PaletteProps) {
           aria-expanded="true"
           aria-controls={listId}
           aria-activedescendant={shown[current] ? `${listId}-${current}` : undefined}
-          placeholder="Find a Room, card, Member or action…"
+          placeholder="Search or paste a kitshn do command…"
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          onPaste={(event) => {
+            // A single-line input would silently strip newlines from the pasted command.
+            const text = event.clipboardData.getData("text/plain");
+            if (!command(text)) return;
+            event.preventDefault();
+            review(text);
+          }}
           value={query}
           onChange={(event) => {
+            setError(null);
             setQuery(event.target.value);
             setActive(0);
             setLimit(PAGE_SIZE);
@@ -128,14 +152,24 @@ export function Palette({ entries, onClose }: PaletteProps) {
               setActive((current + step + shown.length) % shown.length);
             } else if (event.key === "Enter") {
               event.preventDefault();
-              if (!event.repeat) run(shown[current]);
+              if (event.repeat) return;
+              if (command(query)) review(query);
+              else run(shown[current]);
             }
           }}
         />
         <ul id={listId} role="listbox" aria-label="Results" className="palette-list">
           {shown.length === 0 && (
             <li role="presentation" className="muted palette-none">
-              {entries ? "Nothing matches." : "Map data is unavailable."}
+              {error ? (
+                <span role="alert">{error}</span>
+              ) : command(query) ? (
+                "Press Enter to review locally."
+              ) : entries ? (
+                "Nothing matches."
+              ) : (
+                "Map data is unavailable."
+              )}
             </li>
           )}
           {groups.map(({ group, items }) => (

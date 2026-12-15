@@ -22,6 +22,7 @@ import {
   SECRETS_READ_ALL,
   VALUES_READ_ALL,
   type Target,
+  type Wire,
   type WireId,
   type Grant,
   type OpOutput,
@@ -124,6 +125,9 @@ const AskSpec = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ requirement: RequirementSchema, needsPasskey: Schema.Boolean })),
   /** When the re-send of a one-shot approval ran (K-1714); null until then. */
   usedAt: Schema.NullOr(Schema.Number),
+  /** Number of scoped command references reserved while this Ask was pending. */
+  requestReferences: Schema.optionalKey(Schema.Number),
+  verifiedFile: Schema.optionalKey(Schema.String),
   oneUse: Schema.optionalKey(Schema.Boolean),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
@@ -137,6 +141,7 @@ const AskSpec = Schema.Struct({
   publicWire: Schema.optionalKey(Schema.Boolean),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
+  jobId: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
   revoked: Schema.optionalKey(Schema.Boolean),
   /**
@@ -834,6 +839,36 @@ export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: 
   ]);
 }
 
+export function previousWireEffect(
+  graph: Graph,
+  wire: Wire,
+  verb: "Replace" | "Remove" | "Replace or remove",
+) {
+  return `${verb} ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`;
+}
+
+/** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
+export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">, publicWire: boolean) {
+  const effects: string[] = [];
+  const scope = grant.ops === null ? "full " : "";
+  const lifetime = grant.endsAt === null ? " permanently" : "";
+  effects.push(
+    `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`,
+  );
+  if (publicWire) effects.push("This Wire includes Everyone. Anyone on the internet receives this access.");
+  const recipient = graph.members.get(grant.who);
+  if (recipient?.kind !== "leaf") {
+    const audience = [...leavesOf(graph, grant.who)].filter((id) =>
+      receivesWire(grant, getLeaf(graph, id).verifier),
+    );
+    const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
+    effects.push(
+      `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
+    );
+  }
+  return effects;
+}
+
 /** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
 export function proposedEffects(graph: Graph, spec: AskSpec, now: number): string[] {
   const effects: string[] = [];
@@ -903,32 +938,12 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
     );
   }
   if (spec.requestedWire) {
-    const grant = spec.requestedWire;
-    const scope = grant.ops === null ? "full " : "";
-    const lifetime = grant.endsAt === null ? " permanently" : "";
-    effects.push(
-      `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`,
-    );
-    if (spec.publicWire)
-      effects.push("This Wire includes Everyone. Anyone on the internet receives this access.");
-    const recipient = graph.members.get(grant.who);
-    if (recipient?.kind !== "leaf") {
-      const audience = [...leavesOf(graph, grant.who)].filter((id) =>
-        receivesWire(grant, getLeaf(graph, id).verifier),
-      );
-      const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
-      effects.push(
-        `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
-      );
-    }
+    effects.push(...requestedWireEffects(graph, spec.requestedWire, spec.publicWire === true));
     effects.push("Approval permits one creation of this Wire.");
   }
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);
-    if (wire)
-      effects.push(
-        `Replace or remove ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`,
-      );
+    if (wire) effects.push(previousWireEffect(graph, wire, "Replace or remove"));
   }
   if (spec.requirements.length > 1 && !moves.has(spec.op))
     for (const need of spec.requirements)

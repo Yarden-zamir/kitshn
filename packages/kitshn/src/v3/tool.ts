@@ -1,7 +1,7 @@
 // `kitshn tool list` and `kitshn tool call`: the MCP tools of kitshn (`POST /mcp`, docs/v3/architecture.md section
 // 6.1) from a shell, with the same credentials as every other command. `kitshn mcp` (mcp-stdio.ts) sends its messages
 // through `postMcp` too.
-import { INTENT_ARG } from "@kitshn/core/client";
+import { INTENT_ARG, ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
 import { INTENT_CONFLICT } from "./syntax.ts";
 import { fail } from "../cli-error.ts";
 import { askLink, type Credentials, type Fetch } from "./client.ts";
@@ -150,7 +150,10 @@ export async function toolCall(
       typeof structured["askUrl"] === "string"
         ? structured["askUrl"]
         : askLink(target.server, structured["askId"]);
-    throw new AskedError(`${name} waits for approval. Approve it here: ${url}`);
+    throw new AskedError(
+      `${name} waits for approval. Approve it here: ${url}` +
+        (structured["requestRecovery"] === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+    );
   }
   if (result["isError"] === true) {
     if (options.json) io.out(JSON.stringify(result, null, 2));

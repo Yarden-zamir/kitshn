@@ -268,8 +268,7 @@ export const Peer = Schema.Struct({
 });
 export type Peer = typeof Peer.Type;
 
-/** A hostname of an exposure: lowercase labels, as Cloudflare DNS takes them. */
-export const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+export { HOSTNAME } from "@kitshn/core/client";
 
 /**
  * Capability 5: `machine` state belongs to one machine; `shared` state belongs to the plugin on every machine of this

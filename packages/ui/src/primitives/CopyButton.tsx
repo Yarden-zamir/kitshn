@@ -6,7 +6,15 @@ const COPY_TEXT: Record<Copy, string> = { idle: "Copy", copied: "Copied", failed
 export const COPY_RESET_MS = 1500;
 
 /** Copies `text` and says so in its label for a moment. `label` names what it copies for screen readers. */
-export function CopyButton({ text, label }: { readonly text: string; readonly label: string }) {
+export function CopyButton({
+  text,
+  label,
+  idle = "Copy",
+}: {
+  readonly text: string;
+  readonly label: string;
+  readonly idle?: string;
+}) {
   const [copy, setCopy] = useState<Copy>("idle");
 
   useEffect(() => {
@@ -20,13 +28,13 @@ export function CopyButton({ text, label }: { readonly text: string; readonly la
       size="sm"
       aria-label={label}
       onClick={() =>
-        navigator.clipboard.writeText(text).then(
+        (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(
           () => setCopy("copied"),
           () => setCopy("failed"),
         )
       }
     >
-      <span aria-live="polite">{COPY_TEXT[copy]}</span>
+      <span aria-live="polite">{copy === "idle" ? idle : COPY_TEXT[copy]}</span>
     </Button>
   );
 }

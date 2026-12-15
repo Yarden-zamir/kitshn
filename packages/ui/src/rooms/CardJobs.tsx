@@ -3,12 +3,14 @@
 // a row that says so, with the next and last scheduled run from `actions.schedules`. A Job row shows its state (`lost`
 // too) and exit code, its output in the Session viewer, and Attach and Stop where the viewer may use them.
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
 import { useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
+import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -190,6 +192,8 @@ export function CardActions(props: CardActionsProps) {
         (selected ? (
           <ParamsDialog
             card={card}
+            viewer={viewer}
+            graph={graph}
             {...selected}
             onClose={() => setOpen(null)}
             onRun={(params, intent) => {
@@ -272,7 +276,8 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (job
     return {
       text:
         "askId" in result
-          ? `${action.title} waits for an approval. It starts once someone approves the Ask.`
+          ? `${action.title} waits for an approval. It starts once someone approves the Ask.` +
+            (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,
     };
@@ -310,8 +315,8 @@ function runInterruption(error: unknown): Outcome {
   return UNCONFIRMED;
 }
 
-export function selectAction(card: Card, viewer: MemberId, name: string) {
-  return { cardId: card.id, version: card.capabilities.actions?.version, viewer, name };
+export function selectAction(card: Card, viewer: MemberId, name: string, imported?: DoDraft) {
+  return { cardId: card.id, version: card.capabilities.actions?.version, viewer, name, imported };
 }
 export type ActionSelection = ReturnType<typeof selectAction>;
 
@@ -403,6 +408,9 @@ export function PaletteAction({
   return (
     <ParamsDialog
       card={card}
+      viewer={viewer}
+      graph={graph}
+      imported={selection.imported}
       action={action}
       gate={gate}
       onClose={onClose}
@@ -425,6 +433,9 @@ export function PaletteAction({
 
 interface ParamsDialogProps {
   readonly card: Card;
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly imported?: DoDraft | undefined;
   readonly action: CardAction;
   readonly gate: Gate;
   readonly onClose: () => void;
@@ -432,16 +443,39 @@ interface ParamsDialogProps {
 }
 
 /** The params of an Action, checked as the Worker checks them; the "Why?" step when the run makes an Ask. */
-function ParamsDialog({ card, action, gate, onClose, onRun }: ParamsDialogProps) {
+function ParamsDialog({ card, graph, viewer, imported, action, gate, onClose, onRun }: ParamsDialogProps) {
   const formId = useId();
   const sent = useRef(false);
   const inputs = actionFields(action);
   const [drafts, setDrafts] = useState<ParamDrafts>(() =>
-    Object.fromEntries(inputs.map(({ name }) => [name, ""])),
+    Object.fromEntries(inputs.map(({ name }) => [name, String(imported?.params[name] ?? "")])),
   );
   const [touched, setTouched] = useState<ReadonlySet<string> | "all">(new Set());
   const checked = paramsOf(inputs, drafts);
   const errors = !checked.ok ? checked.errors : null;
+  const server = window.location.origin;
+  const member = memberName(graph, viewer);
+  const transfer = (hasIntent: boolean) => {
+    if (hasIntent)
+      return <p className="muted ask-why-hint">Your reason stays on this map. Send the Ask here.</p>;
+    const result = formatDoDraft(
+      {
+        server,
+        cardId: card.id,
+        action: action.name,
+        detach: true,
+        params: checked.ok ? checked.params : {},
+      },
+      { cards: [card], rooms: [] },
+    );
+    if (!result.ok) return null;
+    return (
+      <div className="action-transfer">
+        <CopyButton text={result.command} label="Copy CLI" idle="Copy CLI" />
+        <span className="muted">The CLI uses its own signed-in Member.</span>
+      </div>
+    );
+  };
   const fields = (
     <>
       <div className="action-target">
@@ -449,6 +483,18 @@ function ParamsDialog({ card, action, gate, onClose, onRun }: ParamsDialogProps)
         <span className="mono muted">
           {card.id} · {action.name}
         </span>
+        <span className="mono muted">{server}</span>
+        <span>
+          Member · <bdi>{member}</bdi>
+          {member !== viewer && (
+            <>
+              {" "}
+              <bdi className="mono">({viewer})</bdi>
+            </>
+          )}{" "}
+          · Detached
+        </span>
+        {imported && <strong>Imported draft · You will submit a new request.</strong>}
       </div>
       {inputs.map(({ name, choices }) => {
         const change = (value: string) => setDrafts({ ...drafts, [name]: value });
@@ -510,6 +556,8 @@ function ParamsDialog({ card, action, gate, onClose, onRun }: ParamsDialogProps)
         gate={gate}
         action={action.title}
         ready={checked.ok}
+        explicitSend={!!imported}
+        transfer={transfer}
         onClose={onClose}
         onSend={(intent) => submit(intent)}
       >
@@ -524,7 +572,12 @@ function ParamsDialog({ card, action, gate, onClose, onRun }: ParamsDialogProps)
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" form={formId}>
+          <Button
+            variant="primary"
+            type={imported ? "button" : "submit"}
+            form={formId}
+            onClick={imported ? () => submit() : undefined}
+          >
             Run{gate.kind === "passkey" ? " 🔑" : ""}
           </Button>
         </>
@@ -535,10 +588,11 @@ function ParamsDialog({ card, action, gate, onClose, onRun }: ParamsDialogProps)
         className="ask-why"
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          if (!imported) submit();
         }}
       >
         {fields}
+        {transfer(false)}
       </form>
     </Dialog>
   );

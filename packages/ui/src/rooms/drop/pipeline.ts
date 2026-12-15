@@ -10,6 +10,7 @@ import {
   isMachineCard,
 } from "@kitshn/core/client";
 import type { PluginsList } from "@kitshn/edge/reads";
+import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import { cardFace } from "../face.ts";
 import { DropFailed } from "./deploy.ts";
 import { canRunImmediately, dropMachinesOf, matchDropPayload } from "./matchers.ts";
@@ -80,7 +81,7 @@ export const DEMO_DROP =
 
 /** The ops of a drop on the demo map (no Worker): every call refuses with `DEMO_DROP`, so nothing pretends to deploy. */
 export const demoDropOps: DropOps = {
-  kernel: () => Promise.reject(new Error(DEMO_DROP)),
-  plugin: () => Promise.reject(new Error(DEMO_DROP)),
+  kernel: () => Promise.reject(new PluginOpRefused(DEMO_DROP)),
+  plugin: () => Promise.reject(new PluginOpRefused(DEMO_DROP)),
   deployBundle: () => Promise.reject(new Error(DEMO_DROP)),
 };

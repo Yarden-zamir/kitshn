@@ -1,17 +1,21 @@
 // `kitshn share <port>` with no --card: shares a local port for as long as the command runs. It makes a `local-port`
 // card on the machine, starts its exposure (`localhost.share`), and deletes the card on Ctrl-C, SIGTERM or at the end
 // of --ttl. With --public, a Wire of `everyone` that ends at the same time lets anyone open it.
+import { HOSTNAME, zoneCardId, zoneOfCard, type CardId } from "@kitshn/core/client";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { errorText, fail } from "../cli-error.ts";
-import { AskedError, EXIT, callData, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
+import { ASK_RECOVERY_LIMIT, approvalDecision } from "@kitshn/core/client";
+import { askLink } from "./client.ts";
+import { CliError, errorText, fail } from "../cli-error.ts";
+import { AskedError, EXIT, callData, dataOf, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
 import { shareTtlOf } from "./syntax.ts";
-import { findPlace, readState, type Place, type Remote } from "./remote.ts";
+import { findPlace, pollAsk, readState, type Place, type Remote } from "./remote.ts";
 
 const DEFAULT_TTL = "1h";
 
 export interface EphemeralShare {
+  readonly approvalMs?: number;
   readonly port: number;
   readonly ttl: string | undefined;
   readonly room: string | undefined;
@@ -115,13 +119,17 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       ? (state.cards.find((card) => card.id === machine.placeId)?.roomId ??
         usage(`kitshn does not show the Room of ${machine.name}: name one with --room.`))
       : roomOf(state.rooms, share.room);
-  const zone = state.cards.flatMap((card) => (card.look === "zone" ? [card.title] : []))[0] ?? state.zone;
-  const hostname =
-    share.hostname ??
-    (zone === null
-      ? usage("kitshn shows no zone for the address: name one with --hostname.")
-      : `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`);
-  // Catch signals before creating the card and keep catching through cleanup so Ctrl-C never leaks the card.
+  let hostname = share.hostname;
+  if (hostname === undefined) {
+    const card = state.cards.find((card) => card.look === "zone" || Object.hasOwn(card.configs, "zone"));
+    const zone = card ? zoneOfCard(card.id as CardId) : state.zone;
+    if (zone === null || (card && zoneCardId(zone) !== card.id))
+      return usage("kitshn shows no valid zone for the address. Supply a name with --hostname.");
+    hostname = `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`;
+  }
+  if (!HOSTNAME.test(hostname)) return usage("Use a lowercase DNS name such as --hostname app.example.com.");
+  // Interrupt approval reads on Ctrl-C. Never abandon a mutation in flight.
+  const stop = new AbortController();
   let signalled = false;
   let resolveSignal = () => {};
   const signalPromise = new Promise<"signal">((done) => {
@@ -130,33 +138,66 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   const stopSignal =
     io.onSignal?.(() => {
       signalled = true;
+      stop.abort();
       resolveSignal();
     }) ?? (() => {});
   const name = `localhost:${share.port} on ${machine.name}`;
   let cardId: string | null = null;
   let exposed = false;
+  // A thrown transport error can follow a commit. Compensate only a confirmed refusal.
+  let keep = false;
+  const setup = async (op: string, input: Record<string, unknown>) => {
+    keep = true;
+    let answer = await client.call(op, input);
+    if (!answer.ok && "askId" in answer && share.approvalMs !== undefined && !signalled) {
+      const { askId } = answer;
+      io.err(`kitshn: ${op} needs approval. Choose Once at ${askLink(client.server, askId)}`);
+      if (answer.requestRecovery === "unavailable") io.err(ASK_RECOVERY_LIMIT);
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(share.approvalMs)]);
+      const { data } = await pollAsk(remote, askId, share.approvalMs, signal);
+      const decision = approvalDecision(data, askId, op);
+      if (signal.aborted || decision === "pending")
+        throw new AskedError(`Stopped waiting for ${op}. Check the Ask before continuing.`);
+      if (decision === "denied" || decision === "expired") {
+        keep = false;
+        return fail(`${op} approval ${decision}.`);
+      }
+      if (decision !== "retryExact")
+        return fail(`Check the Ask and the target. The CLI did not retry ${op}.`);
+      if (typeof input["endsAt"] === "number" && input["endsAt"] <= Date.now()) {
+        keep = false;
+        return fail("The public share expired while waiting for approval.");
+      }
+      answer = await client.call(op, input);
+    }
+    keep =
+      !answer.ok &&
+      ("askId" in answer || answer.error.unconfirmed === true || answer.error.code === "internal");
+    return dataOf(client, op, answer);
+  };
   try {
-    const created = await callData(client, "card.create", {
+    const created = await setup("card.create", {
       name,
       roomId,
       placeId: machine.placeId,
       capabilities: { workload: { driver: "local-port", hostname } },
     });
     cardId = isRecord(created) && typeof created["cardId"] === "string" ? created["cardId"] : null;
-    if (cardId === null) return fail("card.create answered with no cardId.");
+    if (!cardId) return fail("card.create answered with no cardId. Check the map before trying again.");
     const label = nameWithId(name, cardId);
     if (signalled) {
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
-    const shared = await callData(client, "localhost.share", { cardId, hostname, port: share.port });
+    const shared = await setup("localhost.share", { cardId, hostname, port: share.port });
     exposed = true;
     if (signalled) {
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
-    if (share.public)
-      await callData(client, "wire.set", {
+    const publicEnd = share.public ? Date.now() + ttl : null;
+    if (publicEnd !== null)
+      await setup("wire.set", {
         wireId: null,
         targetKind: "card",
         targetId: cardId,
@@ -166,31 +207,32 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
         needsPasskey: false,
         asks: null,
         // The card goes when the command ends; the end of the Wire also holds if the command dies first.
-        endsAt: Date.now() + ttl,
+        endsAt: publicEnd,
       });
     if (signalled) {
       io.err(`kitshn: stopping; removing ${label}.`);
       return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
+    const remaining = publicEnd === null ? ttl : publicEnd - Date.now();
+    if (remaining <= 0) return fail("The public share expired during setup.");
     io.out(`https://${hostname}`);
     if (isRecord(shared) && shared["online"] === false)
       io.err(
         `kitshn: nothing listens on port ${share.port} yet; the address shows the offline page until it does.`,
       );
-    io.err(`kitshn: Ctrl-C to stop; expires in ${ttlText}.`);
-    const reason = await waitForStop(io, ttl, signalPromise);
+    const duration = ttl - remaining >= 1000 ? Math.ceil(remaining / 1000) + "s" : ttlText;
+    io.err(`kitshn: Ctrl-C to stop; expires in ${duration}.`);
+    const reason = await waitForStop(io, remaining, signalPromise);
     io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${label}.`);
     return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
   } catch (error) {
-    if (cardId !== null) {
-      if (error instanceof AskedError) {
-        io.err(
-          `kitshn: keeping temporary card ${nameWithId(name, cardId)} for approval; delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
-        );
-      } else {
-        await removeCard(remote, cardId, name, exposed);
-      }
+    if (keep) {
+      const kept = cardId === null ? "" : `keeping temporary card ${nameWithId(name, cardId)}. `;
+      io.err(`kitshn: ${kept}No cleanup timer is running. Check Activity and the map before trying again.`);
+    } else if (cardId !== null) {
+      await removeCard(remote, cardId, name, exposed);
     }
+    if (!(error instanceof CliError)) return fail(`Share outcome unconfirmed. ${errorText(error)}`);
     throw error;
   } finally {
     stopSignal();
@@ -219,11 +261,18 @@ async function removeCard(remote: Remote, cardId: string, name: string, exposed:
     io.err(`kitshn: localhost.stop failed (${errorText(error)}); deleting the card anyway.`);
   }
   try {
-    await callData(client, "card.delete", { cardId });
+    const answer = await client.call("card.delete", { cardId });
+    if (!answer.ok && "error" in answer && !answer.error.unconfirmed && answer.error.code !== "internal") {
+      io.err(
+        `kitshn: could not delete ${nameWithId(name, cardId)} (${answer.error.message}). Delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
+      );
+      return false;
+    }
+    dataOf(client, "card.delete", answer);
     return true;
   } catch (error) {
     io.err(
-      `kitshn: could not delete ${nameWithId(name, cardId)} (${errorText(error)}). Delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
+      `kitshn: could not delete ${nameWithId(name, cardId)} (${errorText(error)}). Check Activity and the map before trying again.`,
     );
     return false;
   }

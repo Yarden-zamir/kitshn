@@ -32,6 +32,7 @@ import {
   type FlagSpec,
   type Scope,
 } from "./commands.ts";
+import { LEVELS } from "@kitshn/core/client";
 import { choicesFor, describeTarget, type DiscoveryParam } from "@kitshn/core/discovery";
 import { discoverySupport, paramHint, passiveState, supportsPassive } from "./discover.ts";
 import { AskedError, callData, isRecord } from "./common.ts";
@@ -154,7 +155,18 @@ export interface Candidate {
 /** A kind of name that comes from kitshn, with the word before it where it needs one. */
 export type Dynamic =
   | {
-      readonly kind: "machine" | "card" | "action-card" | "store" | "stores" | "op" | "tool" | "room" | "ask";
+      readonly kind:
+        | "machine"
+        | "card"
+        | "member"
+        | "action-card"
+        | "store"
+        | "stores"
+        | "wire-op"
+        | "op"
+        | "tool"
+        | "room"
+        | "ask";
     }
   | {
       readonly kind: "param";
@@ -243,6 +255,8 @@ function planOf(
       return { ...NONE, files: "dirs" };
     case "cp-end":
       return { ...NONE, files: "files", dynamic: { kind: "machine-path" } };
+    case "level":
+      return { ...NONE, candidates: LEVELS.map((value) => ({ value })) };
     case "shell":
       return { ...NONE, candidates: COMPLETION_SHELLS.map((value) => ({ value })) };
     case "command":
@@ -346,7 +360,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   const index = positionals.length;
   if ((command === "ls" || command === "show") && (kind === "room" || kind === "member" || kind === "action"))
     return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "target", type: kind } : null };
-  if (command === "do" && index >= 2) {
+  if ((command === "do" || command === "draft") && index >= 2) {
     const eq = current.indexOf("=");
     return {
       ...NONE,
@@ -505,16 +519,24 @@ function storeCandidates(state: StateNames): Candidate[] {
 /** The candidates of one dynamic kind. */
 export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): Promise<Candidate[]> {
   switch (dynamic.kind) {
+    case "wire-op":
+      // These tool names need an Action name or key before they describe a Wire permission.
+      return (await source.tools()).filter(
+        ({ value }) => !["action.run", "secrets.read", "values.read"].includes(value),
+      );
     case "op":
     case "tool":
       return [...(await source.tools())];
-
+    case "member":
     case "target": {
-      if (dynamic.type === "action")
+      if (dynamic.kind === "target" && dynamic.type === "action")
         return (await source.state()).cards.flatMap((card) =>
           card.actions.map((a) => ({ value: a.name, about: card.title })),
         );
-      const rows = dynamic.type === "room" ? (await source.state()).rooms : await source.members?.();
+      const rows =
+        dynamic.kind === "target" && dynamic.type === "room"
+          ? (await source.state()).rooms
+          : await source.members?.();
       return (rows ?? []).map(({ id, name }) => ({ value: id, about: name }));
     }
     case "param": {

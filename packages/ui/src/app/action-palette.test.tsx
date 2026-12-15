@@ -111,6 +111,115 @@ async function search(text: string) {
   return { palette, input };
 }
 const dialog = async (name: string) => within(await screen.findByRole("dialog", { name }));
+const paste = (input: HTMLElement, text: string) =>
+  fireEvent.paste(input, { clipboardData: { getData: () => text } });
+
+describe("local Action drafts", () => {
+  it("pastes into an editable detached form, copies the current values and submits only on Run", async () => {
+    const fruit = `Jo's "梨"`;
+    const { runAction, checkPassive } = await fixture([
+      capabilityCard({
+        id: "cart",
+        roomId: "home-lab",
+        placeId: "studio",
+        capabilities: {
+          actions: {
+            adjust: {
+              title: "Adjust cart",
+              level: "use",
+              run: ["private", "{item}", "{count}", "{sync}"],
+              params: {
+                item: { type: "enum", values: [fruit, "pears"] },
+                count: { type: "int", min: 0, max: 10 },
+                sync: { type: "enum", values: ["false", "true"] },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+    const href = window.location.href;
+    const { input } = await search("");
+    paste(input, `kitshn do cart adjust 'item=Jo'"'"'s "梨"' count=0 sync=false --detach`);
+    const form = await dialog("Adjust cart");
+    expect(form.getByText("cart · adjust")).toBeTruthy();
+    expect(form.getByText(window.location.origin)).toBeTruthy();
+    expect(form.getByText("you")).toBeTruthy();
+    expect(form.getByText(/Imported draft/)).toBeTruthy();
+    const count = form.getByLabelText(/count/);
+    expect((count as HTMLInputElement).value).toBe("0");
+    expect(form.getByRole("button", { name: fruit }).getAttribute("aria-pressed")).toBe("true");
+    expect(form.getByRole("button", { name: "false" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.submit(count.closest("form")!);
+    fireEvent.change(count, { target: { value: "3" } });
+    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    try {
+      fireEvent.click(form.getByRole("button", { name: "Copy CLI" }));
+      await form.findByText("Copied");
+      expect(copy).toHaveBeenCalledExactlyOnceWith(
+        `kitshn do cart adjust 'item=Jo'"'"'s "梨"' count=3 sync=false --detach --server ${window.location.origin}`,
+      );
+    } finally {
+      copy.mockRestore();
+    }
+    expect(window.location.href).toBe(href);
+    checkPassive();
+    fireEvent.click(form.getByRole("button", { name: "Run" }));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith(
+      "cart",
+      expect.objectContaining({ name: "adjust" }),
+      { item: fruit, count: 3, sync: "false" },
+      { passkey: false, intent: undefined },
+    );
+    await screen.findByText("Job job-1 started.");
+  });
+
+  it("keeps private reasons in the original form and leaves existing Asks untouched on cancel", async () => {
+    const { checkPassive } = await fixture();
+    const { input } = await search("");
+    paste(input, "kitshn do shared search --detach");
+    const form = await dialog("Ask dana");
+    expect(form.getByRole("button", { name: "Copy CLI" })).toBeTruthy();
+    const why = form.getByLabelText(/Why/);
+    fireEvent.change(why, { target: { value: "private reason" } });
+    expect(form.queryByRole("button", { name: "Copy CLI" })).toBeNull();
+    fireEvent.submit(why.closest("form")!);
+    fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+    checkPassive();
+  });
+
+  it("rechecks the map viewer on an imported draft and never transfers the previous identity", async () => {
+    const { reload, runAction } = await fixture();
+    const { input } = await search("");
+    paste(input, "kitshn do shared search --detach");
+    await dialog("Ask dana");
+    await reload({ viewer: "claude-laptop" as MemberId });
+    await dialog("Action unavailable");
+    expect(screen.queryByRole("button", { name: "Send Ask" })).toBeNull();
+    expect(runAction).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported commands locally without displaying pasted values or falling back to search", async () => {
+    const { checkPassive } = await fixture();
+    const { input, palette } = await search("");
+    for (const [args, hint] of [
+      ["list search", "foreground"],
+      ["list search --detach --as-machine", "Only --detach"],
+      ["list search --detach --server https://other.test", "same server"],
+      ["list search --detach\n--as-machine", "shell syntax"],
+      ["list set item=apples count=0 note=private --detach", "public choices"],
+      ["list refresh --detach", "unavailable"],
+      ["Groceries search --detach", "unavailable"],
+    ] as const) {
+      paste(input, "kitshn do " + args);
+      expect(palette.getByRole("alert").textContent).toContain(hint);
+      expect((input as HTMLInputElement).value).toBe("");
+      expect(palette.queryByRole("option")).toBeNull();
+      fireEvent.keyDown(input, { key: "Enter" });
+    }
+    checkPassive();
+  });
+});
 
 describe("Action discovery from the loaded map", () => {
   it("distinguishes same-name targets, checks the typed fields and submits once to the chosen card", async () => {
@@ -137,6 +246,8 @@ describe("Action discovery from the loaded map", () => {
     fireEvent.change(note, { target: { value: "ripe" } });
     fireEvent.change(count, { target: { value: "0" } });
     fireEvent.click(form.getByRole("button", { name: "pears" }));
+    expect(form.queryByRole("button", { name: "Copy CLI" })).toBeNull();
+    expect(form.queryByText(/original client/)).toBeNull();
     checkPassive();
     await userEvent.dblClick(run);
     expect(runAction).toHaveBeenCalledExactlyOnceWith(
@@ -221,7 +332,10 @@ describe("Action discovery from the loaded map", () => {
     fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
     await reload({ graph: { ...graph, cards: graph.cards.filter((card) => card.id !== "shared") } });
     expect(screen.getByText("Sending request…")).toBeTruthy();
-    await act(async () => pending.resolve({ ok: false, askId: "request-1" as AskId }));
+    await act(async () =>
+      pending.resolve({ ok: false, askId: "request-1" as AskId, requestRecovery: "unavailable" }),
+    );
+    expect(await screen.findByText(/Save the Ask link/)).toBeTruthy();
     expect(await screen.findByRole("link", { name: "Open the Ask ↗" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open Activity" })).toBeNull();
     expect(runAction).toHaveBeenCalledTimes(1);

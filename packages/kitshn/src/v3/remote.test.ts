@@ -304,6 +304,17 @@ describe("kitshn run", () => {
 });
 
 describe("kitshn do", () => {
+  it("keeps explicit stdin on the direct Action session without a structured edit", async () => {
+    const machine = fakeMachine(echoJob(0));
+    const bytes = Buffer.from([0x61, 0x00, 0xff]);
+    const code = await cli(["do", "web", "adjust", "--stdin"], (call) => machine.grant(call), machine, {
+      input: () => chunks(bytes),
+    });
+    expect(code, lines.join("\n")).toBe(EXIT.ok);
+    expect(op("action.adjust")?.input).toMatchObject({ cardId: "web", stdin: true });
+    expect(op("actions.edit_v1")).toBeUndefined();
+    expect(Buffer.concat(stdout)).toEqual(bytes);
+  });
   it("calls action.<name> with typed params, and refuses a name that could change the op path", async () => {
     const done = {
       kind: "done",
@@ -1029,6 +1040,17 @@ describe("kitshn jobs and asks", () => {
     expect(askIdOf("a%2F1")).toBe("a%2F1");
   });
 
+  it("prints an exact Job lookup without resubmitting the approved call", async () => {
+    const status = run({
+      askId: "a1",
+      state: "approved",
+      next: "Job started.",
+      nextAction: { kind: "followJob", cardId: "list", jobId: "j1" },
+    });
+    expect(await cli(["asks", "wait", "a1"], () => status, null)).toBe(EXIT.ok);
+    expect(lines).toContain("kitshn jobs list j1");
+    expect(server!.calls.map((call) => call.path)).toEqual(["/op/ask.read"]);
+  });
   it("waits with no --timeout until kitshn says the Ask is no longer pending, even past its expiresAt", async () => {
     const states = ["pending", "pending", "expired"];
     const sleeps: number[] = [];
@@ -1036,7 +1058,7 @@ describe("kitshn jobs and asks", () => {
     expect(await cli(["asks", "wait", "a1"], read, null, { sleep: async (ms) => void sleeps.push(ms) })).toBe(
       EXIT.failed,
     );
-    expect(sleeps).toEqual([2000, 2000]);
+    expect(sleeps).toEqual([2000, 4000]);
   });
 });
 

@@ -78,6 +78,33 @@ describe("AskApp", () => {
     expect(screen.queryByText("App access approved")).toBeNull();
   });
 
+  it("flushes one Worker decision on pagehide and reconciles a lost answer from the Ask feed", async () => {
+    const ask = makeAsk({
+      op: "cf-app.deploy",
+      level: "control",
+      command: "cf-app.deploy control on card:riffle · Module SHA-256 " + "a".repeat(64),
+    });
+    const { source, push } = await mount([ask]);
+    expect(screen.getByText(/Module SHA-256/).textContent).toContain("a".repeat(64));
+    source.answer.mockRejectedValueOnce(new TypeError("disconnected"));
+    await press(/^Approve/);
+    expect(source.answer).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(screen.getByText("Could not confirm the answer. Refresh before retrying.")).toBeTruthy();
+    const choice = { duration: "once", targetScope: "card", opScope: "op" } as const;
+    act(() =>
+      push({ ...ask, state: { status: "approved", by: "ana", byYou: true, choice, wire: { kind: "none" } } }),
+    );
+    await wait(UNDO_MS);
+    expect(status()).toBe("APPROVED");
+    expect(source.answer).toHaveBeenCalledExactlyOnceWith(
+      { askId: ask.id, answer: "approve", ...choice },
+      { passkey: false, keepalive: true },
+    );
+  });
+
   it("queues approval with Undo, sends after 5 s, then shows the countdown and revokes the Wire", async () => {
     const { source } = await mount([makeAsk({ requested: "1h" })]);
     expect(status()).toBe("PENDING");

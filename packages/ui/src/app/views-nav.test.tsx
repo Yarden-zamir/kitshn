@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { App } from "./App.tsx";
 
@@ -17,6 +18,47 @@ const nav = () => screen.getByRole("navigation", { name: "Views" });
 const ready = () => screen.findByRole("region", { name: "Room Games" });
 
 describe("view nav", () => {
+  it("selects only visible exact card IDs without opening an inspector or calling an operation", async () => {
+    window.history.replaceState(null, "", "/#card/riffle");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ livePreviewsAbove: 0, overviewBelow: 0 }));
+    vi.spyOn(source, "load").mockResolvedValue({
+      ...snapshot,
+      layout: {
+        ...snapshot.layout,
+        slots: { "card:riffle": { col: 0, row: 0, w: 3, h: 2 } },
+        display: { "card:riffle": { livePreview: "on" } },
+      },
+    });
+    const calls = [
+      vi.spyOn(source, "runAction"),
+      vi.spyOn(source, "call"),
+      vi.spyOn(source.jobs, "list"),
+      vi.spyOn(source, "actionSchedules"),
+      vi.spyOn(source.apps, "diagnostics"),
+      vi.spyOn(source.asks, "answer"),
+    ];
+    render(<App demo source={source} />);
+    await ready();
+    const selected = () => document.querySelector(".tile.selected")?.getAttribute("data-card");
+    expect(selected()).toBe("riffle");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelector("[data-card=riffle] iframe")).toBeNull();
+    const visit = (hash: string) => {
+      window.history.replaceState(null, "", "/" + hash);
+      fireEvent(window, new Event("hashchange"));
+    };
+    visit("#card/riff");
+    expect(selected()).toBeUndefined();
+    expect(screen.getByText("This card is unavailable.")).toBeTruthy();
+    visit("#card/riffle");
+    expect(selected()).toBe("riffle");
+    visit("");
+    expect(selected()).toBeUndefined();
+    expect(document.querySelector("[data-card=riffle] iframe")).toBeTruthy();
+    for (const call of calls) expect(call).not.toHaveBeenCalled();
+  });
   it("returns to the map from a deep link with the Kitshn title", async () => {
     window.history.replaceState(null, "", "/#releases/riffle");
     renderApp();

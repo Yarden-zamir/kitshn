@@ -21,8 +21,10 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`restart`](#restart-npm-and-daemon) | npm and daemon | Restarts Compose containers. | Check the selected services, fresh logs and health. | No new release. |
 | [`logs`](#logs-npm-and-daemon) | npm and daemon | Reads or follows plugin logs. Resolving the plugin can run local recipe code. | Match the card, provider and timestamps to the event. | Live output and line limits depend on the provider. |
 | [`stats`](#stats-npm-and-daemon) | npm and daemon | Reads recorded resource usage. | Check the card, sample times and window. | Only machine and Compose metrics. |
+| [`access`](#access-npm-and-daemon) | npm and daemon | Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change. | Check the Ask decision and look up effective access again for the affected Member. | Edits and revocations apply only to direct card Wires. A partial view can hide inherited access. |
 | [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a port or publishes a file. A public port share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | File uploads require an existing single-file card. No exact approval replay for file bytes. |
 | [`run`](#run-npm-and-daemon) | npm and daemon | Runs a process as the daemon user. Sync can transfer workspace files both ways. | Check the exit status or follow the returned Job ID and inspect outputs. | A client-owned Session can stop on disconnect. |
+| [`draft`](#draft-npm-and-daemon) | npm and daemon | Prepares a detached Action for review using passive discovery. | Check the exact card, Action and inputs in the map palette before submitting. | No dispatch or authority transfer. Excludes free text, secrets and foreground work. |
 | [`do`](#do-npm-and-daemon) | npm and daemon | Runs the selected card Action. Its code determines external effects. | Check the result or Job, then verify the intended change in the app. | An approved Ask alone cannot prove execution. |
 | [`ssh`](#ssh-npm-and-daemon) | npm and daemon | Opens an SSH session or runs a remote command. | Check the remote account and command exit status. | No root or alternate OS account. |
 | [`forward`](#forward-npm-and-daemon) | npm and daemon | Forwards a machine TCP port to loopback. | Connect to the reported local port and check the service. | No public address or persistent listener. |
@@ -281,15 +283,41 @@ kitshn stats my-box
 kitshn stats my-app-prod --window 24h
 ~~~
 
+### `access` (npm and daemon)
+
+~~~text
+kitshn access <card> [--json]
+kitshn access grant <card> <member> --level <level> (--until <time> | --permanent) [flags]
+kitshn access edit <wire-id> [flags]
+kitshn access revoke <wire-id> [--preview] [--json]
+~~~
+
+**Flags**  `--json`, `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+- `grant` — create a Wire for one Member
+- `edit` — change at least one condition on an existing Wire
+- `revoke` — remove one Wire by its exact ID
+
+**Examples**
+
+~~~text
+kitshn access groceries
+kitshn access grant groceries alex --level use --until 2099-01-01T12:00Z --op action.search --preview
+kitshn access edit wire-1 --require-passkey --preview
+kitshn access revoke wire-1 --preview
+~~~
+
 ### `share` (npm and daemon)
 
 ~~~text
-kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]
+kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]
 kitshn share <file> --card <id>
 kitshn share localhost:<port> --card <id> --hostname <name>
 ~~~
 
-**Flags**  `--ttl <dur>`, `--machine <name>`, `--room <room>`, `--hostname <name>`, `--public`, `--card <id>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--wait-for-approval <s>`, `--ttl <dur>`, `--machine <name>`, `--room <room>`, `--hostname <name>`, `--public`, `--card <id>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -318,6 +346,20 @@ kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] --
 kitshn run my-box -- df -h
 kitshn run my-box --secrets personal -- ./deploy.sh
 kitshn run my-box --sync --out dist -- npm run build
+~~~
+
+### `draft` (npm and daemon)
+
+~~~text
+kitshn draft <card-id> <action> [<param>=<value>]... --detach [--json]
+~~~
+
+**Flags**  `--detach`, `--json`, `--server <url>`, `-h, --help`
+
+**Examples**
+
+~~~text
+kitshn draft groceries search area=dairy --detach
 ~~~
 
 ### `do` (npm and daemon)

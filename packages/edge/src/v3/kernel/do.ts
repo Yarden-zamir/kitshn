@@ -1,4 +1,5 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
+import { fileDestination } from "./file-destination.ts";
 import {
   EVERYONE_MEMBER_ID,
   type KeyRef,
@@ -1965,7 +1966,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private kernelPlugins(): Plugin[] {
     const sql = this.ctx.storage.sql;
+    const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
+      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey()),
       sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
@@ -3462,6 +3465,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
+    if (outcome.storedAskReference) await this.scheduleAlarm(null);
     // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
     if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();

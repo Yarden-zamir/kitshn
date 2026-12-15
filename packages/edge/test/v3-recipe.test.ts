@@ -2,7 +2,7 @@
 // `stores.set_bindings`), stored compiled recipes (`deploy.recipe_*`), and the `suggest` of a first deploy.
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { KERNEL_NAMESPACES, KITSHN_ROOM_ID } from "@kitshn/core";
+import { KERNEL_NAMESPACES, KITSHN_ROOM_ID, PLACE_EDGE_ID, REQUEST_HEADER } from "@kitshn/core";
 import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "@kitshn/core/plugin-names";
 import { describe, expect, it } from "vitest";
 import {
@@ -20,7 +20,7 @@ import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card, legacyCard } from "../src/v3/db/testkit.ts";
 
 const testEnv = env as unknown as TestEnv;
 
@@ -54,13 +54,14 @@ interface Answer {
   askId?: string;
   error?: { code: string; message: string };
 }
-async function op(object: string, who: Identity, name: string, input: unknown) {
+async function op(object: string, who: Identity, name: string, input: unknown, requestId?: string) {
   const response = await worker.fetch(
     new Request(`https://kit.example.com/op/${name}`, {
       method: "POST",
       body: JSON.stringify(input),
       headers: {
         [TEST_OBJECT_HEADER]: object,
+        ...(requestId && { [REQUEST_HEADER]: requestId }),
         [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
       },
     }),
@@ -1262,5 +1263,75 @@ describe("zone cards on deploys", () => {
     });
     const approved = await op(object, bob, "ask.answer", approveOnce(asked.body.askId!));
     expect(approved.body.ok).toBe(true);
+  });
+});
+
+describe("Worker deployment through a phone decision", () => {
+  it("reserves one upload for the approved module and reports consumption after a lost reply", async () => {
+    const object = await seed();
+    const cardId = "api";
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        card(cardId, {
+          roomId: "team",
+          placeId: PLACE_EDGE_ID,
+          capabilities: {
+            workload: { driver: "cf-worker", status: "online", script: "kitshn-api", hostnames: [] },
+          },
+        }),
+      );
+      putWire(sql, wire("w-api", { targetKind: "card", targetId: cardId, who: "bob", asks: "approvers" }));
+    });
+    const uploads = () => runInDurableObject(stub(object), (instance) => instance.workerUploads.slice());
+    const module = 'export default { fetch() { return new Response("v1") } }';
+    const deploy = (bytes: string) => op(object, bob, "cf-app.deploy", { cardId, module: bytes });
+    const asked = await deploy(module);
+    expect(asked.status).toBe(202);
+    const askId = asked.body.askId!;
+    const read = () => data(object, bob, "ask.read", { askId });
+    expect(await read()).toMatchObject({ nextAction: { kind: "wait", onApproval: "returnToClient" } });
+    const view = await askView(object, ana, askId);
+    expect(view).toMatchObject({ op: "cf-app.deploy", cardId, deploy: null });
+    expect(JSON.stringify(view)).not.toContain("new Response");
+    await data(object, ana, "ask.answer", {
+      askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+    expect(await read()).toMatchObject({
+      state: "approved",
+      used: false,
+      nextAction: { kind: "retryExact" },
+    });
+    const changed = await deploy(module.replace("v1", "v2"));
+    expect(changed.status).toBe(202);
+    expect(changed.body.askId).not.toBe(askId);
+    const nextView = await askView(object, ana, changed.body.askId!);
+    expect(nextView).toMatchObject({ op: "cf-app.deploy", cardId, state: "pending" });
+    expect(view.text).toMatch(/Module SHA-256 [a-f0-9]{64}/);
+    expect(nextView.text).not.toEqual(view.text);
+    expect(JSON.stringify(nextView)).not.toContain("new Response");
+    expect(await read()).toMatchObject({ used: false, nextAction: { kind: "retryExact" } });
+    expect(await uploads()).toEqual([]);
+
+    // Discard the response and recover by the request ID of the approved retry.
+    const requestId = crypto.randomUUID();
+    await op(object, bob, "cf-app.deploy", { cardId, module }, requestId);
+    const receipt = await data(object, bob, "command.status", { requestId });
+    expect(receipt).toMatchObject({
+      op: "cf-app.deploy",
+      outcome: "confirmed",
+      result: { script: "kitshn-api", observedVersion: "12345678-aaaa-bbbb-cccc-123456789012" },
+    });
+    expect(await read()).toMatchObject({ used: true, nextAction: { kind: "verify", reason: "consumed" } });
+    expect(await uploads()).toEqual([{ path: "/accounts/acct/workers/scripts/kitshn-api", module }]);
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT kind, caller, state FROM jobs WHERE card_id = ?", cardId).toArray(),
+      ),
+    ).toEqual([{ kind: "deploy", caller: "bob", state: "succeeded" }]);
   });
 });

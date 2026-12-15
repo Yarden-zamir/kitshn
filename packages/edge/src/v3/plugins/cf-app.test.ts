@@ -42,6 +42,39 @@ describe("cf-app", () => {
     expect(calls).toEqual([`POST ${scripts}/my-app/tails`]);
   });
 
+  it.each(["matching", "different", "split", "unavailable"])(
+    "reports only an observed Worker script version (%s)",
+    async (scenario) => {
+      const version_id = "12345678-aaaa-bbbb-cccc-123456789012";
+      const { api, calls } = fakeApi({
+        [`GET ${scripts}`]: [{ id: "my-app" }],
+        [`GET ${scripts}/my-app/deployments`]: {
+          deployments: [{ versions: [{ version_id, percentage: scenario === "split" ? 50 : 100 }] }],
+        },
+        [`GET ${scripts}/my-app/versions/${version_id}`]:
+          scenario === "unavailable"
+            ? new Error("offline")
+            : { resources: { script: { etag: scenario === "different" ? "other" : "hash" } } },
+      });
+      const actual = await callPlugin(
+        plugin({
+          ...api,
+          upload: async (path, form) => {
+            await api.upload(path, form);
+            return "hash";
+          },
+        }),
+        "cf-app.deploy",
+        { cardId: "app1", module: "export default {}" },
+      );
+      expect(actual).toEqual({
+        script: "my-app",
+        ...(scenario === "matching" ? { observedVersion: version_id } : {}),
+      });
+      expect(calls.filter((c) => c.startsWith("UPLOAD"))).toHaveLength(1);
+    },
+  );
+
   it("deploy uploads the module and turns off the workers.dev address", async () => {
     const { api, calls } = fakeApi({ [`GET ${scripts}`]: [{ id: "my-app" }] });
     const input = { cardId: "app1", module: "export default {}", compatibilityDate: "2026-11-01" };

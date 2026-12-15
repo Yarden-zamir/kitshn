@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  approvalDecision,
   jobSpecHash,
   PLACE_EDGE_ID,
   type SiteRelease,
@@ -24,15 +25,16 @@ import {
   NO_ASK_HEADER,
   type BuiltinOutput,
   type RunOnTarget,
+  ASK_RECOVERY_LIMIT,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
 import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { contentType } from "../media.ts";
+import { contentType } from "@kitshn/core/media";
 import { skillText } from "../skill.ts";
-import { isHiddenName } from "../names.ts";
+import { isHiddenName } from "@kitshn/core/paths";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
   askLink,
@@ -40,6 +42,7 @@ import {
   hasOidc,
   opClient,
   stripAmbientCredentials,
+  UnconfirmedCommandError,
   type CallOptions,
   type Fetch,
   type OpClient,
@@ -101,7 +104,8 @@ import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
-import { discover } from "./discover.ts";
+import { access } from "./access-cli.ts";
+import { discover, discoverySupport, supportsPassive } from "./discover.ts";
 import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
@@ -747,21 +751,7 @@ async function waitForWorkerApproval(target: remote.Remote, name: string, askId:
   if (signal.aborted || state === "pending")
     throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
-  // ask.read exposes withdrawal and supersession to the caller only through its next instruction.
-  if (
-    state !== "approved" ||
-    !isRecord(data) ||
-    data["askId"] !== askId ||
-    data["op"] !== name ||
-    data["job"] !== null ||
-    data["used"] !== false ||
-    typeof data["expiresAt"] !== "number" ||
-    data["expiresAt"] <= Date.now() ||
-    !isRecord(data["answer"]) ||
-    data["answer"]["duration"] !== "once" ||
-    typeof data["next"] !== "string" ||
-    !data["next"].startsWith("Approved. Retry the exact same call")
-  )
+  if (approvalDecision(data, askId, name) !== "retryExact")
     return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
 }
 
@@ -956,19 +946,26 @@ async function deployApp(
 
         const { askId } = answer;
         const link = askLink(client.server, askId);
+        const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
         if (approvalMs === null) {
-          if (name === FIELD_TARGETS["cf-app"].deploy && cfApp.assets)
+          if (cfApp.assets) {
+            const note =
+              name === FIELD_TARGETS["cf-app"].deploy
+                ? "A new upload needs its own approval. This link only covers the previous upload."
+                : "The asset session needs approval before upload.";
             throw new AskedError(
-              `${name} waits for approval: ${link}\nA new upload needs its own approval. Repeat the deploy with --wait-for-approval 120 and approve the new Ask.`,
+              `${name} waits for approval: ${link}${warning}\n${note} Run the deploy with --wait-for-approval 120 and choose Once at each link it prints.`,
             );
+          }
           return dataOf(client, name, answer);
         }
-        io.err(`kitshn: ${label}${name} waits for approval: ${link}`);
+        io.err(`kitshn: ${label}${name} waits for approval: ${link}${warning}`);
         await waitForWorkerApproval(target, name, askId, approvalMs);
         const retry = await client.call(name, input);
         if (!retry.ok && "askId" in retry)
           throw new AskedError(
-            `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}`,
+            `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}` +
+              (retry.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
           );
         return dataOf(client, name, retry);
       };
@@ -1029,6 +1026,11 @@ async function deployApp(
       const data = await workerCall(FIELD_TARGETS["cf-app"].deploy, payload);
       const script = isRecord(data) ? String(data["script"]) : "?";
       const urls = (hostnames ?? []).map((h) => `https://${h}`);
+      const observed = isRecord(data) ? data["observedVersion"] : undefined;
+      if (typeof observed === "string")
+        io.err(
+          "kitshn: Cloudflare reported matching Worker code on version " + observed + " at 100% traffic.",
+        );
       return done([`Worker ${script}`, ...urls]);
     }
     case "site": {
@@ -1421,8 +1423,46 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 
 const LOCALHOST = "localhost:";
 
+async function importedDestination(client: OpClient, mcp: McpTarget, cardId: string) {
+  if (!supportsPassive(await discoverySupport(mcp), "state.file_destination")) return null;
+
+  const data = await callData(client, "state.file_destination", { _passive: true, cardId });
+  if (!isRecord(data) || data.cardId !== cardId)
+    return fail("state.file_destination did not confirm the requested card.");
+  if (data.kind === "ordinary") return null;
+  if (data.kind === "unsupported" && typeof data.reason === "string")
+    return fail(`Cannot replace this file. ${data.reason}`);
+  const { address, revision, binding } = data;
+  if (
+    data.kind !== "imported" ||
+    typeof address !== "string" ||
+    !URL.canParse(address) ||
+    new URL(address).protocol !== "https:" ||
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    revision >= Number.MAX_SAFE_INTEGER ||
+    typeof binding !== "string" ||
+    !binding.trim()
+  )
+    return fail("state.file_destination returned an invalid file destination.");
+  return { address, revision, binding };
+}
+
+async function replacementOf(body: Blob, destination: { revision: number; binding: string }) {
+  const hash = createHash("sha256");
+  for await (const chunk of body.stream()) hash.update(chunk);
+  return {
+    expectedRevision: destination.revision,
+    binding: destination.binding,
+    size: body.size,
+    sha256: hash.digest("hex"),
+  };
+}
+
 async function share(
   client: OpClient,
+  mcp: McpTarget,
   io: CliIo,
   target: string,
   cardId: string,
@@ -1443,18 +1483,31 @@ async function share(
   }
   const file = resolve(io.cwd, target);
   if (!existsSync(file)) return usage(`${target} does not exist.`);
-  const data = await callData(
-    client,
-    "files.publish",
-    { cardId, path: null, contentType: contentType(target) },
-    { body: await openAsBlob(file) },
-  );
+  const destination = await importedDestination(client, mcp, cardId);
+  const body = await openAsBlob(file);
+  const input = {
+    cardId,
+    contentType: contentType(target),
+    ...(destination ? { replacement: await replacementOf(body, destination) } : { path: null }),
+  };
+  const answer = await client.call("files.publish", input, { body }).catch((error: unknown) => {
+    if (!destination || !(error instanceof UnconfirmedCommandError)) throw error;
+    return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
+  });
+  const data = dataOf(client, "files.publish", answer);
   // The R2 exposure serves the objects under `files/<card>/` at the card's hostname.
   const prefix = `files/${cardId}/`;
   const key = isRecord(data) ? data["key"] : undefined;
-  if (typeof key !== "string" || !key.startsWith(prefix))
+  if (typeof key !== "string" || !key.startsWith(prefix) || key === prefix)
     return fail(`files.publish answered with no object key under ${prefix}.`);
   const address = isRecord(data) ? data["address"] : undefined;
+  if (
+    destination &&
+    (address !== destination.address || !isRecord(data) || data.revision !== destination.revision + 1)
+  )
+    return fail(
+      "files.publish did not confirm the existing address and next revision. Check the file before retrying.",
+    );
   if (typeof address === "string") io.out(address);
   else if (hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
   else io.out(`Uploaded to ${cardId}. The server returned no web address.`);
@@ -1496,6 +1549,16 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
 // ── main ─────────────────────────────────────────────────────────────────────
 
 export const OPTIONS = {
+  level: { type: "string" },
+  until: { type: "string" },
+  approver: { type: "string" },
+  op: { type: "string", multiple: true },
+  permanent: { type: "boolean" },
+  unrestricted: { type: "boolean" },
+  "no-approver": { type: "boolean" },
+  "require-passkey": { type: "boolean" },
+  "no-require-passkey": { type: "boolean" },
+  preview: { type: "boolean" },
   dir: { type: "string" },
   server: { type: "string" },
   app: { type: "string" },
@@ -1783,9 +1846,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       timeoutMs: timeoutOf(values.timeout),
     };
     switch (command) {
+      case "access":
+        return await access(client, mcp, io, rest, values);
       case "ls":
       case "show":
       case "whoami":
+      case "draft":
         return await discover(command, client, mcp, io, rest, values);
       case "deploy": {
         const wait = values["wait-for-approval"];
@@ -1817,9 +1883,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "share": {
+        const wait = values["wait-for-approval"];
         const what = rest[0] ?? usage("share needs a file, a port or localhost:<port>.");
         const port = values.card === undefined ? portOf(what) : null;
         if (port === null) {
+          if (wait !== undefined) return usage("--wait-for-approval only works for temporary port shares.");
           if (
             values.ttl !== undefined ||
             values.public === true ||
@@ -1827,9 +1895,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
             values.machine !== undefined
           )
             return usage("--ttl, --public, --room and --machine only work without --card.");
-          return await share(client, io, what, required("card"), values.hostname);
+          return await share(client, mcp, io, what, required("card"), values.hostname);
         }
         return await shareEphemeral(target, {
+          ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),
           port,
           ttl: values.ttl,
           room: values.room,

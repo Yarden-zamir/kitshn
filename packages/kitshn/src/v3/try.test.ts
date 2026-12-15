@@ -375,13 +375,16 @@ describe("kitshn try: an Active Site", () => {
       start(argv, start) {
         if (argv.includes("dev")) {
           const server = createServer((_, res) => res.end("static"));
-          server.listen(Number(argv[argv.indexOf("--port") + 1]), "127.0.0.1");
+          const upstream = Number(argv[argv.indexOf("--port") + 1]);
+          expect(upstream).not.toBe(port);
+          server.listen(upstream, "127.0.0.1");
           servers.push(server);
         }
         return fake.deps.start(argv, start);
       },
       fetch: (url, init) => fetch(url, init),
-      freePort,
+      // The OS may reissue the front port before the listener starts.
+      freePort: vi.fn(freePort).mockResolvedValueOnce(port),
     };
     const seen: Promise<[unknown, string]>[] = [];
     const local = {

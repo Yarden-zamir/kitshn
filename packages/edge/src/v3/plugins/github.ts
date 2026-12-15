@@ -562,6 +562,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
         input: Schema.Struct({
           cardId: CardIdSchema,
           repo: Schema.NullOr(Schema.String),
+          expectedRepoId: Schema.optionalKey(Schema.String),
           previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
           trustedActors: Schema.optionalKey(Logins),
           blockedActors: Schema.optionalKey(Logins),
@@ -592,6 +593,11 @@ export function githubPlugin(config: GithubConfig): Plugin {
             if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
             throw error;
           }
+          if (input.expectedRepoId !== undefined && input.expectedRepoId !== resolved.repoId)
+            throw new PluginError(
+              "refused",
+              "That name now points to a different GitHub repository. Review it again.",
+            );
           // A link again of the same repo keeps each setting that the call leaves out; another repo starts fresh.
           const card = config.cards.get(input.cardId);
           const current =

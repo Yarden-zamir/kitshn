@@ -387,7 +387,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const last = running.current === 1;
           // Staging stores bytes only. The later card.set_data changes the map.
           const stale =
-            results.some((result, index) => result.ok && calls[index]?.name !== "card.stage_icon") ||
+            results.some(
+              (result, index) =>
+                result.ok && calls[index]?.name !== "card.stage_icon" && calls[index]?.name !== "ask.read",
+            ) ||
             (last && missed.current);
           if (last) missed.current = false;
           const landedSeq = loadSeq.current;

@@ -157,10 +157,17 @@ describe("kitshn tool call", () => {
     const code = await cli(["tool", "call", "card.move", "{}"], (call) =>
       rpc(
         call,
-        toolResult({ ok: false, askId: "a1", state: "pending", askUrl: "https://kitshn.example.com/ask/a1" }),
+        toolResult({
+          ok: false,
+          askId: "a1",
+          requestRecovery: "unavailable",
+          state: "pending",
+          askUrl: "https://kitshn.example.com/ask/a1",
+        }),
       ),
     );
     expect(code).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain("Save the Ask link");
     expect(err.join("\n")).toContain("Approve it here: https://kitshn.example.com/ask/a1");
   });
 

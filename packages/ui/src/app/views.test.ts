@@ -12,6 +12,10 @@ describe("view routes", () => {
     // Health and the Inbox take no card; an unknown name is the map.
     expect(routeOfHash("#health/riffle")).toEqual({ view: "health", cardId: null });
     expect(routeOfHash("#nope")).toEqual(MAP_ROUTE);
+    for (const hash of ["#card", "#card/", "#card/list/run", "#card/list%2Frun", "#card/%zz", "#activity/%"])
+      expect(routeOfHash(hash)).toEqual(MAP_ROUTE);
+    expect(routeOfHash("#card/list")).toEqual({ view: "map", cardId: "list" });
+    expect(hashOfRoute({ view: "map", cardId: "list" as CardId })).toBe("#card/list");
   });
 
   it("writes a hash that reads back as the same route, and none for the map", () => {

@@ -16,7 +16,12 @@ import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore } from "./
 /** The answer of one op: its output, an Ask to wait on, or an error. Bytes flow in Sessions (session.ts). */
 export type OpAnswer<T = unknown> =
   | { readonly ok: true; readonly data: T }
-  | { readonly ok: false; readonly askId: string; readonly continuation?: string }
+  | {
+      readonly ok: false;
+      readonly askId: string;
+      readonly continuation?: string;
+      readonly requestRecovery?: "unavailable";
+    }
   | { readonly ok: false; readonly error: OpError };
 
 export interface CallOptions {
@@ -37,6 +42,10 @@ export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
 
 /** kitshn, or something in front of it such as Access, answered HTTP with no op result. */
 export class HttpAnswerError extends CliError {}
+export class TransientHttpError extends HttpAnswerError {}
+
+/** A write reached the transport and receipt recovery could not confirm its outcome. */
+export class UnconfirmedCommandError extends HttpAnswerError {}
 
 /** The credentials of one call. `passkey`: the call goes to the passkey route, which takes another Access token. */
 export type Credentials = (call?: {
@@ -86,6 +95,7 @@ function toAnswer(value: unknown): OpAnswer | null {
     return {
       ok: false,
       askId: value["askId"],
+      ...(value["requestRecovery"] === "unavailable" ? { requestRecovery: "unavailable" as const } : {}),
       ...(typeof value["continuation"] === "string" ? { continuation: value["continuation"] } : {}),
     };
   const error = value["error"];
@@ -124,31 +134,45 @@ export function opClient(
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);
     const requestId = requestIdOf(name, input, options.requestId);
+    const json = JSON.stringify(input);
+    const init: RequestInit = {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        [REQUEST_HEADER]: requestId,
+        ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
+        ...(options.body === undefined
+          ? { "content-type": "application/json" }
+          : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
+      },
+      body: options.body ?? json,
+      signal: options.signal ?? null,
+    };
+    options.signal?.throwIfAborted();
     try {
-      const json = JSON.stringify(input);
-      const response = await fetcher(url, {
-        method: "POST",
-        headers: {
-          ...authHeaders,
-          [REQUEST_HEADER]: requestId,
-          ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
-          ...(options.body === undefined
-            ? { "content-type": "application/json" }
-            : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
-        },
-        body: options.body ?? json,
-        signal: options.signal ?? null,
-      });
+      const transportFailure = (error: unknown): never => {
+        if (name === "ask.read" && options.signal && !options.signal.aborted)
+          throw new TransientHttpError("Could not read the Ask.", { cause: error });
+        throw error;
+      };
+      const response = await fetcher(url, init).catch(transportFailure);
+      const AnswerError =
+        response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
       const type = response.headers.get("content-type") ?? "";
       if (!type.startsWith("application/json")) {
         const text = await response.text().catch(() => "");
-        throw new HttpAnswerError(
+        throw new AnswerError(
           `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
         );
       }
-      const answer = toAnswer(await response.json().catch(() => null));
+      const answer = toAnswer(
+        await response.json().catch((error: unknown) => {
+          if (name === "ask.read" && response.ok && !(error instanceof SyntaxError)) transportFailure(error);
+          return null;
+        }),
+      );
       if (answer === null)
-        throw new HttpAnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
+        throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
       return answer;
     } catch (error) {
       if (
@@ -161,7 +185,7 @@ export function opClient(
         call("command.status", { requestId }, options.signal ? { signal: options.signal } : {}),
       );
       if (typeof recovered !== "string") return recovered;
-      throw new HttpAnswerError(recovered, { cause: error });
+      throw new UnconfirmedCommandError(recovered, { cause: error });
     }
   }
 

@@ -1,4 +1,5 @@
 // Validate before identity selection. Only the words on our side of -- belong to Kitshn.
+import { parseAccess, type AccessFlags } from "./access.ts";
 import { ACTION_NAME, INTENT_ARG } from "@kitshn/core/client";
 import {
   INTENT_CONFLICT,
@@ -162,6 +163,15 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     if (name === "vault") return `${label} needs ${operands[0] ? "a key" : "a store"}.`;
     return `${label} needs ${min === 1 ? "an argument" : min + " arguments"}.`;
   }
+  if (name === "access") {
+    try {
+      // optionsOf and the token checks above establish the flag types and multiplicity.
+      parseAccess(rest, v as AccessFlags);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Invalid access conditions.";
+    }
+  }
   if (spec.scope === "daemon") {
     if (spec.server || name === "status" || name === "mesh") return readSocketProblem(seen);
     // Setup handlers take the subcommand or code first and read separate flag values.
@@ -198,7 +208,10 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   if (has("port") && !validPort(Number(v.port))) return "--port takes a number from 1 to 65535.";
   if (typeof v.plugin === "string" && !PLUGIN_KIND.test(v.plugin)) return "--plugin takes a plugin kind.";
-  if (name === "do" && !ACTION_NAME.test(operands[1]!)) return "Use a valid Action name.";
+  const actionInput = name === "do" || name === "draft";
+  if (name === "draft" && !has("detach"))
+    return "A map draft requires --detach. Keep foreground Actions in the CLI.";
+  if (actionInput && !ACTION_NAME.test(operands[1]!)) return "Use a valid Action name.";
   if (name === "cp" && !operands.some(remoteEndpoint))
     return "kitshn cp copies to or from a machine: name one side as <machine>:<path>.";
   if (name === "forward") {
@@ -265,6 +278,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return "share needs --card for a file.";
   if (name === "share" && has("card") && operands[0]!.startsWith("localhost:") && !has("hostname"))
     return "A localhost card needs --hostname.";
+  if (name === "share" && has("card") && has("wait-for-approval"))
+    return "--wait-for-approval only works for temporary port shares.";
   if (name === "share" && has("card") && ["ttl", "room", "public", "machine"].some(has))
     return "--ttl, --public, --room and --machine only work without --card.";
   if (name === "ssh-agent") {
@@ -280,20 +295,20 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   if (has("input") && operands.length > 1)
     return `${label} takes its input as an argument or with --input, not both.`;
   if (v.input === "-" && v.body === "-") return "--body - cannot read stdin. Give --body a file path.";
-  const pairs = name === "do" ? operands.slice(2) : name === "tool" ? v.arg : v.env;
+  const pairs = actionInput ? operands.slice(2) : name === "tool" ? v.arg : v.env;
   if (Array.isArray(pairs)) {
     const keys = new Set<string>();
     for (const pair of pairs) {
       if (typeof pair !== "string") return "Expected a key=value pair.";
       const equals = pair.indexOf("=");
       if (equals < 1)
-        return name === "do"
+        return actionInput
           ? "An Action param is name=value."
           : name === "tool"
             ? "--arg takes key=value."
             : "--env takes KEY=VALUE.";
       const key = pair.slice(0, equals);
-      if (name === "do" && !ACTION_NAME.test(key)) return "Use a valid Action parameter name.";
+      if (actionInput && !ACTION_NAME.test(key)) return "Use a valid Action parameter name.";
       if (name === "tool" && hasIntent && key === INTENT_ARG) return INTENT_CONFLICT;
       if (keys.has(key)) return "Each input key may be given only once.";
       keys.add(key);

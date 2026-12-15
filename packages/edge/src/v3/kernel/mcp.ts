@@ -2,6 +2,7 @@
 // plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
 // (pillar 2).
 import {
+  ASK_RECOVERY_LIMIT,
   ASK_DURATIONS,
   REQUEST_ID,
   COMPOSE_MACHINE_OPS,
@@ -225,7 +226,9 @@ function toolResult(result: AnyOpResult, askUrl: (askId: string) => string): obj
   let structured: object = result;
   if (!result.ok && "askId" in result) {
     const url = askUrl(result.askId);
-    const message = `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.`;
+    const message =
+      `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.` +
+      (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "");
     structured = { ...result, state: "pending", askUrl: url, message };
   } else if (!result.ok && result.error.code === "passkey")
     structured = { ok: false, error: { code: "passkey", message: MCP_PASSKEY_MESSAGE } };
