@@ -145,6 +145,7 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly tunnels = new Map<string, string>();
   /** `<method> <path>` of each call of `cf-app` to the Workers API that is no read. */
   readonly workerCalls: string[] = [];
+  readonly workerUploads: { path: string; module: string }[] = [];
   /** `<placeId> <cardId> <op> <input>` of each daemon call of a deploy op; a place that is not `online` refuses it. */
   readonly machineCalls: string[] = [];
   siteRevision: string | null = null;
@@ -276,6 +277,11 @@ export class TestKitshnV3 extends KitshnV3 {
         accountId: "acct",
         api: {
           ...workersApi,
+          upload: async (path, form) => {
+            const module = form.get("worker.js");
+            if (!(module instanceof Blob)) throw new Error("Missing Worker module");
+            this.workerUploads.push({ path, module: await module.text() });
+          },
           call: (method, path, body) => {
             if (method !== "GET") this.workerCalls.push(`${method} ${path}`);
             return workersApi.call(method, path, body);

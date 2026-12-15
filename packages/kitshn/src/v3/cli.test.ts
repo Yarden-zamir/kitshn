@@ -1,3 +1,4 @@
+import { REQUEST_HEADER } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -851,6 +852,37 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       });
       expect([...out, ...err].join("\n")).not.toMatch(/completion-token|upload-token|private-binding/);
       expect(out).toContain("kitshn: deployed web: Worker worker");
+    });
+
+    it("does not replay an approved Worker upload after losing its success response", async () => {
+      const fetcher = globalThis.fetch;
+      const deploy = "cf-app.deploy";
+      let lost = false;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        const response = await fetcher(url, init);
+        if (url instanceof URL && url.pathname === "/op/cf-app.deploy" && response.status === 200 && !lost) {
+          lost = true;
+          throw new TypeError("disconnected");
+        }
+        return response;
+      });
+      const code = await cli(wait, (call) => {
+        if (call.path === "/op/cf-app.assets_session") return run({ jwt: "unused", buckets: [] });
+        if (call.path === "/op/ask.read") return run(approved(deploy));
+        if (call.path === "/op/command.status")
+          return run({ op: deploy, outcome: "committed", result: null });
+        if (call.path === "/op/cf-app.deploy")
+          return op(deploy) === call ? ask(deploy) : run({ script: "worker" });
+        return answer(call);
+      });
+      expect(lost).toBe(true);
+      expect(code, err.join("\n")).toBe(EXIT.failed);
+      expect(calls(deploy)).toHaveLength(2);
+      const requestId = calls(deploy)[1]!.headers[REQUEST_HEADER];
+      expect(calls("command.status").map((call) => call.input)).toEqual([{ requestId }]);
+      expect(err.join("\n")).toContain("verify the target before retrying");
+      expect(calls("ask.read")).toHaveLength(1);
+      expect(out.join("\n")).not.toContain("deployed web");
     });
 
     const session = "cf-app.assets_session";
