@@ -11,11 +11,14 @@ import {
   CARD_ICON_SYMBOLS,
   CARD_TAGS,
   EXTERNAL_PREFIX,
+  OP_PATTERN,
   PLACE_INGRESSES,
   isCapabilityKey,
   parseCardIcon,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
+
+export { OP_PATTERN } from "./card.ts";
 
 const ID_PATTERN = REQUEST_ID;
 /** Imported v2 Room (`circle:<id>`) and Wire (`w:<63-char-card>:<63-char-circle>` = up to 129 chars) IDs. */
@@ -39,14 +42,6 @@ const ChangeId = Id.pipe(Schema.brand("ChangeId"));
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const Level = Schema.Literals(LEVELS);
 const Time = Schema.Int.check(Schema.isGreaterThan(0));
-/**
- * One entry of a Wire `ops` list: a namespaced op name `<plugin>.<op>`, `<plugin>.*` for every op of that plugin, or
- * `*` for every op (`opPatternCovers`). A third segment narrows an op to one key, such as `secrets.read.API_KEY`
- * (an environment variable name) or `secrets.read.*` for every key. An event takes `event:<plugin>.<name>`,
- * `event:<plugin>.*` or `event:*` (events.ts), which no op pattern but `*` covers.
- */
-export const OP_PATTERN =
-  /^(?:\*|event:(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
 /** The reads of a card's keys need a key in a Wire (`secrets.read.<KEY>`, `secrets.read.*`): the bare op covers none. */
 const KEYED_OPS: ReadonlySet<string> = new Set(["secrets.read", "values.read"]);
 const OpPattern = Schema.String.check(

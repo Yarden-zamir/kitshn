@@ -1,5 +1,5 @@
 import { decodeOpInput } from "@kitshn/core";
-import { canonicalJson, type CardId, type OpInput, type Wire } from "@kitshn/core/client";
+import { canonicalJson, type BuiltinOutput, type CardId, type Wire } from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
 import {
   executeAccess,
@@ -13,51 +13,10 @@ import { EXIT, callData, dataOf, isRecord, safeText, type CliIo } from "./common
 import { discoverySupport, passiveState } from "./discover.ts";
 import type { McpTarget } from "./tool.ts";
 
-type Proposal = OpInput<"wire.set">;
-type Grant = Omit<Proposal, "wireId" | "targetId" | "targetKind"> & {
-  leafId: string;
-  wireId: string | null;
-  inherited: boolean;
-  on: { targetKind: string; targetId: string };
-};
-type Audience = {
-  grants: readonly Grant[];
-  site: null | {
-    public: boolean;
-    plainLogin: string[];
-    passkeyLogin: string[];
-    collections: { name: string; rules: Record<string, string>; publicRead: boolean }[];
-  };
-};
-type Scope = { caller: string; partial: boolean };
-type Card = Scope &
-  Audience & {
-    kind: "card";
-    directWiresComplete?: boolean;
-    cardId: CardId;
-    name: string;
-    wires: Wire[];
-    inheritedWires: Wire[];
-  };
-type Gate =
-  | { kind: "direct" }
-  | { kind: "approval"; approverId: string; oneUse: boolean; approverNeedsPasskey: boolean };
-type Impact = Scope &
-  (
-    | { kind: "blocked"; reason: string }
-    | { kind: "unavailable" }
-    | ((Gate | { kind: "caller-proof"; afterProof?: Gate }) & {
-        previous: Wire | null;
-        proposed: Proposal | null;
-        effects: string[];
-        pendingProposals: string[] | null;
-        targets: {
-          target: { targetKind: string; targetId: string };
-          current: Audience;
-          resulting: Audience;
-        }[];
-      })
-  );
+type Access = BuiltinOutput<"state.access">;
+type Card = Extract<Access, { kind: "card" }>;
+type Impact = Exclude<Access, Card>;
+type Audience = Pick<Card, "grants" | "site">;
 
 function wireRecord(view: Record<string, unknown>): Wire {
   // Decode only the Wire fields. Display names and future view fields never enter a reviewed write.
@@ -70,7 +29,7 @@ function wireRecord(view: Record<string, unknown>): Wire {
   return fail("The visible Wire is incomplete.");
 }
 
-function asInput({ id, ...fields }: Wire): Proposal {
+function asInput({ id, ...fields }: Card["wires"][number]) {
   return { ...fields, wireId: id };
 }
 const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
@@ -105,7 +64,7 @@ function reviewOf(mutation: AccessMutation, impact: Impact, wires: readonly Wire
   return { status: kind === "caller-proof" ? "proof" : kind, impact };
 }
 
-function conditions(w: Proposal | Grant | Wire) {
+function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "targetId">) {
   return [
     w.who,
     w.level,
@@ -133,7 +92,7 @@ function audience(view: Audience, line: (s: string) => void) {
         .join(", ")}`,
     );
 }
-function scope(view: Scope, line: (s: string) => void) {
+function scope(view: Access, line: (s: string) => void) {
   if (view.partial) line("Partial view. Hidden Wires, group members and Site policy are omitted.");
 }
 function showCard(view: Card, line: (s: string) => void) {
@@ -144,7 +103,7 @@ function showCard(view: Card, line: (s: string) => void) {
   line("Effective access");
   audience(view, line);
 }
-const blockedReasons: Record<string, string> = {
+const blockedReasons: Record<Extract<Impact, { kind: "blocked" }>["reason"], string> = {
   paused: "The server has paused this change.",
   "missing-access": "The caller lacks access to change this Wire.",
   "above-caller": "The grant exceeds the caller’s access. Narrow the level, operations or lifetime.",
@@ -208,7 +167,7 @@ export async function access(
     const view = await callData(client, "state.access", { _passive: true, ...input });
     if (!isRecord(view) || view["caller"] !== state.viewerId || typeof view["partial"] !== "boolean")
       return fail("The access response did not match the caller.");
-    return view as Card | Impact;
+    return view as Access;
   }
   async function lookup(cardId: CardId) {
     const view = await read({ cardId });
@@ -224,7 +183,7 @@ export async function access(
   }
   const result = await executeAccess(command, {
     client,
-    discover: async () => ({ ...state, wires }),
+    state: { ...state, wires },
     lookup,
     async review(mutation) {
       const { op, input, before } = mutation;

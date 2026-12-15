@@ -1,6 +1,7 @@
 import {
   findTargets,
   LEVELS,
+  OP_PATTERN,
   REQUEST_ID,
   requestIdOf,
   type CardId,
@@ -47,10 +48,6 @@ export type AccessCommand =
     }
   | { kind: "edit"; wireId: string; preview: boolean; change: Conditions }
   | { kind: "revoke"; wireId: string; preview: boolean };
-
-// The core schema imports Effect. Keep this CLI guard aligned with OP_PATTERN in access.test.ts.
-const operationPattern =
-  /^(?:\*|event:(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
 
 function endTime(value: string, now: number) {
   const time = Date.parse(value);
@@ -113,9 +110,7 @@ export function parseAccess(
       !op.length ||
       op.length > 50 ||
       new Set(op).size !== op.length ||
-      op.some(
-        (value) => !operationPattern.test(value) || value === "secrets.read" || value === "values.read",
-      ))
+      op.some((value) => !OP_PATTERN.test(value) || value === "secrets.read" || value === "values.read"))
   )
     return usage("Use one --op per distinct operation pattern. Name a key for secrets.read or values.read.");
   const selected = LEVELS.find((item) => item === level);
@@ -151,7 +146,7 @@ export type AccessReview<Impact> = {
  * and effective grants and return scoped evidence. It must never submit an operation. */
 export interface AccessAdapter<View, Impact> {
   client: OpClient;
-  discover(): Promise<VisibleState & { viewerId: string; wires: readonly Wire[] }>;
+  state: VisibleState & { viewerId: string; wires: readonly Wire[] };
   lookup(cardId: CardId): Promise<View>;
   review(mutation: AccessMutation): Promise<AccessReview<Impact>>;
 }
@@ -228,21 +223,19 @@ type Answer = OpAnswer<OpOutput<"wire.set" | "wire.delete">>;
  * A successful op confirms the map change only. Lookup verifies the resulting access. */
 export async function executeAccess<View, Impact>(
   command: AccessCommand,
-  adapter: AccessAdapter<View, Impact>,
+  { client, state, lookup, review: reviewChange }: AccessAdapter<View, Impact>,
   suppliedId?: string,
 ) {
-  const { client } = adapter;
-  const state = await adapter.discover();
   if (!state.viewerId) return fail("The server did not identify the caller.");
   const identity = { server: new URL(client.server).origin, viewerId: state.viewerId };
   if (command.kind === "lookup") {
     const cardId = exact(state, "card", command.target) as CardId;
-    return { ...identity, kind: "lookup" as const, cardId, view: await adapter.lookup(cardId) };
+    return { ...identity, kind: "lookup" as const, cardId, view: await lookup(cardId) };
   }
   const mutation = resolve(command, state);
   const requestId = requestIdOf(mutation.op, mutation.input, suppliedId);
   if (!REQUEST_ID.test(requestId)) return usage("Invalid request ID.");
-  const review = await adapter.review(mutation);
+  const review = await reviewChange(mutation);
   const draft = { ...identity, mutation, review };
   if (command.preview || (review.status !== "direct" && review.status !== "approval"))
     return { ...draft, kind: "review" as const };

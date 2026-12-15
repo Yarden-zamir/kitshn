@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { decodeOpInput, OP_PATTERN, type CardId, type RoomId, type Wire } from "@kitshn/core";
+import { decodeOpInput, type CardId, type RoomId, type Wire } from "@kitshn/core";
 import {
   executeAccess,
   parseAccess,
@@ -46,7 +46,7 @@ function fixture(status: AccessReview<string>["status"] = "direct") {
     decodeOpInput(mutation.op, mutation.input);
     return { status, impact: "scoped" };
   });
-  const adapter = { client, discover: async () => state, lookup, review };
+  const adapter = { client, state, lookup, review };
   const run = (args: string[], options: AccessFlags = {}, id = "request") =>
     executeAccess(parseAccess(args, options), adapter, id);
   return { state, fetch, lookup, review, run, adapter };
@@ -76,11 +76,6 @@ describe("access syntax", () => {
   });
   it("accepts only Wire patterns, including scoped events and named keys", () => {
     for (const op of [
-      "",
-      "data",
-      "data.*.edit",
-      "card.* ",
-      "a,b",
       "*",
       "event:*",
       "event:git.pushed",
@@ -88,12 +83,9 @@ describe("access syntax", () => {
       "secrets.read.KEY",
       "values.read.*",
       "card.*",
-    ]) {
-      const parse = () => parseAccess(grant, { ...flags, op: [op] });
-      if (OP_PATTERN.test(op)) expect(parse).not.toThrow();
-      else expect(parse).toThrow();
-    }
-    for (const op of ["secrets.read", "values.read"])
+    ])
+      expect(() => parseAccess(grant, { ...flags, op: [op] })).not.toThrow();
+    for (const op of ["", "data", "data.*.edit", "card.* ", "a,b", "secrets.read", "values.read"])
       expect(() => parseAccess(grant, { ...flags, op: [op] })).toThrow();
   });
 });
