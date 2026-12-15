@@ -32,8 +32,8 @@ import {
   type FlagSpec,
   type Scope,
 } from "./commands.ts";
-import { choicesFor, describeTarget, findTargets, type DiscoveryParam } from "@kitshn/core/discovery";
-import { discoverySupport, paramHint, passiveState } from "./discover.ts";
+import { choicesFor, describeTarget, type DiscoveryParam } from "@kitshn/core/discovery";
+import { discoverySupport, paramHint, passiveState, supportsPassive } from "./discover.ts";
 import { AskedError, callData, isRecord } from "./common.ts";
 import type { McpTarget } from "./tool.ts";
 import { readState } from "./remote.ts";
@@ -417,18 +417,6 @@ export interface NameSource {
 
 /** Only public labels, ids and names from the scoped state can enter the label cache. */
 export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateNames {
-  const actions = new Map<string, { name: string; title: string }[]>();
-  let cursor: number | null = null;
-  do {
-    const page = findTargets(state, { kind: "action", cursor, limit: 100 });
-    for (const item of page.matches) {
-      if (item.kind !== "action") continue;
-      const names = actions.get(item.cardId) ?? [];
-      names.push({ name: item.id, title: item.label });
-      actions.set(item.cardId, names);
-    }
-    cursor = page.cursor;
-  } while (cursor !== null);
   return {
     machines: state.places.map((place) => ({
       id: place.placeId,
@@ -440,7 +428,11 @@ export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateN
       title: card.title,
       look: card.look,
       vault: isVault(card),
-      actions: actions.get(card.id) ?? [],
+      actions:
+        describeTarget({ cards: [card], rooms: [] }, card.id)?.actions.map(({ id, label }) => ({
+          name: id,
+          title: label,
+        })) ?? [],
     })),
     rooms: state.rooms,
   };
@@ -466,8 +458,7 @@ export async function remoteSource(
       return [...state.myAsks, ...state.asksToAnswer].map((ask) => ({ id: ask.id, op: ask.op }));
     },
     keys: async (cardId) => {
-      const meta = catalog.tools.find((tool) => tool.name === "secrets.names")?.["_meta"];
-      if (!isRecord(meta) || meta["kitshn.com/passive"] !== 1) return [];
+      if (!supportsPassive(catalog, "secrets.names")) return [];
       const data = await callData(client, "secrets.names", { cardId, _passive: true });
       const keys = isRecord(data) && data["keys"];
       return Array.isArray(keys) && keys.every((key) => typeof key === "string") ? keys : [];

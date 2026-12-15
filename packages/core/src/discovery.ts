@@ -159,18 +159,26 @@ function paramsOf(action: Readonly<Record<string, unknown>>) {
   return params;
 }
 
+/** Shared by the inspector and discovery. Only the declared Action fields leave this decoder. */
+export function actionMetadata(id: string, action: unknown) {
+  if (!ACTION_NAME.test(id) || !isJsonObject(action)) return null;
+  const { title, hidden, level, kind } = action;
+  if (hidden !== undefined && typeof hidden !== "boolean") return null;
+  if (typeof title !== "string" || !title || (level !== "use" && level !== "control")) return null;
+  if (kind !== undefined && kind !== "command" && kind !== "http") return null;
+  const params = paramsOf(action);
+  return params
+    ? ({ title, level, hidden: hidden === true, params, kind: kind ?? "command" } as const)
+    : null;
+}
+
 function* actionsOf(card: VisibleCard, target: CardMatch, directId?: string) {
   const config = "configs" in card ? card.configs.actions : card.capabilities.actions?.config;
   if (!isJsonObject(config)) return;
-  for (const [id, action] of Object.entries(config)) {
-    if (!ACTION_NAME.test(id) || !isJsonObject(action)) continue;
-    const { title, hidden, level, kind } = action;
-    if (hidden !== undefined && typeof hidden !== "boolean") continue;
-    if (directId === undefined ? hidden : id !== directId) continue;
-    if (typeof title !== "string" || !title || (level !== "use" && level !== "control")) continue;
-    if (kind !== undefined && kind !== "command" && kind !== "http") continue;
-    const params = paramsOf(action);
-    if (!params) continue;
+  for (const id of directId === undefined ? Object.keys(config) : [directId]) {
+    const info = Object.hasOwn(config, id) && actionMetadata(id, config[id]);
+    if (!info || (directId === undefined && info.hidden)) continue;
+    const { title, level, params, kind, hidden } = info;
     const match: ActionMatch = {
       kind: "action",
       id,
@@ -180,7 +188,7 @@ function* actionsOf(card: VisibleCard, target: CardMatch, directId?: string) {
       room: target.room,
       place: target.place,
     };
-    yield { match, params, level, actionKind: kind ?? "command", hidden: hidden === true } as const;
+    yield { match, params, level, actionKind: kind, hidden } as const;
   }
 }
 

@@ -9,7 +9,7 @@ import {
   capabilityConfig,
   cardTarget,
   choicesFor,
-  describeTarget,
+  actionMetadata,
   type DiscoveryParam,
   type InputChoices,
   httpActionKeyRefs,
@@ -87,24 +87,17 @@ export function actionsOf(card: Card): readonly CardAction[] {
   if (!isRecord(actions)) return [];
   return Object.entries(actions).flatMap(([name, value]): CardAction[] => {
     if (!isRecord(value)) return [];
-    const description = describeTarget(
-      { cards: [card], rooms: [] },
-      { kind: "action", cardId: card.id, id: name },
-    );
+    const description = actionMetadata(name, value);
     if (!description) return [];
     const http = httpOf(value);
     if (http === null && (value.kind === "http" || !isStringList(value.run))) return [];
     return [
       {
         name,
-        kind: http === null ? "command" : "http",
-        title: description.label,
-        level: description.level,
-        hidden: description.hidden,
+        ...description,
         run: isStringList(value.run) ? value.run : [],
         http,
         service: typeof value.service === "string" ? value.service : null,
-        params: description.params,
         schedule: typeof value.schedule === "string" ? value.schedule : null,
         trigger: typeof value.trigger === "string" ? value.trigger : null,
         notify: isNotify(value.notify) ? value.notify : null,

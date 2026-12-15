@@ -11,6 +11,14 @@ import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
 import { readState } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
+export function supportsPassive(
+  catalog: Pick<Awaited<ReturnType<typeof toolDescriptors>>, "tools">,
+  name: string,
+) {
+  const meta = catalog.tools.find((tool) => tool.name === name)?.["_meta"];
+  return isRecord(meta) && meta["kitshn.com/passive"] === 1;
+}
+
 /** Older Workers can discard unknown input fields. Never test support by calling the operation. */
 export async function discoverySupport(mcp: McpTarget) {
   const auth = await mcp.credentials();
@@ -29,8 +37,7 @@ export async function discoverySupport(mcp: McpTarget) {
     };
   }
   const catalog = await toolDescriptors({ ...mcp, credentials: async () => auth });
-  const metadata = catalog.tools.find((tool) => tool.name === "state.read")?.["_meta"];
-  return { ...catalog, passive: isRecord(metadata) && metadata["kitshn.com/passive"] === 1 };
+  return { ...catalog, passive: supportsPassive(catalog, "state.read") };
 }
 export function passiveState(client: OpClient, catalog: Awaited<ReturnType<typeof discoverySupport>>) {
   if (!catalog.passive)

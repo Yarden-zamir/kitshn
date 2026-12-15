@@ -17,7 +17,6 @@ import {
   type RoomId,
   type Target,
   describeTarget,
-  findTargets,
   PLACE_EDGE_ID,
   daemonGrants,
   hasCapability,
@@ -257,34 +256,28 @@ function actionEntries(
 ): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
   const options = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
-  const byCard = new Map<CardId, ReturnType<typeof manualActions>>();
-  let cursor: number | null = null;
-  do {
-    const page = findTargets(snapshot.graph, { kind: "action", cursor, limit: 100 });
-    for (const target of page.matches) {
-      if (target.kind !== "action") continue;
-      const card = graph.cards.get(target.cardId as CardId);
-      if (!card) continue;
-      let shown = byCard.get(card.id);
-      if (!shown) {
-        shown = manualActions(actionsOf(card), graph, snapshot.viewer, card, now, options);
-        byCard.set(card.id, shown);
-      }
-      if (!shown.some(({ action }) => action.name === target.id)) continue;
-      const context = [target.cardLabel, target.room?.label, target.place?.label].filter(Boolean);
+  for (const card of graph.cards.values()) {
+    const actions = manualActions(actionsOf(card), graph, snapshot.viewer, card, now, options);
+    if (!actions.length) continue;
+    const detail = [
+      card.name || card.id,
+      graph.rooms.get(card.roomId)?.name,
+      card.placeId && graph.cards.get(card.placeId)?.name,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    for (const { action } of actions)
       entries.push({
-        id: `action:${card.id}:${target.id}`,
+        id: `action:${card.id}:${action.name}`,
         group: "Use",
-        label: target.label,
+        label: action.title,
         icon: <Icon name="bolt" />,
-        detail: context.join(" · "),
-        hint: `${card.id} · ${target.id}`,
+        detail,
+        hint: `${card.id} · ${action.name}`,
         keywords: "Action",
-        run: () => onSelect(selectAction(card, snapshot.viewer, target.id)),
+        run: () => onSelect(selectAction(card, snapshot.viewer, action.name)),
       });
-    }
-    cursor = page.cursor;
-  } while (cursor !== null);
+  }
   return entries;
 }
 
