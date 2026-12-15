@@ -150,7 +150,7 @@ export function suggest(word: string, candidates: readonly string[]): string | n
 export function unknownCommand(word: string, scope: Scope): string {
   const close = suggest(word, commandNames(scope));
   return [
-    `unknown command ${shellQuote(word)}.`,
+    "unknown command.",
     ...(close === null ? [] : [`Did you mean:`, `  kitshn ${close}`]),
     "Run kitshn --help to see all commands.",
   ].join("\n");

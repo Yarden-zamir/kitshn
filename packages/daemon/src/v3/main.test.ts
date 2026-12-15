@@ -125,6 +125,20 @@ describe("the command of a daemon v3 start", () => {
     },
   );
 
+  it.each(["mesh", "status"])("honors explicit daemon selection on %s", (name) => {
+    const env = { KITSHN_PLUGINS_SOCKET: "/ambient.sock" };
+    expect(parseCommand([name, "--data", "/selected"], env, "linux", "/h")).toMatchObject({
+      config: { pluginSocket: "/selected/plugins.sock", pluginSocketNamed: true },
+    });
+    expect(parseCommand([name, "--socket", "/other", "--data", "/selected"], env, "linux", "/h").kind).toBe(
+      "usage",
+    );
+    expect(parseCommand([name, "--data", "/selected"], env, "win32", "C:/h").kind).toBe("usage");
+    const bad = parseCommand([name, "--example_private"], env, "linux", "/h");
+    expect(bad.kind).toBe("usage");
+    expect(JSON.stringify(bad)).not.toContain("example_private");
+  });
+
   it("uses Windows paths on Windows", () => {
     expect(
       parseCommand(["run", "--config", "C:\\k\\machine.json"], {}, "win32", "C:\\Users\\u"),
@@ -311,7 +325,7 @@ describe("the command of a daemon v3 start", () => {
   it("refuses a name that neither the daemon nor the app CLI knows", async () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["nope"]), m.io)).toBe(2);
-    expect(m.err[0]).toBe("kitshn: unknown command nope.\nRun kitshn --help to see all commands.");
+    expect(m.err[0]).toBe("kitshn: unknown command.\nRun kitshn --help to see all commands.");
     expect(await runMachineCommand(m.app(["valut", "list"]), m.io)).toBe(2);
     expect(m.err.at(-1)).toContain("Did you mean:\n  kitshn vault");
     expect(m.calls).toEqual([]);
@@ -936,7 +950,17 @@ describe("kitshn status (no kitshn 2 socket)", () => {
   it("asks the group socket of the split-user setup when this user has no socket of its own", async () => {
     const m = joined();
     const io = { ...m.io, exists: (path: string) => path === GROUP_PLUGIN_SOCKET };
+    const implicit = parseCommand(
+      ["status", "--config", join(m.folder, "machine.json")],
+      {},
+      "linux",
+      m.folder,
+    );
+    if (implicit.kind !== "status") throw new Error(implicit.kind);
+    expect(await runMachineCommand(implicit, io)).toBe(1);
+    // The fixture passes --data explicitly. A missing selected daemon must not fall back.
     expect(await runMachineCommand(m.command(["status"]), io)).toBe(1);
+    expect(m.out[1]).toContain(`no answer on ${join(m.folder, "plugins.sock")}`);
     expect(m.out[0]).toContain(`not running (no answer on ${GROUP_PLUGIN_SOCKET})`);
   });
 

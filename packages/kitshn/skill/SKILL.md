@@ -191,6 +191,8 @@ A timed decision grants access beyond the immediate request. Check its targets, 
 
 To set up a host, follow [Add a machine](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md). The map command installs both services. A bare `kitshn join` only registers the machine.
 
+For `status` and `mesh`, select the daemon with either `--socket` or `--data`. An explicit selection overrides `KITSHN_PLUGINS_SOCKET` and prevents fallback to the group socket. On Windows use `--socket`.
+
 For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only when an attested caller cannot read `machine.json` and calls through the daemon. On Windows use `--socket`. Direct calls reject either flag.
 
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.

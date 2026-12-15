@@ -207,8 +207,8 @@ export function parseCommand(
         "as-machine": { type: "boolean" },
       },
     });
-  } catch (error) {
-    return usage(error instanceof Error ? error.message : String(error));
+  } catch {
+    return usage("Invalid flag or missing value.");
   }
   const seen = new Set<string>();
   for (const token of parsed.tokens) {
@@ -230,8 +230,8 @@ export function parseCommand(
     return usage(`${name} takes no --as-machine`);
   if (!isPlatform(os)) return usage(`kitshn has no daemon for ${os}`);
 
-  const readData = isReadCommand(name) && values.data !== undefined;
-  if (isReadCommand(name)) {
+  const readData = name !== "run" && values.data !== undefined;
+  if (name !== "run") {
     const problem = readSocketProblem(seen);
     if (problem) return usage(problem);
     if (readData && os === "win32") return usage("Use --socket to select a daemon on Windows.");

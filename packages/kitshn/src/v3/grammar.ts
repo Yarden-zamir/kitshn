@@ -11,6 +11,8 @@ import {
 } from "./syntax.ts";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
+  COMMAND_SPECS,
+  flagsOf,
   isServerUrl,
   serverUrlError,
   readSocketProblem,
@@ -110,14 +112,12 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     if (own.includes("--offline") && name !== "send") return `--offline goes with send, not ${name}.`;
     if (name === "tool" && own.includes("--passkey"))
       return "tool does not support --passkey. For an operation that needs caller proof use kitshn op <name> --passkey.";
-    // parseArgs suggests moving unknown options after -- even for commands with no passthrough.
+    // Parser messages can include arbitrary command-line text. Only name flags from the registry.
     const option =
-      error instanceof Error ? /Unknown option '(-[a-zA-Z0-9-]+)'/.exec(error.message)?.[1] : null;
-    return option
-      ? `${name} takes no ${option}.`
-      : error instanceof Error
-        ? error.message
-        : "Invalid command flags.";
+      error instanceof Error ? /^Unknown option '--([a-z0-9-]+)'/.exec(error.message)?.[1] : null;
+    if (option && COMMAND_SPECS.some((command) => flagsOf(command).some((flag) => flag.name === option)))
+      return `${name} takes no --${option}.`;
+    return `Invalid flag or missing value. Run kitshn ${name} --help.`;
   }
   const [, ...rest] = parsed.positionals;
   const sub = spec.subcommands?.find((s) => s.name === rest[0]);
@@ -163,7 +163,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return `${label} needs ${min === 1 ? "an argument" : min + " arguments"}.`;
   }
   if (spec.scope === "daemon") {
-    if (spec.server) return readSocketProblem(seen);
+    if (spec.server || name === "status" || name === "mesh") return readSocketProblem(seen);
     // Setup handlers take the subcommand or code first and read separate flag values.
     if ((sub || name === "join") && (index !== 0 || first !== rest[0]))
       return `Put the ${name} argument before its flags.`;

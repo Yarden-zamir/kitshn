@@ -7,13 +7,17 @@ import { commandHelp } from "./help.ts";
 
 describe("local argument checks", () => {
   it.each([
+    "deploy --example_private",
+    "deploy --example-private",
+    "deploy --app --example_private",
+    "deploy --live=example_private",
     "deploy example_private",
     "restart example_private example_private",
     "rollback example_private example_private",
   ])("never copies rejected operands for %s", (line) => {
     const error = validateCommand(line.split(" "), "app");
     expect(error).toBeTruthy();
-    expect(error).not.toContain("example_private");
+    expect(error).not.toMatch(/example[_-]private/);
   });
   it.each(["run box ls -la", "ssh box sh -c x", "vault run personal cmd --foreign"])(
     "explains the missing separator for %s",
@@ -172,6 +176,8 @@ describe("local argument checks", () => {
     "skill check --repo",
     "ssh install --user root",
     "mesh --config other",
+    "mesh --socket /s --data /d",
+    "status --socket /s --data /d",
     "inspect a b",
     "state --as-machine --as-machine",
     "ops --as-machine --data /other",

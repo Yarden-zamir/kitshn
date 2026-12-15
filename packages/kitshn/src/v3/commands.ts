@@ -838,7 +838,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Daemon & setup",
     summary: "this machine, its key and its daemon",
     server: false,
-    usage: ["status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]"],
+    usage: ["status [--json] [--config <machine.json>] [--data <folder> | --socket <path>]"],
     flags: [JSON_FLAG, DATA, CONFIG, SOCKET],
     examples: ["kitshn status", "kitshn status --json"],
   },
@@ -848,7 +848,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Daemon & setup",
     summary: "the http://<card>.kitshn.localhost URLs this machine reaches",
     server: false,
-    usage: ["mesh [--json] [--data <folder>] [--socket <path>]"],
+    usage: ["mesh [--json] [--data <folder> | --socket <path>]"],
     flags: [JSON_FLAG, DATA, SOCKET],
     examples: ["kitshn mesh"],
     notes: [
