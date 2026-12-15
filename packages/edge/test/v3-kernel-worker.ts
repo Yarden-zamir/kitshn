@@ -1,4 +1,3 @@
-import { fileDestination } from "../src/v3/kernel/file-destination.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
@@ -267,7 +266,6 @@ export class TestKitshnV3 extends KitshnV3 {
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({
-        fileDestination: fileDestination(sql, "files.example.com", this.masterKey()),
         library: (id) => libraryUpload(sql, id, "files.example.com"),
         bucket: this.bucket,
         cards,

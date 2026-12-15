@@ -150,7 +150,8 @@ import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
-import { libraryAliases, libraryUpload } from "./library.ts";
+import { fileSnapshot } from "./file-destination.ts";
+import { libraryUpload } from "./library.ts";
 import { sha256Hex } from "./parity.ts";
 import { cardHostnames, claimedHostnames, configHostnames } from "./hosts.ts";
 import {
@@ -1210,13 +1211,7 @@ function reviewedFile(
   const file = libraryUpload(sql, id, null);
   const card = graph.cards.get(id);
   if (!file || !card) return null;
-  return fingerprint(hash, {
-    revision: file.revision,
-    key: file.key,
-    aliases: libraryAliases(sql, id),
-    hosts: cardHostnames(card),
-    grants: effectiveAudience(graph, target, now).grants,
-  });
+  return fingerprint(hash, fileSnapshot(sql, graph, card, file, now));
 }
 function changedFile(sql: SqlStorage, graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
   return (
@@ -1242,6 +1237,8 @@ async function runPlugin(
       : text;
   // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
+  const sql = storage.sql;
+  let graph = loadGraph(sql);
   let verifiedFile: string | undefined;
   let uploadEffects: string[] | undefined;
   if (name === "files.publish" && isRecord(rawInput) && Object.hasOwn(rawInput, "replacement")) {
@@ -1256,7 +1253,7 @@ async function runPlugin(
     )
       throw invalid("Invalid file replacement.");
     const replacement = call.input["replacement"];
-    const initial = reviewedFile(storage.sql, loadGraph(storage.sql), call.requirements, now, hash);
+    const initial = reviewedFile(sql, graph, call.requirements, now, hash);
     const check = plugins.registry.prepare("state.file_destination", {
       cardId: call.input["cardId"],
       _passive: true,
@@ -1275,16 +1272,16 @@ async function runPlugin(
       throw invalid("File destination or access changed. Review the file again.");
     const target = call.requirements[0];
     if (target?.targetKind !== "card") throw invalid("Missing replacement target.");
-    const snapshot = loadGraph(storage.sql);
-    const card = snapshot.cards.get(target.targetId);
+    graph = loadGraph(sql);
+    const card = graph.cards.get(target.targetId);
     if (!card) throw invalid("The file is unavailable.");
     const hosts = cardHostnames(card);
-    if (!initial || reviewedFile(storage.sql, snapshot, call.requirements, Date.now(), hash) !== initial)
+    if (!initial || reviewedFile(sql, graph, call.requirements, Date.now(), hash) !== initial)
       throw invalid("File destination changed during review.");
     verifiedFile = initial;
     uploadEffects = [
       "Served content type: " + showValue(call.input["contentType"]),
-      everyoneViews(effectiveAudience(snapshot, target, now))
+      everyoneViews(effectiveAudience(graph, target, now))
         ? "Everyone can view this file."
         : "The file keeps its existing access.",
       "All library links keep serving this file." +
@@ -1294,8 +1291,6 @@ async function runPlugin(
   }
   const replay = plugins.command?.replay();
   if (replay) return replay;
-  const sql = storage.sql;
-  const graph = loadGraph(sql);
   const paused = isPaused(sql);
   // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
   // `lowersAccess` run; the rule below still applies.
@@ -1346,6 +1341,7 @@ async function runPlugin(
             if (isPaused(sql)) return false;
             const current = loadGraph(sql);
             const at = Date.now();
+            if (reviewedFile(sql, current, call.requirements, at, hash) !== verifiedFile) return false;
             if (!used)
               return (
                 evaluateRule(

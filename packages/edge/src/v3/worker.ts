@@ -1,4 +1,3 @@
-import { fileDestination } from "./kernel/file-destination.ts";
 import { staticRules } from "./static-rules.ts";
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
@@ -303,11 +302,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
         ? filesPlugin({
-            fileDestination: fileDestination(
-              sql,
-              env.KITSHN_ZONE ? libraryHost("file", env.KITSHN_ZONE) : null,
-              this.masterKey(),
-            ),
             library: (id) =>
               libraryUpload(sql, id, env.KITSHN_ZONE ? libraryHost("file", env.KITSHN_ZONE) : null),
             bucket: r2Bucket(env.BUCKET),

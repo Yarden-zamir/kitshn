@@ -9,10 +9,36 @@ import {
   effectiveAudience,
   evaluateRule,
   type CardId,
+  type Graph,
+  type Card,
 } from "@kitshn/core";
 import { PluginError, type PluginCaller } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
 import { hasLibrary, libraryAliases, libraryUpload } from "./library.ts";
+
+import { cardHostnames } from "./hosts.ts";
+
+// Client bindings and approval rechecks must cover the same changeable destination facts.
+export function fileSnapshot(
+  sql: SqlStorage,
+  graph: Graph,
+  card: Card,
+  file: NonNullable<ReturnType<typeof libraryUpload>>,
+  now: number,
+) {
+  return {
+    cardId: card.id,
+    roomId: card.roomId,
+    placeId: card.placeId,
+    workload: card.capabilities.workload,
+    revision: file.revision,
+    key: file.key,
+    fileName: file.fileName,
+    aliases: libraryAliases(sql, card.id),
+    hosts: cardHostnames(card),
+    grants: effectiveAudience(graph, cardTarget(card.id), now).grants,
+  };
+}
 
 /** A caller-scoped read. Only the opaque binding leaves the authority, never the audience or its identities. */
 export function fileDestination(sql: SqlStorage, host: string | null, secret: string | null) {
@@ -75,20 +101,14 @@ export function fileDestination(sql: SqlStorage, host: string | null, secret: st
       return unsupported("The imported file no longer matches the Site.");
     if (!key || !upload.address)
       return unsupported("This installation cannot verify the imported file address.");
-    const aliases = libraryAliases(sql, cardId);
+
     const binding = createHmac("sha256", key)
       .update("kitshn:file-destination:v1\n")
       .update(
         canonicalJson({
-          cardId,
+          ...fileSnapshot(sql, graph, card, upload, now),
           caller: caller.memberId,
           address: upload.address,
-          aliases,
-          revision: upload.revision,
-          roomId: card.roomId,
-          placeId: card.placeId,
-          workload: card.capabilities.workload,
-          grants: effectiveAudience(graph, target, now).grants,
         }),
       )
       .digest("hex");

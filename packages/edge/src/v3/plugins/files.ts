@@ -1,7 +1,6 @@
 // The `files` edge plugin: `site` cards on the edge in R2 with an `r2` exposure, the ops `publish` and `delete`, and
 // `drop_offline` (drops.ts), which queues a file for a machine.
 // Imported files retain two library slots. Ordinary files and mutable sites replace their object in place.
-import type { fileDestination } from "../kernel/file-destination.ts";
 import { replaceLibraryFile } from "../kernel/library-replacement.ts";
 import type { libraryUpload } from "../kernel/library.ts";
 import { revisionPrefix } from "../kernel/release-store.ts";
@@ -95,7 +94,6 @@ export async function deletePrefix(
 }
 
 export interface FilesConfig {
-  readonly fileDestination?: ReturnType<typeof fileDestination>;
   readonly library?: (id: CardId) => ReturnType<typeof libraryUpload>;
   readonly bucket: Bucket;
   readonly cards: CardReader;
@@ -240,16 +238,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
             const { cardId, replacement } = input;
             return exclusive(cardId, async () => {
               const upload = config.library?.(cardId);
-              const current = () => {
-                const view = config.fileDestination?.(cardId, context.caller, Date.now());
-                return (
-                  view?.kind === "imported" &&
-                  view.binding === replacement.binding &&
-                  view.revision === replacement.expectedRevision &&
-                  destination(cardId, null).file === upload?.fileName
-                );
-              };
-              if (!upload || !context.canActivate || !current())
+              if (!upload || !context.canActivate?.() || destination(cardId, null).file !== upload.fileName)
                 throw new PluginError(
                   "refused",
                   "The file or its access changed. Review the destination again.",
@@ -259,7 +248,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
                 bucket,
                 body,
                 { ...replacement, contentType: input.contentType },
-                () => context.canActivate?.() === true && current(),
+                context.canActivate,
               );
             });
           }
