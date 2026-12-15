@@ -108,6 +108,8 @@ export interface DropCandidate {
   readonly optionalInput?: readonly DropField[];
   readonly defaultTitle: string;
   readonly defaultHostname?: string;
+  /** An optional address to offer in the dialog. Only an explicit choice puts it in the draft. */
+  readonly suggestHostname?: (title: string) => string | undefined;
   readonly defaultPort?: number;
   /** The machines that can run it, for the machine picker; empty for an edge choice. */
   readonly machines?: readonly DropMachine[];

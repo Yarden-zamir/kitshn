@@ -566,7 +566,7 @@ describe("topbar + menu", () => {
       within(screen.getByRole("menu", { name: "New" }))
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["New Room", "New Card", "New Member", "Add machine"]);
+    ).toEqual(["New Room", "New Card", "Publish HTML", "New Member", "Add machine"]);
     await userEvent.click(screen.getByRole("menuitem", { name: "New Member" }));
     expect(await dialog("New Member")).toBeTruthy();
   });

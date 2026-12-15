@@ -163,7 +163,7 @@ const migratedRoutes = {
 };
 
 /** Runs the whole bootstrap against the fake Cloudflare and a minimal bundle. */
-function bootstrap(routes: object, env: Record<string, string> = {}) {
+function bootstrap(routes: object, env: Record<string, string> = {}, terminal?: string) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-install-"));
   try {
     writeFileSync(join(dir, "curl"), FAKE_CURL);
@@ -176,7 +176,20 @@ function bootstrap(routes: object, env: Record<string, string> = {}) {
     writeFileSync(join(bundle, "assets.json"), "{}");
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
-    const run = spawnSync("sh", [installPath], {
+    const args = [installPath];
+    if (terminal !== undefined) {
+      // Keep stdin for the piped script. Replace only the terminal device and record echo changes.
+      writeFileSync(join(dir, "tty"), terminal);
+      writeFileSync(join(dir, "stty"), '#!/bin/sh\necho "$1" >>"$FAKE_DIR/modes"\necho saved\n', {
+        mode: 0o755,
+      });
+      args.splice(0, 1, "-s", "--", "--interactive");
+    }
+    const run = spawnSync("sh", args, {
+      input:
+        terminal === undefined
+          ? undefined
+          : readFileSync(installPath, "utf8").replaceAll("/dev/tty", '"$FAKE_DIR/tty"'),
       encoding: "utf8",
       env: {
         PATH: `${dir}:${process.env["PATH"] ?? ""}`,
@@ -210,7 +223,8 @@ function bootstrap(routes: object, env: Record<string, string> = {}) {
       calls
         .filter((call) => call.method === method && call.path === path)
         .map(({ body }) => JSON.parse(body) as unknown);
-    return { run, calls, metadata, plain, secretPuts, bodies };
+    const modes = terminal === undefined ? "" : readFileSync(join(dir, "modes"), "utf8");
+    return { run, calls, metadata, plain, secretPuts, bodies, modes };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -224,6 +238,63 @@ const DEAD_V2_BINDINGS = [
   "ACCESS_FRESH_AUD",
 ];
 
+describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
+  const answers = "Example.com\nme+site@example.com\nsynthetic-token\n";
+  it("uses the reviewed address and owner, hides the token and restores the terminal", () => {
+    const { run, plain, modes, secretPuts } = bootstrap(freshRoutes, {}, answers + "y\n");
+    expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_HOST")).toBe("kitshn.example.com");
+    expect(plain.get("OWNER_EMAILS")).toBe("me+site@example.com");
+    expect(secretPuts.find(({ name }) => name === "CLOUDFLARE_API_TOKEN")?.text).toBe("synthetic-token");
+    expect(run.stdout + run.stderr).not.toContain("synthetic-token");
+    expect(modes).toBe("-g\n-echo\nsaved\n");
+    expect(run.stdout).toContain("https://kitshn.com/install/#deploy");
+  });
+  it.each([
+    "https://example.com\n",
+    "example.com\nwrong\n",
+    "example.com\n\n",
+    answers + "\n",
+    answers + "no\n",
+    answers,
+  ])("makes no changes on invalid input or cancellation %#", (input) => {
+    const { run, calls } = bootstrap(freshRoutes, {}, input);
+    expect(run.status).not.toBe(0);
+    expect(
+      calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/telemetry/query")),
+    ).toEqual([]);
+  });
+  it("restores echo when input ends during token entry", () => {
+    const { modes, run, calls } = bootstrap(freshRoutes, {}, "example.com\nme@example.com\n");
+    expect(run.status).not.toBe(0);
+    expect(modes).toBe("-g\n-echo\nsaved\n");
+    expect(calls).toEqual([]);
+  });
+  it("stops before writes for a conflicting host", () => {
+    const { run, calls } = bootstrap(
+      {
+        ...freshRoutes,
+        "GET /accounts/acc/workers/domains": ok([{ hostname: "files.example.com", service: "other" }]),
+      },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("files.example.com already serves another Worker");
+    expect(calls.some(({ method, path }) => method !== "GET" && !path.endsWith("/telemetry/query"))).toBe(
+      false,
+    );
+  });
+  it("does not offer publishing when only the map is installed", () => {
+    const { run } = bootstrap({
+      ...freshRoutes,
+      "GET /accounts/acc/r2/buckets": { success: false, errors: [{ message: "enable R2" }] },
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("To publish a site, enable R2");
+    expect(run.stdout).not.toContain("/install/#deploy");
+  });
+});
+
 describe("the bootstrap on a new account (K-1201)", () => {
   const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(freshRoutes);
   const created = bodies("POST", "/accounts/acc/access/apps") as Array<{
@@ -236,7 +307,7 @@ describe("the bootstrap on a new account (K-1201)", () => {
 
   it("finishes", () => {
     expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout).toContain(`kitshn is ready: https://${HOST}`);
+    expect(run.stdout).toContain(`Installed kitshn test-version at https://${HOST}`);
   });
 
   it("lets the Owner circle and machine service tokens through the admin application", () => {

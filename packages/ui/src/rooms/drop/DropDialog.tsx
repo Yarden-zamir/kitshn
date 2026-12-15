@@ -1,7 +1,7 @@
 // The choice for a drop on the map: shown when more than one plugin takes it, or when its choice needs a machine, a
 // hostname or a port. The highest-priority choice is picked first; Deploy runs it and shows its progress.
 import type { CardId, RoomId } from "@kitshn/core/client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
@@ -21,6 +21,7 @@ export interface DropDialogProps {
   readonly roomId: RoomId;
   /** The Rooms the person may pick instead; none hides the picker. */
   readonly rooms?: readonly { readonly id: RoomId; readonly name: string }[];
+  readonly publicRooms?: ReadonlySet<RoomId>;
   readonly ops: DropOps;
   readonly onDone: (result: DropResult, choice: DropCandidate) => void;
   readonly onClose: () => void;
@@ -62,10 +63,19 @@ function problemsOf(choice: DropCandidate, draft: Draft): Partial<Record<DropFie
   return out;
 }
 
-export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone, onClose }: DropDialogProps) {
+export function DropDialog({
+  candidates,
+  roomId: dropRoomId,
+  rooms,
+  publicRooms,
+  ops,
+  onDone,
+  onClose,
+}: DropDialogProps) {
   const first = candidates.find((choice) => choice.unavailable === undefined) ?? candidates[0];
   const [chosenId, setChosenId] = useState(first?.id ?? "");
   const [draft, setDraft] = useState<Draft>(() => draftOf(first));
+  const addressField = useRef<HTMLInputElement>(null);
   const [roomId, setRoomId] = useState(dropRoomId);
   const [sending, setSending] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
@@ -80,6 +90,10 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
   const choice = candidates.find((each) => each.id === chosenId) ?? first;
   if (choice === undefined) return null;
   const problems = problemsOf(choice, draft);
+  const site = choice.id === "files:site";
+  const unaddressed = draft.hostname.trim() === "";
+  const suggestion =
+    unaddressed && problems.title === undefined ? choice.suggestHostname?.(draft.title) : undefined;
   const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !stuck;
   const shown = (field: DropField) => (tried ? (problems[field] ?? null) : null);
 
@@ -218,14 +232,38 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
         )}
         {shows(choice, "hostname") && (
           <Field
+            ref={addressField}
             label={choice.needsInput.includes("hostname") ? "Address" : "Address (optional)"}
             value={draft.hostname}
             className="mono"
             placeholder="app.example.com"
             disabled={sending}
+            {...(site && shown("hostname") === null ? { "aria-describedby": "drop-site-address" } : {})}
             onChange={(event) => setDraft({ ...draft, hostname: event.target.value.toLowerCase() })}
             error={shown("hostname")}
           />
+        )}
+        {site && !choice.unavailable && (
+          <>
+            {suggestion !== undefined && HOSTNAME.test(suggestion) && (
+              <Button
+                size="sm"
+                className="drop-suggestion"
+                disabled={sending}
+                onClick={() => {
+                  setDraft({ ...draft, hostname: suggestion });
+                  addressField.current?.focus();
+                }}
+              >
+                Use <span className="mono">{suggestion}</span>
+              </Button>
+            )}
+            <p className="drop-description" id="drop-site-address">
+              {unaddressed
+                ? "Leave the address blank to save the Site without a web link."
+                : "Address availability has not been checked."}
+            </p>
+          </>
         )}
         {shows(choice, "port") && (
           <Field
@@ -256,6 +294,13 @@ export function DropDialog({ candidates, roomId: dropRoomId, rooms, ops, onDone,
               ))}
             </div>
           </div>
+        )}
+        {site && !choice.unavailable && rooms && (
+          <p role="status" className="drop-description">
+            {publicRooms?.has(roomId)
+              ? "Public · Everyone can view sites in this Room."
+              : `In ${rooms.find((room) => room.id === roomId)?.name ?? "this Room"}, the site inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
+          </p>
         )}
         {progress !== null && (
           <p className="drop-progress" role="status">

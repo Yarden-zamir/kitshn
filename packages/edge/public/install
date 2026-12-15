@@ -2,8 +2,8 @@
 # kitshn bootstrap (K-1201 to K-1207). It sets up kitshn on a Cloudflare account, and a second
 # run changes only what is not right yet (K-1205). It uses only sh, curl, jq and tar (K-1203).
 #
-#   curl -fsSL https://kitshn.yarden-zamir.com/install | \
-#     CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh
+#   curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | sh -s -- --interactive
+# Automation supplies CLOUDFLARE_API_TOKEN, KITSHN_HOST and KITSHN_OWNER_EMAILS without --interactive.
 #
 # Optional: KITSHN_ACCOUNT_ID (when the token sees more than one account), KITSHN_BUNDLE (a URL or a
 # local path of kitshn-edge.tar.gz), KITSHN_SET_TOKEN=1 (store a new API token in the Worker),
@@ -69,6 +69,32 @@ $(
   # shellcheck disable=SC2086 # one word per package
   install_hint $packages
 )"
+# Read only from the controlling terminal. Standard input may still contain the rest of this script.
+if [ "${1:-}" = --interactive ]; then
+  set +x
+  command -v stty >/dev/null || die "interactive setup needs stty. Run it in a local terminal."
+  ( : </dev/tty ) 2>/dev/null || die "run interactive setup in a local terminal."
+  exec 3</dev/tty
+  tty_state=$(stty -g <&3) || die "run interactive setup in a local terminal."
+  printf 'Cloudflare domain (for example example.com): ' >&2
+  read -r domain <&3 || die "setup cancelled."
+  domain=$(printf '%s' "$domain" | jq -Rr 'ascii_downcase')
+  printf '%s' "$domain" | jq -Rse 'length <= 246 and test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z][a-z0-9-]{0,61}[a-z0-9]$")' >/dev/null ||
+    die "enter your domain without https:// or a path, for example example.com."
+  KITSHN_HOST=kitshn.$domain
+  printf 'Owner email for sign-in: ' >&2
+  read -r KITSHN_OWNER_EMAILS <&3 || die "setup cancelled."
+  printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rse 'test("^[^@,[:space:]]+@[^@,[:space:]]+[.][^@,[:space:]]+$")' >/dev/null ||
+    die "enter one email address where you can receive a sign-in code."
+  trap 'stty "$tty_state" <&3' EXIT
+  trap 'exit 1' HUP INT TERM
+  stty -echo <&3
+  printf 'Cloudflare account API token (hidden): ' >&2
+  IFS= read -r CLOUDFLARE_API_TOKEN <&3 || die "setup cancelled."
+  stty "$tty_state" <&3
+  trap - EXIT HUP INT TERM
+  printf '\n' >&2
+fi
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
 [ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kitshn.example.com."
 [ -n "${KITSHN_OWNER_EMAILS:-}" ] || die "set KITSHN_OWNER_EMAILS to your email (a comma-separated list for more)."
@@ -192,11 +218,65 @@ esac
 say "2. Zero Trust organization (K-1207)"
 NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
 if ! try GET "/accounts/$ACCOUNT/access/organizations"; then
-  die "this account has no Zero Trust organization yet. Open https://one.dash.cloudflare.com/$ACCOUNT once, pick a team name and the Free plan, then run this script again."
+  die "could not read Zero Trust. Check $NEED and https://one.dash.cloudflare.com/$ACCOUNT. If you have no team, choose a team name and the Free plan, then run setup again."
 fi
 ORG=$(jq -c .result "$WORK/out")
-TEAM=$(printf '%s' "$ORG" | jq -r .auth_domain)
+TEAM=$(printf '%s' "$ORG" | jq -r '.auth_domain // empty')
+[ -n "$TEAM" ] || die "set up a Zero Trust team at https://one.dash.cloudflare.com/$ACCOUNT and run setup again."
 kept "team domain $TEAM"
+
+# Check the existing Worker and optional GitHub owners before changing the account.
+NEED='"Account > Workers Scripts > Edit"'
+settings="{}"
+scripts=$(api GET "/accounts/$ACCOUNT/workers/scripts")
+if printf '%s' "$scripts" | jq -e --arg s "$SCRIPT" 'any(.[]; .id == $s)' >/dev/null; then
+  settings=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/settings")
+  printf '%s' "$settings" | jq -e 'any(.bindings[]?; .type == "durable_object_namespace" and .class_name == "Kitshn")' >/dev/null ||
+    die "a Worker named $SCRIPT exists and it is not kitshn. kitshn does not overwrite it."
+fi
+# K-811: the GitHub owners that may deploy, as account ids, which never change hands like a name can.
+DEPLOY_OWNER_IDS=$(printf "%s" "$settings" | jq -r '[.bindings[]? | select(.name == "DEPLOY_OWNER_IDS") | .text][0] // ""')
+if [ -n "${KITSHN_DEPLOY_OWNERS:-}" ]; then
+  DEPLOY_OWNER_IDS=""
+  for login in $(printf '%s' "$KITSHN_DEPLOY_OWNERS" | tr ',' ' '); do
+    # K-811: a user or an organization; each new repo of it still waits for its own Allow (K-819).
+    id=$(curl -fsS "https://api.github.com/users/$login" | jq -r 'select(.type == "User" or .type == "Organization") | .id // empty') || die "GitHub knows no account $login."
+    [ -n "$id" ] || die "$login is not a GitHub user or organization (K-811)."
+    DEPLOY_OWNER_IDS="${DEPLOY_OWNER_IDS:+$DEPLOY_OWNER_IDS,}$id"
+  done
+  kept "deploys from GitHub owners $KITSHN_DEPLOY_OWNERS ($DEPLOY_OWNER_IDS)"
+fi
+
+if [ "${1:-}" = --interactive ]; then
+  [ "$ZONE_NAME" = "$domain" ] || die "enter the Cloudflare zone $ZONE_NAME, then run setup again."
+  existing_host=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_HOST") | .text][0] // ""')
+  existing_owners=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "OWNER_EMAILS") | .text][0] // ""')
+  [ -z "$existing_host" ] || [ "$existing_host" = "$KITSHN_HOST" ] || die "this account already runs kitshn at $existing_host. Use that map."
+  [ -z "$existing_owners" ] || [ "$existing_owners" = "$KITSHN_OWNER_EMAILS" ] || die "use the original owner email. Manage owners on the existing map."
+  NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'
+  for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
+    domains=$(api GET "/accounts/$ACCOUNT/workers/domains?hostname=$host")
+    printf '%s' "$domains" | jq -e --arg h "$host" --arg script "$SCRIPT" 'any(.[]; .hostname == $h and .service != $script)' >/dev/null &&
+      die "$host already serves another Worker. Choose another domain."
+  done
+  say "Map: https://$KITSHN_HOST    Owner: $KITSHN_OWNER_EMAILS"
+  say "This installs or updates the kitshn Worker, keeps its existing token or stores the first one, and uses pages.$ZONE_NAME and files.$ZONE_NAME."
+  say "It creates or reuses the kitshn bucket if R2 is enabled."
+  say "It updates Access for the whole team $TEAM, including passkeys and a one-month inactive seat limit."
+  printf 'Continue with this account? [y/N] ' >&2
+  read -r answer <&3 || die "setup cancelled."
+  exec 3<&-
+  case "$answer" in y | Y | yes | Yes | YES) ;; *) die "setup cancelled before making changes." ;; esac
+fi
+
+case "$BUNDLE" in
+http*) curl -fsSL "$BUNDLE" -o "$WORK/bundle.tar.gz" || die "cannot download the kitshn bundle from $BUNDLE." ;;
+*) cp "$BUNDLE" "$WORK/bundle.tar.gz" ;;
+esac
+mkdir "$WORK/bundle"
+tar -xzf "$WORK/bundle.tar.gz" -C "$WORK/bundle"
+say "  bundle version $(cat "$WORK/bundle/version")"
+manifest=$(jq -c 'map_values({hash, size})' "$WORK/bundle/assets.json")
 
 say "3. One-time PIN login (K-102) and GitHub login"
 IDPS=$(api GET "/accounts/$ACCOUNT/access/identity_providers")
@@ -280,7 +360,7 @@ app() {
   if [ -n "$found" ]; then
     name=$(printf '%s' "$found" | jq -r .name)
     case "$name" in
-    kitshn*)
+    "kitshn "*)
       kept "application \"$name\" on $1" >&2
       set_page "$found" "${5:-}"
       ;;
@@ -317,7 +397,7 @@ machines_policy=$(policy "kitshn machines" '{"name":"kitshn machines","decision"
 # Machines, agents and the CLI reach /op, /mcp and /api/asks on the admin host with their service token, and the browser
 # reaches the same paths with its admin cookie, so the admin application also takes the machines policy. The Worker
 # still refuses unknown tokens. An admin application of an older run gets the policy after its other policies.
-admin=$(printf '%s' "$APPS" | jq -c --arg d "$KITSHN_HOST" 'map(select(.domain == $d and (.name | startswith("kitshn")))) | .[0] // empty')
+admin=$(printf '%s' "$APPS" | jq -c --arg d "$KITSHN_HOST" 'map(select(.domain == $d and (.name | startswith("kitshn ")))) | .[0] // empty')
 if [ -n "$admin" ] && ! printf '%s' "$admin" | jq -e --arg p "$machines_policy" 'any(.policies[]?; .id == $p)' >/dev/null; then
   admin=$(api PUT "/accounts/$ACCOUNT/access/apps/$(printf '%s' "$admin" | jq -r .id)" "$(with_policy "$admin" "$machines_policy")")
   APPS=$(printf '%s' "$APPS" | jq -c --argjson app "$admin" 'map(if .id == $app.id then $app else . end)')
@@ -446,7 +526,7 @@ case "$KITSHN_OLD_HOST" in "" | *".$ZONE_NAME") ;; *) die "KITSHN_OLD_HOST=$KITS
 with_old() {
   old=""
   [ -n "$KITSHN_OLD_HOST" ] && old=$(printf '%s' "$APPS" | jq -r --arg d "$KITSHN_OLD_HOST$2" \
-    'map(select(.domain == $d and (.name | startswith("kitshn")))) | .[0].aud // empty')
+    'map(select(.domain == $d and (.name | startswith("kitshn ")))) | .[0].aud // empty')
   [ -n "$KITSHN_OLD_HOST" ] && [ -z "$old" ] &&
     printf 'warning: no kitshn application covers %s%s, so only the new host takes this path (K-1209).\n' "$KITSHN_OLD_HOST" "$2" >&2
   if [ -n "$old" ] && [ "$old" != "$1" ]; then printf '%s,%s' "$1" "$old"; else printf '%s' "$1"; fi
@@ -520,14 +600,6 @@ fi
 
 say "7. Worker (K-1203)"
 NEED='"Account > Workers Scripts > Edit"'
-case "$BUNDLE" in
-http*) curl -fsSL "$BUNDLE" -o "$WORK/bundle.tar.gz" || die "cannot download the kitshn bundle from $BUNDLE." ;;
-*) cp "$BUNDLE" "$WORK/bundle.tar.gz" ;;
-esac
-mkdir "$WORK/bundle"
-tar -xzf "$WORK/bundle.tar.gz" -C "$WORK/bundle"
-say "  bundle version $(cat "$WORK/bundle/version")"
-manifest=$(jq -c 'map_values({hash, size})' "$WORK/bundle/assets.json")
 session=$(api POST "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/assets-upload-session" "$(jq -nc --argjson m "$manifest" '{manifest:$m}')")
 assets_jwt=$(printf '%s' "$session" | jq -r .jwt)
 for bucket in $(printf '%s' "$session" | jq -r '.buckets[]? | join(",")'); do
@@ -550,25 +622,6 @@ for bucket in $(printf '%s' "$session" | jq -r '.buckets[]? | join(",")'); do
 done
 # v1 made the kernel class Kitshn; v2 adds SiteDO, the object of each Active Site. A new script gets both at once.
 migrations='{"new_tag":"v2","new_sqlite_classes":["Kitshn","SiteDO"]}'
-settings="{}"
-scripts=$(api GET "/accounts/$ACCOUNT/workers/scripts")
-if printf '%s' "$scripts" | jq -e --arg s "$SCRIPT" 'any(.[]; .id == $s)' >/dev/null; then
-  settings=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/settings")
-  printf '%s' "$settings" | jq -e 'any(.bindings[]?; .type == "durable_object_namespace" and .class_name == "Kitshn")' >/dev/null ||
-    die "a Worker named $SCRIPT exists and it is not kitshn. kitshn does not overwrite it."
-fi
-# K-811: the GitHub owners that may deploy, as account ids, which never change hands like a name can.
-DEPLOY_OWNER_IDS=$(printf "%s" "$settings" | jq -r '[.bindings[]? | select(.name == "DEPLOY_OWNER_IDS") | .text][0] // ""')
-if [ -n "${KITSHN_DEPLOY_OWNERS:-}" ]; then
-  DEPLOY_OWNER_IDS=""
-  for login in $(printf '%s' "$KITSHN_DEPLOY_OWNERS" | tr ',' ' '); do
-    # K-811: a user or an organization; each new repo of it still waits for its own Allow (K-819).
-    id=$(curl -fsS "https://api.github.com/users/$login" | jq -r 'select(.type == "User" or .type == "Organization") | .id // empty') || die "GitHub knows no account $login."
-    [ -n "$id" ] || die "$login is not a GitHub user or organization (K-811)."
-    DEPLOY_OWNER_IDS="${DEPLOY_OWNER_IDS:+$DEPLOY_OWNER_IDS,}$id"
-  done
-  kept "deploys from GitHub owners $KITSHN_DEPLOY_OWNERS ($DEPLOY_OWNER_IDS)"
-fi
 # K-1111, K-817: the further zones that kitshn publishes on, as JSON of zone name to id. A second run keeps them
 # when KITSHN_ZONES is not set. Known limit: the check reads DNS only; a token without DNS edit fails at the deploy.
 ZONES_JSON=$(printf "%s" "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_ZONES") | .text][0] // ""')
@@ -712,7 +765,7 @@ if [ -n "${KITSHN_GITHUB_APP_ID:-}" ] && { [ "$has_app" != true ] || [ "${KITSHN
 elif [ "$has_app" = true ]; then
   kept "Worker secrets GITHUB_APP_ID and GITHUB_APP_KEY (set KITSHN_SET_GITHUB_APP=1 to replace them)"
 else
-  say "  note:    no GitHub App; agent keys cannot start builds until KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY are set"
+  say "  note:    no GitHub App. Rerun approved workflows manually. Agent keys cannot start builds."
 fi
 # K-2118: without it, /join/hooks/github answers 503 and no GitHub event reaches a subscription.
 has_hook=$(printf '%s' "$secrets" | jq 'any(.[]; .name == "GITHUB_WEBHOOK_SECRET")')
@@ -798,6 +851,14 @@ for zone_id in $zone_ids; do
 done
 
 say ""
-say "kitshn is ready: https://$KITSHN_HOST"
+say "Installed kitshn $(cat "$WORK/bundle/version") at https://$KITSHN_HOST"
 say "First login: register a passkey or a security key in the App Launcher, https://$TEAM (K-1206)."
 say "Then open https://$KITSHN_HOST and log in with your email code and the passkey."
+if [ -z "$DEPLOY_OWNER_IDS" ]; then
+  say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner, then grant the repo access on your map."
+fi
+if [ -z "$R2" ]; then
+  say "To publish a site, enable R2 at https://dash.cloudflare.com/$ACCOUNT/r2/overview and run setup again."
+else
+  say "To make your first site, open https://kitshn.com/install/#deploy"
+fi

@@ -152,6 +152,12 @@ describe("files", () => {
     }
   });
 
+  it("explains the missing storage before creating an HTML card", async () => {
+    const choices = await matchDropPayload(loose(file("lunch.html")), ctx({ edgePlugins: new Set() }));
+    expect(choices[0]?.unavailable).toContain("enable R2");
+    expect(canRunImmediately(choices)).toBeNull();
+  });
+
   it("an .html file is a site first, published as index.html", async () => {
     const payload = loose(file("landing.html", "<h1>Hi</h1>", "text/html"));
     expect(await ids(payload)).toEqual(["files:site", "files:file"]);
@@ -162,6 +168,20 @@ describe("files", () => {
     expect(calls.map((each) => each.name)).toEqual(["card.create", "files.publish"]);
     expect(calls[0]?.input).toMatchObject({ capabilities: { workload: { driver: "site" } } });
     expect(calls[1]?.input).toMatchObject({ path: "index.html", contentType: "text/html; charset=utf-8" });
+  });
+
+  it("suggests an address from the current Site name and a visible zone, never as a default", async () => {
+    for (const payload of [
+      loose(file("index.htm")),
+      loose(file("notes.md")),
+      folder("blog", file("index.html")),
+    ]) {
+      const site = await pick(payload, "files:site");
+      expect(site.suggestHostname?.("New Name")).toBe("new-name.example.com");
+      expect(input(site).hostname).toBeNull();
+      const noZone = await pick(payload, "files:site", ctx({ zones: [] }));
+      expect(noZone.suggestHostname?.("New Name")).toBeUndefined();
+    }
   });
 
   it("a .md file is a styled site from markdown first, and a file second", async () => {

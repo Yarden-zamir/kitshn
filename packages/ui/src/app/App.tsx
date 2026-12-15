@@ -84,7 +84,7 @@ import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
-import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
+import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
@@ -254,7 +254,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [newCard, setNewCard] = useState(false);
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
   const [joining, setJoining] = useState(false);
-  /** The `+` menu of the topbar: New Room, New Card, New Member, Add machine. */
+  /** The `+` menu of the topbar: creation and publishing actions. */
   const [createMenu, setCreateMenu] = useState<MenuAnchor | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   /** The Member editor of an existing Member. */
@@ -279,6 +279,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
+  const sitePicker = useRef<HTMLInputElement>(null);
   /** The card that a panel points at on the map. */
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
   /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
@@ -689,6 +690,29 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
+  const pickSite = (file: File | undefined) => {
+    if (!file || !ready || !snapshot) return;
+    if (!/\.html?$/i.test(file.name)) {
+      store.setNotice("Choose an HTML file to publish a site.");
+      return;
+    }
+    const gate = kernelGate(
+      ready,
+      snapshot.viewer,
+      {
+        op: "card.create",
+        input: { name: "New site", roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: {} },
+      },
+      now,
+      { complete: snapshot.admin, pauseMode: snapshot.pauseMode },
+    );
+    if (gate.kind === "deny" || !ready.rooms.has(PRIVATE_ROOM_ID)) {
+      store.setNotice(gate.kind === "deny" ? gate.reason : "Drop the page on a Room you control.");
+      return;
+    }
+    void dropOn(PRIVATE_ROOM_ID, { looseFiles: [file], entries: [], plain: "", uriList: "" });
+  };
+
   /** What `+` of the topbar and the palette create. */
   const creates = [
     { id: "new-room", label: "New Room", icon: "folder", keywords: "add room", run: () => setNewRoom(true) },
@@ -698,6 +722,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       icon: "card",
       keywords: "add card secret value store file site",
       run: () => setNewCard(true),
+    },
+    {
+      id: "publish-site",
+      label: "Publish HTML",
+      icon: "globe",
+      keywords: "site page upload file website",
+      run: () => sitePicker.current?.click(),
     },
     {
       id: "new-member",
@@ -858,6 +889,17 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   return (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
+        <input
+          hidden
+          ref={sitePicker}
+          type="file"
+          accept=".html,.htm"
+          aria-label="HTML page"
+          onChange={(event) => {
+            pickSite(event.target.files?.[0]);
+            event.target.value = "";
+          }}
+        />
         <header className="topbar">
           <button
             type="button"
@@ -1261,6 +1303,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               candidates={dropChoice.candidates}
               roomId={dropChoice.roomId}
               rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}
+              publicRooms={publicRoomIds(ready, now)}
               ops={dropChoice.ops}
               onDone={dropDone}
               onClose={() => setDropChoice(null)}
@@ -1790,9 +1833,17 @@ function CardPanel({
             startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
         )}
-        {driver === "site" && card.placeId === PLACE_EDGE_ID && (
-          <FileViewer onUpload={(file) => source.upload(card.id, file)} />
-        )}
+        {driver === "site" &&
+          card.placeId === PLACE_EDGE_ID &&
+          (site && snapshot.siteReleases[card.id]?.active ? (
+            <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
+          ) : (
+            <FileViewer
+              key={card.id}
+              frontPage={site}
+              onUpload={(file) => source.upload(card.id, file, site ? "index.html" : null)}
+            />
+          ))}
       </div>
     </OverlayPanel>
   );

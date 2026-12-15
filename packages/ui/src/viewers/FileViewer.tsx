@@ -35,16 +35,18 @@ export function formatBytes(bytes: number): string {
 }
 
 export interface FileViewerProps {
+  readonly frontPage?: boolean;
   /** null: this card cannot take uploads yet; the viewer still previews. */
   readonly onUpload: ((file: File) => Promise<void>) | null;
 }
 
-export function FileViewer({ onUpload }: FileViewerProps) {
+export function FileViewer({ onUpload, frontPage = false }: FileViewerProps) {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<Preview>({ kind: "none" });
   const [upload, setUpload] = useState<Upload>({ status: "idle" });
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const latest = useRef<File | null>(null);
 
   useEffect(() => {
     if (preview.kind !== "media") return;
@@ -52,18 +54,30 @@ export function FileViewer({ onUpload }: FileViewerProps) {
   }, [preview]);
 
   const pick = (next: File | undefined) => {
-    if (!next) return;
+    if (!next || upload.status === "sending") return;
+    latest.current = next;
+    setPreview({ kind: "none" });
+    if (frontPage && !/\.html?$/i.test(next.name)) {
+      setFile(null);
+      setUpload({ status: "failed", message: "Choose an HTML file for the front page." });
+      return;
+    }
     setFile(next);
     setUpload({ status: "idle" });
     const media = MEDIA.find((kind) => next.type.startsWith(`${kind}/`) && next.type !== "image/svg+xml");
     if (media) setPreview({ kind: "media", media, url: URL.createObjectURL(next) });
-    else if (isText(next) && next.size <= TEXT_PREVIEW_BYTES)
-      void next.text().then((text) => setPreview({ kind: "text", text }));
+    else if ((frontPage || isText(next)) && next.size <= TEXT_PREVIEW_BYTES)
+      void next.text().then(
+        (text) => {
+          if (latest.current === next) setPreview({ kind: "text", text });
+        },
+        () => {},
+      );
     else setPreview({ kind: "none" });
   };
 
   const send = async () => {
-    if (!file || !onUpload) return;
+    if (!file || !onUpload || upload.status === "sending") return;
     setUpload({ status: "sending" });
     try {
       await onUpload(file);
@@ -75,6 +89,9 @@ export function FileViewer({ onUpload }: FileViewerProps) {
 
   return (
     <section className="files" aria-label="File upload">
+      {frontPage && (
+        <p>Replace index.html on this site. The address, access and other files stay the same.</p>
+      )}
       <div
         className={cx("drop", over && "over")}
         onDragOver={(event) => {
@@ -88,19 +105,28 @@ export function FileViewer({ onUpload }: FileViewerProps) {
           pick(event.dataTransfer.files[0]);
         }}
       >
-        <span>Drop a file here</span>
-        <Button size="sm" onClick={() => input.current?.click()}>
+        <span>{frontPage ? "Drop an HTML file here" : "Drop a file here"}</span>
+        <Button size="sm" disabled={upload.status === "sending"} onClick={() => input.current?.click()}>
           Choose file
         </Button>
         <input
           ref={input}
           type="file"
+          accept={frontPage ? ".html,.htm" : undefined}
           className="sr-only"
           tabIndex={-1}
           aria-hidden="true"
-          onChange={(event) => pick(event.target.files?.[0])}
+          onChange={(event) => {
+            pick(event.target.files?.[0]);
+            event.target.value = "";
+          }}
         />
       </div>
+      {upload.status === "failed" && (
+        <p role="alert" className="field-error">
+          {upload.message}
+        </p>
+      )}
       {file && (
         <div className="file-card">
           <div className="file-meta">
@@ -120,10 +146,9 @@ export function FileViewer({ onUpload }: FileViewerProps) {
           {preview.kind === "media" && preview.media === "audio" && <audio src={preview.url} controls />}
           {preview.kind === "text" && <pre className="file-text mono">{preview.text}</pre>}
           {preview.kind === "none" && <p className="muted">No preview for this type.</p>}
-          {upload.status === "failed" && <p className="field-error">{upload.message}</p>}
           {onUpload ? (
             <Button variant="primary" disabled={upload.status === "sending"} onClick={() => void send()}>
-              {upload.status === "sending" ? "Uploading…" : "Upload"}
+              {upload.status === "sending" ? "Uploading…" : frontPage ? "Replace index.html" : "Upload"}
             </Button>
           ) : (
             <p className="muted">Uploads arrive with the files plugin.</p>

@@ -1,7 +1,16 @@
+import {
+  EVERYONE_MEMBER_ID,
+  KITSHN_ROOM_ID,
+  PLACE_EDGE_ID,
+  PRIVATE_ROOM_ID,
+  isZoneCard,
+  roomTarget,
+} from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
+import { applyCall, newWireCall } from "./apply.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { normalizeTaken } from "./drop/normalize.ts";
 import { takeDataTransfer } from "./drop/take.ts";
@@ -75,6 +84,20 @@ function dragOver(target: Element, dt: DataTransfer) {
 }
 
 describe("drops from outside the page", () => {
+  it("offers the same Site dialog from New without publishing on selection", async () => {
+    const { call } = renderApp();
+    await room("Private");
+    const picker = screen.getByLabelText("HTML page") as HTMLInputElement;
+    const open = vi.spyOn(picker, "click");
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Publish HTML" }));
+    expect(open).toHaveBeenCalledTimes(1);
+    await userEvent.upload(picker, new File(["<p>Lunch</p>"], "lunch.html", { type: "text/html" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Drop on the map" }));
+    expect(dialog.getByText(/In Private,/)).toBeTruthy();
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(call).not.toHaveBeenCalled();
+  });
   it("frames the Room under the drag and keeps it while the drag crosses the cards inside", async () => {
     renderApp();
     const games = await room("Games");
@@ -98,15 +121,138 @@ describe("drops from outside the page", () => {
     expect(pill()).toBeNull();
   });
 
-  it("lands a drop on the open canvas in the first Room the viewer may add to", async () => {
+  it("frames Private on the open canvas even when shared Rooms are writable", async () => {
     renderApp();
     await room("Games");
     const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
     pointAt();
     dragOver(map(), dt);
-    expect(pill()).toMatch(/^Drop into /);
-    expect(framed()).toHaveLength(1);
-    expect(framed()[0]).not.toBe("Room Private");
+    expect(pill()).toBe("Drop into Private");
+    expect(framed()).toEqual(["Room Private"]);
+  });
+
+  it.each([true, false])(
+    "drops HTML on a fresh owner's canvas and deploys Site (address %s)",
+    async (address) => {
+      const fetch = workerOps();
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      const snapshot = await source.load();
+      const { graph, viewer } = snapshot;
+      const owners = graph.members.find(({ id }) => id === "owners")!;
+      vi.spyOn(source, "load").mockResolvedValue({
+        ...snapshot,
+        graph: {
+          rooms: graph.rooms.filter(({ id }) => id === KITSHN_ROOM_ID || id === PRIVATE_ROOM_ID),
+          members: graph.members.filter(
+            ({ id }) => id === viewer || id === EVERYONE_MEMBER_ID || id === owners.id,
+          ),
+          wires: graph.wires
+            .filter(({ targetId, who }) => targetId === KITSHN_ROOM_ID && who === viewer)
+            .map((wire) => ({ ...wire, who: owners.id, needsPasskey: false })),
+          cards: graph.cards.filter((card) => isZoneCard(card) || card.id === PLACE_EDGE_ID),
+        },
+      });
+      const { call } = renderApp({ source, demo: false });
+      await room("Private");
+      const { dt } = transfer({
+        files: [new File(["<h1>Hello</h1>"], "First App.html", { type: "text/html" })],
+      });
+      pointAt();
+      dragOver(map(), dt);
+      expect(pill()).toBe("Drop into Private");
+      fireEvent.drop(map(), { dataTransfer: dt });
+      const dialog = within(await screen.findByRole("dialog", { name: "Drop on the map" }));
+      const field = dialog.getByLabelText("Address (optional)") as HTMLInputElement;
+      expect(field.value).toBe("");
+      expect(dialog.getByText(/without a web link/i)).toBeTruthy();
+      const suggestion = dialog.getByRole("button", { name: "Use first-app.example.com" });
+      if (address) {
+        await userEvent.click(suggestion);
+        expect(document.activeElement).toBe(field);
+        expect(dialog.getByText(/availability has not been checked/)).toBeTruthy();
+      }
+      const hostname = address ? "first-app.example.com" : null;
+      expect(field.value).toBe(hostname ?? "");
+      expect(call).not.toHaveBeenCalled();
+      await userEvent.click(dialog.getByRole("button", { name: "Deploy Site" }));
+      expect(await screen.findByText("Made Site: 1 card on the map.")).toBeTruthy();
+      expect(call).toHaveBeenCalledWith("card.create", {
+        name: "First App",
+        roomId: PRIVATE_ROOM_ID,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname, name: "First App" } },
+      });
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining("files.publish"), expect.anything());
+    },
+  );
+
+  it("does not silently drop into Private when it inherits Everyone from kitshn", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const shared = newWireCall(roomTarget(KITSHN_ROOM_ID), EVERYONE_MEMBER_ID, "view");
+    const snapshot = await source.load();
+    vi.spyOn(source, "load").mockResolvedValue(applyCall(snapshot, shared, "public"));
+    const { call } = renderApp({ source });
+    const target = await room("Private");
+    const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
+    pointAt();
+    dragOver(map(), dt);
+    expect(pill()).toMatch(/Everyone can view Private/);
+    fireEvent.drop(map(), { dataTransfer: dt });
+    expect(await screen.findByText(/Everyone can view Private/)).toBeTruthy();
+    expect(call).not.toHaveBeenCalled();
+    pointAt(target);
+    dragOver(target, dt);
+    expect(pill()).toBe("Drop into Private");
+  });
+
+  it("refuses the canvas when Private needs control, but accepts an explicit writable Folder", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    const dana = snapshot.graph.members.find((member) => member.id === "dana")!;
+    vi.spyOn(source, "load").mockResolvedValue({ ...snapshot, viewer: dana.id, admin: false });
+    const { call } = renderApp({ source });
+    const home = await room("Home lab");
+    const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
+    pointAt();
+    dragOver(map(), dt);
+    expect(pill()).toMatch(/control on Private/);
+    expect(framed()).toEqual([]);
+    fireEvent.drop(map(), { dataTransfer: dt });
+    expect(await screen.findByText(/control on Private/)).toBeTruthy();
+    expect(call).not.toHaveBeenCalled();
+    const media = home.querySelector('[data-folder="media"]')!;
+    pointAt(media, home);
+    dragOver(media, dt);
+    expect(pill()).toBe("Drop into Media");
+    fireEvent.drop(media, { dataTransfer: dt });
+    expect(await screen.findByRole("dialog", { name: "Drop on the map" })).toBeTruthy();
+  });
+
+  it("does not pick the only writable Room when Private is missing from a partial map", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    const { graph } = snapshot;
+    vi.spyOn(source, "load").mockResolvedValue({
+      ...snapshot,
+      admin: false,
+      graph: {
+        ...graph,
+        rooms: graph.rooms.filter(({ id }) => id === "sites"),
+        cards: [],
+        wires: graph.wires.filter(({ targetId }) => targetId === "sites"),
+      },
+    });
+    const { call } = renderApp({ source });
+    const sites = await room("Sites");
+    const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
+    pointAt();
+    fireEvent.drop(map(), { dataTransfer: dt });
+    expect(await screen.findByText(/Private is unavailable/)).toBeTruthy();
+    expect(call).not.toHaveBeenCalled();
+    pointAt(sites);
+    dragOver(sites, dt);
+    expect(pill()).toBe("Drop into Sites");
   });
 
   it("never shows the drop frame during a kitshn drag or a native drag that started on the page", async () => {
@@ -137,20 +283,24 @@ describe("drops from outside the page", () => {
     expect(pill()).toBe("Drop into Games");
   });
 
-  it("refuses a drop while kitshn is paused, and makes nothing", async () => {
-    const source = demoRoomsSource({ latencyMs: 0, live: false });
-    await source.call("pause.set", { paused: true, lockdown: false });
-    const { call } = renderApp({ source });
-    const games = await room("Games");
-    const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
-    pointAt(games);
-    dragOver(games, dt);
-    expect(pill()).toBe("kitshn is paused: resume it to drop");
-    expect(framed()).toEqual([]);
-    fireEvent.drop(games, { dataTransfer: dt });
-    expect(await screen.findByText(/kitshn is paused, so a drop makes nothing/)).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("card.create", expect.anything());
-  });
+  it.each(["canvas", "Room"])(
+    "refuses a drop on the %s while kitshn is paused, and makes nothing",
+    async (where) => {
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      await source.call("pause.set", { paused: true, lockdown: false });
+      const { call } = renderApp({ source });
+      const games = await room("Games");
+      const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
+      const target = where === "canvas" ? map() : games;
+      pointAt(target);
+      dragOver(target, dt);
+      expect(pill()).toBe("kitshn is paused: resume it to drop");
+      expect(framed()).toEqual([]);
+      fireEvent.drop(target, { dataTransfer: dt });
+      expect(await screen.findByText(/kitshn is paused, so a drop makes nothing/)).toBeTruthy();
+      expect(call).not.toHaveBeenCalledWith("card.create", expect.anything());
+    },
+  );
 
   it("runs a drop with one choice and nothing to settle at once, and selects its card", async () => {
     const fetch = workerOps();
@@ -198,13 +348,15 @@ describe("drops from outside the page", () => {
         .getAttribute("aria-pressed"),
     ).toBe("true");
     await userEvent.click(within(choices).getByRole("button", { name: /^File/ }));
+    expect(within(dialog).queryByLabelText("Address (optional)")).toBeNull();
+    expect(within(dialog).queryByText(/without a web link/)).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Deploy File" }));
     expect(await screen.findByText("Made File: 1 card on the map.")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Drop on the map" })).toBeNull();
     expect(call).toHaveBeenCalledWith(
       "card.create",
       expect.objectContaining({
-        capabilities: { workload: expect.objectContaining({ driver: "site" }) },
+        capabilities: { workload: { driver: "site", hostname: null, file: "index.html" } },
         roomId: "games",
       }),
     );

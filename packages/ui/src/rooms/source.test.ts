@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { buildGraph, type MemberId } from "@kitshn/core/client";
+import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeFetch, stateBody } from "../lib/kernel-fixture.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
@@ -8,6 +8,21 @@ import { httpRoomsSource } from "./source.ts";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("httpRoomsSource", () => {
+  it.each(["index.html", null] as const)("publishes the original bytes to %s", async (path) => {
+    const file = new File(["<h1>Lunch 🍝</h1>"], "lunch.html");
+    const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true, data: {} }));
+    vi.stubGlobal("fetch", send);
+    await httpRoomsSource.upload("lunch" as CardId, file, path);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [url, init] = send.mock.calls[0]!;
+    expect(url).toBe("/op/files.publish");
+    expect(init.body).toBe(file);
+    expect(JSON.parse(new Headers(init.headers).get("x-kitshn-input")!)).toEqual({
+      cardId: "lunch",
+      path,
+      contentType: path === null ? "application/octet-stream" : "text/html; charset=utf-8",
+    });
+  });
   it("reads GET /api/state into a snapshot whose accounts and sets hold only the members that the viewer sees", async () => {
     vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": stateBody() })));
     const snapshot = await httpRoomsSource.load();
