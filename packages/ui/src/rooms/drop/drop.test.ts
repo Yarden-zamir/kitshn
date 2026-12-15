@@ -346,7 +346,7 @@ describe("stores", () => {
       const text = "OK=yes\n" + invalid;
       expect(parseEnv(text)).toEqual({ entries: [["OK", "yes"]], invalid: 1 });
       const secret = await pick(loose(file(".env", text)), "stores:secrets");
-      expect(secret.note).toContain("1 line is not KEY=VALUE");
+      expect(secret.note).toContain("Skipping 1 invalid assignment");
       expect(secret.note).not.toContain("private-text");
     }
   });

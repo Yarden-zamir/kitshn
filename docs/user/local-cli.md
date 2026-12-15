@@ -164,6 +164,8 @@ kitshn try --check --no-build       # Site or Worker only, skip its build and ch
 
 `kitshn try` runs one `compose`, `cfApp` or `site` app on `127.0.0.1`. By default it calls no kitshn server. With `--server` it checks the stored recipe for warnings. It removes what it made when it stops. Env values come from `.env.local` and `--env KEY=VALUE`.
 
+The map importer and `try` use the same file syntax. Quote a value to keep a literal `#` or a line break. Outside quotes, `#` starts a comment. Double quotes support `\n`, `\r`, `\t`, `\"` and `\\`. The last assignment wins. The map warns before importing only valid assignments. A local run stops on invalid assignments to avoid starting with incomplete settings. Values supplied through `--env` are literal overrides.
+
 - A `site` or `cfApp` with `build` runs that command first. The run stops if the command fails. `--no-build` skips it. Compose always builds and rejects this flag before starting Docker.
 - A `cfApp` runs in `wrangler dev`. When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` bundles it with the same esbuild and checks. So TypeScript and npm imports work as in production.
 - The Worker gets the bindings of its deploy: `ASSETS` for the assets folder (with `runWorkerFirst`), each `kv` namespace, and each Durable Object class on SQLite. Every env value is a secret binding, so wrangler does not print it.

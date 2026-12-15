@@ -107,10 +107,7 @@ const needs = <T>(value: T | null, what: string): T => {
 };
 
 /** The type of a file by its extension, so text gets `charset=utf-8`; the browser's guess only for one it lacks. */
-const typeOf = (file: DroppedFile) => {
-  const known = contentType(file.path);
-  return known === "application/octet-stream" && file.file.type !== "" ? file.file.type : known;
-};
+const typeOf = (file: DroppedFile) => contentType(file.path, file.file.type);
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** The `name` of a `file` card: one object name of up to 200 characters (`FilesData` of the `files` plugin). */
 const objectName = (path: string) => baseName(path).slice(0, 200);

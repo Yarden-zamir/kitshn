@@ -284,7 +284,7 @@ const storesHandler: DropHandler = {
     const skipped =
       invalid === 0
         ? undefined
-        : `${invalid} line${invalid === 1 ? " is" : "s are"} not KEY=VALUE and stay${invalid === 1 ? "s" : ""} out, such as a quoted value over several lines. Set those keys by hand.`;
+        : `Skipping ${invalid} invalid assignment${invalid === 1 ? "" : "s"}. Check KEY=VALUE syntax and closing quotes before importing.`;
     const keys = `${entries.length} key${entries.length === 1 ? "" : "s"}`;
     const store = (kind: typeof SECRET_STORE | typeof VALUE_STORE): DropCandidate => ({
       plugin: "stores",
