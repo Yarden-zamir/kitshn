@@ -2186,7 +2186,12 @@ async function answer(
       if (isJsonObject(value) && value.kind === "started" && typeof value.jobId === "string") {
         const job = `Job ${value.jobId} started. Check Jobs for the outcome.`;
         storage.transactionSync(() => {
-          sql.exec("UPDATE asks SET spec=json_set(spec, '$.job', ?) WHERE id=?", job, askId);
+          sql.exec(
+            "UPDATE asks SET spec=json_set(spec, '$.job', ?, '$.jobId', ?) WHERE id=?",
+            job,
+            value.jobId,
+            askId,
+          );
           command?.confirmApprovedJob(job);
         });
         return { result: { ok: true, data: { ...data, job } }, events };
@@ -2217,28 +2222,103 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   };
 }
 
-/** What the caller of an Ask does next, in each state. */
-function nextStep(ask: store.Ask, spec: AskSpec, now: number): string {
+/** Derive prose and structured guidance together. Never recover identifiers from the prose. */
+function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask, spec: AskSpec, now: number) {
+  const step = (next: string, nextAction: NonNullable<OpOutput<"ask.read">["nextAction"]>) => ({
+    next,
+    nextAction,
+  });
   switch (askState(ask, now)) {
     case "pending":
-      return "Waiting for approval. Share askUrl with an approver, then read this Ask again.";
-    case "approved":
-      if (spec.superseded) return "The effects changed. Review the new request.";
-      if (spec.revoked) return "The approval was withdrawn. Check remaining access before retrying.";
-      if (spec.client) return "Access was granted. Return to the original app to finish connecting.";
-      if (spec.run) return spec.job ?? UNCONFIRMED_JOB;
-      if (spec.usedAt !== null) return "The approval was consumed. Check the outcome before retrying.";
-      if (spec.answer?.duration !== "once") return "Check the current grants before retrying the call.";
-      // `unusedApproval` takes an approval only until the Ask expires.
-      return ask.expiresAt > now
-        ? "Approved. Retry the exact same call (same op, same input) now: it runs once."
-        : "The approval expired before the retry. Make the call again to make a new Ask.";
+      return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
+        kind: "wait",
+        onApproval: spec.run ? "startJob" : "returnToClient",
+      });
     case "denied":
       return spec.answer === null
-        ? "The caller cancelled this Ask."
-        : "Denied. Do not retry the same call; ask the approver what to change.";
+        ? step("The caller cancelled this Ask.", { kind: "stop", reason: "cancelled" })
+        : step("Denied. Do not retry the same call. Ask the approver what to change.", {
+            kind: "stop",
+            reason: "denied",
+          });
     case "expired":
-      return "Expired without an answer. Make the call again to make a new Ask.";
+      return step("Expired without an answer. Make the call again to make a new Ask.", {
+        kind: "stop",
+        reason: "expired",
+      });
+    case "approved":
+      if (spec.superseded)
+        return step("The effects changed. Review the new request.", { kind: "stop", reason: "superseded" });
+      if (spec.revoked)
+        return step("The approval was withdrawn. Check remaining access before retrying.", {
+          kind: "stop",
+          reason: "withdrawn",
+        });
+      if (spec.client)
+        return step("Access was granted. Return to the original app to finish connecting.", {
+          kind: "returnToClient",
+        });
+      if (spec.run) {
+        if (!spec.job) return step(UNCONFIRMED_JOB, { kind: "verify", reason: "unconfirmed" });
+        const job = spec.jobId ? store.getJob(sql, spec.jobId) : null;
+        const cardId = job?.cardId as CardId | null | undefined;
+        if (
+          job &&
+          job.caller === ask.caller &&
+          cardId &&
+          graph.cards.has(cardId) &&
+          evaluateRule(
+            graph,
+            {
+              caller: caller.memberId,
+              passkey: caller.passkey,
+              requirements: [{ ...cardTarget(cardId), level: "view", op: "jobs.get" }],
+            },
+            now,
+          ).verdict === "run"
+        )
+          return step(spec.job, { kind: "followJob", cardId, jobId: job.id });
+        return step("A Job started. Verify the outcome with someone who can read its status.", {
+          kind: "verify",
+          reason: "jobUnavailable",
+        });
+      }
+      if (spec.usedAt !== null)
+        return step("The approval was consumed. Check the outcome before retrying.", {
+          kind: "verify",
+          reason: "consumed",
+        });
+      if (spec.answer?.duration !== "once")
+        return step("Check the current grants before retrying the call.", {
+          kind: "verify",
+          reason: "grants",
+        });
+      if (ask.expiresAt <= now)
+        return step("The approval expired before the retry. Make the call again to make a new Ask.", {
+          kind: "stop",
+          reason: "expired",
+        });
+      if (ask.caller !== caller.memberId || spec.repoRun)
+        return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
+      if (spec.op === "files.publish")
+        return step("The approval does not bind the uploaded bytes. Verify the destination and contents.", {
+          kind: "verify",
+          reason: "unbound",
+        });
+      if (isPaused(sql)) return step(PAUSED_MESSAGE, { kind: "verify", reason: "paused" });
+      try {
+        if (reusable(graph, ask, spec.requirements, now, spec.requestedWire))
+          return step("Approved. Retry the exact same call (same op, same input) now: it runs once.", {
+            kind: "retryExact",
+          });
+      } catch (error) {
+        if (!(error instanceof MissingError || error instanceof OpFailure || error instanceof GraphError))
+          throw error;
+      }
+      return step("The original approval no longer applies. Check access and review the changes.", {
+        kind: "stop",
+        reason: "changed",
+      });
   }
 }
 
@@ -2284,7 +2364,7 @@ function readAsk(
       caller.memberId !== ask.caller || decision.effects.length > 0
         ? displayReview(graph, ask, spec, now)
         : null,
-    next: nextStep(ask, spec, now),
+    ...nextStep(sql, graph, caller, ask, spec, now),
   };
   return { result: { ok: true, data }, events: [] };
 }

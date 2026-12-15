@@ -4,7 +4,7 @@
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { SessionGrant } from "@kitshn/core/client";
-import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import { REQUEST_ID, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1180,7 +1180,22 @@ export async function asks(remote: Remote, json: boolean) {
  */
 export async function waitAsk(remote: Remote, value: string, timeoutMs: number | null, json: boolean) {
   const { state, data } = await pollAsk(remote, askIdOf(value), timeoutMs);
-  remote.io.out(json ? JSON.stringify(data) : `${state}: ${isRecord(data) ? text(data["next"]) : ""}`);
+  if (json) remote.io.out(JSON.stringify(data));
+  else {
+    const direction = isRecord(data) ? data["nextAction"] : null;
+    remote.io.out(safeText(state) + ": " + (isRecord(data) ? safeText(text(data["next"])) : ""));
+    if (state === "approved" && isRecord(direction) && direction["kind"] === "followJob") {
+      const card = direction["cardId"],
+        job = direction["jobId"];
+      if (
+        typeof card === "string" &&
+        typeof job === "string" &&
+        REQUEST_ID.test(card) &&
+        REQUEST_ID.test(job)
+      )
+        remote.io.out("kitshn jobs " + card + " " + job);
+    }
+  }
   return state === "approved" ? EXIT.ok : state === "pending" ? EXIT.asked : EXIT.failed;
 }
 
@@ -1196,6 +1211,7 @@ export async function pollAsk(
 ): Promise<{ readonly state: string; readonly data: unknown }> {
   const until = timeoutMs === null ? null : Date.now() + timeoutMs;
   const sleep = remote.io.sleep ?? wait;
+  let interval = POLL_MS;
   for (;;) {
     if (signal?.aborted) return { state: "aborted", data: null };
     const data = await callData(remote.client, "ask.read", { askId }, signal ? { signal } : {}).catch(
@@ -1207,7 +1223,8 @@ export async function pollAsk(
     if (signal?.aborted) return { state: "aborted", data: null };
     const state = isRecord(data) ? text(data["state"]) : "";
     if (state !== "pending" || (until !== null && Date.now() >= until)) return { state, data };
-    const delay = until === null ? POLL_MS : Math.min(POLL_MS, Math.max(0, until - Date.now()));
+    const delay = until === null ? interval : Math.min(interval, Math.max(0, until - Date.now()));
+    interval = Math.min(interval * 2, 10_000);
     if (signal === undefined) {
       await sleep(delay);
     } else {

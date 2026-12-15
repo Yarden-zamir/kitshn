@@ -768,7 +768,8 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       job: null,
       expiresAt: Date.now() + 60_000,
       answer: { duration: "once" },
-      next: "Approved. Retry the exact same call (same op, same input) now: it runs once.",
+      next: "This message can change.",
+      nextAction: { kind: "retryExact" },
     });
     const calls = (name: string) => server.calls.filter((call) => call.path === `/op/${name}`);
 
@@ -861,8 +862,14 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       { askId: "other" },
       { op: "other" },
       { job: "Start unconfirmed. Check Jobs before retrying." },
-      { next: "The effects changed. Review the new request." },
-      { next: "The approval was withdrawn. Check remaining access before retrying." },
+      {
+        nextAction: undefined,
+        next: "Approved. Retry the exact same call (same op, same input) now: it runs once.",
+      },
+      { nextAction: { kind: "stop", reason: "superseded" } },
+      { nextAction: { kind: "verify" } },
+      { nextAction: { kind: "future" } },
+      { nextAction: { kind: "stop", reason: "withdrawn" } },
       { answer: { duration: "15m" } },
     ])("stops before upload on %j", async (status) => {
       const code = await cli(wait, (call) => {

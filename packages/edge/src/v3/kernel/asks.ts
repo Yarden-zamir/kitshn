@@ -137,6 +137,7 @@ const AskSpec = Schema.Struct({
   publicWire: Schema.optionalKey(Schema.Boolean),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
+  jobId: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
   revoked: Schema.optionalKey(Schema.Boolean),
   /**

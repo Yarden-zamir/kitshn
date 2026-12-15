@@ -4369,6 +4369,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const asked = await op("partner", "exec.run", call);
       expect(asked.status).toBe(202);
       const askId = (asked.body as { askId?: string }).askId;
+      expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
+        nextAction: { kind: "wait", onApproval: "startJob" },
+      });
       expect(daemon.messages.some((message) => message.type === "job-start")).toBe(false);
       expect((await approveOnce(askId)).body).toEqual({
         ok: true,
@@ -4376,6 +4379,17 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       });
       const started = await daemon.next("job-start");
       expect(started).toMatchObject({ spec: { kind: "run", argv: ["backup.sh"], env: {} }, wait: null });
+      const read = async (who: "partner" | "owner") => (await op(who, "ask.read", { askId })).body.data;
+      expect(await read("owner")).toMatchObject({
+        nextAction: { kind: "followJob", cardId: "vps-1", jobId: started.jobId },
+      });
+      expect(await read("partner")).toMatchObject({
+        nextAction: { kind: "verify", reason: "jobUnavailable" },
+      });
+      await inObject((sql) =>
+        sql.exec("UPDATE asks SET spec=json_remove(spec, '$.jobId') WHERE id=?", askId),
+      );
+      expect(await read("owner")).toMatchObject({ nextAction: { kind: "verify", reason: "jobUnavailable" } });
       // The approval was the call: the same call again makes a new Ask.
       expect((await op("partner", "exec.run", call)).status).toBe(202);
       const stored = await inObject((sql) =>
@@ -4420,6 +4434,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         used: true,
         job,
         next: job,
+        nextAction: { kind: "verify", reason: "unconfirmed" },
       });
       expect((await approveOnce(askId)).status).not.toBe(200);
       expect(daemon.messages.filter((m) => m.type === "job-start")).toHaveLength(1);

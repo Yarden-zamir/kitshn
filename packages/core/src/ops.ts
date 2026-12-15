@@ -192,6 +192,26 @@ const AskStatus = Schema.Struct({
   used: Schema.Boolean,
   /** What the caller does next, in plain words. */
   next: Schema.String,
+  /** Only the requester can receive retryExact. Older replies without guidance are observational. */
+  nextAction: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("wait"),
+        onApproval: Schema.Literals(["startJob", "returnToClient"]),
+      }),
+      Schema.Struct({ kind: Schema.Literal("followJob"), cardId: CardId, jobId: Id }),
+      Schema.Struct({ kind: Schema.Literal("returnToClient") }),
+      Schema.Struct({ kind: Schema.Literal("retryExact") }),
+      Schema.Struct({
+        kind: Schema.Literal("verify"),
+        reason: Schema.Literals(["unconfirmed", "jobUnavailable", "consumed", "grants", "unbound", "paused"]),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("stop"),
+        reason: Schema.Literals(["superseded", "withdrawn", "expired", "denied", "cancelled", "changed"]),
+      }),
+    ]),
+  ),
 });
 
 const ConnectionId = Schema.String.check(
@@ -543,7 +563,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Read next before retrying. An approval can already have started a Job. Send review with ask.answer to bind the displayed choices.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. Only retryExact permits the original client to repeat the exact input. Without it, check the outcome. Send review with ask.answer to bind the displayed choices.",
     read: "caller",
   }),
   "change.undo": defineOp({

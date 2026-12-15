@@ -747,7 +747,7 @@ async function waitForWorkerApproval(target: remote.Remote, name: string, askId:
   if (signal.aborted || state === "pending")
     throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
-  // ask.read exposes withdrawal and supersession to the caller only through its next instruction.
+  // Prose is display-only. A legacy or unknown response cannot authorize another deploy.
   if (
     state !== "approved" ||
     !isRecord(data) ||
@@ -759,8 +759,8 @@ async function waitForWorkerApproval(target: remote.Remote, name: string, askId:
     data["expiresAt"] <= Date.now() ||
     !isRecord(data["answer"]) ||
     data["answer"]["duration"] !== "once" ||
-    typeof data["next"] !== "string" ||
-    !data["next"].startsWith("Approved. Retry the exact same call")
+    !isRecord(data["nextAction"]) ||
+    data["nextAction"]["kind"] !== "retryExact"
   )
     return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
 }

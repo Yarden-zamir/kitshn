@@ -1967,6 +1967,7 @@ describe("ask.read", () => {
     expect((await read("agent")).data).toMatchObject({
       askId,
       state: "pending",
+      nextAction: { kind: "wait", onApproval: "returnToClient" },
       askUrl: `https://kit.example.com/ask/${askId}`,
       callerName: "agent",
       approverName: "ana",
@@ -1981,9 +1982,15 @@ describe("ask.read", () => {
       answer: { byName: "ana", duration: "once" },
       used: false,
       next: expect.stringContaining("Retry the exact same call"),
+      nextAction: { kind: "retryExact" },
     });
+    expect((await read("ana")).data).toMatchObject({ nextAction: { kind: "returnToClient" } });
     expect((await op(object, "agent", "card.set_data", setNote)).body.ok).toBe(true);
-    expect((await read("agent")).data).toMatchObject({ state: "approved", used: true });
+    expect((await read("agent")).data).toMatchObject({
+      state: "approved",
+      used: true,
+      nextAction: { kind: "verify", reason: "consumed" },
+    });
   });
 
   it("tells a denial apart from a cancel and from an expiry", async () => {
@@ -1993,17 +2000,25 @@ describe("ask.read", () => {
     const state = async (askId: string) => (await op(object, "agent", "ask.read", { askId })).body.data;
     const denied = await ask(setNote);
     await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
-    expect(await state(denied)).toMatchObject({ state: "denied", answer: { byName: "ana", duration: null } });
+    expect(await state(denied)).toMatchObject({
+      state: "denied",
+      nextAction: { kind: "stop", reason: "denied" },
+      answer: { byName: "ana", duration: null },
+    });
     const cancelled = await ask({ cardId: "worker", notes: "x" });
     await op(object, "agent", "ask.cancel", { askId: cancelled });
     expect(await state(cancelled)).toMatchObject({
       state: "denied",
       answer: null,
       next: expect.stringContaining("cancelled"),
+      nextAction: { kind: "stop", reason: "cancelled" },
     });
     const expired = await ask({ cardId: "vault", notes: "x" });
     await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
-    expect(await state(expired)).toMatchObject({ state: "expired" });
+    expect(await state(expired)).toMatchObject({
+      state: "expired",
+      nextAction: { kind: "stop", reason: "expired" },
+    });
   });
 
   it("runs during a pause, and a refused op says how to resume", async () => {

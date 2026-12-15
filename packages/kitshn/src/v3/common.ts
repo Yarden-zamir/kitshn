@@ -37,7 +37,7 @@ export const missing = (text: string): never => {
   throw new UsageError(text, false);
 };
 
-/** An op that waits for an Ask. The approver answers on `/ask/<askId>`; the same command then runs once (K-1714). */
+/** An op that waits for an Ask. Read the decision before considering another call. */
 export class AskedError extends CliError {}
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -49,7 +49,7 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
   if ("askId" in answer)
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
-        `Then run the same command again. To wait for the answer first:\n  kitshn asks wait ${answer.askId}`,
+        `Check the decision before repeating the call. Approval can start a Job.\n  kitshn asks wait ${answer.askId}`,
     );
   const hint =
     answer.error.code === "passkey"
