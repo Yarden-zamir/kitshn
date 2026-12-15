@@ -268,11 +268,41 @@ owner_rules() {
 host_match='def covers($h): strings | ascii_downcase | sub("^https?://"; "") | split("/")[0] |
 . as $pattern | . == $h or (startswith("*") and ($h | endswith($pattern[1:])));'
 
+# K-1209: during the host move the Worker also takes the old host and the audience tags of its applications. A run
+# without KITSHN_OLD_HOST keeps the value of the running Worker, and KITSHN_OLD_HOST=none ends the move.
+if [ -z "${KITSHN_OLD_HOST:-}" ]; then
+  KITSHN_OLD_HOST=$(printf '%s' "$settings" | jq -r '.bindings[]? | select(.name == "KITSHN_OLD_HOST") | .text // empty')
+fi
+[ "${KITSHN_OLD_HOST:-}" = none ] && KITSHN_OLD_HOST=""
+KITSHN_OLD_HOST=$(printf '%s' "${KITSHN_OLD_HOST:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+KITSHN_OLD_HOST=${KITSHN_OLD_HOST%.}
+case "$KITSHN_OLD_HOST" in "" | *".$ZONE_NAME") ;; *) die "KITSHN_OLD_HOST=$KITSHN_OLD_HOST is not a host under $ZONE_NAME (K-1209)." ;; esac
+
+# The Worker trusts each reused passkey audience, including the previous host during a move.
+FRESH_MFA='{"allowed_authenticators":["biometrics","security_key"],"session_duration":"10m"}'
+check_passkey() {
+  printf '%s\n' "$APPS" "$POLICIES" | jq -se --arg current "$KITSHN_HOST" --arg old "$KITSHN_OLD_HOST" \
+    --argjson mfa "$FRESH_MFA" '
+    .[0] as $apps | [.[1][] | select(.name == "kitshn fresh passkey")] as $fresh |
+    ($fresh | length) <= 1 and
+    all($fresh[];
+      (.id | type == "string" and length > 0) and .decision == "allow" and
+      .mfa_config.session_duration == $mfa.session_duration and
+      (.mfa_config.allowed_authenticators | type == "array" and length > 0 and
+        (. - $mfa.allowed_authenticators | length) == 0)) and
+    all(($current, $old) | select(length > 0);
+      . as $host | [$apps[] | select(.domain == ($host + "/op/passkey"))] as $matches |
+      ($matches | length) <= 1 and all($matches[];
+        .name == "kitshn passkey" and .type == "self_hosted" and .session_duration == $mfa.session_duration and
+        ($fresh | length) == 1 and (.policies | type == "array" and length == 1 and .[0].id == $fresh[0].id)))' >/dev/null ||
+    die "Check kitshn passkey in Cloudflare Access. It must use only kitshn fresh passkey with a 10-minute application and MFA session and only biometrics or security keys."
+}
+
 read_access() {
   NEED='"Account > Access: Apps and Policies > Edit"'
   APPS=$(list_all "/accounts/$ACCOUNT/access/apps")
   POLICIES=$(list_all "/accounts/$ACCOUNT/access/policies")
-  [ "$1" = --interactive ] || return 0
+  if [ "$1" != --interactive ]; then check_passkey; return; fi
   for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
     printf '%s' "$APPS" | jq -e --arg h "$host" "$host_match"'
       any(.[] | select(((.name // "") | startswith("kitshn ")) | not);
@@ -297,6 +327,7 @@ read_access() {
         any(.include[]; (.email.email | ascii_downcase) == $entered)
       else (.include | normalized) == ($owners | normalized) end))' >/dev/null ||
     die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
+  check_passkey
 }
 
 # An exact name, even one with only TXT records, suppresses DNS wildcard synthesis.
@@ -601,15 +632,6 @@ else
 fi
 # page KIND: the id of the kitshn login page KIND, or nothing without the pages.
 page() { [ -n "$LOGIN_PAGES" ] && printf '%s' "$LOGIN_PAGES" | jq -r --arg kind "$1" '.[$kind]'; return 0; }
-# K-1209: during the host move the Worker also takes the old host and the audience tags of its applications. A run
-# without KITSHN_OLD_HOST keeps the value of the running Worker, and KITSHN_OLD_HOST=none ends the move.
-if [ -z "${KITSHN_OLD_HOST:-}" ] && try GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/settings"; then
-  KITSHN_OLD_HOST=$(jq -r '.result.bindings[]? | select(.name == "KITSHN_OLD_HOST") | .text // empty' "$WORK/out")
-fi
-[ "${KITSHN_OLD_HOST:-}" = none ] && KITSHN_OLD_HOST=""
-KITSHN_OLD_HOST=$(printf '%s' "${KITSHN_OLD_HOST:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
-KITSHN_OLD_HOST=${KITSHN_OLD_HOST%.}
-case "$KITSHN_OLD_HOST" in "" | *".$ZONE_NAME") ;; *) die "KITSHN_OLD_HOST=$KITSHN_OLD_HOST is not a host under $ZONE_NAME (K-1209)." ;; esac
 # with_old TAG PATH: TAG, and during the move also the tag of the old host's kitshn application on PATH.
 with_old() {
   old=""
@@ -645,7 +667,7 @@ DEVICE_AUD=$(with_old "$tag" /device)
 # After the first run the Worker owns the people of the policy (packages/edge/src/v3/reconcile/fresh-passkey.ts): it
 # writes each person of a passkey Wire and each owner of the Room kitshn. So the script makes the policy and never changes it.
 fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson include "$(owner_rules)" \
-  '{name:"kitshn fresh passkey",decision:"allow",include:$include,require:[],exclude:[],mfa_config:{allowed_authenticators:["biometrics","security_key"],session_duration:"10m"}}')")
+  --argjson mfa "$FRESH_MFA" '{name:"kitshn fresh passkey",decision:"allow",include:$include,require:[],exclude:[],mfa_config:$mfa}')")
 tag=$(app "$KITSHN_HOST/op/passkey" "kitshn passkey" 10m "$fresh_policy" "$(page chef)" '{"path_cookie_attribute":true}')
 PASSKEY_AUD=$(with_old "$tag" /op/passkey)
 # K-1004: pages and files have no Access application on the whole host; the Worker checks the shares.

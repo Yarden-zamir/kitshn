@@ -84,6 +84,7 @@ const commonRoutes = {
   "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: "jwt", buckets: [] }),
 };
 
+const freshMfa = { allowed_authenticators: ["security_key", "biometrics"], session_duration: "10m" };
 const existingApp = (domain: string, name: string, policies: string[], custom_pages: string[] = []) => ({
   id: appId(domain),
   aud: aud(domain),
@@ -91,7 +92,7 @@ const existingApp = (domain: string, name: string, policies: string[], custom_pa
   name,
   domain,
   type: "self_hosted",
-  session_duration: "24h",
+  session_duration: name === "kitshn passkey" ? "10m" : "24h",
   custom_pages,
   policies: policies.map((policy, index) => ({
     id: policyId(policy),
@@ -146,6 +147,7 @@ const migratedRoutes = {
     ["kitshn circle Owner", "kitshn public paths", "kitshn machines", "kitshn fresh passkey"].map((name) => ({
       id: policyId(name),
       name,
+      ...(name === "kitshn fresh passkey" ? { mfa_config: freshMfa, decision: "allow" } : {}),
     })),
   ),
   // Without the custom pages permission the applications keep their pages as they are.
@@ -255,6 +257,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
   const policy = {
     name: "kitshn fresh passkey",
     id: "fresh",
+    mfa_config: freshMfa,
     decision: "allow",
     include: [{ email: { email: "me+site@example.com" } }],
     require: [],
@@ -302,6 +305,65 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       expect(run.stderr).toContain(attached ? "setup cancelled" : "different owner rules");
     },
   );
+  const passkeyApp = existingApp(HOST + "/op/passkey", "kitshn passkey", [policy.name]);
+  const attached = { ...policy, id: policyId(policy.name) };
+  it.each([
+    { policies: [] },
+    { policies: [...passkeyApp.policies, { id: "email-only" }] },
+    { policies: [{ id: "email-only" }] },
+    { session_duration: "24h" },
+    { name: "kitshn other" },
+  ])("passkey preflight rejects an unsafe application %#", (change) => {
+    const { run, calls } = bootstrap(
+      { ...rerun, [apps + second]: ok([{ ...passkeyApp, ...change }]) },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("passkey");
+    expect(run.stderr).not.toContain("Continue with this account?");
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
+  it.each([
+    undefined,
+    { ...freshMfa, allowed_authenticators: [] },
+    { ...freshMfa, allowed_authenticators: ["security_key", "totp"] },
+    { ...freshMfa, session_duration: "24h" },
+  ])("passkey preflight rejects missing or weak MFA %#", (mfa_config) => {
+    const { run, calls } = bootstrap(
+      { ...rerun, [policies + second]: ok([{ ...attached, mfa_config }]) },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("passkey");
+    expect(run.stderr).not.toContain("Continue with this account?");
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
+  it("passkey preflight covers the previous host during an unattended move", () => {
+    const old = "old.example.com";
+    const { run, calls } = bootstrap(
+      {
+        ...migratedRoutes,
+        [apps]: ok([passkeyApp, existingApp(old + "/op/passkey", "kitshn passkey", ["kitshn circle Owner"])]),
+      },
+      { KITSHN_OLD_HOST: old },
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("Check kitshn passkey");
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
+  it("passkey preflight rechecks attachment after confirmation", () => {
+    const { run, calls } = bootstrap(
+      {
+        ...rerun,
+        [apps + second]: { ...ok([passkeyApp]), onRefresh: ok([{ ...passkeyApp, policies: [] }]) },
+      },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("Continue with this account?");
+    expect(run.stderr).toContain("passkey");
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
   it("refuses an original owner missing from the current passkey policy", () => {
     const fresh = {
       ...policy,
