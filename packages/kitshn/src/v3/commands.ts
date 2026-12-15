@@ -1032,6 +1032,7 @@ export const flagsOf = (spec: CommandSpec): readonly FlagSpec[] => [
 
 /** The same available flags feed offline help, validation and shell completion. */
 export function flagsFor(spec: CommandSpec, scope: Scope, sub?: string): readonly FlagSpec[] {
+  if (scope === "daemon" && spec.name === "help") return [AS_MACHINE_FLAG, HELP_FLAG];
   if (spec.name === "__complete")
     return [{ name: "shell", value: "shell", completes: "shell", about: "shell requesting completion" }];
   const flags = flagsOf(spec).filter((flag) => {
@@ -1069,7 +1070,7 @@ export function commandIndex(words: readonly string[]): number | undefined {
     if (word === "--" || word === "--help" || word === "-h" || word === "--version" || word === "-v") return;
     if (word === "-" || !word.startsWith("-")) return i;
     // ssh-agent has a boolean --env. Every other --env takes KEY=VALUE.
-    if (word === "--env" && words[i + 1] === "ssh-agent") return i + 1;
+    if (word === "--env" && (words[i + 1] === "ssh-agent" || words[i + 1]?.startsWith("-"))) continue;
     if (valueFlags.has(word)) i++;
   }
   return undefined;

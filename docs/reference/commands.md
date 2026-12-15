@@ -852,6 +852,8 @@ kitshn help [<command>]
 
 **Flags**  `-h, --help`
 
+**Daemon only**  `--as-machine`
+
 **Examples**
 
 ~~~text

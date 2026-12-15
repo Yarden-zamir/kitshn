@@ -1671,7 +1671,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     sub = loose[1];
     // Help needs no server and no login, so it goes before every other check.
     const helpFlag = own.includes("--help") || own.includes("-h");
-    if (command === undefined && (own.length === 0 || helpFlag)) return help(undefined, io, scope);
+    if (command === undefined && (argv.length === 0 || helpFlag)) return help(undefined, io, scope);
     const problem = validateCommand(argv, scope);
     if (problem !== null) return usage(problem);
     if (command === "help") return help(loose[1] ?? (helpFlag ? "help" : undefined), io, scope);

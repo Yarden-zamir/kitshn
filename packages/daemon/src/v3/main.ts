@@ -1,7 +1,7 @@
 // The daemon binary starts here (`node scripts/build.ts`). K-629: the update gate runs before the daemon
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
-import { commandFirst, isAppRun } from "kitshn/commands";
+import { commandFirst, commandIndex, isAppRun } from "kitshn/commands";
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
@@ -122,6 +122,11 @@ export function parseCommand(
     if (rest.length > 0 && !json)
       return { kind: "usage", error: `unexpected argument ${rest.join(" ")}`, command: "version" };
     return { kind: "version", json };
+  }
+  if (name?.startsWith("-") && isHelp(words)) {
+    const args = words.filter((word) => word !== "--help" && word !== "-h");
+    const index = commandIndex(args);
+    return { kind: "help", command: index === undefined ? null : args[index]! };
   }
   if (name === AS_MACHINE && rest.length > 0)
     return { kind: "usage", command: null, error: "Name a command after --as-machine." };

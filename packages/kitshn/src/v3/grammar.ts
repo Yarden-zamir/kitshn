@@ -150,7 +150,15 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   if (has("timeout") && name !== "asks" && (!has("json") || has("detach")))
     return "--timeout goes with --json, and not with --detach.";
-  if (has("timeout") && !(Number.isFinite(Number(v.timeout)) && Number(v.timeout) >= 0))
+  if (
+    has("timeout") &&
+    !(
+      typeof v.timeout === "string" &&
+      v.timeout.trim() &&
+      Number.isFinite(Number(v.timeout)) &&
+      Number(v.timeout) >= 0
+    )
+  )
     return "--timeout takes seconds.";
   if (has("wait-for-approval")) {
     const ms = Math.round(Number(v["wait-for-approval"]) * 1000);

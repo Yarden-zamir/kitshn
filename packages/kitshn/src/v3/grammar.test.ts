@@ -132,6 +132,7 @@ describe("local argument checks", () => {
     "--dir deploy check",
     "--app web deploy",
     "--env ssh-agent --target box",
+    "--env --target box ssh-agent",
     "run box -- df -h",
     "run box -- --as-machine --as-machine --help",
     "ssh box -- echo --server x",
@@ -152,6 +153,9 @@ describe("local argument checks", () => {
   ])("preserves %s", (line) => {
     for (const scope of ["app", "daemon"] as const)
       expect(validateCommand(line.split(" "), scope), scope).toBeNull();
+  });
+  it("requires a duration when --timeout is present", () => {
+    expect(validateCommand(["asks", "wait", "a", "--timeout", " "], "app")).not.toBeNull();
   });
   it("narrows overloaded daemon flags after selecting the form", () => {
     const flags = (name: string, word: string) =>

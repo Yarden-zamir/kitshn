@@ -72,6 +72,17 @@ describe.each([
 ])("$name argument handling", ({ name, executable }) => {
   if (name === "npm CLI") beforeAll(() => buildCli(folder, cli), 60_000);
 
+  it.each([
+    "--as-machine --help",
+    "--dir foo --help",
+    "--server https://example.invalid -h",
+    "--help deploy",
+  ])("shows offline help for %s", async (line) => {
+    const result = await invoke(executable, line, "offline");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("deploy");
+    expect(result.calls).toEqual([]);
+  });
   it("shows help for a subcommand without a server or login", async () => {
     const result = await invoke(executable, "asks wait arbitrary --help", "offline");
     expect(result.code, result.stderr).toBe(0);
@@ -87,6 +98,8 @@ describe.each([
   });
 
   it.each([
+    "--",
+    "-- deploy",
     "- restart",
     "- inspect",
     "run box echo --detach",
