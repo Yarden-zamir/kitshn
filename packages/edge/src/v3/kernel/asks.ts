@@ -835,6 +835,28 @@ export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: 
   ]);
 }
 
+/** Only for readers allowed to see the entire recipient set. Approval duration is separate. */
+export function requestedWireEffects(graph: Graph, grant: OpInput<"wire.set">, publicWire: boolean) {
+  const effects: string[] = [];
+  const scope = grant.ops === null ? "full " : "";
+  const lifetime = grant.endsAt === null ? " permanently" : "";
+  effects.push(
+    `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`,
+  );
+  if (publicWire) effects.push("This Wire includes Everyone. Anyone on the internet receives this access.");
+  const recipient = graph.members.get(grant.who);
+  if (recipient?.kind !== "leaf") {
+    const audience = [...leavesOf(graph, grant.who)].filter((id) =>
+      receivesWire(grant, getLeaf(graph, id).verifier),
+    );
+    const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
+    effects.push(
+      `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
+    );
+  }
+  return effects;
+}
+
 /** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
 export function proposedEffects(graph: Graph, spec: AskSpec, now: number): string[] {
   const effects: string[] = [];
@@ -904,24 +926,7 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
     );
   }
   if (spec.requestedWire) {
-    const grant = spec.requestedWire;
-    const scope = grant.ops === null ? "full " : "";
-    const lifetime = grant.endsAt === null ? " permanently" : "";
-    effects.push(
-      `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`,
-    );
-    if (spec.publicWire)
-      effects.push("This Wire includes Everyone. Anyone on the internet receives this access.");
-    const recipient = graph.members.get(grant.who);
-    if (recipient?.kind !== "leaf") {
-      const audience = [...leavesOf(graph, grant.who)].filter((id) =>
-        receivesWire(grant, getLeaf(graph, id).verifier),
-      );
-      const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
-      effects.push(
-        `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
-      );
-    }
+    effects.push(...requestedWireEffects(graph, spec.requestedWire, spec.publicWire === true));
     effects.push("Approval permits one creation of this Wire.");
   }
   if (spec.wire) {

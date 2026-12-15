@@ -1,0 +1,264 @@
+import { describe, expect, it } from "vitest";
+import { buildGraph, type OpInput, type Wire } from "@kitshn/core";
+import { C, M, W, card, leaf, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
+import { previewWire } from "./wire-preview.ts";
+import { encodeSpec, proposedEffects, type AskSpec } from "./asks.ts";
+
+const owner = wire("owner", onRoom("kitshn"), "alice", { level: "control" });
+const journal = (id: string) =>
+  card(id, "work", {
+    capabilities: {
+      workload: { version: 1, config: { driver: "site", file: id }, grantedBy: null },
+      data: {
+        version: 1,
+        config: { collections: { posts: {}, drafts: { rules: { read: "author" } } } },
+        grantedBy: null,
+      },
+    },
+  });
+const graphOf = (...extra: Wire[]) =>
+  buildGraph(
+    world([owner, wire("reading", onRoom("work"), "everyone"), ...extra], {
+      cards: [journal("first"), journal("second")],
+      members: [leaf("private-person", "person"), set("authors", "bob", "private-person")],
+    }),
+  );
+const context = {
+  preview: false,
+  plugin: null,
+  memberId: M("alice"),
+  passkey: false,
+  pauseMode: "off",
+  now: 100,
+} as const;
+const propose = (changes: Partial<OpInput<"wire.set">> = {}) => ({
+  op: "wire.set" as const,
+  input: {
+    ...onCard("first"),
+    wireId: null,
+    who: M("bob"),
+    level: "use",
+    ops: null,
+    asks: null,
+    endsAt: null,
+    needsPasskey: false,
+    ...changes,
+  } as OpInput<"wire.set">,
+});
+const withdraw = (id: string) => ({ op: "wire.delete" as const, input: { wireId: W(id) } });
+const spec: AskSpec = {
+  op: "wire.set",
+  text: "request",
+  requirements: [],
+  pending: [],
+  usedAt: null,
+  intent: null,
+  requestedDuration: "once",
+  answer: null,
+  requestedWire: propose().input,
+};
+
+describe("read-only Wire preview", () => {
+  it("keeps the two public journals independent and shares the Ask's effects", () => {
+    const graph = graphOf();
+    const first = previewWire(graph, propose(), context);
+    const second = previewWire(
+      graph,
+      propose({
+        ...onCard("second"),
+        ops: ["files.write"],
+        needsPasskey: true,
+        asks: M("alice"),
+        endsAt: 200,
+      }),
+      context,
+    );
+    expect(first).toMatchObject({
+      kind: "direct",
+      partial: false,
+      targets: [
+        {
+          target: onCard("first"),
+          resulting: {
+            site: {
+              public: true,
+              plainLogin: expect.arrayContaining(["bob"]),
+              collections: [
+                { name: "posts", publicRead: true, rules: { update: "author | control" } },
+                { name: "drafts", publicRead: false },
+              ],
+            },
+          },
+        },
+      ],
+    });
+    if (first.kind !== "direct" || second.kind !== "direct") throw Error("expected direct grants");
+    expect(proposedEffects(graph, spec, 100)).toEqual([
+      ...first.effects,
+      "Approval permits one creation of this Wire.",
+    ]);
+    expect(first.effects[0]).toContain("full use");
+    expect(second.targets).toHaveLength(1);
+    expect(second.targets[0]?.target).toEqual(onCard("second"));
+    expect(second.targets[0]?.resulting.site?.plainLogin).not.toContain("bob");
+    expect(second.targets[0]?.resulting.grants.find((g) => g.leafId === "bob")).toMatchObject({
+      wireId: null,
+      ops: ["files.write"],
+      asks: "alice",
+      needsPasskey: true,
+      endsAt: 200,
+    });
+    expect(graph.wires.size).toBe(2);
+  });
+
+  it("withdraws only the exact Wire and keeps inherited public reading and the other grant", () => {
+    const direct = wire("editor", onCard("first"), "bob", { level: "use" });
+    const graph = graphOf(direct, wire("shared", onRoom("work"), "bob"));
+    const preview = previewWire(graph, withdraw("editor"), { ...context, expectedWire: direct });
+    if (preview.kind !== "direct") throw Error("expected withdrawal");
+    const impact = preview.targets[0]!;
+    expect(impact.current.site?.plainLogin).toContain("bob");
+    expect(impact.resulting.site?.plainLogin).not.toContain("bob");
+    expect(impact.resulting.site?.collections[0]?.publicRead).toBe(true);
+    expect(impact.resulting.grants.filter((g) => g.leafId === "bob")).toMatchObject([
+      { wireId: "shared", inherited: true, level: "view" },
+    ]);
+    expect(
+      previewWire(graph, withdraw("editor"), { ...context, expectedWire: { ...direct, endsAt: 123 } }),
+    ).toEqual({ kind: "blocked", reason: "stale" });
+    expect(previewWire(graphOf(), withdraw("editor"), context)).toEqual({ kind: "unavailable" });
+  });
+
+  it("checks the actual approver, caller coverage and exact pending proposal without exposing other requests", () => {
+    const ask = wire("agent", onCard("first"), "ci", { level: "control", ops: ["wire.set"], asks: "alice" });
+    const known = wire("visible", onCard("first"), "bob");
+    const caller = { ...context, memberId: M("ci") };
+    const pending = {
+      caller: "ci",
+      state: "pending",
+      expiresAt: 200,
+      id: "match",
+      spec: encodeSpec(spec),
+    } as const;
+    const graph = graphOf(
+      ask,
+      known,
+      wire("map", onRoom("kitshn"), "ci", { level: "control", ops: ["state.read"] }),
+    );
+    expect(
+      previewWire(graph, propose(), {
+        ...caller,
+        pending: [
+          pending,
+          { ...pending, id: "other", caller: "bob" },
+          { ...pending, id: "past", expiresAt: 100 },
+        ],
+      }),
+    ).toMatchObject({ kind: "approval", oneUse: true, approverId: "alice", pendingProposals: ["match"] });
+    expect(previewWire(graph, propose({ wireId: known.id }), caller)).toEqual({
+      kind: "blocked",
+      reason: "above-caller",
+    });
+    expect(previewWire(graphOf({ ...ask, asks: M("bob") }), propose(), caller)).toEqual({
+      kind: "blocked",
+      reason: "no-approver",
+    });
+    expect(previewWire(graphOf({ ...ask, asks: null }), propose({ who: M("ci") }), caller)).toEqual({
+      kind: "blocked",
+      reason: "above-caller",
+    });
+  });
+
+  it("does not identify hidden members, Wires, targets or set contents in partial views", () => {
+    const caller = { ...context, memberId: M("bob") };
+    const graph = graphOf(
+      wire("controller", onCard("first"), "bob", { level: "control" }),
+      wire("group", onCard("first"), "authors"),
+      wire("hidden", onCard("box"), "private-person"),
+    );
+    const result = previewWire(graph, propose({ who: M("authors") }), caller);
+    expect(result).toMatchObject({
+      kind: "direct",
+      partial: true,
+      effects: [],
+      targets: [{ resulting: { site: null } }],
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private-person|person:|hidden|owner|externalId/);
+    for (const call of [
+      withdraw("hidden"),
+      withdraw("missing"),
+      propose({ who: M("private-person") }),
+      propose({ who: M("missing") }),
+      propose(onCard("box")),
+      propose(onCard("missing")),
+    ])
+      expect(previewWire(graph, call, caller)).toEqual({ kind: "unavailable" });
+  });
+
+  it("keeps approver proof separate from the caller's and checks the login projection for an op filter alone", () => {
+    const graph = graphOf(
+      wire("ask", onCard("first"), "bob", { level: "control", ops: ["wire.set"], asks: "private-person" }),
+      wire("prove", onCard("first"), "private-person", { level: "control", needsPasskey: true }),
+    );
+    expect(previewWire(graph, propose(), { ...context, memberId: M("bob"), passkey: true })).toMatchObject({
+      kind: "approval",
+      oneUse: true,
+      approverNeedsPasskey: true,
+    });
+    const narrow = previewWire(graph, propose({ ops: ["files.write"] }), context);
+    if (narrow.kind !== "direct") throw Error("expected direct grant");
+    expect(narrow.targets[0]?.resulting.site?.plainLogin).not.toContain("bob");
+    const keyed = previewWire(graph, propose({ needsPasskey: true }), context);
+    if (keyed.kind !== "direct") throw Error("expected direct grant");
+    expect(keyed.targets[0]?.resulting.site?.passkeyLogin).toContain("bob");
+  });
+
+  it("withholds results for sessions whose extra restrictions are outside the graph", () => {
+    for (const restricted of [
+      { preview: true },
+      { plugin: { name: "example", placeId: C("box") } },
+      { memberId: M("everyone") },
+    ])
+      expect(previewWire(graphOf(), propose(), { ...context, ...restricted })).toEqual({
+        kind: "unavailable",
+      });
+  });
+
+  it("shows both targets for an exact replacement and drops ineligible passkey recipients", () => {
+    const existing = wire("editor", onCard("first"), "bob", { level: "use" });
+    const graph = graphOf(existing);
+    const result = previewWire(
+      graph,
+      propose({ ...onCard("second"), wireId: existing.id, who: M("ci"), needsPasskey: true }),
+      context,
+    );
+    if (result.kind !== "direct") throw Error("expected direct edit");
+    expect(result.effects).toEqual([]);
+    expect(result.targets.map((t) => t.target.targetId)).toEqual(["second", "first"]);
+    for (const target of result.targets)
+      expect(target.resulting.grants.some((g) => g.wireId === existing.id)).toBe(false);
+  });
+
+  it("rechecks expiry, caller proof, Pause and the last owner", () => {
+    const graph = graphOf(
+      wire("key", onCard("first"), "bob", { level: "control", needsPasskey: true, endsAt: 200 }),
+    );
+    const caller = { ...context, memberId: M("bob") };
+    const grant = propose({ endsAt: 150 });
+    expect(previewWire(graph, propose(), caller)).toMatchObject({ kind: "blocked", reason: "above-caller" });
+    expect(previewWire(graph, grant, caller).kind).toBe("caller-proof");
+    expect(previewWire(graph, grant, { ...caller, passkey: true }).kind).toBe("direct");
+    expect(previewWire(graph, grant, { ...caller, now: 150 })).toMatchObject({ reason: "invalid-expiry" });
+    expect(previewWire(graph, propose(), { ...context, pauseMode: "lockdown" })).toMatchObject({
+      reason: "paused",
+    });
+    expect(previewWire(graph, withdraw("owner"), context)).toEqual({
+      kind: "blocked",
+      reason: "owner-lockout",
+    });
+    expect(previewWire(graph, withdraw("key"), { ...context, pauseMode: "lockdown" })).toMatchObject({
+      kind: "direct",
+      targets: [{ resulting: { site: { public: false } } }],
+    });
+  });
+});
