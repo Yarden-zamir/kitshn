@@ -1,5 +1,6 @@
 // The plugin ops of the map: raw bodies, remote execution and the text of a refusal. Kept out of `op.ts` so the
 // `/ask` bundle does not take code it never calls.
+import { ASK_RECOVERY_LIMIT } from "@kitshn/core/client";
 import type { ExecOpName, ExecOpOutput, ExecOpRequest } from "@kitshn/core/client";
 import { jsonBody, postOp, type CallOpOptions, type PluginOpName, type PluginOpResult } from "./op.ts";
 
@@ -89,7 +90,8 @@ export function uploadNotice(error: unknown): UploadNotice | null {
 
 const refusalText = (result: PluginOpRefusal) =>
   "askId" in result
-    ? "This change waits for an approval. It runs once someone approves the Ask."
+    ? "This change waits for an approval. It runs once someone approves the Ask." +
+      (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
     : result.error.message;
 
 /** The text for people of a call that did not run, or null when it ran. */

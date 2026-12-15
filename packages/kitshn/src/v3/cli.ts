@@ -970,7 +970,8 @@ async function deployApp(
         const retry = await client.call(name, input);
         if (!retry.ok && "askId" in retry)
           throw new AskedError(
-            `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}`,
+            `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}` +
+              (retry.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
           );
         return dataOf(client, name, retry);
       };

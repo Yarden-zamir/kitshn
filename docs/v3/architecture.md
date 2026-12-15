@@ -21,7 +21,7 @@ The [operation engine](../../packages/edge/src/v3/kernel/op.ts) decodes the call
 
 For tracked writes, the [command handler](../../packages/edge/src/v3/kernel/commands.ts) scopes the request ID to the caller and context. It rejects reuse with different input. A local graph change, its Undo patch, approval consumption and safe result share a transaction. External dispatch first records `unknown`. Handler acceptance means `committed`. The target still owes a result.
 
-After a lost reply, the original signed-in caller can check `command.status` with the request ID. [Clients](../../packages/core/src/commands.ts) recover a confirmed, replayable result. Inspect the target if the receipt is absent, private or inconclusive. Receipts qualify for cleanup after seven days. Delivery leases and Site releases have their own recovery paths.
+After a lost reply, the original signed-in caller can check `command.status` with the request ID. [Clients](../../packages/core/src/commands.ts) recover a confirmed, replayable result. An `ask` outcome identifies the original Ask. Read its decision before acting. Inspect the target if the receipt is absent, private or inconclusive. Receipts qualify for cleanup after seven days. Delivery leases and Site releases have their own recovery paths.
 
 ### 1.2 Providers and workload drivers
 

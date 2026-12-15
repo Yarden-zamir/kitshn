@@ -7,7 +7,7 @@
 - **commands/one-commit** A retry can arrive after the first change deleted its own source. Resolve it before planning and again after any asynchronous proof. Write the result in the transaction that consumes approval and changes the graph. Keep only keyed bindings and safe results. See [command recovery](../../packages/edge/test/v3-kernel.test.ts) and [Room organization](../../packages/edge/test/v3-organize.test.ts).
 - **recovery/irreversible-purge** Once the kernel claims an expired Site, deletion can be partial. Block Undo through retries even if the target loses its reply. See [Site retention tests](../../packages/edge/test/v3-active-site.test.ts).
 
-[Command receipts](../../packages/edge/src/v3/kernel/commands.ts) distinguish a confirmed result from an accepted dispatch and an unknown outcome. A missing receipt proves no outcome. The daily sweep removes receipts at least seven days old in bounded batches.
+[Command receipts](../../packages/edge/src/v3/kernel/commands.ts) distinguish a confirmed result from an accepted dispatch and an unknown outcome. For eligible signed-in commands, the same transaction links up to eight distinct request IDs to a pending Ask. Further IDs get `requestRecovery: "unavailable"` and the Ask link. A dispatch receipt takes precedence over that link. A missing receipt proves no outcome. The daily sweep removes receipts at least seven days old in bounded batches.
 
 ## History and Undo
 
