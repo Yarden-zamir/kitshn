@@ -1994,23 +1994,11 @@ describe("raw upload approval boundary", () => {
       expect(await upload(object, "ana", original)).toMatchObject({ ok: true, data: result });
     });
 
-    it(name + " prevents one-time approval of different bytes", async () => {
+    it(name + " refuses before creating an Ask for bytes it cannot bind", async () => {
       const object = await seed();
       const first = await upload(object, "agent", original);
-      expect(first.ok).toBe(false);
-      if (first.askId) {
-        const answer = await op(object, "ana", "ask.answer", {
-          askId: first.askId,
-          answer: "approve",
-          duration: "once",
-          targetScope: "card",
-          opScope: "op",
-        });
-        expect(answer.body.ok).toBe(true);
-        expect.soft((await upload(object, "agent", replacement)).ok).toBe(false);
-      } else {
-        expect(first.error?.code).toBe("refused");
-      }
+      expect(first).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(first.askId).toBeUndefined();
       if (name === "files.publish")
         expect(
           await runInDurableObject(
@@ -2020,10 +2008,8 @@ describe("raw upload approval boundary", () => {
         ).toBeUndefined();
     });
 
-    it(name + " neither recommends nor spends a legacy metadata-only approval", async () => {
-      const object = await seed();
-      // Recreate an already approved row even when new upload requests stop before Ask creation.
-      const askId = await runInDurableObject(stub(object), async (_, { storage }) => {
+    const legacyAsk = (object: string, approved: boolean) =>
+      runInDurableObject(stub(object), async (_, { storage }) => {
         const { sql } = storage;
         const graph = loadGraph(sql);
         const requirement = {
@@ -2056,6 +2042,7 @@ describe("raw upload approval boundary", () => {
           now,
         );
         if (result.ok || !("askId" in result)) throw new Error("Expected a legacy Ask");
+        if (!approved) return result.askId;
         const ask = store.decideAsk(sql, result.askId, "approved")!;
         const answer = {
           by: "ana",
@@ -2070,6 +2057,31 @@ describe("raw upload approval boundary", () => {
         });
         return result.askId;
       });
+
+    it(name + " refuses a one-time answer to an old pending Ask but allows denial", async () => {
+      const object = await seed();
+      const askId = await legacyAsk(object, false);
+      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
+      expect(await read()).toMatchObject({
+        state: "pending",
+        nextAction: { kind: "verify", reason: "unbound" },
+      });
+      const answer = await op(object, "ana", "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      });
+      expect(answer.body).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(await read()).toMatchObject({ state: "pending", used: false });
+      expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
+      expect(await read()).toMatchObject({ state: "denied" });
+    });
+
+    it(name + " neither recommends nor spends a legacy metadata-only approval", async () => {
+      const object = await seed();
+      const askId = await legacyAsk(object, true);
       const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
       expect.soft(await read()).toMatchObject({
         state: "approved",

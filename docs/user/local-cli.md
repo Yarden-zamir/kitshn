@@ -239,7 +239,7 @@ kitshn jobs stop box job-123
 
 ## Replace a file at its existing address
 
-Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. An imported file keeps its original library link. The Worker switches to the new bytes after the upload succeeds. If the command asks for approval, approve and repeat it. Check the returned address before announcing a release.
+Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. An imported file keeps its original library link. The Worker switches to the new bytes after the upload succeeds. Uploading the file requires direct access. A one-time approval cannot verify the bytes. Check the destination before retrying an interrupted upload. Check the returned address before announcing a release.
 
 For a new download, create a single-file Site with the workload `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}` in your zone. Upload the file before granting Everyone view access. Check inherited Wires first.
 

@@ -5,6 +5,7 @@
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
+  type BuiltinOperations,
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   GraphError,
@@ -967,6 +968,23 @@ export function canClosedPrTearDown(
   return true;
 }
 
+// The Ask hash covers JSON, never a stream. Require an explicit decision for every raw upload,
+// including old Asks whose plugin is no longer present in the current registry.
+type UploadName = {
+  [K in keyof BuiltinOperations]: BuiltinOperations[K] extends { readonly body: "bytes" } ? K : never;
+}[keyof BuiltinOperations];
+const uploadBindings = {
+  "files.publish": "unbound",
+  "cf-app.assets_upload": "unbound",
+  "files.drop_offline": "verified-digest",
+  "release.upload": "release-manifest",
+} as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
+function unboundUpload(op: string) {
+  return Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
+}
+const UNBOUND_UPLOAD =
+  "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -1051,6 +1069,7 @@ export function gate(
   );
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
+  if (unboundUpload(call.op)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
@@ -2058,6 +2077,7 @@ async function answer(
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
     throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
   }
+  if (input.duration === "once" && unboundUpload(spec.op)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
@@ -2230,6 +2250,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   });
   switch (askState(ask, now)) {
     case "pending":
+      if (unboundUpload(spec.op)) return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
       return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
         kind: "wait",
         onApproval: spec.run ? "startJob" : "returnToClient",
@@ -2298,13 +2319,13 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           kind: "stop",
           reason: "expired",
         });
-      if (ask.caller !== caller.memberId || spec.repoRun)
-        return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
-      if (spec.op === "files.publish")
-        return step("The approval does not bind the uploaded bytes. Verify the destination and contents.", {
+      if (unboundUpload(spec.op))
+        return step(UNBOUND_UPLOAD + " Check the destination and contents before continuing.", {
           kind: "verify",
           reason: "unbound",
         });
+      if (ask.caller !== caller.memberId || spec.repoRun)
+        return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
       if (isPaused(sql)) return step(PAUSED_MESSAGE, { kind: "verify", reason: "paused" });
       try {
         if (reusable(graph, ask, spec.requirements, now, spec.requestedWire))
