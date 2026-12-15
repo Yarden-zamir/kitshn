@@ -1321,7 +1321,11 @@ describe("Worker deployment through a phone decision", () => {
     const requestId = crypto.randomUUID();
     await op(object, bob, "cf-app.deploy", { cardId, module }, requestId);
     const receipt = await data(object, bob, "command.status", { requestId });
-    expect(receipt).toMatchObject({ op: "cf-app.deploy", outcome: "committed", result: null });
+    expect(receipt).toMatchObject({
+      op: "cf-app.deploy",
+      outcome: "confirmed",
+      result: { script: "kitshn-api", observedVersion: "12345678-aaaa-bbbb-cccc-123456789012" },
+    });
     expect(await read()).toMatchObject({ used: true, nextAction: { kind: "verify", reason: "consumed" } });
     expect(await uploads()).toEqual([{ path: "/accounts/acct/workers/scripts/kitshn-api", module }]);
     expect(

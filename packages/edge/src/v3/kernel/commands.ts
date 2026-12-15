@@ -217,6 +217,25 @@ export class Command {
   finish(outcome: OpOutcome) {
     if (!this.dispatched) return;
     if (outcome.result.ok) {
+      // Retain only the two public identifiers of a Worker whose script matched the active version.
+      const data = outcome.result.data;
+      if (
+        this.name === "cf-app.deploy" &&
+        typeof data === "object" &&
+        data !== null &&
+        "script" in data &&
+        typeof data.script === "string" &&
+        "observedVersion" in data &&
+        typeof data.observedVersion === "string"
+      ) {
+        this.sql.exec(
+          "UPDATE command_receipts SET outcome='confirmed', result=? WHERE scope=? AND id=?",
+          JSON.stringify({ script: data.script, observedVersion: data.observedVersion }),
+          this.scope,
+          this.id,
+        );
+        return;
+      }
       // The handler accepted the command. Its Job or projection owns confirmation of external effects.
       this.sql.exec(
         "UPDATE command_receipts SET outcome = 'committed' WHERE scope = ? AND id = ?",

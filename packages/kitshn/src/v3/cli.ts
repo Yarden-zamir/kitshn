@@ -1034,6 +1034,11 @@ async function deployApp(
       const data = await workerCall(FIELD_TARGETS["cf-app"].deploy, payload);
       const script = isRecord(data) ? String(data["script"]) : "?";
       const urls = (hostnames ?? []).map((h) => `https://${h}`);
+      const observed = isRecord(data) ? data["observedVersion"] : undefined;
+      if (typeof observed === "string")
+        io.err(
+          "kitshn: Cloudflare reported matching Worker code on version " + observed + " at 100% traffic.",
+        );
       return done([`Worker ${script}`, ...urls]);
     }
     case "site": {

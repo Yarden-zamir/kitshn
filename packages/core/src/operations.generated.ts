@@ -167,7 +167,7 @@ export type AdapterOperations = {
       readonly secrets?: { readonly [x: string]: string };
       readonly hostnames?: globalThis.ReadonlyArray<string>;
     };
-    readonly output: { readonly script: string };
+    readonly output: { readonly script: string; readonly observedVersion?: string };
   };
   readonly "cf-app.logs": {
     readonly input: {

@@ -281,10 +281,19 @@ export class TestKitshnV3 extends KitshnV3 {
             const module = form.get("worker.js");
             if (!(module instanceof Blob)) throw new Error("Missing Worker module");
             this.workerUploads.push({ path, module: await module.text() });
+            return "fixture-etag";
           },
-          call: (method, path, body) => {
+          call: async <T>(method: Parameters<CloudflareApi["call"]>[0], path: string, body?: unknown) => {
+            if (method === "GET" && path.endsWith("/deployments"))
+              return {
+                deployments: [
+                  { versions: [{ percentage: 100, version_id: "12345678-aaaa-bbbb-cccc-123456789012" }] },
+                ],
+              } as T;
+            if (method === "GET" && path.endsWith("/versions/12345678-aaaa-bbbb-cccc-123456789012"))
+              return { resources: { script: { etag: "fixture-etag" } } } as T;
             if (method !== "GET") this.workerCalls.push(`${method} ${path}`);
-            return workersApi.call(method, path, body);
+            return workersApi.call<T>(method, path, body);
           },
         },
         cards,

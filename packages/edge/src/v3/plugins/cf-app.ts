@@ -37,6 +37,30 @@ const isLegacyStatic = (card: PluginCard) =>
   capabilityConfig(card, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
 
 /** A script name that Cloudflare accepts. */
+/** Cloudflare lists the active deployment first. Its script hash verifies code only. */
+async function observedVersion(api: CloudflareApi, path: string, etag: string) {
+  try {
+    const { deployments } = await api.call<{
+      deployments: { versions: { percentage: number; version_id: string }[] }[];
+    }>("GET", path + "/deployments");
+    const versions = deployments[0]?.versions;
+    const only = versions?.[0];
+    if (
+      versions?.length !== 1 ||
+      only?.percentage !== 100 ||
+      typeof only.version_id !== "string" ||
+      !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(only.version_id)
+    )
+      return;
+    const version = await api.call<{ resources: { script: { etag: string } } }>(
+      "GET",
+      path + "/versions/" + only.version_id,
+    );
+    if (version.resources.script.etag === etag) return only.version_id;
+  } catch {
+    // Verification can be unavailable after a successful upload. Never repeat the write.
+  }
+}
 const Script = Schema.String.check(Schema.isPattern(WORKER_SCRIPT_PATTERN));
 const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253));
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
@@ -56,7 +80,7 @@ export interface CloudflareApi {
   /** A JSON call; a path starts after `/client/v4`. Throws a `CloudflareError`. */
   readonly call: <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
   /** A multipart upload, such as a Worker script. */
-  readonly upload: (path: string, form: FormData) => Promise<void>;
+  readonly upload: (path: string, form: FormData) => Promise<void | string>;
   /**
    * K-805: one bucket of a static assets upload, a multipart body as is, with the session `jwt` of `assets_session`.
    * Answers the completion token that the last bucket gets, or null.
@@ -80,12 +104,14 @@ export const cloudflareApi = (token: string): CloudflareApi => ({
     const answer = (await response.json().catch(() => null)) as {
       success?: boolean;
       errors?: unknown;
+      result?: { etag?: unknown };
     } | null;
     if (!response.ok || answer?.success !== true)
       throw new CloudflareError(
         response.status,
         `PUT ${path} failed: ${JSON.stringify(answer?.errors ?? null)}`,
       );
+    if (typeof answer.result?.etag === "string") return answer.result.etag;
   },
   async uploadAssets(path, jwt, contentType, body) {
     const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
@@ -397,7 +423,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
       deploy: callOp({
         description: "Deploy the Cloudflare Worker script of an app card and route its hostnames.",
         input: DeployInput,
-        output: Schema.Struct({ script: Script }),
+        output: Schema.Struct({ script: Script, observedVersion: Schema.optionalKey(Schema.String) }),
         ...onCard("control"),
         job: "deploy",
         async run(context, input) {
@@ -479,7 +505,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             new Blob([moduleCode], { type: "application/javascript+module" }),
             "worker.js",
           );
-          await config.api.upload(`${account}/workers/scripts/${script}`, form);
+          const path = account + "/workers/scripts/" + script;
+          const etag = await config.api.upload(path, form);
           if (input.crons !== undefined && !context.caller.preview) {
             await config.api.call(
               "PUT",
@@ -498,7 +525,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             throw error;
           }
           config.onDeploy?.(input.cardId, { script, hostnames: nextHostnames });
-          return { script };
+          const observed = etag && input.module ? await observedVersion(config.api, path, etag) : undefined;
+          return observed ? { script, observedVersion: observed } : { script };
         },
       }),
       teardown: callOp({
