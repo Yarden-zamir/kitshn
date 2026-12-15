@@ -53,6 +53,9 @@ export interface AskWhyDialogProps {
   readonly onClose: () => void;
   /** Fields that the action needs before it sends, such as the params of an Action. */
   readonly children?: ReactNode;
+  /** An imported Action requires the Send Ask button. A private Why stays in this form. */
+  readonly explicitSend?: boolean;
+  readonly transfer?: (hasIntent: boolean) => ReactNode;
   /** False keeps Send Ask off, while `children` hold a value that does not fit. */
   readonly ready?: boolean;
 }
@@ -68,6 +71,8 @@ export function AskWhyDialog({
   onSend,
   onClose,
   children,
+  explicitSend,
+  transfer,
   ready = true,
 }: AskWhyDialogProps) {
   const [intent, setIntent] = useState("");
@@ -92,7 +97,13 @@ export function AskWhyDialog({
       footer={
         <>
           <Button onClick={close}>Cancel</Button>
-          <Button variant="primary" type="submit" form={formId} disabled={!ready}>
+          <Button
+            variant="primary"
+            type={explicitSend ? "button" : "submit"}
+            form={formId}
+            onClick={explicitSend ? send : undefined}
+            disabled={!ready}
+          >
             Send Ask
           </Button>
         </>
@@ -103,12 +114,13 @@ export function AskWhyDialog({
         className="ask-why"
         onSubmit={(event) => {
           event.preventDefault();
-          send();
+          if (!explicitSend) send();
         }}
       >
         <p className="ask-why-what">{action}</p>
         <p className="muted">{gateSentence(gate)}</p>
         {children}
+        {transfer?.(intent !== "")}
         <Field
           label="Why? · optional"
           autoFocus

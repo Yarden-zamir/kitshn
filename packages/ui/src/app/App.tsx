@@ -17,6 +17,7 @@ import {
   type RoomId,
   type Target,
   hostsOf,
+  importDoDraft,
   PLACE_EDGE_ID,
   daemonGrants,
   hasCapability,
@@ -292,7 +293,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [iconTarget, setIconTarget] = useState<CardId | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
-  const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
+  const [picked, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
   const [newRoom, setNewRoom] = useState(false);
   const [newCard, setNewCard] = useState(false);
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
@@ -341,7 +342,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     const onHash = () => {
       const next = routeOfHash(window.location.hash);
       setRoute(next);
-      if (next.view === "map") return;
+      if (next.view === "map" && next.cardId === null) return;
+      setPaletteOpen(false);
       setPanel(null);
       setOpenCard(null);
       setSelection(NO_CARDS);
@@ -431,12 +433,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        if (actionSelection) return;
         setPaletteOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [actionSelection]);
 
   const changeTheme = (next: Theme) => {
     applyTheme(next);
@@ -501,12 +504,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     (next: ReadonlySet<CardId>) => {
       setSelection(next);
       setOpenCard(null);
+      if (next.size >= 2 || (route.view === "map" && route.cardId !== null)) toMap();
       if (next.size < 2) return;
-      toMap();
       setPanel(null);
       setSpotlight(null);
     },
-    [toMap],
+    [toMap, route],
   );
   /** Opens the Who panel on a Member, or on the first one. */
   const inspectMember = useCallback(
@@ -571,6 +574,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const topPending = topbarPending(store.actions);
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
+  // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
+  const linkedId = route.view === "map" ? route.cardId : null;
+  const linked = linkedId && store.load.status === "ready" ? ready?.cards.get(linkedId) : undefined;
+  const selection = useMemo(() => (linked ? new Set([linked.id]) : picked), [linked, picked]);
+  const linkedRoom = linked?.roomId;
+  useEffect(() => {
+    if (linkedRoom) map.current?.focusRoom(linkedRoom);
+  }, [linkedId, linkedRoom]);
   const iconCard = iconTarget === null ? undefined : ready?.cards.get(iconTarget);
   function iconGates(cardId: CardId) {
     if (!ready || !snapshot) return null;
@@ -1071,6 +1082,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 layout={layout}
                 onLayout={setLayout}
                 search={deferredSearch}
+                passiveLink={linkedId !== null}
                 spotlight={spotlight}
                 now={now}
                 store={store}
@@ -1453,12 +1465,27 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             entries={
               ready && snapshot && store.load.status === "ready" ? paletteEntries(ready, snapshot) : null
             }
+            onImport={(text) => {
+              if (!ready || !snapshot || store.load.status !== "ready") return "Map data is unavailable.";
+              const result = importDoDraft(text, window.location.origin, snapshot.graph);
+              if (!result.ok) return result.error;
+              const { draft } = result;
+              const card = ready.cards.get(draft.cardId as CardId);
+              if (!card) return "This Action is unavailable.";
+              setActionSelection(selectAction(card, snapshot.viewer, draft.action, draft));
+              return null;
+            }}
             onClose={() => setPaletteOpen(false)}
           />
         )}
         {actionSelection && (
           <PaletteAction
-            key={JSON.stringify(actionSelection)}
+            key={JSON.stringify([
+              actionSelection.viewer,
+              actionSelection.cardId,
+              actionSelection.name,
+              actionSelection.version,
+            ])}
             selection={actionSelection}
             graph={store.load.status === "ready" ? ready : null}
             viewer={snapshot?.viewer}
@@ -1479,6 +1506,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}
         {loginPrompt && <LoginDialog prompt={loginPrompt} />}
+        {linkedId && !linked && ready && store.load.status === "ready" && (
+          <ToastRegion>
+            <Toast onDismiss={toMap}>This card is unavailable.</Toast>
+          </ToastRegion>
+        )}
         {store.notice !== null && (
           <ToastRegion>
             <Toast
