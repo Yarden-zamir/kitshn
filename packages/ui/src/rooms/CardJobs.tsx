@@ -368,7 +368,7 @@ export function PaletteAction({
         Map data is unavailable. Check the outcome when the map reconnects before submitting again.
       </Dialog>
     );
-  if (!graph || !card || viewer !== selection.viewer) return <UnavailableAction onClose={onClose} />;
+  if (!graph || viewer !== selection.viewer) return <UnavailableAction onClose={onClose} />;
   if (submission) {
     const { title, result } = submission;
     return (
@@ -379,9 +379,11 @@ export function PaletteAction({
         footer={
           <>
             <Button onClick={onClose}>Close</Button>
-            <Button variant="primary" onClick={onActivity}>
-              Open Activity
-            </Button>
+            {card && (
+              <Button variant="primary" onClick={onActivity}>
+                Open Activity
+              </Button>
+            )}
           </>
         }
       >
@@ -389,6 +391,7 @@ export function PaletteAction({
       </Dialog>
     );
   }
+  if (!card) return <UnavailableAction onClose={onClose} />;
   const selected = selectedAction(
     selection,
     card,

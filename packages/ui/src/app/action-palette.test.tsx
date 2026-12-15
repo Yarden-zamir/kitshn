@@ -89,6 +89,7 @@ async function fixture(extra: readonly ReturnType<typeof capabilityCard>[] = [])
   for (const spy of passive) spy.mockClear();
   return {
     runAction,
+    graph,
     load,
     checkPassive() {
       expect(load).toHaveBeenCalledTimes(1);
@@ -208,6 +209,25 @@ describe("Action discovery from the loaded map", () => {
     expect(await screen.findByText(/Run unconfirmed/)).toBeTruthy();
     expect(runAction).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  });
+
+  it("keeps a submitted request when its card disappears, only for the same viewer", async () => {
+    const { runAction, graph, reload } = await fixture();
+    const pending = Promise.withResolvers<Awaited<ReturnType<RunAction>>>();
+    runAction.mockReturnValueOnce(pending.promise);
+    const { input } = await search("shared search");
+    fireEvent.keyDown(input, { key: "Enter" });
+    const ask = await dialog("Ask dana");
+    fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
+    await reload({ graph: { ...graph, cards: graph.cards.filter((card) => card.id !== "shared") } });
+    expect(screen.getByText("Sending request…")).toBeTruthy();
+    await act(async () => pending.resolve({ ok: false, askId: "request-1" as AskId }));
+    expect(await screen.findByRole("link", { name: "Open the Ask ↗" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open Activity" })).toBeNull();
+    expect(runAction).toHaveBeenCalledTimes(1);
+    await reload({ viewer: "claude-laptop" as MemberId });
+    expect(screen.queryByRole("link", { name: "Open the Ask ↗" })).toBeNull();
+    await dialog("Action unavailable");
   });
 
   it("keeps the Ask link across reloads and hides it when the viewer changes", async () => {
