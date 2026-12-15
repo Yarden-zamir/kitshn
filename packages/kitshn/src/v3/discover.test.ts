@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { EXIT, runCli } from "./cli.ts";
@@ -48,6 +48,7 @@ beforeEach(async () => {
     if (path === "/op/state.read" || path === "/deploy/op/state.read")
       return run({
         viewer: { name: "Alex", memberId: "alex" },
+        members: [{ id: "member-test", name: "Private member" }],
         rooms: [
           { id: "home", name: "Home" },
           { id: "work", name: "Work" },
@@ -169,7 +170,10 @@ describe("scoped Action discovery", () => {
   it("respects the target kind when completing searches", async () => {
     expect((await tab("ls", "--kind", "room", "")).out).toEqual([":", "home", "work"]);
     expect((await tab("show", "--kind=action", "")).out).toEqual([":", "search"]);
-    expect((await tab("show", "--kind", "member", "")).out).toEqual([":"]);
+    expect((await tab("show", "--kind", "member", "")).out).toEqual([":", "member-test"]);
+    const cache = join(root, "kitshn", "complete");
+    for (const file of readdirSync(cache))
+      expect(readFileSync(join(cache, file), "utf8")).not.toContain("member-test");
   });
   it("invalidates labels after the server changes visibility or withdraws support", async () => {
     expect((await tab("do", "")).out).toContain("groceries");

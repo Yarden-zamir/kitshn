@@ -415,7 +415,6 @@ export interface StateNames {
     readonly actions: readonly { readonly name: string; readonly title: string }[];
   }[];
   readonly rooms: readonly { readonly id: string; readonly name: string }[];
-  readonly members?: StateNames["rooms"];
 }
 
 /** A pending Ask: its id, and its op as the description. Its text can hold a whole command line, so it is never cached. */
@@ -458,7 +457,6 @@ export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateN
         })) ?? [],
     })),
     rooms: state.rooms,
-    members: state.members,
   };
 }
 
@@ -530,7 +528,17 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
     case "tool":
       return [...(await source.tools())];
     case "member":
-      return ((await source.members?.()) ?? []).map(({ id, name }) => ({ value: id, about: name }));
+    case "target": {
+      if (dynamic.kind === "target" && dynamic.type === "action")
+        return (await source.state()).cards.flatMap((card) =>
+          card.actions.map((a) => ({ value: a.name, about: card.title })),
+        );
+      const rows =
+        dynamic.kind === "target" && dynamic.type === "room"
+          ? (await source.state()).rooms
+          : await source.members?.();
+      return (rows ?? []).map(({ id, name }) => ({ value: id, about: name }));
+    }
     case "param": {
       const params = (await source.params?.(dynamic.card, dynamic.action)) ?? {};
       return Object.entries(params).flatMap(([name, param]): Candidate[] => {
@@ -565,13 +573,6 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
       return state.machines.map((machine) => ({
         value: `${uniqueName(machine.name, machine.id, machineNames)}:`,
         about: machine.connected ? "online" : "offline",
-      }));
-    case "target":
-      if (dynamic.type === "action")
-        return state.cards.flatMap((card) => card.actions.map((a) => ({ value: a.name, about: card.title })));
-      return (dynamic.type === "room" ? state.rooms : (state.members ?? [])).map(({ id, name }) => ({
-        value: id,
-        about: name,
       }));
     case "card":
       return state.cards.map((card) => ({ value: card.id, about: `${card.title} (${card.look})` }));
