@@ -22,6 +22,8 @@ describe("local argument checks", () => {
     "run box --dir here -- make",
     "run box --server https://example.org --server=https://example.org -- true",
     "run box -n --no-stdin -- cat",
+    "run box -n --json -- true",
+    "run box --no-stdin --detach -- true",
     "run box --json --detach --timeout 1 -- echo",
     "do box test --stdin --detach",
     "do box test abc",
@@ -51,6 +53,7 @@ describe("local argument checks", () => {
     "op test {} {}",
     "ssh-agent list --target box --data here",
     "ssh-agent init --target box",
+    "ssh-agent --target box --ask-timeout 0",
     "ssh-agent --target box --env -- git",
     "clip --from box",
     "paste --once",
@@ -96,6 +99,8 @@ describe("local argument checks", () => {
     "--as-machine deploy --as-machine",
     "run --config a --config b",
     "join code --server x --server y",
+    "--server https://example.org join code",
+    "--server join join code",
   ])("rejects daemon-specific mistakes in %s", (line) =>
     expect(validateCommand(line.split(" "), "daemon")).not.toBeNull(),
   );

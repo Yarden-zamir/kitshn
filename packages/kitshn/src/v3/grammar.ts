@@ -11,10 +11,10 @@ const valueFlags = new Set(
 );
 
 /** Locate the command without treating a global flag value as its name. */
-function commandName(words: readonly string[]) {
+function commandIndex(words: readonly string[]) {
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
-    if (!word.startsWith("-")) return word;
+    if (!word.startsWith("-")) return i;
     if (valueFlags.has(word)) i++;
   }
   return undefined;
@@ -62,15 +62,16 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   const tail = at < 0 ? [] : argv.slice(at + 1);
   if (scope === "daemon" && (argv[0] === "--version" || argv[0] === "-v"))
     return argv.length === 1 ? null : "Use kitshn version --json for JSON output.";
-  const name = commandName(own);
-  if (name === undefined)
+  const index = commandIndex(own);
+  if (index === undefined)
     return (own.length === 0 && at < 0) || own.includes("--help") || own.includes("-h")
       ? null
       : "Name a command. Run kitshn --help.";
+  const name = own[index]!;
   const specs = specsNamed(name, scope);
   // Keep the existing unknown-command suggestions, help and private completion protocol.
   if (!specs.length || name === "__complete" || own.includes("--help") || own.includes("-h")) return null;
-  const first = own[own.indexOf(name) + 1];
+  const first = own[index + 1];
   const spec =
     specs.find(
       (s) =>
@@ -142,7 +143,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   if (spec.scope === "daemon") {
     // Setup handlers take the subcommand or code first and read separate flag values.
-    if ((sub || name === "join") && first !== rest[0]) return `Put the ${name} argument before its flags.`;
+    if ((sub || name === "join") && (index !== 0 || first !== rest[0]))
+      return `Put the ${name} argument before its flags.`;
     for (const token of parsed.tokens) {
       if ((sub || name === "join") && token.kind === "option" && token.inlineValue)
         return `Give --${token.name} its value as a separate word.`;
@@ -174,6 +176,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     if (has("sync") && (has("json") || has("detach") || has("timeout")))
       return "run --sync streams the command in a Session. Omit --json, --detach and --timeout.";
     if (has("sync") && has("no-stdin")) return "run --sync uses stdin to send the folder. Omit --no-stdin.";
+    if (has("no-stdin") && (has("json") || has("detach")))
+      return "run --json and --detach already disable stdin. Omit --no-stdin.";
     if (!has("sync") && (has("dir") || has("out"))) return "--dir and --out go with run --sync.";
   }
   if (name === "do" && has("stdin") && (has("json") || has("detach")))
@@ -192,6 +196,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   if (name === "share" && has("card") && ["ttl", "room", "public", "machine"].some(has))
     return "--ttl, --public, --room and --machine only work without --card.";
   if (name === "ssh-agent") {
+    if (has("ask-timeout") && !(Number.isFinite(Number(v["ask-timeout"])) && Number(v["ask-timeout"]) > 0))
+      return "--ask-timeout takes positive seconds.";
     if (!sub && !has("target")) return "ssh-agent needs --target <machine>.";
     if (has("env") && tail.length) return "--env prints the socket for a shell. Omit it with -- <command>.";
     if (has("target") && has("data")) return "Only local SSH keys use --data.";
