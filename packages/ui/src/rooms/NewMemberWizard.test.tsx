@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DevicesSource } from "./devices.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
-import { NewMemberWizard, normalizeRepo, type NewMemberWizardProps } from "./NewMemberWizard.tsx";
+import { NewMemberWizard, type NewMemberWizardProps } from "./NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -117,16 +117,27 @@ describe("NewMemberWizard", () => {
     expect(store.run).not.toHaveBeenCalled();
   });
 
-  it("normalizes a pasted GitHub URL", async () => {
-    expect(normalizeRepo("https://github.com/Acme/Web.git")).toBe("acme/web");
-    const { dialog } = setup();
+  it("shows the normalized repository before creating its Member", async () => {
+    const { dialog, store } = setup();
     await pick(dialog, /^GitHub repo/);
-    await userEvent.type(
-      within(dialog).getByLabelText("Repository (owner/name)"),
-      "https://github.com/Acme/Web.git",
-    );
-    expect(within(dialog).getByText("Normalized to acme/web")).toBeTruthy();
-    expect((within(dialog).getByLabelText("Display name") as HTMLInputElement).value).toBe("acme/web");
+    const field = within(dialog).getByLabelText("Repository (owner/name)");
+    const create = within(dialog).getByRole("button", { name: "Just create" }) as HTMLButtonElement;
+    await userEvent.type(field, "https://other/sample");
+    expect(create.disabled).toBe(true);
+    await userEvent.clear(field);
+    await userEvent.type(field, "https://github.com/Example/Sample/tree/main");
+    expect(within(dialog).getByText("Normalized to example/sample")).toBeTruthy();
+    expect((within(dialog).getByLabelText("Display name") as HTMLInputElement).value).toBe("example/sample");
+    expect(store.run).not.toHaveBeenCalled();
+    expect(store.runBatch).not.toHaveBeenCalled();
+    await userEvent.click(create);
+    expect(store.run).toHaveBeenCalledWith("member.set", {
+      memberId: null,
+      name: "example/sample",
+      kind: "leaf",
+      verifier: "repo",
+      externalId: "example/sample",
+    });
   });
 
   it("filters the group picker and shows the leaves that the picks resolve to", async () => {

@@ -37,6 +37,7 @@ import { applyCall, kernelCall, localRefusal, wireSetInput } from "./apply.ts";
 import type { DeviceInvite, DevicesSource } from "./devices.ts";
 import { CardChip, RoomChip } from "./EntityText.tsx";
 import { cardFace } from "./face.ts";
+import { parseGithubRepo } from "./github-repo.ts";
 import { kernelGate, wireTargetDiff, worstGate, type Gate } from "./impact.ts";
 import { InviteShown } from "./InviteShown.tsx";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
@@ -176,8 +177,6 @@ const MAX_EXTERNAL = 320;
 const MAX_SET = 500;
 /** `Id` of the OpRegistry, for `serviceTokenId`. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-/** A GitHub `owner/name`, lower case, as the Worker keeps it (`do.ts`, `github.ts`). */
-const REPO = /^[a-z0-9](?:[a-z0-9-]{0,38})\/[a-z0-9._-]{1,100}$/;
 /** The id that the preview gives the Member before the Worker picks its real one. */
 const PLACEHOLDER = "__wizard_new__" as MemberId;
 
@@ -193,16 +192,6 @@ export function emailError(text: string): string | null {
   if (at.length !== 2 || !local || !domain || !domain.includes(".") || /\s/.test(email))
     return "An email looks like alex@example.com.";
   return null;
-}
-
-/** `owner/name` from a pasted `https://github.com/Owner/Name.git`, lower case. */
-export function normalizeRepo(text: string): string {
-  let repo = text.trim().toLowerCase();
-  for (const prefix of ["https://", "http://", "www.", "github.com/"])
-    if (repo.startsWith(prefix)) repo = repo.slice(prefix.length);
-  while (repo.endsWith("/")) repo = repo.slice(0, -1);
-  if (repo.endsWith(".git")) repo = repo.slice(0, -".git".length);
-  return repo;
 }
 
 /** The leaf of another Member with the same identity (case-insensitive), which `member.set` refuses. */
@@ -305,7 +294,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   const paused = snapshot.pauseMode !== "off";
 
   // ── Step 2: the identity and its checks ─────────────────────────────────────
-  const repo = normalizeRepo(externalId);
+  const repo = kind === "repo" ? (parseGithubRepo(externalId) ?? "") : "";
   const identity = kind === "person" ? normalizeEmail(email) : kind === "repo" ? repo : externalId.trim();
   // The fields show what the user typed; only the checks and the calls trim it.
   const nameValue = nameEdited
@@ -329,7 +318,7 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
       kind === "person"
         ? emailError(email)
         : kind === "repo"
-          ? identity !== "" && !REPO.test(identity)
+          ? externalId.trim() !== "" && repo === ""
             ? "A repository looks like owner/name."
             : null
           : (kind === "token" || kind === "place") && identity !== ""

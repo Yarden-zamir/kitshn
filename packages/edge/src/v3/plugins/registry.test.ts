@@ -25,6 +25,19 @@ const plugin = (kind: string, extra: Partial<OperationGroup> = {}): OperationGro
 });
 
 describe("createRegistry", () => {
+  it("requires a fully bound rule-gated write for one-time review", () => {
+    const write = { ...noop, oneTimeReview: () => ["review"] };
+    for (const extra of [
+      { read: "caller" },
+      { gate: "handler" },
+      { ownSlotOnly: () => true },
+      { unbound: ["name"] },
+      { body: "bytes" },
+    ] as const)
+      expect(() => createRegistry([plugin("demo", { ops: { go: { ...write, ...extra } } })])).toThrow(
+        RegistryError,
+      );
+  });
   it("limits passive discovery to caller reads without a Job, raw body or handler gate", () => {
     const read = { ...noop, passive: true, read: "caller", requires: () => [] } as const;
     for (const op of [

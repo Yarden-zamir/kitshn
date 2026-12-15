@@ -11,11 +11,14 @@ import {
   CARD_ICON_SYMBOLS,
   CARD_TAGS,
   EXTERNAL_PREFIX,
+  OP_PATTERN,
   PLACE_INGRESSES,
   isCapabilityKey,
   parseCardIcon,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
+
+export { OP_PATTERN } from "./card.ts";
 
 const ID_PATTERN = REQUEST_ID;
 /** Imported v2 Room (`circle:<id>`) and Wire (`w:<63-char-card>:<63-char-circle>` = up to 129 chars) IDs. */
@@ -39,14 +42,6 @@ const ChangeId = Id.pipe(Schema.brand("ChangeId"));
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const Level = Schema.Literals(LEVELS);
 const Time = Schema.Int.check(Schema.isGreaterThan(0));
-/**
- * One entry of a Wire `ops` list: a namespaced op name `<plugin>.<op>`, `<plugin>.*` for every op of that plugin, or
- * `*` for every op (`opPatternCovers`). A third segment narrows an op to one key, such as `secrets.read.API_KEY`
- * (an environment variable name) or `secrets.read.*` for every key. An event takes `event:<plugin>.<name>`,
- * `event:<plugin>.*` or `event:*` (events.ts), which no op pattern but `*` covers.
- */
-export const OP_PATTERN =
-  /^(?:\*|event:(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
 /** The reads of a card's keys need a key in a Wire (`secrets.read.<KEY>`, `secrets.read.*`): the bare op covers none. */
 const KEYED_OPS: ReadonlySet<string> = new Set(["secrets.read", "values.read"]);
 const OpPattern = Schema.String.check(
@@ -192,6 +187,26 @@ const AskStatus = Schema.Struct({
   used: Schema.Boolean,
   /** What the caller does next, in plain words. */
   next: Schema.String,
+  /** Only the requester can receive retryExact. Older replies without guidance are observational. */
+  nextAction: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("wait"),
+        onApproval: Schema.Literals(["startJob", "returnToClient"]),
+      }),
+      Schema.Struct({ kind: Schema.Literal("followJob"), cardId: CardId, jobId: Id }),
+      Schema.Struct({ kind: Schema.Literal("returnToClient") }),
+      Schema.Struct({ kind: Schema.Literal("retryExact") }),
+      Schema.Struct({
+        kind: Schema.Literal("verify"),
+        reason: Schema.Literals(["unconfirmed", "jobUnavailable", "consumed", "grants", "unbound", "paused"]),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("stop"),
+        reason: Schema.Literals(["superseded", "withdrawn", "expired", "denied", "cancelled", "changed"]),
+      }),
+    ]),
+  ),
 });
 
 const ConnectionId = Schema.String.check(
@@ -528,13 +543,16 @@ export const kernelOps = {
   }),
   "command.status": defineOp({
     input: Schema.Struct({ requestId: Id }),
-    output: Schema.Struct({
-      id: Id,
-      op: Schema.String,
-      acceptedAt: Time,
-      outcome: Schema.Literals(["unknown", "committed", "confirmed"]),
-      result: Schema.Unknown,
-    }),
+    output: Schema.Union([
+      Schema.Struct({ op: Schema.String, outcome: Schema.Literal("ask"), askId: AskId }),
+      Schema.Struct({
+        id: Id,
+        op: Schema.String,
+        acceptedAt: Time,
+        outcome: Schema.Literals(["unknown", "committed", "confirmed"]),
+        result: Schema.Unknown,
+      }),
+    ]),
     description:
       "Look up your own request after a lost reply. Unknown means check the target before acting. Private results never replay.",
     read: "caller",
@@ -543,7 +561,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Read next before retrying. An approval can already have started a Job. Send review with ask.answer to bind the displayed choices.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Follow nextAction. Only retryExact permits the original client to repeat the exact input. Without it, check the outcome. Send review with ask.answer to bind the displayed choices.",
     read: "caller",
   }),
   "change.undo": defineOp({
@@ -580,7 +598,12 @@ export interface OpError {
 /** The answer of `/op/<name>`: the output, an Ask to wait on, or an error. */
 export type OpResult<K extends OpName> =
   | { readonly ok: true; readonly data: OpOutput<K> }
-  | { readonly ok: false; readonly askId: AskIdType; readonly continuation?: string }
+  | {
+      readonly ok: false;
+      readonly askId: AskIdType;
+      readonly continuation?: string;
+      readonly requestRecovery?: "unavailable";
+    }
   | { readonly ok: false; readonly error: OpError };
 
 export const opNames = Object.keys(kernelOps) as OpName[];

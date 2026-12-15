@@ -15,7 +15,7 @@ Identify the caller, target Card, environment, intended audience and result the 
 - **Find a target.** Check `kitshn whoami`, then `kitshn ls <query>` and `kitshn show <card> <action>` when needed. Use an exact ID for a change. A visible Action still needs authorization. With MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on `state.read` before requesting `{"_passive":true}`. If support is absent, use known IDs or ask for a selection.
 - **Unexpected manual step.** Trace the workflow from the affected person’s starting point. Check whether Kitshn can send the request or resume the operation. Preserve the person’s consent. If a product you maintain forces routine users through an avoidable workaround, fix the cause within scope. Otherwise record the failing step, intended experience, owner and decision needed.
 - **Missing access.** Check the effective Wires and the actual response. A refusal without an Ask leaves no pending approval. For a new grant to another Member, check for duplicates and specify the recipient, Card, rights and lifetime. If your Wire requires approval for `wire.set`, you can [propose the grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals) with `wireId: null` even beyond your own access. The approver must hold those rights. Replacing an existing Wire requires you to hold them yourself.
-- **Pending Ask.** Share the actual review link. After approval, follow `ask.read`. Repeat the exact call only when directed. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
+- **Pending Ask.** Share the actual review link. Read `ask.read.nextAction`. On `followJob`, check that card and Job. On `verify` or missing guidance, inspect the target without resubmitting. Only the original client can continue on `retryExact` with the same input and artifact. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
 - **Lost reply.** Check the [command receipt](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals), Job or release and the target. A write can succeed before the response is lost. Verify the effect before retrying.
 - **Verify the outcome.** Exercise the original action with the intended permissions. For an [external app](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md#connect-an-external-app), Kitshn enforces routing and grants. T3 handles OAuth. Check that a fresh connection finishes and the requested action works on the selected destination. Discovery and saved grants alone cannot establish that.
 
@@ -137,7 +137,7 @@ Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If t
 kitshn deploy --app web --wait-for-approval 120
 ```
 
-Open each printed link, review the request and choose **Once**. The limit applies separately to each `cf-app.assets_session` and `cf-app.deploy` Ask. Use a positive number of seconds up to 86400. The CLI keeps the input in memory and retries that call once. It does not repeat the build or upload. If a file changes after the CLI builds the manifest, the CLI refuses to upload the changed bytes. Start a fresh deploy from the intended build.
+Open each printed link, review the request and choose **Once**. The limit applies separately to each `cf-app.assets_session` and `cf-app.deploy` Ask. Use a positive number of seconds up to 86400. The CLI keeps the input in memory while it waits. A dropped connection or temporary gateway error retries only the approval read within the same deadline. After a one-time approval, the CLI retries the approved call once. It does not repeat the build or upload. If a file changes after the CLI builds the manifest, the CLI refuses to upload the changed bytes. Start a fresh deploy from the intended build.
 
 Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3. After the CLI exits, a new upload gets a new token. Start the command with the flag and approve the new request. Denial, expiry or an unusable approval exits 1. Check the Ask and any Job before another deploy. GitHub Actions keeps its own workflow retry. Only a GitHub deployment saves the compiled recipe on the server.
 
@@ -183,7 +183,23 @@ Add `--cursor <number>` to repeat a list from the next page. A fresh list can ch
 
 GitHub Actions can use these commands with an existing repository Member. The CLI checks support through `/deploy/version` before requesting any state. If discovery is unavailable, keep the workflow on explicit IDs.
 
+To review a detached Action on the map, run `kitshn draft groceries search area=dairy --detach`. Open the printed card link, then paste the generated command into the map palette with Cmd+K or Ctrl+K. The link contains only the card ID. Review the server, Member and inputs before submitting. The map uses the submitting Member’s access. For an existing approval request, share its Ask link instead. Keep free text, secrets and foreground work in the original client.
+
 Discovery never runs the app. Running `kitshn do groceries search area=dairy` is a separate request that can have effects or need approval. If you know the exact ID and inputs, you can use `do` directly. Older servers that lack passive reads still accept direct calls. Use `kitshn inspect` on a joined machine for diagnostics.
+
+### Review card access
+
+Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A partial view can omit grants. Check the caller and server before making a change.
+
+```sh
+kitshn access grant journal alex --level use --op action.search --until 2099-01-01T12:00Z --preview
+kitshn access edit wire-123 --require-passkey --preview
+kitshn access revoke wire-123 --preview
+```
+
+Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. An operation filter alone does not grant Site editor sign-in.
+
+Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Check each Ask separately and verify remaining access after each change. Other Wires can still grant access.
 
 ### Call ops and handle approvals
 
@@ -200,10 +216,10 @@ kitshn asks wait ask-123 --timeout 300
 
 - Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. For `tool call`, omit this flag if you already supplied `_intent` in the input. A refusal or failure exits 1. Bad arguments exit 2.
 - For a [local Worker deploy with assets](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. Each new upload needs its own one-time approval.
-- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. After approval, read `ask.read` and follow its next instruction. A workflow or detached Job can start automatically. Check its outcome before you repeat any call.
+- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. Read `ask.read.nextAction` or use `asks wait --json`. A decision can start a detached Job. Use the card and Job IDs in `followJob` with `kitshn jobs <card> <job>`. Only `retryExact` directs the original client to repeat the unchanged call. If guidance is missing or says `verify`, check the target without resubmitting. A wait timeout only ends the poll.
 - To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Approve once and repeat the exact call. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
 - For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
-- For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
+- For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. If the outcome is `ask`, use `kitshn asks wait <askId>` to check the decision before acting. For eligible Asks, the first eight distinct request IDs can recover the link. Save the link for file uploads, interactive sessions, machine joins and deployment onboarding. If `requestRecovery` is `unavailable`, keep the returned Ask link. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
 - For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, a person uses the map or `kitshn login --passkey` and `kitshn op ... --passkey`.
 
 A timed decision grants access beyond the immediate request. Check its targets, operations and expiry. Revoke the grant from the decision to withdraw its Wires together. A separate Wire can still grant access. Revocation cannot recall data that a process already read.
@@ -262,9 +278,11 @@ kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
 
 The temporary card inherits the machine’s Room unless you pass `--room`. Choose a joined machine with `--machine`. Ctrl-C or expiry deletes the card. The public Wire expires on the server even if the CLI dies. In that case, check the map for a leftover card.
 
+Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per step. Choose Once at the Ask link. The CLI repeats only the approved step when `ask.read` returns `retryExact`. If the CLI exits with approval pending or loses the reply, check the Ask, Activity and the card before starting another share. No cleanup timer runs after exit.
+
 ### Replace a file at its existing address
 
-Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. An imported file keeps its original library link. The Worker switches to the new bytes after the upload succeeds. If the command asks for approval, approve and repeat it. Check the returned address before announcing a release.
+Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. For an imported file on a supporting server, the CLI binds the request to the current file revision, address, access and SHA-256 digest. If approval is required, wait for the decision and repeat the same command with the same file. The Worker verifies the staged bytes and rechecks access before switching the original link. A changed file or destination needs a new review. Imported pages cannot use this path. Ordinary uploads require direct access. Older servers may replace files without checking the revision or digest. Check the destination before retrying an interrupted upload. Check the returned address before announcing a release.
 
 For a new download, create a single-file Site with the workload `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}` in your zone. Upload the file before granting Everyone view access. Check inherited Wires first.
 

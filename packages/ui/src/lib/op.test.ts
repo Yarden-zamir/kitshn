@@ -41,6 +41,13 @@ describe("callOp", () => {
     });
   });
 
+  it("recovers the original Ask without submitting a second change", async () => {
+    const fetch = mockFetch({ ok: true, data: { op: "pause.set", outcome: "ask", askId: "ask-1" } });
+    fetch.mockRejectedValueOnce(new TypeError("connection lost"));
+    expect(await callOp("pause.set", { paused: true })).toEqual({ ok: false, askId: "ask-1" });
+    expect(fetch.mock.calls.map((c) => c[0])).toEqual(["/op/pause.set", "/op/command.status"]);
+  });
+
   it("posts the input as JSON to /op/<name>", async () => {
     const fetch = mockFetch({ ok: true, data: { changeId: "c1" } });
     const result = await callOp("card.move", { cardId: "riffle" as CardId, toRoomId: "home" as RoomId });

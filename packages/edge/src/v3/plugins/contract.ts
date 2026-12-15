@@ -153,6 +153,8 @@ export interface PluginCaller {
 }
 
 export interface OpContext {
+  /** Check authority again after staging bytes, immediately before switching the active slot. */
+  readonly canActivate?: () => boolean;
   readonly caller: PluginCaller;
   readonly now: number;
   /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */
@@ -213,6 +215,8 @@ interface OpBase<I extends Schema.Top> {
    * its targets. Either way the approval binds the whole input (`askBinding`).
    */
   readonly ask?: AskTemplate;
+  /** After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent. */
+  oneTimeReview?(input: I["Type"], binding: string): readonly string[];
   /**
    * Top-level input fields that an approval does not bind (K-1714), because each call sends its own: the Session key
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.

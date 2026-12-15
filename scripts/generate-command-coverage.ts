@@ -188,6 +188,16 @@ const coverage: Record<string, Coverage> = {
     "Check the target ID and available Action inputs.",
     "No diagnostics or command execution. Ambiguous matches require a selection.",
   ],
+  "app:access": [
+    "Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change.",
+    "Check the Ask decision and look up effective access again for the affected Member.",
+    "Edits and revocations apply only to direct card Wires. A partial view can hide inherited access.",
+  ],
+  "app:draft": [
+    "Prepares a detached Action for review using passive discovery.",
+    "Check the exact card, Action and inputs in the map palette before submitting.",
+    "No dispatch or authority transfer. Excludes free text, secrets and foreground work.",
+  ],
   "app:whoami": [
     "Reads the current caller and server.",
     "Check the returned server and Member ID.",

@@ -1045,7 +1045,9 @@ export default {
         headers: {
           "content-type": "text/plain",
           "cache-control": "no-store",
-          ...(url.pathname === "/deploy/version" ? { "x-kitshn-passive-state": "1" } : {}),
+          ...(url.pathname === "/deploy/version"
+            ? { "x-kitshn-passive-state": "1", "x-kitshn-passive-ops": "state.access,state.file_destination" }
+            : {}),
         },
       });
     }

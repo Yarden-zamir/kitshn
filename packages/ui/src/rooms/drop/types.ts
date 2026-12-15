@@ -69,7 +69,7 @@ export interface DropInput {
 
 /** The calls an executor makes. `httpDropOps` (deploy.ts) talks to the Worker; tests pass fakes. */
 export interface DropOps {
-  readonly kernel: <K extends "card.create" | "card.delete" | "room.create" | "room.delete">(
+  readonly kernel: <K extends "card.create" | "card.delete" | "room.create" | "room.delete" | "ask.read">(
     name: K,
     input: OpInput<K>,
   ) => Promise<OpResult<K>>;
@@ -88,6 +88,7 @@ export interface DropOps {
 }
 
 export interface DropResult {
+  readonly notice?: string;
   /** The cards that the drop made, the main one first. */
   readonly cardIds: readonly CardId[];
   /** The Folder that the drop made, if any. */

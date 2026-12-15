@@ -1,3 +1,8 @@
+import { actionsPlugin } from "../src/v3/plugins/actions.ts";
+import { editRegistry, structuredEdit } from "./structured-edit.ts";
+import { mcpTools } from "../src/v3/kernel/mcp.ts";
+import { groceriesTarget } from "./structured-target.ts";
+import { Schema } from "effect";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
@@ -42,6 +47,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import {
+  askBinding,
   AUTO_SETS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
@@ -54,6 +60,7 @@ import {
   checkK105,
   compileAccess,
   opNames,
+  recoverCommand,
   validateGraph,
   type AskId,
   type CardId,
@@ -66,11 +73,18 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
-import type { AskView } from "../src/v3/kernel/asks.ts";
+import {
+  decodeSpec,
+  recordAnswer,
+  requirementsText,
+  reviewKey,
+  type AskView,
+} from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
-import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
+import { MAX_ASK_REFERENCES, nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
 import {
+  createAsk,
   gate,
   spendApproval,
   NO_ASK_HINT,
@@ -421,13 +435,207 @@ describe("recovering a command", () => {
     expect(await remove()).toEqual(first);
     expect(await inDb(object, (sql) => getCard(sql, "app"))).toBeNull();
   });
-  it("leaves no receipt for reads, refusal or a pending Ask", async () => {
+  const input = { cardId: "app", notes: "private test input" };
+  const submit = (object: string, id = "one") => send(object, "agent", "card.set_data", input, id);
+  const lookup = (object: string, requestId = "one") =>
+    send(object, "agent", "command.status", { requestId });
+  const answer = (object: string, askId: string | undefined, duration = "once") =>
+    send(object, "ana", "ask.answer", {
+      askId,
+      answer: "approve",
+      duration,
+      targetScope: "card",
+      opScope: "op",
+    });
+
+  it("keeps two reviewed grants independent across lost replies, refusal and concurrent retries", async () => {
+    const object = await seed();
+    const change = (cardId: string) => ({ ...share(cardId), who: "bob", level: "use" });
+    const preview = (cardId: string) =>
+      op(object, "agent", "state.access", {
+        _passive: true,
+        call: { op: "wire.set", input: change(cardId) },
+      });
+    const write = (cardId: string) =>
+      send(
+        object,
+        "agent",
+        "wire.set",
+        { reviewedWire: { viewerId: "agent", expectedWire: null }, input: change(cardId) },
+        cardId,
+      );
+    const read = (cardId: string) => op(object, "ana", "state.access", { _passive: true, cardId });
+    expect((await preview("app")).body.data).toMatchObject({ kind: "unavailable", partial: true });
+    // A visible approver on another Wire is a known Member even with a partial map.
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("visible-recipient", { who: "agent", level: "view", asks: "bob", ops: ["state.read"] }),
+      ),
+    );
+    for (const id of ["app", "worker"]) {
+      expect((await preview(id)).body).toMatchObject({
+        ok: true,
+        data: { kind: "approval", caller: "agent", partial: true },
+      });
+      expect((await read(id)).body.data?.wires).toEqual([]);
+      await write(id);
+    }
+    const first = (await lookup(object, "app")).data?.askId;
+    const second = (await lookup(object, "worker")).data?.askId;
+    expect(typeof first).toBe("string");
+    expect(typeof second).toBe("string");
+    expect(second).not.toBe(first);
+    expect((await op(object, "ana", "ask.answer", { askId: second, answer: "deny" })).body.ok).toBe(true);
+    await answer(object, String(first));
+    expect((await send(object, "ana", "command.status", { requestId: "one" })).data).toMatchObject({
+      op: "ask.answer",
+      outcome: "confirmed",
+    });
+    await preview("app");
+    expect((await read("app")).body.data?.wires).toEqual([]);
+    const [a, b] = await Promise.all([write("app"), write("app")]);
+    expect(a.ok).toBe(true);
+    expect(b).toEqual(a);
+    expect((await lookup(object, "app")).data).toMatchObject({ outcome: "confirmed", result: a.data });
+    expect((await write("worker")).ok).toBe(false);
+    expect((await read("app")).body.data?.wires).toMatchObject([
+      { who: "bob", level: "use", id: a.data?.wireId },
+    ]);
+    expect((await read("worker")).body.data?.wires).toEqual([]);
+  });
+
+  it("joins concurrent calls, resumes once and prefers the requester's own receipt", async () => {
+    const object = await seed();
+    const [a, b] = await Promise.all([submit(object), submit(object)]);
+    expect(a.askId).toBeTruthy();
+    expect(b).toEqual(a);
+    expect(await recoverCommand("card.set_data", "one", () => lookup(object))).toEqual(a);
+    expect(typeof (await recoverCommand("room.create", "one", () => lookup(object)))).toBe("string");
+    expect(await submit(object, "alias")).toEqual(a);
+    expect((await answer(object, a.askId)).ok).toBe(true);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId: a.askId });
+    const [first, second] = await Promise.all([submit(object), submit(object)]);
+    expect(first.ok).toBe(true);
+    expect(second).toEqual(first);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "confirmed", result: first.data });
+    expect((await submit(object, "alias")).error?.code).toBe("refused");
+    expect((await lookup(object, "alias")).data).toMatchObject({ outcome: "ask", askId: a.askId });
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+  });
+  it("rejects changed inputs and directly authorized operations racing for the same id", async () => {
+    const object = await seed();
+    const outcomes = await Promise.all([
+      submit(object),
+      send(object, "agent", "card.set_data", { ...input, notes: "other" }),
+    ]);
+    expect(outcomes.filter((r) => r.askId)).toHaveLength(1);
+    expect(outcomes.filter((r) => r.error?.code === "invalid")).toHaveLength(1);
+    expect(
+      (await send(object, "agent", "ask.cancel", { askId: outcomes.find((r) => r.askId)?.askId })).error
+        ?.code,
+    ).toBe("invalid");
+    expect(
+      await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks WHERE state='pending'").one().n),
+    ).toBe(1);
+  });
+  for (const decision of ["denied", "expired", "timed", "drifted"])
+    it("stops at the original Ask when " + decision, async () => {
+      const object = await seed();
+      const { askId } = await submit(object);
+      if (decision === "denied")
+        expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
+      if (decision === "expired") await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=0"));
+      if (decision === "timed") expect((await answer(object, askId, "1h")).ok).toBe(true);
+      if (decision === "drifted")
+        expect((await op(object, "ana", "card.set_data", { ...input, notes: "changed" })).body.ok).toBe(true);
+      expect((await submit(object)).error?.code).toBe("refused");
+      expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId });
+      expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+    });
+  it("bounds aliases without evicting the first binding or exposing raw ids", async () => {
+    const object = await seed();
+    const original = await submit(object, "sensitive-id");
+    for (let i = 1; i < MAX_ASK_REFERENCES; i++) expect(await submit(object, "alias-" + i)).toEqual(original);
+    expect(await submit(object, "overflow")).toEqual({ ...original, requestRecovery: "unavailable" });
+    expect((await lookup(object, "overflow")).error?.code).toBe("not-found");
+    expect(await submit(object, "sensitive-id")).toEqual(original);
+    expect((await lookup(object, "sensitive-id")).data?.askId).toBe(original.askId);
+    const stored = await inDb(object, (sql) =>
+      ["asks", "command_receipts"].flatMap((table) => sql.exec("SELECT * FROM " + table).toArray()),
+    );
+    expect(JSON.stringify(stored)).not.toContain("sensitive-id");
+    const sweepAt = await receiptAlarm(object);
+    await inDb(object, (sql) => {
+      sweepReceipts(sql, sweepAt!);
+    });
+    expect((await lookup(object, "sensitive-id")).error?.code).toBe("not-found");
+  });
+  it("recovers a plugin Ask and then its committed dispatch without replaying private output", async () => {
+    const object = await seed();
+    const remove = () => send(object, "agent", "files.delete", { cardId: "app", path: null });
+    const { askId } = await remove();
+    expect(askId).toBeTruthy();
+    expect((await lookup(object)).data).toEqual({ outcome: "ask", op: "files.delete", askId });
+    expect((await answer(object, askId)).ok).toBe(true);
+    const results = await Promise.all([remove(), remove()]);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.filter((result) => result.error?.code === "refused")).toHaveLength(1);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "committed", result: null });
+  });
+  it("does not associate streamed bytes with metadata alone", async () => {
+    const object = await seed();
+    const response = await request(object, "agent", "/op/files.publish", {
+      method: "POST",
+      body: "hello",
+      headers: {
+        "x-kitshn-request-id": "one",
+        [INPUT_HEADER]: JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" }),
+      },
+    });
+    // The upload policy can refuse outright or return an Ask. Neither binds streamed bytes.
+    expect([202, 403]).toContain(response.status);
+    expect((await lookup(object)).error?.code).toBe("not-found");
+  });
+  it("does not associate private reads or join codes", async () => {
+    const object = await seed();
+    expect(await send(object, "agent", "machine.join", { roomId: "team" })).toMatchObject({
+      askId: expect.any(String),
+      requestRecovery: "unavailable",
+    });
+    expect(
+      (await send(object, "agent", "secrets.read", { cardId: "vault", key: "TOKEN" })).askId,
+    ).toBeTruthy();
+    expect((await lookup(object)).error?.code).toBe("not-found");
+    expect(await receiptAlarm(object)).toBeNull();
+  });
+  it("rolls back an Ask if its association fails and skips unsupplied request ids", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      sql.exec(
+        "CREATE TRIGGER fail_link BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT, 'test interruption'); END",
+      ),
+    );
+    expect((await submit(object)).error).toBeDefined();
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(0);
+    const asked = await op(object, "agent", "card.set_data", input);
+    expect(asked.status).toBe(202);
+    expect(asked.body).not.toHaveProperty("requestRecovery");
+    expect(await receiptAlarm(object)).toBeNull();
+  });
+  it("recovers a lost Ask reply only for the requester and schedules cleanup", async () => {
     const object = await seed();
     const input = { cardId: "app", notes: "x" };
     expect((await send(object, "bob", "card.set_data", input)).ok).toBe(false);
     expect((await send(object, "agent", "card.set_data", input)).askId).toBeTruthy();
     expect((await send(object, "ana", "command.status", { requestId: "one" })).ok).toBe(false);
-    expect(await receiptAlarm(object)).toBeNull();
+    expect((await send(object, "agent", "command.status", { requestId: "one" })).data).toMatchObject({
+      outcome: "ask",
+      op: "card.set_data",
+      askId: expect.any(String),
+    });
+    expect(await receiptAlarm(object)).toBeGreaterThan(Date.now());
+    expect(await alarmAt(object)).toBe(await receiptAlarm(object));
   });
 });
 
@@ -482,6 +690,68 @@ describe("/op: Run, Ask, Refuse", () => {
     expect([timed.status, timed.body.error?.code]).toEqual([409, "k105"]);
     expect((await op(object, "ana", "wire.delete", { wireId: "w-owner" })).body.error?.code).toBe("k105");
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
+  });
+
+  it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("ask-key", { who: "bob", needsPasskey: true, asks: "ana", ops: ["wire.set"] })),
+    );
+    const input = {
+      _passive: true,
+      call: { op: "wire.set", input: { ...share("app"), who: "bob", level: "use" } },
+    };
+    const approval = { kind: "approval", approverId: "ana", oneUse: true, approverNeedsPasskey: false };
+    const plain = await op(object, "bob", "state.access", input);
+    expect(plain.body).toMatchObject({
+      ok: true,
+      data: {
+        caller: "bob",
+        kind: "caller-proof",
+        afterProof: approval,
+        proposed: input.call.input,
+        pendingProposals: [],
+      },
+    });
+    const proved = await op(object, "bob", "state.access", input, { passkeyRoute: true, passkeyApp: true });
+    expect(proved.body).toMatchObject({
+      ok: true,
+      data: { ...approval, caller: "bob", pendingProposals: [] },
+    });
+    expect(
+      (await op(object, "ana", "state.access", { _passive: true, cardId: "app" })).body.data?.wires,
+    ).toEqual([]);
+  });
+
+  it("checks the reviewed Wire and viewer again before editing or revoking", async () => {
+    const object = await seed();
+    const created = await op(object, "ana", "wire.set", share("app"));
+    const wireId = String(created.body.data?.wireId);
+    const expectedWire = await inDb(object, (sql) => getWire(sql, wireId));
+    const edit = { ...share("app"), wireId, endsAt: Date.now() + 600000 };
+    const review = { viewerId: "ana", expectedWire };
+    const revoke = { reviewedWire: review, input: { wireId } };
+    expect(
+      (await op(object, "ana", "wire.delete", { ...revoke, reviewedWire: { ...review, viewerId: "other" } }))
+        .body.ok,
+    ).toBe(false);
+    expect((await op(object, "ana", "wire.set", { reviewedWire: review, input: edit })).body.ok).toBe(true);
+    expect(
+      (await op(object, "ana", "wire.set", { reviewedWire: review, input: { ...edit, endsAt: null } })).body
+        .error?.code,
+    ).toBe("invalid");
+    expect((await op(object, "ana", "wire.delete", revoke)).body.error?.code).toBe("invalid");
+    const updated = await inDb(object, (sql) => getWire(sql, wireId));
+    expect(updated?.endsAt).toBe(edit.endsAt);
+    expect(
+      (
+        await op(object, "ana", "wire.delete", {
+          ...revoke,
+          reviewedWire: { ...review, expectedWire: updated },
+        })
+      ).body.ok,
+    ).toBe(true);
+    expect(await inDb(object, (sql) => getWire(sql, wireId))).toBeNull();
   });
 
   it("stops ops that raise access during a pause and lets lowering ones run (K-1504)", async () => {
@@ -1873,6 +2143,8 @@ describe("/mcp", () => {
         .sort((a, b) => a.name.localeCompare(b.name)),
     ).toMatchObject([
       { name: "secrets.names", inputSchema: { properties: { _passive: { enum: [true] } } } },
+      { name: "state.access" },
+      { name: "state.file_destination" },
       { name: "state.read", inputSchema: { properties: { _passive: { enum: [true] } } } },
     ]);
   });
@@ -1955,6 +2227,152 @@ describe("/mcp", () => {
   });
 });
 
+describe("raw upload approval boundary", () => {
+  for (const { name, input, original, replacement, result } of [
+    {
+      name: "files.publish",
+      input: { cardId: "app", path: null, contentType: "text/plain" },
+      original: "first",
+      replacement: "other",
+      result: { key: "files/app/app.txt" },
+    },
+    {
+      name: "cf-app.assets_upload",
+      input: { cardId: "worker", jwt: "fixture", contentType: "multipart/form-data; boundary=test" },
+      original: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYQ==\r\n--test--\r\n',
+      replacement: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYg==\r\n--test--\r\n',
+      result: { jwt: null },
+    },
+  ]) {
+    const upload = async (object: string, who: Who, body: string) => {
+      const response = await request(object, who, "/op/" + name, {
+        method: "POST",
+        headers: { [INPUT_HEADER]: JSON.stringify(input) },
+        body,
+      });
+      return response.json<OpAnswer>();
+    };
+
+    it(name + " offers proof only if it unlocks direct upload", async () => {
+      const object = await seed();
+      const grant = (asks: string | null) =>
+        inDb(object, (sql) =>
+          putWire(sql, wire("proof", { who: "bob", needsPasskey: true, asks, ops: [name] })),
+        );
+      await grant("ana");
+      expect(await upload(object, "bob", original)).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: expect.stringContaining("uploaded bytes") },
+      });
+      await grant(null);
+      expect(await upload(object, "bob", original)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    });
+
+    it(name + " accepts directly permitted uploads", async () => {
+      const object = await seed();
+      expect(await upload(object, "ana", original)).toMatchObject({ ok: true, data: result });
+    });
+
+    it(name + " refuses before creating an Ask for bytes it cannot bind", async () => {
+      const object = await seed();
+      const first = await upload(object, "agent", original);
+      expect(first).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(first.askId).toBeUndefined();
+      if (name === "files.publish")
+        expect(
+          await runInDurableObject(
+            stub(object),
+            (instance) => instance.bucket.objects.get("files/app/app.txt")?.text,
+          ),
+        ).toBeUndefined();
+    });
+
+    const legacyAsk = (object: string, approved: boolean) =>
+      runInDurableObject(stub(object), async (_, { storage }) => {
+        const { sql } = storage;
+        const graph = loadGraph(sql);
+        const requirement = {
+          targetKind: "card",
+          targetId: input.cardId as CardId,
+          level: "control",
+          op: name,
+        } as const;
+        const requirements = [requirement];
+        const text = requirementsText(name, requirements);
+        const hash = await askBinding(await askBindingKey(sql, TEST_MASTER_KEY), text, input);
+        const now = Date.now();
+        const { result } = createAsk(
+          storage,
+          graph,
+          {
+            memberId: "agent" as MemberId,
+            passkey: false,
+            preview: false,
+            ask: NO_ASK_HINT,
+            plugin: null,
+          },
+          {
+            op: name,
+            text,
+            hash,
+            requirements,
+            pending: [{ requirement, approvers: ["ana" as MemberId] }],
+          },
+          now,
+        );
+        if (result.ok || !("askId" in result)) throw new Error("Expected a legacy Ask");
+        if (!approved) return result.askId;
+        const ask = store.decideAsk(sql, result.askId, "approved")!;
+        const answer = {
+          by: "ana",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+          requirements,
+        } as const;
+        recordAnswer(sql, result.askId, {
+          ...answer,
+          review: reviewKey(graph, ask, decodeSpec(ask.spec), now, answer),
+        });
+        return result.askId;
+      });
+
+    it(name + " refuses a one-time answer to an old pending Ask but allows denial", async () => {
+      const object = await seed();
+      const askId = await legacyAsk(object, false);
+      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
+      expect(await read()).toMatchObject({
+        state: "pending",
+        nextAction: { kind: "verify", reason: "unbound" },
+      });
+      const answer = await op(object, "ana", "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      });
+      expect(answer.body).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(await read()).toMatchObject({ state: "pending", used: false });
+      expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
+      expect(await read()).toMatchObject({ state: "denied" });
+    });
+
+    it(name + " neither recommends nor spends a legacy metadata-only approval", async () => {
+      const object = await seed();
+      const askId = await legacyAsk(object, true);
+      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
+      expect.soft(await read()).toMatchObject({
+        state: "approved",
+        used: false,
+        nextAction: { kind: "verify", reason: "unbound" },
+      });
+      expect.soft((await upload(object, "agent", replacement)).ok).toBe(false);
+      expect(await read()).toMatchObject({ used: false });
+    });
+  }
+});
+
 describe("ask.read", () => {
   const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" } as const;
   const setNote = { cardId: "app", notes: "x" };
@@ -1967,6 +2385,7 @@ describe("ask.read", () => {
     expect((await read("agent")).data).toMatchObject({
       askId,
       state: "pending",
+      nextAction: { kind: "wait", onApproval: "returnToClient" },
       askUrl: `https://kit.example.com/ask/${askId}`,
       callerName: "agent",
       approverName: "ana",
@@ -1981,9 +2400,15 @@ describe("ask.read", () => {
       answer: { byName: "ana", duration: "once" },
       used: false,
       next: expect.stringContaining("Retry the exact same call"),
+      nextAction: { kind: "retryExact" },
     });
+    expect((await read("ana")).data).toMatchObject({ nextAction: { kind: "returnToClient" } });
     expect((await op(object, "agent", "card.set_data", setNote)).body.ok).toBe(true);
-    expect((await read("agent")).data).toMatchObject({ state: "approved", used: true });
+    expect((await read("agent")).data).toMatchObject({
+      state: "approved",
+      used: true,
+      nextAction: { kind: "verify", reason: "consumed" },
+    });
   });
 
   it("tells a denial apart from a cancel and from an expiry", async () => {
@@ -1993,17 +2418,25 @@ describe("ask.read", () => {
     const state = async (askId: string) => (await op(object, "agent", "ask.read", { askId })).body.data;
     const denied = await ask(setNote);
     await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
-    expect(await state(denied)).toMatchObject({ state: "denied", answer: { byName: "ana", duration: null } });
+    expect(await state(denied)).toMatchObject({
+      state: "denied",
+      nextAction: { kind: "stop", reason: "denied" },
+      answer: { byName: "ana", duration: null },
+    });
     const cancelled = await ask({ cardId: "worker", notes: "x" });
     await op(object, "agent", "ask.cancel", { askId: cancelled });
     expect(await state(cancelled)).toMatchObject({
       state: "denied",
       answer: null,
       next: expect.stringContaining("cancelled"),
+      nextAction: { kind: "stop", reason: "cancelled" },
     });
     const expired = await ask({ cardId: "vault", notes: "x" });
     await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
-    expect(await state(expired)).toMatchObject({ state: "expired" });
+    expect(await state(expired)).toMatchObject({
+      state: "expired",
+      nextAction: { kind: "stop", reason: "expired" },
+    });
   });
 
   it("runs during a pause, and a refused op says how to resume", async () => {
@@ -2358,7 +2791,252 @@ describe("plugin ops", () => {
     expect(JSON.stringify(asks)).not.toContain("hunter2");
   });
 
-  it("publishes to the object served by the migrated file address", async () => {
+  it("binds a structured edit to an installed target and retries only that approved edit", async () => {
+    const object = await seed();
+    const target = groceriesTarget();
+    const item = "private-input-sentinel";
+    const prev = target.read(item);
+    const input = {
+      cardId: "app",
+      action: "adjust",
+      destination: "groceries",
+      definitionRevision: "v1",
+      expectedRevision: prev.revision,
+      body: { item, quantity: prev.quantity + 2 },
+    };
+    const name = "actions.edit_v1";
+    let dispatches = 0;
+    let lost = false,
+      malformed = false,
+      probes = 0;
+    const invoke = (
+      raw: unknown,
+      id: string,
+      installed = true,
+      operation = name,
+      who = "agent",
+      extra: Partial<Caller> = {},
+    ) =>
+      runInDurableObject(stub(object), async (_, state) => {
+        const edit = structuredEdit({
+          graph: () => loadGraph(state.storage.sql),
+          cardId: "app" as CardId,
+          action: "adjust",
+          destination: "groceries",
+          definitionRevision: "v1",
+          body: Schema.Struct({
+            item: Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(80)),
+            quantity: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 999 })),
+          }),
+          result: Schema.Union([
+            Schema.Struct({
+              ok: Schema.Literal(true),
+              plan: Schema.Literal("saved"),
+              revision: Schema.String,
+              cartSync: Schema.Literals(["synced", "failed"]),
+            }),
+            Schema.Struct({
+              ok: Schema.Literal(false),
+              error: Schema.Literals(["unsupported", "invalid", "conflict", "replay"]),
+            }),
+          ]),
+          supports: (...args) => {
+            probes++;
+            return target.supports(...args);
+          },
+          edit: async (request) => {
+            dispatches++;
+            const result = await target.edit(request);
+            if (lost) throw Error(item);
+            if (malformed) return { ok: true } as typeof result;
+            return result;
+          },
+        });
+        const caller: Caller = {
+          memberId: who as MemberId,
+          passkey: false,
+          preview: false,
+          ask: NO_ASK_HINT,
+          plugin: null,
+          ...extra,
+        };
+        const actions = actionsPlugin({
+          graph: () => loadGraph(state.storage.sql),
+          schedules: () => [],
+          reservedTargets: () => ({ hosts: [], zones: [] }),
+          webhookToken: async () => {
+            throw Error();
+          },
+          configure: async () => {
+            throw Error();
+          },
+        });
+        const registry = installed ? editRegistry(actions, edit, caller, id) : createRegistry([actions]);
+        expect(mcpTools(registry).some((tool) => tool.name === name)).toBe(installed);
+        return (
+          await runOp(state.storage, caller, operation, raw, Date.now(), {
+            askKey: new Uint8Array(32),
+            registry,
+            body: null,
+            publish: () => {},
+            ...(id ? { requestId: id } : {}),
+          })
+        ).result;
+      });
+    const blocked = await invoke(input, "blocked", true, name, "stranger");
+    expect(blocked).toMatchObject({ ok: false, error: { code: "refused" } });
+    for (const patch of [
+      { cardId: "absent" },
+      { destination: "other" },
+      { definitionRevision: "old" },
+      { action: "other" },
+    ]) {
+      expect(await invoke({ ...input, ...patch }, crypto.randomUUID(), true, name, "stranger")).toEqual(
+        blocked,
+      );
+    }
+    for (const extra of [
+      { preview: true },
+      { memberId: "everyone" as MemberId },
+      { siteButton: { cardId: "app" as CardId, grantedBy: "ana" as MemberId } },
+      { plugin: { name: "fixture", placeId: "app" as CardId } },
+    ]) {
+      expect(await invoke(input, crypto.randomUUID(), true, name, "agent", extra)).toMatchObject({
+        ok: false,
+        error: { code: "refused" },
+      });
+    }
+    expect(await invoke(input, "")).toMatchObject({ ok: false, error: { code: "refused" } });
+    for (const [level, op] of [
+      ["view", "action.adjust"],
+      ["use", "action.other"],
+    ] as const) {
+      await inDb(object, (sql) => putWire(sql, wire("limited", { who: "bob", level, ops: [op] })));
+      expect((await invoke(input, crypto.randomUUID(), true, name, "bob")).ok).toBe(false);
+    }
+    expect(probes).toBe(0);
+    const original = await inDb(object, (sql) => getCard(sql, "app")!);
+    for (const changed of [
+      withCapability(original, "actions", { adjust: { run: ["test"], level: "use" } }),
+      { ...original, placeId: "worker" as CardId },
+    ]) {
+      await inDb(object, (sql) => putCard(sql, changed));
+      expect((await invoke(input, crypto.randomUUID())).ok).toBe(false);
+    }
+    await inDb(object, (sql) => {
+      putCard(sql, original);
+      putWire(sql, wire("w-agent", { who: "agent", level: "use", ops: ["action.adjust"], asks: "ana" }));
+    });
+    for (const extra of [
+      { stdin: true },
+      { extra: true },
+      { body: { ...input.body, extra: true } },
+      { body: { ...input.body, item: "x".repeat(17000) } },
+      { destination: "other" },
+      { definitionRevision: "v0" },
+    ]) {
+      const result = await invoke({ ...input, ...extra }, crypto.randomUUID());
+      expect(result).toMatchObject({ ok: false, error: expect.anything() });
+      expect(JSON.stringify(result)).not.toContain(item);
+    }
+    expect((await invoke(input, "old-worker", false)).ok).toBe(false);
+    expect((await invoke(input, "old-client", true, "action.run")).ok).toBe(false);
+    target.enabled = false;
+    expect((await invoke(input, "rolled-back")).ok).toBe(false);
+    target.enabled = true;
+    expect(dispatches).toBe(0);
+    expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
+    const asked = await invoke(input, "edit-1");
+    if (!("askId" in asked)) throw Error(JSON.stringify(asked));
+    const askId = asked.askId;
+    const status = (requestId: string, who: string) => invoke({ requestId }, "", true, "command.status", who);
+    expect(await status("edit-1", "agent")).toMatchObject({ ok: true, data: { outcome: "ask", askId } });
+    expect((await status("edit-1", "stranger")).ok).toBe(false);
+    expect((await op(object, "stranger", "ask.read", { askId })).body.ok).toBe(false);
+    expect((await op(object, "ana", "ask.read", { askId })).body.data).toMatchObject({
+      requestedDuration: "once",
+      effects: expect.arrayContaining([expect.stringMatching(/^Edit reference /)]),
+    });
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.nextAction).toMatchObject({
+      kind: "wait",
+    });
+    const approve = (duration: string) =>
+      op(object, "ana", "ask.answer", {
+        askId,
+        answer: "approve",
+        duration,
+        opScope: "op",
+        targetScope: "card",
+      });
+    expect((await approve("1h")).body.ok).toBe(false);
+    expect((await approve("once")).body.ok).toBe(true);
+    target.enabled = false;
+    expect((await invoke(input, "edit-1")).ok).toBe(false);
+    target.enabled = true;
+    for (const patch of [{ body: { item, quantity: 4 } }, { expectedRevision: "1" }]) {
+      expect(await invoke({ ...input, ...patch }, crypto.randomUUID())).toMatchObject({
+        ok: false,
+        askId: expect.any(String),
+      });
+    }
+    expect(dispatches).toBe(0);
+    target.failSync = true;
+    expect(await invoke(input, "edit-1")).toMatchObject({
+      ok: true,
+      data: { plan: "saved", cartSync: "failed" },
+    });
+    expect(await invoke(input, "edit-1")).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await status("edit-1", "agent")).toMatchObject({
+      ok: true,
+      data: { outcome: "committed", result: null },
+    });
+    expect(dispatches).toBe(1);
+    expect(target.read(item).quantity).toBe(2);
+    expect(await invoke(input, "stale", true, name, "ana")).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    lost = true;
+    const next = { ...input, expectedRevision: "1", body: { item, quantity: 3 } };
+    const reply = await invoke(next, "lost-reply", true, name, "ana");
+    expect(reply).toMatchObject({ ok: false, error: { message: expect.stringContaining("unknown") } });
+    expect(JSON.stringify(reply)).not.toContain(item);
+    expect(await invoke(next, "lost-reply", true, name, "ana")).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    expect(await status("lost-reply", "ana")).toMatchObject({ ok: true, data: { outcome: "unknown" } });
+    expect((await status("lost-reply", "agent")).ok).toBe(false);
+    expect(dispatches).toBe(3);
+    expect(target.read(item)).toEqual({ quantity: 3, revision: "2" });
+    lost = false;
+    malformed = true;
+    expect(await invoke({ ...next, expectedRevision: "2" }, "bad-result", true, name, "ana")).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("invalid edit result") },
+    });
+    expect(target.read(item).revision).toBe("3");
+    expect(dispatches).toBe(4);
+    expect(
+      await inDb(object, (sql) =>
+        sql
+          .exec(
+            "SELECT caller, state, count(*) AS n FROM jobs WHERE kind = 'action' GROUP BY caller, state ORDER BY caller",
+          )
+          .toArray(),
+      ),
+    ).toEqual([
+      { caller: "agent", state: "succeeded", n: 1 },
+      { caller: "ana", state: "failed", n: 3 },
+    ]);
+    const evidence = await inDb(object, (sql) =>
+      ["asks", "command_receipts", "jobs", "changes"].map((table) =>
+        sql.exec("SELECT * FROM " + table).toArray(),
+      ),
+    );
+    expect(JSON.stringify(evidence)).not.toContain(item);
+  });
+  async function migratedFile() {
     const current = await seed();
     await inDb(current, (sql) => {
       sql.exec(
@@ -2381,6 +3059,199 @@ describe("plugin ops", () => {
       expect(libraryUpload(sql, "app", null)).not.toHaveProperty("address");
       putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" }));
     });
+    return current;
+  }
+  it("keeps hidden and missing file destinations indistinguishable", async () => {
+    const object = await seed();
+    for (const who of ["bob", { ...people.ana, preview: true }] as const) {
+      const read = (cardId: string) => op(object, who, "state.file_destination", { cardId, _passive: true });
+      const hidden = await read("app");
+      expect(hidden.body.ok).toBe(false);
+      expect(await read("absent")).toEqual(hidden);
+    }
+  });
+  it.each([true, false])(
+    "keeps file destination passkey guidance actionable (imported %s)",
+    async (imported) => {
+      const object = imported ? await migratedFile() : await seed();
+      const set = (asks: string | null) =>
+        inDb(object, (sql) =>
+          putWire(sql, wire("key", { who: "bob", needsPasskey: true, asks, ops: ["files.publish"] })),
+        );
+      const read = () => op(object, "bob", "state.file_destination", { cardId: "app", _passive: true });
+      await set(null);
+      expect((await read()).body.error?.code).toBe("passkey");
+      await set("ana");
+      expect((await read()).body.error?.code).toBe(imported ? "passkey" : "refused");
+    },
+  );
+  it.each([false, true])(
+    "stops verified library replacement after an alias changes (approved %s)",
+    async (approved) => {
+      const current = await migratedFile();
+      const before = (await op(current, "agent", "state.file_destination", { _passive: true, cardId: "app" }))
+        .body.data!;
+      const replacement = { expectedRevision: 0, binding: before.binding, size: 6, sha256: "0".repeat(64) };
+      const answer = await (
+        await request(current, "agent", "/op/files.publish", {
+          method: "POST",
+          headers: {
+            "x-kitshn-request-id": "replace-file",
+            [INPUT_HEADER]: JSON.stringify({ cardId: "app", contentType: "text/plain", replacement }),
+          },
+          body: "report",
+        })
+      ).json<OpAnswer>();
+      expect(answer).toMatchObject({ askId: expect.any(String), requestRecovery: "unavailable" });
+      const { askId } = answer;
+      const approve = (duration: string) =>
+        op(current, "ana", "ask.answer", {
+          askId,
+          answer: "approve",
+          duration,
+          targetScope: "card",
+          opScope: "op",
+        });
+      expect((await approve("1h")).body.ok).toBe(false);
+      if (approved) expect((await approve("once")).body.ok).toBe(true);
+      await inDb(current, (sql) => {
+        sql.exec("DELETE FROM library_addresses WHERE name='earlier'");
+      });
+      expect((await op(current, "agent", "ask.read", { askId })).body.data?.nextAction).toMatchObject({
+        kind: "stop",
+        reason: "changed",
+      });
+      if (!approved) expect((await approve("once")).body.ok).toBe(false);
+    },
+  );
+  it.each(["ana", "agent"] as const)(
+    "verified library replacement for %s binds bytes, address and revision",
+    async (who) => {
+      const current = await migratedFile();
+      const read = async () =>
+        (await op(current, who, "state.file_destination", { _passive: true, cardId: "app" })).body;
+      const before = await read();
+      expect(before).toMatchObject({
+        ok: true,
+        data: { kind: "imported", revision: 0, address: "https://files.example.com/friendly/app.txt" },
+      });
+      const sha256 = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("report"))),
+        (x) => x.toString(16).padStart(2, "0"),
+      ).join("");
+      const replacement = { expectedRevision: 0, binding: before.data?.binding, size: 6, sha256 };
+      const send = async (body: string) =>
+        (
+          await request(current, who, "/op/files.publish", {
+            method: "POST",
+            headers: {
+              [INPUT_HEADER]: JSON.stringify({ cardId: "app", contentType: "text/plain", replacement }),
+            },
+            body,
+          })
+        ).json<OpAnswer>();
+      const approve = async () => {
+        const ask = await send("report");
+        expect(ask.askId, JSON.stringify(ask)).toBeTruthy();
+        const view = (await op(current, "ana", "ask.read", { askId: ask.askId })).body.data;
+        expect(view?.effects).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("text/plain"),
+            expect.stringContaining("Everyone"),
+            expect.stringContaining("app.example.com"),
+          ]),
+        );
+        expect(view?.requestedDuration).toBe("once");
+        const answer = await op(current, "ana", "ask.answer", {
+          askId: ask.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        });
+        expect(answer.body.ok, JSON.stringify(answer.body)).toBe(true);
+        expect(
+          (await op(current, who, "ask.read", { askId: ask.askId })).body.data?.nextAction,
+        ).toMatchObject({ kind: "retryExact" });
+      };
+      if (who === "agent") await approve();
+      expect((await send("change")).ok).toBe(false);
+      expect(await read()).toEqual(before);
+      if (who === "agent") await approve();
+      if (who === "ana") {
+        await runInDurableObject(stub(current), (instance, state) => {
+          const bucket = instance.bucket;
+          const put = bucket.put.bind(bucket);
+          bucket.put = async (...args) => {
+            const result = await put(...args);
+            bucket.put = put;
+            state.storage.sql.exec("UPDATE library_addresses SET name='changed' WHERE name='earlier'");
+            return result;
+          };
+        });
+        expect(await send("report")).toMatchObject({ ok: false, error: { code: "refused" } });
+        expect((await read()).data?.revision).toBe(0);
+        await inDb(current, (sql) => {
+          sql.exec("UPDATE library_addresses SET name='earlier' WHERE name='changed'");
+        });
+      }
+      const sent = await send("report");
+      expect(sent).toMatchObject({
+        ok: true,
+        data: { revision: 1, address: before.data?.address, key: "files/app/app.txt" },
+      });
+      expect(await send("report")).toMatchObject({ ok: false, error: { code: "invalid" } });
+      expect(await read()).toMatchObject({ data: { revision: 1 } });
+      for (const target of [
+        { kind: "host", hostname: "app.example.com", pathname: "/app.txt" },
+        { kind: "file", segment: "earlier" },
+        { kind: "file", segment: "friendly" },
+      ] as const) {
+        const resolved = await inDb(current, (sql) =>
+          resolveContent(sql, target, { login: null, now: Date.now() }),
+        );
+        expect(resolved).toMatchObject({ keys: [sent.data?.key] });
+      }
+      expect(
+        await runInDurableObject(
+          stub(current),
+          (instance) => instance.bucket.objects.get("files/app/app.txt")?.text,
+        ),
+      ).toBe("report");
+    },
+  );
+  it("rejects an audience change before creating an upload Ask and withholds unsupported imported pages", async () => {
+    const current = await migratedFile();
+    const read = () => op(current, "agent", "state.file_destination", { _passive: true, cardId: "app" });
+    const before = (await read()).body.data!;
+    await inDb(current, (sql) =>
+      putWire(sql, wire("extra", { targetKind: "card", targetId: "app", who: "bob", level: "view" })),
+    );
+    const after = (await read()).body.data!;
+    expect(after.binding).not.toEqual(before.binding);
+    expect(after.revision).toBe(before.revision);
+    const response = await request(current, "agent", "/op/files.publish", {
+      method: "POST",
+      body: "test",
+      headers: {
+        [INPUT_HEADER]: JSON.stringify({
+          cardId: "app",
+          contentType: "text/plain",
+          replacement: { expectedRevision: 0, binding: before.binding, size: 4, sha256: "0".repeat(64) },
+        }),
+      },
+    });
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: "invalid" } });
+    await inDb(current, (sql) => {
+      sql.exec("UPDATE library SET kind='page',file_name=NULL WHERE id='app'");
+    });
+    expect((await read()).body.data).toMatchObject({
+      kind: "unsupported",
+      reason: expect.stringContaining("Imported pages"),
+    });
+  });
+  it("publishes to the object served by the migrated file address", async () => {
+    const current = await migratedFile();
     const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
     const response = await request(current, "ana", "/op/files.publish", {
       method: "POST",
@@ -2558,7 +3429,10 @@ describe("plugin ops", () => {
       module: "export default {}",
       compatibilityDate: "2026-10-20",
     });
-    expect(deployed.body).toEqual({ ok: true, data: { script: "worker" } });
+    expect(deployed.body).toEqual({
+      ok: true,
+      data: { script: "worker", observedVersion: "12345678-aaaa-bbbb-cccc-123456789012" },
+    });
     const jobs = await inDb(current, (sql) =>
       sql.exec("SELECT kind, card_id, caller, state FROM jobs").toArray(),
     );
@@ -5654,6 +6528,13 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const input = { key: "app", driver: "cf-worker", hostnames: ["shop.example.com"] };
     const asked = await op(object, shop, "deploy.ensure_card", input);
     expect(asked.status).toBe(202);
+    expect(asked.body).not.toHaveProperty("requestRecovery");
+    const retry = await request(object, shop, "/op/deploy.ensure_card", {
+      method: "POST",
+      headers: { "x-kitshn-request-id": "ensure-shop" },
+      body: JSON.stringify(input),
+    });
+    expect(await retry.json()).toMatchObject({ askId: asked.body.askId, requestRecovery: "unavailable" });
     expect((await askOf(object, "ana", asked.body.askId)).choices).toBeNull();
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
     await until(async () =>

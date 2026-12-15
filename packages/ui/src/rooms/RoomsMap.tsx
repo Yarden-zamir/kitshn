@@ -553,6 +553,8 @@ export interface RoomsMapProps {
   readonly layout: Layout;
   readonly onLayout: (update: (current: Layout) => Layout) => void;
   readonly search: string;
+  /** Focusing the Room from a card link must not launch app frames as the map zooms in. */
+  readonly passiveLink?: boolean;
   /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
   readonly spotlight?: CardId | null;
   readonly now: number;
@@ -2733,7 +2735,7 @@ export function RoomsMap(props: RoomsMapProps) {
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}
-        liveZoom={liveZoom}
+        liveZoom={liveZoom && !props.passiveLink}
         onPointerDown={onCardPointerDown}
         onResizeStart={onCardResizeStart}
         onOpen={onOpenCard}

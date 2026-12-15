@@ -480,6 +480,8 @@ export async function runExec(
       },
       paused,
       now,
+      // A private Session binds its per-call key in the Pass, outside the Ask.
+      plan.session === null ? command : undefined,
     );
     if (gated.kind === "ask") return gated.outcome;
     approval = gated.approval;
@@ -487,7 +489,7 @@ export async function runExec(
   plan.check();
   storage.transactionSync(() => {
     if (approval !== null) markUsed(sql, approval.id as AskId, now);
-    command?.dispatch();
+    command?.dispatch(approval?.id);
     plan.write(pass, approval !== null || approved !== null, approval?.id as AskId | undefined);
   });
   try {
@@ -809,6 +811,13 @@ function actionPlan(
 ): Plan {
   const { publish } = plugins;
   const staticForm = name === "action.run";
+  if (
+    isRecord(rawInput) &&
+    ["body", "destination", "definitionRevision", "expectedRevision"].some((field) =>
+      Object.hasOwn(rawInput, field),
+    )
+  )
+    throw invalid("This Action route cannot accept a structured edit.");
   // A2: an Action gets variables only from its stores. Decoding would drop the field without a word.
   if (isRecord(rawInput) && Object.hasOwn(rawInput, "env"))
     throw invalid("An Action takes no env: put the variables in a store and name it in secrets.");

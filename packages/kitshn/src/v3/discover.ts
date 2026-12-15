@@ -5,16 +5,18 @@ import {
   type DiscoveryTarget,
   type DiscoveryParam,
 } from "@kitshn/core/discovery";
-import { fail } from "../cli-error.ts";
+import { parseDoDraft } from "@kitshn/core/client";
+import { fail, usage } from "../cli-error.ts";
 import { isOidc, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
 import { readState } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
 export function supportsPassive(
-  catalog: Pick<Awaited<ReturnType<typeof toolDescriptors>>, "tools">,
+  catalog: Pick<Awaited<ReturnType<typeof toolDescriptors>>, "tools"> & { deployOps?: string[] },
   name: string,
 ) {
+  if (catalog.deployOps) return catalog.deployOps.includes(name);
   const meta = catalog.tools.find((tool) => tool.name === name)?.["_meta"];
   return isRecord(meta) && meta["kitshn.com/passive"] === 1;
 }
@@ -32,6 +34,8 @@ export async function discoverySupport(mcp: McpTarget) {
     await version.body?.cancel();
     return {
       tools: [],
+      deployOps:
+        version.status === 200 ? (version.headers.get("x-kitshn-passive-ops")?.split(",") ?? []) : [],
       scope: null,
       passive: version.status === 200 && version.headers.get("x-kitshn-passive-state") === "1",
     };
@@ -72,7 +76,7 @@ const summary = (target: DiscoveryTarget) => {
 };
 
 export async function discover(
-  command: "ls" | "show" | "whoami",
+  command: "ls" | "show" | "whoami" | "draft",
   client: OpClient,
   mcp: McpTarget,
   io: CliIo,
@@ -81,6 +85,21 @@ export async function discover(
 ) {
   const state = await passiveState(client, await discoverySupport(mcp));
   const json = (value: unknown) => io.out(JSON.stringify(value, null, 2));
+  if (command === "draft") {
+    // The grammar requires --detach and rejects all execution options before this passive read.
+    const result = parseDoDraft(["do", ...args, "--detach"], client.server, state);
+    if (!result.ok) return usage(result.error);
+    const map = result.draft.server + "/#card/" + encodeURIComponent(result.draft.cardId);
+    if (flags.json) json({ map, command: result.command, draft: result.draft });
+    else {
+      io.out("Review on the map at " + map);
+      io.out(
+        "Paste this into the map palette (Cmd/Ctrl+K). Nothing has run. Submitting uses the map viewer's access.",
+      );
+      io.out(result.command);
+    }
+    return EXIT.ok;
+  }
   if (command === "whoami") {
     if (!state.viewerId) return fail("The server did not identify the caller.");
     const server = new URL(client.server).origin;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { dataOf } from "./common.ts";
 import { CliError } from "../cli-error.ts";
 import { askLink, credentials, opClient } from "./client.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Reply } from "./testkit.ts";
@@ -64,6 +65,15 @@ describe("opClient", () => {
     const client = await clientFor(ask("ask-1"));
     expect(await client.call("compose.deploy", {})).toEqual({ ok: false, askId: "ask-1" });
     expect(askLink(server.url, "ask-1")).toBe(`${server.url}/ask/ask-1`);
+  });
+
+  it("keeps the Ask link and warns when the request cannot recover it", async () => {
+    const client = await clientFor({
+      status: 202,
+      json: { ok: false, askId: "ask-1", requestRecovery: "unavailable" },
+    });
+    const answer = await client.call("pause.set", { paused: true });
+    expect(() => dataOf(client, "pause.set", answer)).toThrow(/ask\/ask-1\nSave the Ask link/);
   });
 
   it("Refuse: returns the error", async () => {

@@ -1,7 +1,7 @@
 // The five views of the Rooms app (docs/v3/pillars.md, "Make ordinary tasks ordinary"): each answers one question
 // about the same cards, Members and jobs. The Map stays the home; the address keeps the open view (`#activity`), so a
 // link or a reload lands on it.
-import type { CardId } from "@kitshn/core/client";
+import { REQUEST_ID, type CardId } from "@kitshn/core/client";
 import type { IconName } from "../primitives/Icons.tsx";
 
 export const VIEW_IDS = ["map", "inbox", "activity", "releases", "health"] as const;
@@ -34,7 +34,7 @@ export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
   },
 };
 
-/** Where a view opens: the view, and in Activity or Releases the card that it starts on. */
+/** Where a view opens, with an optional card on the map, in Activity or in Releases. */
 export interface ViewRoute {
   readonly view: ViewId;
   readonly cardId: CardId | null;
@@ -45,21 +45,27 @@ export const MAP_ROUTE: ViewRoute = { view: "map", cardId: null };
 const isViewId = (value: string): value is ViewId => (VIEW_IDS as readonly string[]).includes(value);
 
 /**
- * The route of an address hash: `#releases`, `#releases/riffle` or `#activity/riffle`. The Inbox opens over the map,
+ * The route of an address hash: `#card/riffle`, `#releases/riffle` or `#activity/riffle`. The Inbox opens over the map,
  * so `#inbox` reads as the Inbox with no card. Anything else is the map.
  */
 export function routeOfHash(hash: string): ViewRoute {
   const text = hash.startsWith("#") ? hash.slice(1) : hash;
   const slash = text.indexOf("/");
   const name = slash === -1 ? text : text.slice(0, slash);
-  if (!isViewId(name)) return MAP_ROUTE;
-  const rest = slash === -1 ? "" : decodeURIComponent(text.slice(slash + 1));
+  if (name !== "card" && !isViewId(name)) return MAP_ROUTE;
+  let rest: string;
+  try {
+    rest = slash === -1 ? "" : decodeURIComponent(text.slice(slash + 1));
+  } catch {
+    return MAP_ROUTE;
+  }
+  if (name === "card") return REQUEST_ID.test(rest) ? { view: "map", cardId: rest as CardId } : MAP_ROUTE;
   const takesCard = name === "activity" || name === "releases";
   return { view: name, cardId: takesCard && rest !== "" ? (rest as CardId) : null };
 }
 
-/** The hash of a route; the map has none, so a plain address stays plain. */
+/** Only an explicit card link scopes the map. */
 export function hashOfRoute(route: ViewRoute): string {
-  if (route.view === "map") return "";
+  if (route.view === "map") return route.cardId === null ? "" : `#card/${encodeURIComponent(route.cardId)}`;
   return route.cardId === null ? `#${route.view}` : `#${route.view}/${encodeURIComponent(route.cardId)}`;
 }

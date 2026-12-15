@@ -1,3 +1,4 @@
+import { LEVELS } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -240,6 +241,7 @@ describe("what a Tab completes", () => {
 });
 
 const STATE = {
+  members: [{ id: "m-alex", name: "Alex" }],
   places: [
     { placeId: "p-box", name: "box", connected: true, protocol: "v3" },
     { placeId: "p-pi", name: "pi", connected: false, protocol: "v3" },
@@ -337,6 +339,23 @@ describe("names from kitshn", () => {
     };
     for (const word of ["build-app", "flags", "Web"]) await lines("bash", ["vault", "get", word, ""], lookup);
     expect(calls).toEqual(["state", "keys flags", "keys flags"]);
+  });
+
+  it("offers access forms and levels offline, then visible IDs and operation names", async () => {
+    expect(await lines("bash", ["access", ""], null)).toEqual(["grant", "edit", "revoke"]);
+    expect(await lines("bash", ["access", "grant", "--level", ""], null)).toEqual(LEVELS);
+    expect(await lines("bash", ["access", "w"])).toEqual(["web"]);
+    expect(await lines("bash", ["access", "grant", "w"])).toEqual(["web"]);
+    expect(await lines("bash", ["access", "edit", ""])).toEqual([]);
+    expect(await lines("bash", ["access", "edit", "wire", "--op", ""])).toEqual(["state.read"]);
+    const names = {
+      ...source(),
+      members: async () => STATE.members,
+      tools: async () =>
+        ["action.run", "secrets.read", "values.read", "card.move"].map((value) => ({ value })),
+    };
+    expect(await lines("bash", ["access", "edit", "wire", "--op", ""], names)).toEqual(["card.move"]);
+    expect(await lines("bash", ["access", "edit", "wire", "--approver", ""], names)).toEqual(["m-alex"]);
   });
 
   it("completes machines, cards with Actions, Actions, stores, keys, ops, Rooms and Asks", async () => {
@@ -537,6 +556,8 @@ describe("kitshn __complete", () => {
       EXIT.ok,
     );
     expect(out.at(-1)).toBe("state.read\tRead");
+    await runCli(["__complete", "--shell", "zsh", "--", "access", "grant", "web", ""], io(out, err, env));
+    expect(out.at(-1)).toBe("m-alex\tAlex");
     expect(err).toEqual([]);
     for (const call of server.calls.filter((each) => each.path.startsWith("/op/"))) {
       expect(call.headers["cf-access-client-id"]).toBe("id");
@@ -551,12 +572,17 @@ describe("kitshn __complete", () => {
     expect(saved).not.toContain("REGION");
     expect(saved).not.toContain("value-secret");
     expect(saved).not.toContain('secret"');
+    expect(saved).not.toContain("m-alex");
+    expect(saved).not.toContain("Alex");
     expect(server.calls.map((call) => call.path)).toEqual([
       "/mcp",
       "/op/state.read",
       "/op/secrets.names",
       "/mcp",
+      "/mcp",
+      "/op/state.read",
     ]);
+    expect(server.calls.at(-1)?.input).toEqual({ _passive: true });
     expect(server.calls[1]?.input).toEqual({ _passive: true });
     expect(server.calls[2]?.input).toEqual({ cardId: "v-flags", _passive: true });
     for (const advertised of [true, false]) {

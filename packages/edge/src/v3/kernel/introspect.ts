@@ -1,6 +1,4 @@
-// Read-only introspection for agents and the Settings panel (item 14 of the v3 roadmap issue): `plugins.list`,
-// `state.read` and `diagnostics.read`. They are kernel plugins, so `/op/<name>` and `/mcp` serve them like any other
-// op, and an agent never needs a screenshot to learn non-visual state.
+// Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -10,6 +8,7 @@ import {
   effectiveAudience,
   everyoneViews,
   inheritanceChain,
+  kernelOps,
   opNames,
   roomTarget,
   targetKey,
@@ -27,7 +26,8 @@ import {
   isMachineCard,
   machinePlace,
 } from "@kitshn/core";
-import { Schema } from "effect";
+import { ROW_RULES } from "@kitshn/core/active-site";
+import { Schema, Struct } from "effect";
 import { acceptProblem } from "@kitshn/core/attest";
 import {
   AskSummary,
@@ -45,7 +45,14 @@ import {
 } from "../shared/reads.ts";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
-import { CardIdSchema, PluginError, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  type OpContext,
+  type Plugin,
+  type PluginOff,
+} from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { answerableAsks, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
@@ -56,6 +63,7 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
+import { accessAudience, previewWire } from "./wire-preview.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
 export interface Deployment {
@@ -66,6 +74,7 @@ export interface Deployment {
 
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
+  readonly fileDestination?: ReturnType<typeof import("./file-destination.ts").fileDestination>;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
   readonly registry: () => Registry;
@@ -326,6 +335,148 @@ export function readStateSummary(
   };
 }
 
+// ── state.access ────────────────────────────────────────────────────────────
+
+const WireSet = kernelOps["wire.set"].input;
+const WireDelete = kernelOps["wire.delete"].input;
+const [roomWire, cardWire] = WireSet.members;
+const WireRecord = Schema.Union([
+  Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(roomWire.fields, ["wireId"]) }),
+  Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(cardWire.fields, ["wireId"]) }),
+]);
+const AccessInput = Schema.Union([
+  Schema.Struct({ _passive: Schema.Literal(true), cardId: CardIdSchema }),
+  Schema.Struct({
+    _passive: Schema.Literal(true),
+    call: Schema.Union([
+      Schema.Struct({ op: Schema.Literal("wire.set"), input: WireSet }),
+      Schema.Struct({ op: Schema.Literal("wire.delete"), input: WireDelete }),
+    ]),
+    expectedWire: Schema.optionalKey(WireRecord),
+  }),
+]);
+
+const TargetView = Schema.Struct({ targetKind: WireView.fields.targetKind, targetId: Schema.String });
+const RowRule = Schema.Literals(ROW_RULES);
+const Audience = Schema.Struct({
+  grants: Schema.Array(
+    Schema.Struct({
+      ...Struct.omit(WireView.fields, ["id", "targetKind", "targetId", "whoName"]),
+      leafId: Schema.String,
+      on: TargetView,
+      wireId: Schema.NullOr(Schema.String),
+      inherited: Schema.Boolean,
+    }),
+  ),
+  site: Schema.NullOr(
+    Schema.Struct({
+      public: Schema.Boolean,
+      plainLogin: Schema.Array(Schema.String),
+      passkeyLogin: Schema.Array(Schema.String),
+      collections: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          rules: Schema.Struct({ read: RowRule, create: RowRule, update: RowRule, delete: RowRule }),
+          publicRead: Schema.Boolean,
+        }),
+      ),
+    }),
+  ),
+});
+const accessScope = { caller: Schema.String, partial: Schema.Boolean };
+const impact = {
+  ...accessScope,
+  previous: Schema.NullOr(WireRecord),
+  proposed: Schema.NullOr(WireSet),
+  effects: Schema.Array(Schema.String),
+  pendingProposals: Schema.NullOr(Schema.Array(Schema.String)),
+  targets: Schema.Array(Schema.Struct({ target: TargetView, current: Audience, resulting: Audience })),
+};
+const approvalFields = {
+  kind: Schema.Literal("approval"),
+  approverId: Schema.String,
+  oneUse: Schema.Boolean,
+  approverNeedsPasskey: Schema.Boolean,
+};
+const directFields = { kind: Schema.Literal("direct") };
+const AccessResult = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("card"),
+    ...accessScope,
+    cardId: CardIdSchema,
+    name: Schema.String,
+    directWiresComplete: Schema.Boolean,
+    wires: Schema.Array(WireRecord),
+    inheritedWires: Schema.Array(WireRecord),
+    ...Audience.fields,
+  }),
+  Schema.Struct({ kind: Schema.Literal("unavailable"), ...accessScope }),
+  Schema.Struct({
+    kind: Schema.Literal("blocked"),
+    ...accessScope,
+    reason: Schema.Literals([
+      "paused",
+      "missing-access",
+      "above-caller",
+      "no-approver",
+      "invalid-wire",
+      "invalid-expiry",
+      "stale",
+      "owner-lockout",
+      "caller-proof",
+    ]),
+  }),
+  Schema.Struct({ ...directFields, ...impact }),
+  Schema.Struct({ ...approvalFields, ...impact }),
+  Schema.Struct({
+    kind: Schema.Literal("caller-proof"),
+    afterProof: Schema.Union([Schema.Struct(directFields), Schema.Struct(approvalFields)]),
+    ...impact,
+  }),
+]);
+
+function readAccess(
+  sql: SqlStorage,
+  { caller, now }: OpContext,
+  input: typeof AccessInput.Type,
+): typeof AccessResult.Type {
+  const graph = loadGraph(sql);
+  const { memberId, preview, passkey = false } = caller;
+  const identity = { caller: memberId, partial: !holdsTopRoom(graph, memberId, READ_MAP, now) };
+  const unavailable = { kind: "unavailable", ...identity } as const;
+  if (preview || memberId === EVERYONE_MEMBER_ID || graph.members.get(memberId)?.kind !== "leaf")
+    return unavailable;
+  // Passive dispatch excludes plugin and Site-button callers before invoking this handler.
+  const context = { memberId, preview, passkey, plugin: null, now, pauseMode: pauseModeOf(sql) };
+  if ("call" in input)
+    return {
+      ...identity,
+      ...previewWire(graph, input.call, {
+        ...context,
+        pending: callerAsks(sql, memberId, now),
+        ...(input.expectedWire && { expectedWire: input.expectedWire }),
+      }),
+    };
+  const { visible, scope } = scopeOf(graph, memberId, READ_MAP, now);
+  const card = visible.cards.find((candidate) => candidate.id === input.cardId);
+  if (!card) return unavailable;
+  const target = cardTarget(card.id);
+  const wires = scope.wires.get(targetKey(target)) ?? [];
+  const inheritedWires = inheritanceChain(graph, target)
+    .slice(1)
+    .flatMap((link) => scope.wires.get(targetKey(link)) ?? []);
+  return {
+    kind: "card",
+    ...identity,
+    cardId: card.id,
+    name: cardTitle(card),
+    directWiresComplete: controls(scope, target),
+    wires,
+    inheritedWires,
+    ...accessAudience(graph, target, context, scope.admin, new Set(visible.wires.map((wire) => wire.id))),
+  };
+}
+
 // ── diagnostics.read ────────────────────────────────────────────────────────
 
 const cfView = (row: store.CfObject): typeof CfObjectView.Type => ({
@@ -500,6 +651,45 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
     {
       kind: "state",
       ops: {
+        file_destination: callOp({
+          description: "Check whether an existing file supports verified replacement at its current address.",
+          level: "view",
+          read: "caller",
+          passive: true,
+          requires: () => [],
+          input: Schema.Struct({ cardId: CardIdSchema, _passive: Schema.Literal(true) }),
+          output: Schema.Union([
+            Schema.Struct({ kind: Schema.Literal("ordinary"), cardId: CardIdSchema }),
+            Schema.Struct({
+              kind: Schema.Literal("unsupported"),
+              cardId: CardIdSchema,
+              reason: Schema.String,
+            }),
+            Schema.Struct({
+              kind: Schema.Literal("imported"),
+              cardId: CardIdSchema,
+              address: Schema.String,
+              revision: Schema.Number,
+              binding: Schema.String,
+            }),
+          ]),
+          async run(context, { cardId }) {
+            if (!source.fileDestination || !source.registry().ops.has("files.publish"))
+              throw new PluginError("refused", "File destination lookup unavailable.");
+            return source.fileDestination(cardId, context.caller, context.now);
+          },
+        }),
+        access: callOp({
+          description:
+            "Read visible access to one card or preview a Wire change. A partial result omits hidden Wires, group members and Site policy.",
+          input: AccessInput,
+          output: AccessResult,
+          level: "view",
+          read: "caller",
+          passive: true,
+          requires: () => [],
+          run: async (context, input) => readAccess(sql, context, input),
+        }),
         read: callOp({
           description:
             "Read the part of the map that you reach: Rooms, cards, Wires, Members, machines, and the Asks that you made or can answer.",

@@ -1,26 +1,60 @@
 // @vitest-environment node
-import { buildGraph, type CardId, type MemberId } from "@kitshn/core/client";
+import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeFetch, stateBody } from "../lib/kernel-fixture.ts";
+import { deployFiles, httpDropOps } from "./drop/deploy.ts";
+import { droppedFile } from "./drop/normalize.ts";
+import type { DropOps } from "./drop/types.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { httpRoomsSource } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("httpRoomsSource", () => {
-  it.each(["index.html", null] as const)("publishes the original bytes to %s", async (path) => {
-    const file = new File(["<h1>Lunch 🍝</h1>"], "lunch.html");
+  it.each([
+    ["hello.md", "", "text/markdown; charset=utf-8"],
+    ["hello.md", "text/plain", "text/markdown; charset=utf-8"],
+    ["lunch.html", "", "text/html; charset=utf-8"],
+    ["hello.custom", "text/plain", "text/plain"],
+    ["hello.custom", "", "application/octet-stream"],
+  ])(
+    "publishes %s with browser type '%s' identically on drop and replacement",
+    async (name, type, contentType) => {
+      const file = new File(["hello"], name, { type });
+      const cardId = "lunch" as CardId;
+      const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true, data: {} }));
+      vi.stubGlobal("fetch", send);
+      const kernel = (async () => ({ ok: true, data: { cardId } })) as DropOps["kernel"];
+      await deployFiles(
+        [droppedFile(name, file)],
+        { title: name, roomId: "team" as RoomId, machineId: null, hostname: null, port: null },
+        httpDropOps(kernel),
+      );
+      await httpRoomsSource.upload(cardId, file, null);
+      expect(send).toHaveBeenCalledTimes(2);
+      for (const [url, init] of send.mock.calls) {
+        expect(url).toBe("/op/files.publish");
+        expect(init.body).toBe(file);
+        const headers = new Headers(init.headers);
+        expect(headers.get("content-type")).toBe("application/octet-stream");
+        expect(JSON.parse(headers.get("x-kitshn-input")!)).toEqual({ cardId, path: null, contentType });
+      }
+    },
+  );
+
+  it("publishes the Site front page as HTML regardless of the selected file type", async () => {
+    const file = new File(["<h1>Lunch 🍝</h1>"], "lunch.txt", { type: "text/plain" });
     const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ok: true, data: {} }));
     vi.stubGlobal("fetch", send);
-    await httpRoomsSource.upload("lunch" as CardId, file, path);
+    await httpRoomsSource.upload("lunch" as CardId, file, "index.html");
     expect(send).toHaveBeenCalledTimes(1);
     const [url, init] = send.mock.calls[0]!;
     expect(url).toBe("/op/files.publish");
     expect(init.body).toBe(file);
     expect(JSON.parse(new Headers(init.headers).get("x-kitshn-input")!)).toEqual({
       cardId: "lunch",
-      path,
-      contentType: path === null ? "application/octet-stream" : "text/html; charset=utf-8",
+      path: "index.html",
+      contentType: "text/html; charset=utf-8",
     });
   });
   it("preserves the unbound upload refusal without retrying", async () => {

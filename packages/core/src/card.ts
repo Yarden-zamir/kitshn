@@ -201,6 +201,15 @@ export const linksOf = (card: { readonly links: readonly CardLink[] }, relation:
 export const previewOf = (card: { readonly links: readonly CardLink[] }): string | null =>
   linksOf(card, "preview_of")[0]?.toCardId ?? null;
 
+/**
+ * One entry of a Wire `ops` list: a namespaced op name `<plugin>.<op>`, `<plugin>.*` for every op of that plugin, or
+ * `*` for every op (`opPatternCovers`). A third segment narrows an op to one key, such as `secrets.read.API_KEY`
+ * (an environment variable name) or `secrets.read.*` for every key. An event takes `event:<plugin>.<name>`,
+ * `event:<plugin>.*` or `event:*` (events.ts), which no op pattern but `*` covers.
+ */
+export const OP_PATTERN =
+  /^(?:\*|event:(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
+
 /** A secret key, a plain value key and the per-key ops that narrow `control` on a card's values. */
 /** The name of an Action of a card, and of each of its params, as a recipe declares them. */
 export const ACTION_NAME = /^[a-z][a-z0-9_]{0,39}$/;

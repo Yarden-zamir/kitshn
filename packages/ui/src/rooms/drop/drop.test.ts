@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { dotenvFile, dotenvValues, invalidAssignments } from "../../../../core/test/dotenv-fixtures.ts";
 import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import {
@@ -359,26 +360,24 @@ describe("stores", () => {
     expect(parseEnv("not env\nA=1").invalid).toBe(1);
   });
 
-  it("unescapes a double-quoted value in one pass and refuses a quote that does not close", () => {
-    expect(parseEnv('A="a\\"b"\nB="a\\\\nb"\nC="a\\nb"\nD=\'a\\nb\'').entries).toEqual([
-      ["A", 'a"b'],
-      ["B", "a\\nb"],
-      ["C", "a\nb"],
-      ["D", "a\\nb"],
-    ]);
-    const pem = 'OK=1\nKEY="-----BEGIN KEY-----\nabcdEFGH1234xyz=\n-----END KEY-----"\nNEXT=2';
-    expect(parseEnv(pem)).toEqual({
-      entries: [
-        ["OK", "1"],
-        ["NEXT", "2"],
-      ],
-      invalid: 1,
-    });
+  it("imports .env.local with the same values as kitshn try", async () => {
+    const secret = await pick(loose(file(".env.local", dotenvFile)), "stores:secrets");
+    expect(secret.note).toBeUndefined();
+    const { ops, calls } = fakeOps();
+    await secret.run(input(secret), ops);
+    expect(calls.slice(1).map((each) => each.input)).toEqual(
+      Object.entries(dotenvValues).map(([key, value]) => ({ cardId: "card1", key, value, preview: false })),
+    );
   });
 
-  it("says which lines a store leaves out", async () => {
-    const payload = loose(file(".env", 'A=1\nKEY="multi\nline"\n'));
-    expect((await pick(payload, "stores:secrets")).note).toContain("1 line is not KEY=VALUE");
+  it("warns before import and keeps unsupported values out of the note and entries", async () => {
+    for (const invalid of invalidAssignments) {
+      const text = "OK=yes\n" + invalid;
+      expect(parseEnv(text)).toEqual({ entries: [["OK", "yes"]], invalid: 1 });
+      const secret = await pick(loose(file(".env", text)), "stores:secrets");
+      expect(secret.note).toContain("Skipping 1 invalid assignment");
+      expect(secret.note).not.toContain("private-text");
+    }
   });
 
   it("an .env file is secrets, values or a file", async () => {
@@ -708,7 +707,11 @@ describe("urls", () => {
         },
       },
       // Only github.link_repo writes the repo capability, with the id that GitHub gives it.
-      { name: "github.link_repo", input: { cardId: "card1", repo: "ann/site" }, bytes: null },
+      {
+        name: "github.link_repo",
+        input: { cardId: "card1", repo: "ann/site", expectedRepoId: "42" },
+        bytes: null,
+      },
     ]);
     expect(
       await ids(

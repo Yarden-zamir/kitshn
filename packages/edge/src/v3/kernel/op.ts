@@ -5,8 +5,10 @@
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
+  type BuiltinOperations,
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
+  everyoneViews,
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
@@ -146,9 +148,12 @@ import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
-import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
-import { claimedHostnames, configHostnames } from "./hosts.ts";
+import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
+import { fileSnapshot } from "./file-destination.ts";
+import { libraryUpload } from "./library.ts";
+import { sha256Hex } from "./parity.ts";
+import { cardHostnames, claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
   checkNewCard,
@@ -399,6 +404,8 @@ export type AnyOpResult =
   Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
 
 export interface OpOutcome {
+  /** A new Ask reference needs the receipt cleanup alarm even if no command ran. */
+  readonly storedAskReference?: true;
   readonly result: AnyOpResult;
   readonly events: readonly Broadcast[];
 }
@@ -544,8 +551,7 @@ export async function runOp(
       now,
       command ? { ...plugins, command } : plugins,
     );
-    command?.finish(outcome);
-    return outcome;
+    return command ? command.finish(outcome) : outcome;
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
@@ -609,7 +615,14 @@ async function run(
   now: number,
   plugins: PluginRun,
 ) {
-  const call = decode(name, rawInput);
+  // Nest the input so an older Worker cannot discard the condition and perform an unconditional change.
+  const reviewed =
+    (name === "wire.set" || name === "wire.delete") &&
+    isRecord(rawInput) &&
+    Object.hasOwn(rawInput, "reviewedWire")
+      ? rawInput
+      : null;
+  const call = decode(name, reviewed ? reviewed["input"] : rawInput);
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KiB that matches contentType.");
@@ -646,7 +659,11 @@ async function run(
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const [hash, joinCode] = await Promise.all([
-    askBinding(plugins.askKey, text, binding === null ? call.input : { input: call.input, binding }),
+    askBinding(
+      plugins.askKey,
+      text,
+      reviewed ?? (binding === null ? call.input : { input: call.input, binding }),
+    ),
     call.op === "machine.join" ? newJoinCode() : null,
   ]);
   const replay = plugins.command?.replay();
@@ -655,6 +672,24 @@ async function run(
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
+  if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
+    const guard = reviewed["reviewedWire"];
+    const id = call.input.wireId;
+    const current =
+      id === null
+        ? null
+        : holdsTopRoom(graph, caller.memberId, READ_MAP, now)
+          ? graph.wires.get(id)
+          : visibleGraph(graph, caller.memberId, now).wires.find((wire) => wire.id === id);
+    if (
+      !isRecord(guard) ||
+      guard["viewerId"] !== caller.memberId ||
+      current === undefined ||
+      !Object.hasOwn(guard, "expectedWire") ||
+      canonicalJson(guard["expectedWire"]) !== canonicalJson(current)
+    )
+      throw invalid("Access changed. Review the Wire again.");
+  }
   if (call.op === "organize.createRoomAndMove") {
     if (
       canonicalJson(binding) !==
@@ -749,6 +784,7 @@ async function run(
           },
           paused,
           now,
+          plugins.command,
         );
   if (gated.kind === "ask") return gated.outcome;
   // An outright run, including a caller with only wire.set, has no approver to confer access.
@@ -779,7 +815,7 @@ async function run(
       if (used !== null) markUsed(sql, used.id as AskId, now);
       const result = stageIcon(sql, call.input, image, now);
       if (!result) throw invalid("Icon storage is full. Images in use or in History stay available.");
-      plugins.command?.confirm(result);
+      plugins.command?.confirm(result, used?.id);
       return result;
     });
     return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
@@ -789,7 +825,7 @@ async function run(
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
       const result = joinMachine(sql, graph, caller, call.input, joinCode, now);
-      plugins.command?.confirm(result);
+      plugins.command?.confirm(result, used?.id);
       return result;
     });
     // A join code changes no row of the map until a machine trades it.
@@ -807,7 +843,7 @@ async function run(
       planned,
       used?.id as AskId | undefined,
     );
-    plugins.command?.confirm(result);
+    plugins.command?.confirm(result, used?.id);
     return result;
   });
   const changeId = "changeId" in data ? data.changeId : null;
@@ -967,6 +1003,24 @@ export function canClosedPrTearDown(
   return true;
 }
 
+// The Ask hash covers JSON, never a stream. Require an explicit decision for every raw upload,
+// including old Asks whose plugin is no longer present in the current registry.
+type UploadName = {
+  [K in keyof BuiltinOperations]: BuiltinOperations[K] extends { readonly body: "bytes" } ? K : never;
+}[keyof BuiltinOperations];
+const uploadBindings = {
+  "files.publish": "unbound",
+  "cf-app.assets_upload": "unbound",
+  "files.drop_offline": "verified-digest",
+  "release.upload": "release-manifest",
+} as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
+function unboundUpload(op: string, verifiedFile?: string) {
+  if (op === "files.publish" && verifiedFile) return false;
+  return Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
+}
+const UNBOUND_UPLOAD =
+  "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -980,6 +1034,8 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
+    verifiedFile?: string;
+    oneTimeReview?: () => readonly string[];
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
@@ -992,7 +1048,10 @@ export function gate(
   },
   paused: boolean,
   now: number,
+  command?: Command,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+  if (call.oneTimeReview && caller.memberId === EVERYONE_MEMBER_ID)
+    throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
   // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
@@ -1049,8 +1108,24 @@ export function gate(
     { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
     now,
   );
-  if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
-  if (verdict.verdict === "run") return { kind: "run", approval: null };
+  if (verdict.verdict === "refuse") {
+    // A passkey is useful here only when it grants direct access to the bytes.
+    if (
+      verdict.reason === "missing" &&
+      verdict.passkeyHelps &&
+      unboundUpload(call.op, call.verifiedFile) &&
+      evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: call.requirements }, now)
+        .verdict === "ask"
+    )
+      throw new OpFailure("refused", UNBOUND_UPLOAD);
+    throw refusal(graph, caller.memberId, verdict, call.op, now);
+  }
+  const effects = call.oneTimeReview?.();
+  if (verdict.verdict === "run") {
+    command?.requireExactAsk(undefined);
+    return { kind: "run", approval: null };
+  }
+  if (unboundUpload(call.op, call.verifiedFile)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
@@ -1064,8 +1139,10 @@ export function gate(
     anonymous && !retry
       ? null
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
-  if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire))
+  if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire)) {
+    command?.requireExactAsk(approval.id);
     return { kind: "run", approval };
+  }
   if (anonymous && retry) {
     const pending = store.findPendingAsk(
       storage.sql,
@@ -1093,8 +1170,14 @@ export function gate(
       storage,
       graph,
       caller,
-      { ...call, pending: verdict.pending, ...(repoRun === undefined ? {} : { repoRun }) },
+      {
+        ...call,
+        ...(effects ? { oneUse: true, effects: [...(call.effects ?? []), ...effects] } : {}),
+        pending: verdict.pending,
+        ...(repoRun === undefined ? {} : { repoRun }),
+      },
       now,
+      command,
     ),
   };
 }
@@ -1122,6 +1205,29 @@ function capWire(
 
 // ── Plugin ops ──────────────────────────────────────────────────────────────
 
+/** Library slots and aliases live outside the graph checked by reviewKey. */
+function reviewedFile(
+  sql: SqlStorage,
+  graph: Graph,
+  requirements: readonly Requirement[],
+  now: number,
+  hash: string,
+) {
+  const target = requirements[0];
+  if (target?.targetKind !== "card") return null;
+  const id = target.targetId;
+  const file = libraryUpload(sql, id, null);
+  const card = graph.cards.get(id);
+  if (!file || !card) return null;
+  return fingerprint(hash, fileSnapshot(sql, graph, card, file, now));
+}
+function changedFile(sql: SqlStorage, graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
+  return (
+    spec.verifiedFile !== undefined &&
+    reviewedFile(sql, graph, spec.requirements, now, ask.argsHash) !== spec.verifiedFile
+  );
+}
+
 async function runPlugin(
   storage: Storage,
   caller: Caller,
@@ -1132,13 +1238,67 @@ async function runPlugin(
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
   const text = pluginAskText(loadGraph(storage.sql), call, rawInput);
-  // The rule and the use of an approval below run with no await between them, as in `run`. The binding covers the raw
-  // input: a machine op gets every field of it, not only the target that the registry decodes.
+  // The existing request binding includes the module. Keep its lookup stable across upgrades.
+  const reviewText =
+    name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
+      ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
+      : text;
+  // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
+  const sql = storage.sql;
+  let graph = loadGraph(sql);
+  let verifiedFile: string | undefined;
+  let uploadEffects: string[] | undefined;
+  if (name === "files.publish" && isRecord(rawInput) && Object.hasOwn(rawInput, "replacement")) {
+    if (
+      !isRecord(call.input) ||
+      !isRecord(call.input["replacement"]) ||
+      Object.hasOwn(rawInput, "path") ||
+      caller.preview ||
+      caller.siteButton ||
+      caller.plugin ||
+      !plugins.body
+    )
+      throw invalid("Invalid file replacement.");
+    const replacement = call.input["replacement"];
+    const initial = reviewedFile(sql, graph, call.requirements, now, hash);
+    const check = plugins.registry.prepare("state.file_destination", {
+      cardId: call.input["cardId"],
+      _passive: true,
+    });
+    const view = await plugins.registry.run(check, {
+      caller: { memberId: caller.memberId, preview: false, passkey: caller.passkey, noAsk: true },
+      now,
+      body: null,
+    });
+    if (
+      !isRecord(view) ||
+      view["kind"] !== "imported" ||
+      view["binding"] !== replacement["binding"] ||
+      view["revision"] !== replacement["expectedRevision"]
+    )
+      throw invalid("File destination or access changed. Review the file again.");
+    const target = call.requirements[0];
+    if (target?.targetKind !== "card") throw invalid("Missing replacement target.");
+    graph = loadGraph(sql);
+    const card = graph.cards.get(target.targetId);
+    if (!card) throw invalid("The file is unavailable.");
+    const hosts = cardHostnames(card);
+    if (!initial || reviewedFile(sql, graph, call.requirements, Date.now(), hash) !== initial)
+      throw invalid("File destination changed during review.");
+    verifiedFile = initial;
+    uploadEffects = [
+      "Served content type: " + showValue(call.input["contentType"]),
+      everyoneViews(effectiveAudience(graph, target, now))
+        ? "Everyone can view this file."
+        : "The file keeps its existing access.",
+      "All library links keep serving this file." +
+        (hosts.length ? " Hostnames: " + hosts.map(showValue).join(", ") : ""),
+      `Replace revision ${view["revision"]} at ${view["address"]} with ${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`,
+    ];
+  }
   const replay = plugins.command?.replay();
   if (replay) return replay;
-  const sql = storage.sql;
-  const graph = loadGraph(sql);
   const paused = isPaused(sql);
   // K-1504: during a pause only read ops, self-gated ops (which check Pause themselves), and ops that declare
   // `lowersAccess` run; the rule below still applies.
@@ -1159,16 +1319,55 @@ async function runPlugin(
   }
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
-    : gate(storage, graph, caller, { op: name, text, hash, requirements: call.requirements }, paused, now);
+    : gate(
+        storage,
+        graph,
+        caller,
+        {
+          op: name,
+          text: reviewText,
+          hash,
+          requirements: call.requirements,
+          ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
+          ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
+        },
+        paused,
+        now,
+        plugins.command,
+      );
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
   // Used before the first await, so a second re-send cannot run on the same approval.
   if (used !== null || plugins.command)
     storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
-      plugins.command?.dispatch();
+      plugins.command?.dispatch(used?.id);
     });
   const context: OpContext = {
+    ...(verifiedFile
+      ? {
+          canActivate: () => {
+            if (isPaused(sql)) return false;
+            const current = loadGraph(sql);
+            const at = Date.now();
+            if (reviewedFile(sql, current, call.requirements, at, hash) !== verifiedFile) return false;
+            if (!used)
+              return (
+                evaluateRule(
+                  current,
+                  { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
+                  at,
+                ).verdict === "run"
+              );
+            const stored = store.getAsk(sql, used.id);
+            return (
+              stored?.state === "approved" &&
+              !decodeSpec(stored.spec).revoked &&
+              reusable(current, used, call.requirements, at)
+            );
+          },
+        }
+      : {}),
     caller: {
       ...(used ? { approvalId: used.id as AskId } : {}),
       memberId: caller.memberId,
@@ -1378,6 +1577,7 @@ export function createAsk(
   caller: Caller,
   ask: {
     client?: AskSpec["client"];
+    verifiedFile?: string;
     op: string;
     text: string;
     hash: string;
@@ -1397,6 +1597,7 @@ export function createAsk(
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   },
   now: number,
+  command?: Command,
 ): OpOutcome {
   const approver = pickApprover(ask.pending);
   if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
@@ -1406,6 +1607,7 @@ export function createAsk(
   const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
   const base: AskSpec = {
     ...(ask.client ? { client: ask.client } : {}),
+    ...(ask.verifiedFile ? { verifiedFile: ask.verifiedFile } : {}),
     callerPasskey: caller.passkey,
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
@@ -1460,7 +1662,7 @@ export function createAsk(
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
-  const created = storage.transactionSync(() => {
+  const { created, recovery } = storage.transactionSync(() => {
     // An older decision cannot revive if the graph later returns to its old shape.
     storage.sql.exec(
       "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true')) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
@@ -1474,9 +1676,10 @@ export function createAsk(
       { caller: caller.memberId, shape: op, target: targetKey(firstPending.requirement), argsHash },
       now,
     );
-    if (prior && decodeSpec(prior.spec).review !== spec.review)
-      storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", prior.id);
-    return store.createAsk(
+    const changed = prior && decodeSpec(prior.spec).review !== spec.review;
+    command?.requireExactAsk(changed ? undefined : prior?.id);
+    if (prior && changed) storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", prior.id);
+    const result = store.createAsk(
       storage.sql,
       {
         id: crypto.randomUUID(),
@@ -1490,6 +1693,8 @@ export function createAsk(
       },
       now,
     );
+    const recovery = result.kind !== "capped" && command?.associate(result.ask.id);
+    return { created: result, recovery };
   });
   if (created.kind === "capped")
     throw new OpFailure(
@@ -1501,7 +1706,15 @@ export function createAsk(
     created.kind === "created"
       ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
-  return { result: { ok: false, askId, ...(continuation ? { continuation } : {}) }, events };
+  return {
+    result: {
+      ok: false,
+      askId,
+      ...(continuation ? { continuation } : {}),
+    },
+    events,
+    ...(recovery ? { storedAskReference: true } : {}),
+  };
 }
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
@@ -2058,6 +2271,8 @@ async function answer(
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
     throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
   }
+  if (input.duration === "once" && unboundUpload(spec.op, spec.verifiedFile))
+    throw new OpFailure("refused", UNBOUND_UPLOAD);
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
@@ -2078,6 +2293,7 @@ async function answer(
       "The caller no longer holds the same request authority. Submit the call again.",
     );
   if (
+    changedFile(sql, graph, ask, spec, now) ||
     (input.review !== undefined && input.review !== displayReview(graph, ask, spec, now)) ||
     (spec.review === undefined
       ? input.review === undefined
@@ -2186,7 +2402,12 @@ async function answer(
       if (isJsonObject(value) && value.kind === "started" && typeof value.jobId === "string") {
         const job = `Job ${value.jobId} started. Check Jobs for the outcome.`;
         storage.transactionSync(() => {
-          sql.exec("UPDATE asks SET spec=json_set(spec, '$.job', ?) WHERE id=?", job, askId);
+          sql.exec(
+            "UPDATE asks SET spec=json_set(spec, '$.job', ?, '$.jobId', ?) WHERE id=?",
+            job,
+            value.jobId,
+            askId,
+          );
           command?.confirmApprovedJob(job);
         });
         return { result: { ok: true, data: { ...data, job } }, events };
@@ -2217,28 +2438,114 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   };
 }
 
-/** What the caller of an Ask does next, in each state. */
-function nextStep(ask: store.Ask, spec: AskSpec, now: number): string {
-  switch (askState(ask, now)) {
+/** Derive prose and structured guidance together. Never recover identifiers from the prose. */
+function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask, spec: AskSpec, now: number) {
+  const step = (next: string, nextAction: NonNullable<OpOutput<"ask.read">["nextAction"]>) => ({
+    next,
+    nextAction,
+  });
+  const state = askState(ask, now);
+  if (
+    (state === "pending" || (state === "approved" && spec.usedAt === null)) &&
+    changedFile(sql, graph, ask, spec, now)
+  )
+    return step("The file or its audience changed. Review the current destination.", {
+      kind: "stop",
+      reason: "changed",
+    });
+  switch (state) {
     case "pending":
-      return "Waiting for approval. Share askUrl with an approver, then read this Ask again.";
-    case "approved":
-      if (spec.superseded) return "The effects changed. Review the new request.";
-      if (spec.revoked) return "The approval was withdrawn. Check remaining access before retrying.";
-      if (spec.client) return "Access was granted. Return to the original app to finish connecting.";
-      if (spec.run) return spec.job ?? UNCONFIRMED_JOB;
-      if (spec.usedAt !== null) return "The approval was consumed. Check the outcome before retrying.";
-      if (spec.answer?.duration !== "once") return "Check the current grants before retrying the call.";
-      // `unusedApproval` takes an approval only until the Ask expires.
-      return ask.expiresAt > now
-        ? "Approved. Retry the exact same call (same op, same input) now: it runs once."
-        : "The approval expired before the retry. Make the call again to make a new Ask.";
+      if (unboundUpload(spec.op, spec.verifiedFile))
+        return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
+      return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
+        kind: "wait",
+        onApproval: spec.run ? "startJob" : "returnToClient",
+      });
     case "denied":
       return spec.answer === null
-        ? "The caller cancelled this Ask."
-        : "Denied. Do not retry the same call; ask the approver what to change.";
+        ? step("The caller cancelled this Ask.", { kind: "stop", reason: "cancelled" })
+        : step("Denied. Do not retry the same call. Ask the approver what to change.", {
+            kind: "stop",
+            reason: "denied",
+          });
     case "expired":
-      return "Expired without an answer. Make the call again to make a new Ask.";
+      return step("Expired without an answer. Make the call again to make a new Ask.", {
+        kind: "stop",
+        reason: "expired",
+      });
+    case "approved":
+      if (spec.superseded)
+        return step("The effects changed. Review the new request.", { kind: "stop", reason: "superseded" });
+      if (spec.revoked)
+        return step("The approval was withdrawn. Check remaining access before retrying.", {
+          kind: "stop",
+          reason: "withdrawn",
+        });
+      if (spec.client)
+        return step("Access was granted. Return to the original app to finish connecting.", {
+          kind: "returnToClient",
+        });
+      if (spec.run) {
+        if (!spec.job) return step(UNCONFIRMED_JOB, { kind: "verify", reason: "unconfirmed" });
+        const job = spec.jobId ? store.getJob(sql, spec.jobId) : null;
+        const cardId = job?.cardId as CardId | null | undefined;
+        if (
+          job &&
+          job.caller === ask.caller &&
+          cardId &&
+          graph.cards.has(cardId) &&
+          evaluateRule(
+            graph,
+            {
+              caller: caller.memberId,
+              passkey: caller.passkey,
+              requirements: [{ ...cardTarget(cardId), level: "view", op: "jobs.get" }],
+            },
+            now,
+          ).verdict === "run"
+        )
+          return step(spec.job, { kind: "followJob", cardId, jobId: job.id });
+        return step("A Job started. Verify the outcome with someone who can read its status.", {
+          kind: "verify",
+          reason: "jobUnavailable",
+        });
+      }
+      if (spec.usedAt !== null)
+        return step("The approval was consumed. Check the outcome before retrying.", {
+          kind: "verify",
+          reason: "consumed",
+        });
+      if (spec.answer?.duration !== "once")
+        return step("Check the current grants before retrying the call.", {
+          kind: "verify",
+          reason: "grants",
+        });
+      if (ask.expiresAt <= now)
+        return step("The approval expired before the retry. Make the call again to make a new Ask.", {
+          kind: "stop",
+          reason: "expired",
+        });
+      if (unboundUpload(spec.op, spec.verifiedFile))
+        return step(UNBOUND_UPLOAD + " Check the destination and contents before continuing.", {
+          kind: "verify",
+          reason: "unbound",
+        });
+      if (ask.caller !== caller.memberId || spec.repoRun)
+        return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
+      if (isPaused(sql)) return step(PAUSED_MESSAGE, { kind: "verify", reason: "paused" });
+      try {
+        if (reusable(graph, ask, spec.requirements, now, spec.requestedWire))
+          return step("Approved. Retry the exact same call (same op, same input) now: it runs once.", {
+            kind: "retryExact",
+          });
+      } catch (error) {
+        if (!(error instanceof MissingError || error instanceof OpFailure || error instanceof GraphError))
+          throw error;
+      }
+      return step("The original approval no longer applies. Check access and review the changes.", {
+        kind: "stop",
+        reason: "changed",
+      });
   }
 }
 
@@ -2284,7 +2591,7 @@ function readAsk(
       caller.memberId !== ask.caller || decision.effects.length > 0
         ? displayReview(graph, ask, spec, now)
         : null,
-    next: nextStep(ask, spec, now),
+    ...nextStep(sql, graph, caller, ask, spec, now),
   };
   return { result: { ok: true, data }, events: [] };
 }

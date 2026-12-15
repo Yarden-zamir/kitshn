@@ -31,7 +31,10 @@ const TYPES: Record<string, string> = {
   ".mov": "video/quicktime",
 };
 
-export function contentType(fileName: string): string {
+export function contentType(fileName: string, fallback = ""): string {
   const dot = fileName.lastIndexOf(".");
-  return (dot >= 0 ? TYPES[fileName.slice(dot).toLowerCase()] : undefined) ?? "application/octet-stream";
+  return (
+    (dot >= 0 ? TYPES[fileName.slice(dot).toLowerCase()] : undefined) ??
+    (fallback || "application/octet-stream")
+  );
 }

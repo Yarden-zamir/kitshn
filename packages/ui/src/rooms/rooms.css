@@ -2184,6 +2184,15 @@ body:has(.pick-bar) {
 .action-target .mono {
   font-size: 0.75rem;
 }
+.action-transfer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.78rem;
+}
+.action-transfer .btn {
+  flex: none;
+}
 .dialog:has(.action-target) {
   overflow-wrap: anywhere;
 }

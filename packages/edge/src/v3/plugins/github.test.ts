@@ -384,6 +384,14 @@ describe("github ops", () => {
     ]);
   });
 
+  it("refuses a reused name before writing the link", async () => {
+    const { github, links } = await plugin();
+    await expect(
+      callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/site", expectedRepoId: "41" }),
+    ).rejects.toThrow("different GitHub repository");
+    expect(links).toEqual([]);
+  });
+
   it("link_repo takes the repo id from GitHub, needs control on the top Room and the card, and never runs for a preview", async () => {
     const { github, calls, links } = await plugin();
     expect(

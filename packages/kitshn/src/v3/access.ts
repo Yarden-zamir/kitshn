@@ -1,0 +1,257 @@
+import {
+  findTargets,
+  LEVELS,
+  OP_PATTERN,
+  REQUEST_ID,
+  requestIdOf,
+  type CardId,
+  type Level,
+  type MemberId,
+  type OpInput,
+  type OpOutput,
+  type VisibleState,
+  type Wire,
+} from "@kitshn/core/client";
+import { fail, usage } from "../cli-error.ts";
+import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
+
+/** Pass positionals after access and the registry's validated flags. Only --op repeats.
+ * --passkey authenticates the caller separately from --require-passkey on a Wire. */
+export interface AccessFlags {
+  level?: string;
+  until?: string;
+  permanent?: boolean;
+  op?: readonly string[];
+  unrestricted?: boolean;
+  approver?: string;
+  "no-approver"?: boolean;
+  "require-passkey"?: boolean;
+  "no-require-passkey"?: boolean;
+  preview?: boolean;
+}
+
+type Conditions = {
+  level: Level | undefined;
+  endsAt: number | null | undefined;
+  ops: readonly string[] | null | undefined;
+  approver: string | null | undefined;
+  needsPasskey: boolean | undefined;
+};
+export type AccessCommand =
+  | { kind: "lookup"; target: string }
+  | {
+      kind: "grant";
+      target: string;
+      member: string;
+      preview: boolean;
+      change: Conditions & { level: Level; endsAt: number | null };
+    }
+  | { kind: "edit"; wireId: string; preview: boolean; change: Conditions }
+  | { kind: "revoke"; wireId: string; preview: boolean };
+
+function endTime(value: string, now: number) {
+  const time = Date.parse(value);
+  // Date.parse accepts invalid calendar dates and silently rolls them into the next month.
+  if (
+    !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
+      value,
+    ) ||
+    !Number.isFinite(time) ||
+    time <= now ||
+    new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)
+  )
+    return usage("Use a future --until time with a timezone, such as 2035-01-01T12:00Z.");
+  return time;
+}
+
+export function parseAccess(
+  args: readonly string[],
+  flags: AccessFlags = {},
+  now = Date.now(),
+): AccessCommand {
+  const [kind, target, member] = args;
+  const preview = flags.preview === true;
+  if (!kind || args.some((arg) => !arg.trim())) return usage("Name a card or an access command.");
+  const { level, until, permanent, op, unrestricted, approver } = flags;
+  const clear = flags["no-approver"];
+  const requireProof = flags["require-passkey"];
+  const clearProof = flags["no-require-passkey"];
+  const changed =
+    level !== undefined ||
+    until !== undefined ||
+    permanent ||
+    op !== undefined ||
+    unrestricted ||
+    approver !== undefined ||
+    clear ||
+    requireProof ||
+    clearProof;
+  if (kind !== "grant" && kind !== "edit" && kind !== "revoke") {
+    if (args.length !== 1 || changed || preview) return usage("Use access <card> to look up access.");
+    return { kind: "lookup", target: kind };
+  }
+  if (!target || args.length !== (kind === "grant" ? 3 : 2))
+    return usage(kind === "grant" ? "Use access grant <card> <member>." : `Use access ${kind} <wire-id>.`);
+  if (kind === "revoke") {
+    if (changed) return usage("Revoke takes no grant conditions.");
+    return { kind, wireId: target, preview };
+  }
+  if (
+    (until !== undefined && permanent) ||
+    (op !== undefined && unrestricted) ||
+    (approver !== undefined && clear) ||
+    (requireProof && clearProof)
+  )
+    return usage("Choose only one value for each Wire condition.");
+  if (approver !== undefined && !approver.trim()) return usage("Name an approver.");
+  if (
+    op !== undefined &&
+    (!Array.isArray(op) ||
+      !op.length ||
+      op.length > 50 ||
+      new Set(op).size !== op.length ||
+      op.some((value) => !OP_PATTERN.test(value) || value === "secrets.read" || value === "values.read"))
+  )
+    return usage("Use one --op per distinct operation pattern. Name a key for secrets.read or values.read.");
+  const selected = LEVELS.find((item) => item === level);
+  if (level !== undefined && !selected) return usage("Choose --level " + LEVELS.join(", ") + ".");
+  const endsAt = until !== undefined ? endTime(until, now) : permanent ? null : undefined;
+  const change = {
+    level: selected,
+    endsAt,
+    ops: unrestricted ? null : op,
+    approver: clear ? null : approver,
+    needsPasskey: requireProof ? true : clearProof ? false : undefined,
+  };
+  if (kind === "edit") {
+    if (!changed) return usage("Specify at least one condition to edit.");
+    return { kind, wireId: target, change, preview };
+  }
+  if (!selected || endsAt === undefined || !member)
+    return usage("A grant needs --level and either --until <time> or --permanent.");
+  return { kind, target, member, preview, change: { ...change, level: selected, endsAt } };
+}
+
+export type AccessMutation =
+  | { op: "wire.set"; input: OpInput<"wire.set">; before: Wire | null }
+  | { op: "wire.delete"; input: OpInput<"wire.delete">; before: Wire };
+
+export type AccessReview<Impact> = {
+  status: "direct" | "approval" | "proof" | "blocked" | "unavailable" | "pending" | "unchanged";
+  impact: Impact;
+};
+
+/** Bind all reads and the client to the same caller and server. Supply only complete,
+ * visible Wires. Review must validate the exact input and predecessor, check pending
+ * and effective grants and return scoped evidence. It must never submit an operation. */
+export interface AccessAdapter<View, Impact> {
+  client: OpClient;
+  state: VisibleState & { viewerId: string; wires: readonly Wire[] };
+  lookup(cardId: CardId): Promise<View>;
+  review(mutation: AccessMutation): Promise<AccessReview<Impact>>;
+}
+
+function exact(state: VisibleState, kind: "card" | "member", text: string) {
+  const match = findTargets(state, { kind, text }).exact;
+  if (!match || match.kind !== kind)
+    return fail(`Choose an exact visible ${kind} ID with kitshn ls --kind ${kind}.`);
+  return match.id;
+}
+
+function resolve(
+  command: Exclude<AccessCommand, { kind: "lookup" }>,
+  state: VisibleState & { wires: readonly Wire[] },
+): AccessMutation {
+  const member = (text: string) => exact(state, "member", text) as MemberId;
+  if (command.kind === "grant") {
+    const { level, ops, endsAt, approver, needsPasskey } = command.change;
+    return {
+      op: "wire.set",
+      before: null,
+      input: {
+        wireId: null,
+        targetKind: "card",
+        targetId: exact(state, "card", command.target) as CardId,
+        who: member(command.member),
+        level,
+        ops: ops ?? null,
+        endsAt,
+        asks: approver ? member(approver) : null,
+        needsPasskey: needsPasskey ?? false,
+      },
+    };
+  }
+  const matches = state.wires.filter((wire) => wire.id === command.wireId);
+  const before = matches[0];
+  if (matches.length !== 1 || !before || before.targetKind !== "card")
+    return fail("Choose an exact visible card Wire ID.");
+  if (
+    [
+      before.who,
+      before.targetId,
+      before.level,
+      before.asks,
+      before.endsAt,
+      before.ops,
+      before.needsPasskey,
+    ].some((value) => value === undefined)
+  )
+    return fail("The visible Wire is incomplete.");
+  const { id: wireId, targetKind, targetId, who } = before;
+  if (command.kind === "revoke") return { op: "wire.delete", input: { wireId }, before };
+  const { level, ops, approver, endsAt, needsPasskey } = command.change;
+  return {
+    op: "wire.set",
+    before,
+    input: {
+      wireId,
+      targetKind,
+      targetId,
+      who,
+      level: level ?? before.level,
+      ops: ops === undefined ? before.ops : ops,
+      asks: approver === undefined ? before.asks : approver === null ? null : member(approver),
+      needsPasskey: needsPasskey ?? before.needsPasskey,
+      endsAt: endsAt === undefined ? before.endsAt : endsAt,
+    },
+  };
+}
+
+type Answer = OpAnswer<OpOutput<"wire.set" | "wire.delete">>;
+
+/** One invocation owns one intention. The caller retains each result independently.
+ * A successful op confirms the map change only. Lookup verifies the resulting access. */
+export async function executeAccess<View, Impact>(
+  command: AccessCommand,
+  { client, state, lookup, review: reviewChange }: AccessAdapter<View, Impact>,
+  suppliedId?: string,
+) {
+  if (!state.viewerId) return fail("The server did not identify the caller.");
+  const identity = { server: new URL(client.server).origin, viewerId: state.viewerId };
+  if (command.kind === "lookup") {
+    const cardId = exact(state, "card", command.target) as CardId;
+    return { ...identity, kind: "lookup" as const, cardId, view: await lookup(cardId) };
+  }
+  const mutation = resolve(command, state);
+  const requestId = requestIdOf(mutation.op, mutation.input, suppliedId);
+  if (!REQUEST_ID.test(requestId)) return usage("Invalid request ID.");
+  const review = await reviewChange(mutation);
+  const draft = { ...identity, mutation, review };
+  if (command.preview || (review.status !== "direct" && review.status !== "approval"))
+    return { ...draft, kind: "review" as const };
+  if (mutation.op === "wire.set" && mutation.input.endsAt !== null && mutation.input.endsAt <= Date.now())
+    return fail("The Wire has expired. Review its lifetime before submitting.");
+  let answer: Answer;
+  try {
+    answer = await client.call(
+      mutation.op,
+      { reviewedWire: { viewerId: state.viewerId, expectedWire: mutation.before }, input: mutation.input },
+      { requestId },
+    );
+  } catch (error) {
+    if (!(error instanceof UnconfirmedCommandError)) throw error;
+    // OpClient already attempted receipt recovery. Never repeat the write on a lost reply.
+    return { ...draft, kind: "unknown" as const, requestId };
+  }
+  return { ...draft, kind: "submitted" as const, requestId, answer };
+}
