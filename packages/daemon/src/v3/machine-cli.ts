@@ -321,11 +321,15 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
   const read = readMachine(config.machineFile);
   if (!read.ok) throw new CliError(`${read.problem}.`);
   const { machine } = read;
-  const fingerprint = await keyFingerprint(config.keyFile);
-  const pending = existsSync(`${config.keyFile}.rekey`);
   // The split-user setup: the daemon of another OS user listens on GROUP_PLUGIN_SOCKET.
   const socket = daemonSocketOf(config, io.exists);
   const daemon = await askStatus(socket, io.statusTimeoutMs ?? STATUS_TIMEOUT_MS);
+  if (daemon !== null && daemon.machineId !== machine.machineId)
+    throw new CliError(
+      "The daemon and machine.json identify different machines. Use --config with the selected daemon's machine.json.",
+    );
+  const fingerprint = await keyFingerprint(config.keyFile);
+  const pending = existsSync(`${config.keyFile}.rekey`);
   if (json) {
     io.out(
       JSON.stringify({

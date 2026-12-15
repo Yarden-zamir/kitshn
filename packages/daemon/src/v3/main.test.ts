@@ -923,6 +923,49 @@ describe("kitshn status (no kitshn 2 socket)", () => {
     expect(await checks).toEqual({ pingMs: 12, sshProblem: null });
   });
 
+  it.each(["--data", "--socket"])(
+    "requires the selected daemon and config to identify the same machine with %s",
+    async (selector) => {
+      const local = joined();
+      const selected = joined();
+      writeFileSync(
+        join(local.folder, "machine.json"),
+        JSON.stringify({ ...machine, machineId: "other-machine" }),
+      );
+      await serveDaemon(selected.folder);
+      for (const json of [false, true]) {
+        for (const folder of [local.folder, selected.folder]) {
+          const command = parseCommand(
+            [
+              "status",
+              selector,
+              selector === "--data" ? selected.folder : join(selected.folder, "plugins.sock"),
+              "--config",
+              join(folder, "machine.json"),
+              ...(json ? ["--json"] : []),
+            ],
+            {},
+            "linux",
+            local.folder,
+          );
+          if (command.kind !== "status") throw Error(command.kind);
+          const code = await runMachineCommand(command, local.io);
+          if (folder === local.folder) {
+            expect(code).toBe(1);
+            expect(local.out).toEqual([]);
+            expect(local.err.pop()).toContain("--config");
+          } else {
+            expect(code).toBe(0);
+            const output = local.out.pop()!;
+            if (json)
+              expect(JSON.parse(output)).toMatchObject({ machineId: "m1", daemon: { machineId: "m1" } });
+            else expect(output).toContain("machine  m1");
+          }
+        }
+      }
+    },
+  );
+
   it("reads machine.json and asks the daemon on the plugin socket", async () => {
     const m = joined();
     await serveDaemon(m.folder);
