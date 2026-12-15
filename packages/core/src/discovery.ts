@@ -1,6 +1,6 @@
 // Pure reads over a single caller's snapshot. A match says nothing about authority to run an operation.
 import { ACTION_NAME, externalPluginOf, isJsonObject } from "./card.ts";
-import { addressConfigs, cardLook } from "./card-look.ts";
+import { addressConfigs, cardLook, configHostnames, hostOf } from "./card-look.ts";
 import type { HasCapabilities } from "./card.js";
 
 type Named = { readonly id: string; readonly name: string };
@@ -92,14 +92,6 @@ function contextOf(visible: VisibleState) {
   });
 }
 
-// Follow configHostnames in the kernel. Keep only the host, never a URL's credentials, path or query.
-function hostOf(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const text = value.trim().toLowerCase();
-  if (!text.includes("://")) return /^[a-z0-9._-]+$/.test(text) ? text : null;
-  return URL.canParse(text) ? new URL(text).hostname || null : null;
-}
-
 function hostsOf(card: VisibleCard): string[] {
   const configs =
     "configs" in card
@@ -107,16 +99,14 @@ function hostsOf(card: VisibleCard): string[] {
           .filter((key) => key === "workload" || externalPluginOf(key) !== null)
           .map((key) => card.configs[key])
       : addressConfigs(card);
-  const hosts = new Set<string>();
-  for (const config of configs) {
-    if (!isJsonObject(config)) continue;
-    const legacy = isJsonObject(config.v2) ? config.v2.addresses : undefined;
-    for (const value of [config.hostname, config.hostnames, config.address, legacy].flat()) {
-      const host = hostOf(value);
-      if (host) hosts.add(host);
-    }
-  }
-  return [...hosts];
+  // Legacy bare addresses may include paths or credentials. Publish hostnames only.
+  return [
+    ...new Set(
+      configs
+        .flatMap(configHostnames)
+        .filter((host) => /^[a-z0-9._-]+$/.test(host) || /^\[[a-f0-9:]+\]$/.test(host)),
+    ),
+  ];
 }
 
 function paramOf(value: unknown): DiscoveryParam | null {

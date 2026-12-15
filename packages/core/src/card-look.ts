@@ -74,7 +74,7 @@ const texts = (value: unknown): string[] =>
       : [];
 
 /** The lowercase host of one address: the host of a URL, else the text itself. null for an empty text or a bad URL. */
-function hostOf(text: string): string | null {
+export function hostOf(text: string): string | null {
   const trimmed = text.trim().toLowerCase();
   if (!trimmed.includes("://")) return trimmed === "" ? null : trimmed;
   return URL.canParse(trimmed) ? new URL(trimmed).hostname : null;
