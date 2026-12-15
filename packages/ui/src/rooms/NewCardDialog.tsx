@@ -1,5 +1,5 @@
 // `+ New Card`: one card from a preset of capabilities in a chosen Room (`card.create`, no machine). Defaults to
-// Private for owners, or the first Room the viewer can create in.
+// Private for owners. A partial map needs an explicit destination.
 import type { CardId, Graph, JsonObject, RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -100,7 +100,8 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
 
   const [choice, setChoice] = useState<Choice>("vault");
   const [name, setName] = useState("");
-  const [roomId, setRoomId] = useState<RoomId>(() => {
+  const [selectedRoom, setSelectedRoom] = useState<RoomId | null>(null);
+  const [defaultRoom] = useState<RoomId>(() => {
     // Prefer Private whenever the viewer can create there (including behind a passkey or Ask) so an owner never
     // accidentally drops a new card into a shared Room.
     if (graph.rooms.has(PRIVATE_ROOM_ID) && gateFor(PRIVATE_ROOM_ID).kind !== "deny") return PRIVATE_ROOM_ID;
@@ -110,16 +111,19 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
     return room?.id ?? PRIVATE_ROOM_ID;
   });
 
+  const roomId = selectedRoom ?? (snapshot.admin ? defaultRoom : null);
   const title = name.trim();
   const badFileName = choice === "file" && title !== "" && !isValidFileName(title);
-  const gate = gateFor(roomId, snapshot.admin);
-  const ready = !reading && title !== "" && !badFileName && gate.kind !== "deny";
+  const gate = roomId === null ? null : gateFor(roomId, snapshot.admin);
+  const canPick = !reading && gate !== null && gate.kind !== "deny";
+  const ready = canPick && title !== "" && !badFileName;
 
   /**
    * Closes at once: the map draws the new card as a ghost in its Room until the Worker answers, and the store shows a
    * refusal or an Ask as the map notice.
    */
   const create = async () => {
+    if (roomId === null) return;
     onClose();
     const created = await run("card.create", {
       name: title,
@@ -156,7 +160,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
         }}
       >
         <div className="new-card-section">
-          <Button disabled={reading || gate.kind === "deny"} onClick={() => picker.current?.click()}>
+          <Button disabled={!canPick} onClick={() => picker.current?.click()}>
             <Icon name="file" />
             {reading ? "Reading file…" : "Choose file"}
           </Button>
@@ -164,11 +168,12 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
             hidden
             ref={picker}
             type="file"
+            disabled={!canPick}
             aria-label="Start from a file"
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (!file || reading || gate.kind === "deny") return;
+              if (!file || !canPick || roomId === null) return;
               setPickError(null);
               setReading(true);
               void onPick(file, roomId, title, setPickError).finally(() => setReading(false));
@@ -180,7 +185,9 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
             </p>
           )}
           <span className="matrix-note">
-            Review how to use your file before uploading, or start with a preset below.
+            {roomId === null
+              ? "Choose a Room below to start. This map shows only part of the audience."
+              : "Review how to use your file before uploading, or start with a preset below."}
           </span>
         </div>
         <div className="new-card-section">
@@ -224,7 +231,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
                 className={cx("room-pill", "new-card-room")}
                 aria-pressed={room.id === roomId}
                 disabled={reading}
-                onClick={() => setRoomId(room.id)}
+                onClick={() => setSelectedRoom(room.id)}
               >
                 <RoomSwatch room={room} />
                 <span className="clip">{roomLabel(graph, room)}</span>
@@ -237,12 +244,12 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
             ? "Private inherits the Wires of the top Room, kitshn."
             : "The card takes the Wires of its Room."}
         </p>
-        {publicRoomIds(graph, now).has(roomId) && (
+        {roomId !== null && publicRoomIds(graph, now).has(roomId) && (
           <p className="everyone-danger" role="note">
             Everyone gains view: anyone on the internet sees this card, because its Room is public.
           </p>
         )}
-        {gate.kind !== "allow" && <GateTag gate={gate} />}
+        {gate && gate.kind !== "allow" && <GateTag gate={gate} />}
       </form>
     </Dialog>
   );

@@ -86,6 +86,7 @@ describe("new card dialog", () => {
     "checks the selected Room before opening the picker on a partial map (%s)",
     async (pauseMode) => {
       const snapshot = { graph: input, admin: false, viewer: "dana", pauseMode } as unknown as RoomsSnapshot;
+      const onPick = vi.fn(async () => {});
       render(
         <NewCardDialog
           graph={graph}
@@ -93,14 +94,30 @@ describe("new card dialog", () => {
           now={NOW}
           run={vi.fn() as never}
           onCreated={vi.fn()}
-          onPick={vi.fn()}
+          onPick={onPick}
           onClose={vi.fn()}
         />,
       );
       const picker = screen.getByRole("button", { name: "Choose file" }) as HTMLButtonElement;
+      expect(picker.disabled).toBe(true);
+      const fileInput = screen.getByLabelText("Start from a file");
+      const file = new File(["notes"], "notes.txt");
+      expect(fileInput.hasAttribute("disabled")).toBe(true);
+      await userEvent.upload(fileInput, file);
+      expect(onPick).not.toHaveBeenCalled();
+      const room = screen.getByRole("button", { name: /Media/ });
+      expect(room.getAttribute("aria-pressed")).toBe("false");
+      await userEvent.click(room);
       expect(picker.disabled).toBe(pauseMode === "pause");
       if (pauseMode === "off") {
-        expect(screen.getByRole("button", { name: /Media/ }).getAttribute("aria-pressed")).toBe("true");
+        expect(room.getAttribute("aria-pressed")).toBe("true");
+        await userEvent.upload(fileInput, file);
+        expect(onPick).toHaveBeenCalledWith(
+          file,
+          [...graph.rooms.values()].find((r) => r.name === "Media")?.id,
+          "",
+          expect.any(Function),
+        );
         await userEvent.click(screen.getByRole("button", { name: "Private" }));
         expect(picker.disabled).toBe(true);
       }
