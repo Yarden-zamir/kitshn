@@ -41,6 +41,22 @@ function setup(candidates: readonly DropCandidate[]) {
 }
 
 describe("DropDialog", () => {
+  it("keeps the address optional and offers all visible domains without deploying", async () => {
+    const site = choice({
+      id: "files:site",
+      label: "Site",
+      optionalInput: ["hostname"],
+      suggestHostnames: () => ["lunch.example.org", "lunch.example.net"],
+    });
+    const { user } = setup([site]);
+    const address = screen.getByLabelText("Address (optional)") as HTMLInputElement;
+    expect(address.value).toBe("");
+    await user.click(screen.getByText("Suggested addresses (2)"));
+    await user.click(screen.getByRole("button", { name: "Use lunch.example.net" }));
+    expect(address.value).toBe("lunch.example.net");
+    expect(document.activeElement).toBe(address);
+    expect(site.run).not.toHaveBeenCalled();
+  });
   it("omits missing address help on an unavailable Site", () => {
     setup([choice({ id: "files:site", optionalInput: ["hostname"], unavailable: "Too many files." })]);
     expect(screen.getByPlaceholderText("app.example.com").hasAttribute("aria-describedby")).toBe(false);

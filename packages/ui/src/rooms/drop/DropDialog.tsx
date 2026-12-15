@@ -106,8 +106,24 @@ export function DropDialog({
         ? "upload"
         : null;
   const unaddressed = draft.hostname.trim() === "";
-  const suggestion =
-    unaddressed && problems.title === undefined ? choice.suggestHostname?.(draft.title) : undefined;
+  const suggestions =
+    unaddressed && problems.title === undefined
+      ? (choice.suggestHostnames?.(draft.title).filter((host) => HOSTNAME.test(host)) ?? [])
+      : [];
+  const addresses = suggestions.map((host) => (
+    <Button
+      key={host}
+      size="sm"
+      className="drop-suggestion"
+      disabled={sending || stuck}
+      onClick={() => {
+        setDraft({ ...draft, hostname: host });
+        addressField.current?.focus();
+      }}
+    >
+      Use <span className="mono">{host}</span>
+    </Button>
+  ));
   const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !stuck;
   const shown = (field: DropField) => (tried ? (problems[field] ?? null) : null);
 
@@ -268,18 +284,13 @@ export function DropDialog({
         )}
         {site && !choice.unavailable && (
           <>
-            {suggestion !== undefined && HOSTNAME.test(suggestion) && (
-              <Button
-                size="sm"
-                className="drop-suggestion"
-                disabled={sending || stuck}
-                onClick={() => {
-                  setDraft({ ...draft, hostname: suggestion });
-                  addressField.current?.focus();
-                }}
-              >
-                Use <span className="mono">{suggestion}</span>
-              </Button>
+            {addresses.length > 1 ? (
+              <details className="drop-domains">
+                <summary>Suggested addresses ({addresses.length})</summary>
+                <div className="drop-section">{addresses}</div>
+              </details>
+            ) : (
+              addresses
             )}
             <p className="drop-description" id="drop-site-address">
               {unaddressed

@@ -83,8 +83,8 @@ export function slug(title: string): string {
   return words.join("-").slice(0, 63).replace(/-+$/, "") || "app";
 }
 
-function hostnameFor(title: string, ctx: MatchContext) {
-  const zone = ctx.zones[0]?.toLowerCase();
+function hostnameFor(title: string, ctx: MatchContext, domain = ctx.zones[0]) {
+  const zone = domain?.toLowerCase();
   const label = slug(title);
   if (!zone || ["kitshn", "pages", "files"].includes(label) || label.startsWith(SESSION_HOST_PREFIX))
     return undefined;
@@ -146,7 +146,7 @@ const filesHandler: DropHandler = {
     const out: DropCandidate[] = [];
     const siteAddress = {
       optionalInput: ["hostname"],
-      suggestHostname: (title: string) => hostnameFor(title, ctx),
+      suggestHostnames: (title: string) => ctx.zones.flatMap((zone) => hostnameFor(title, ctx, zone) ?? []),
     } as const;
     const tooMany =
       payload.files.length > MAX_FILE_CARDS

@@ -209,14 +209,21 @@ describe("files", () => {
       folder("blog", file("index.html")),
     ]) {
       const site = await pick(payload, "files:site");
-      expect(site.suggestHostname?.("New Name")).toBe("new-name.example.com");
+      expect(site.suggestHostnames?.("New Name")).toEqual(["new-name.example.com"]);
+      const multi = await pick(
+        payload,
+        "files:site",
+        ctx({ zones: ["example.com", "other.org"], occupiedHosts: new Set(["taken.example.com"]) }),
+      );
+      expect(multi.suggestHostnames?.("New Name")).toEqual(["new-name.example.com", "new-name.other.org"]);
+      expect(multi.suggestHostnames?.("Taken")).toEqual(["taken.other.org"]);
       for (const name of ["Kitshn", "pages", "files", "kitshn-s-laptop"])
-        expect(site.suggestHostname?.(name)).toBeUndefined();
+        expect(site.suggestHostnames?.(name)).toEqual([]);
       const taken = await pick(payload, "files:site", ctx({ occupiedHosts: new Set(["taken.example.com"]) }));
-      expect(taken.suggestHostname?.("Taken")).toBeUndefined();
+      expect(taken.suggestHostnames?.("Taken")).toEqual([]);
       expect(input(site).hostname).toBeNull();
       const noZone = await pick(payload, "files:site", ctx({ zones: [] }));
-      expect(noZone.suggestHostname?.("New Name")).toBeUndefined();
+      expect(noZone.suggestHostnames?.("New Name")).toEqual([]);
     }
   });
 
