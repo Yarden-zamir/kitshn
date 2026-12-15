@@ -1564,6 +1564,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
     const zone = cf?.zone ?? connect?.zone;
     // An upgrade may retain the primary apex of an existing Site. Reserved and session hosts always fail above.
+    if (managed && cf?.zoneId === "")
+      throw new PluginError("refused", "Add a DNS zone before publishing a hostname.");
     if (managed && zone && !(retainedSite && host === zone.toLowerCase())) {
       const extraZoneNames = cf?.extraZones?.map((zone) => zone.name) ?? connect?.extraZones ?? [];
       const problem = tunnelHostProblem(host, zone, reserved, extraZoneNames);
@@ -3693,11 +3695,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.retryWorkerRoutes.clear();
       this.clearWorkerRouteBackoff(pending);
     }
-    const relay = await this.ensureRelayToken();
-    const dispatched = captureCapabilitySync(sql, "cloudflare");
+    const relay = config.zoneId ? await this.ensureRelayToken() : null;
+    const dispatched = config.zoneId ? captureCapabilitySync(sql, "cloudflare") : [];
     const graph = loadGraph(sql);
-    const pending = pendingSiteRoutes(sql);
-    const hookTokenIds = await this.ensureHookTokens(graph, now);
+    const pending = config.zoneId ? pendingSiteRoutes(sql) : [];
+    const hookTokenIds = config.zoneId ? await this.ensureHookTokens(graph, now) : new Map<CardId, string>();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
       result = await reconcileCloudflare({

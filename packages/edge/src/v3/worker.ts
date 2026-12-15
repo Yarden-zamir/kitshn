@@ -344,22 +344,33 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   }
 
   protected override deployment(): Deployment {
-    return { version: this.env.KITSHN_VERSION, host: this.env.KITSHN_HOST, zone: this.env.KITSHN_ZONE };
+    return {
+      version: this.env.KITSHN_VERSION,
+      host: this.env.KITSHN_HOST,
+      zone: this.env.KITSHN_ZONE || null,
+    };
   }
 
-  /**
-   * The reconciler runs only with `KITSHN_V3_RECONCILE=1`, an API token and a zone. Service token ids come from token
-   * leaves and place cards (`serviceTokenIds`); a token without one stays out of Access policies and the run logs it.
-   */
+  /** Only a workers.dev map may reconcile account Access without a DNS zone. */
   protected override createCloudflare(): CloudflareConfig | null {
     const { env } = this;
-    if (env.KITSHN_V3_RECONCILE !== "1" || !env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_ZONE_ID === "")
+    if (env.KITSHN_V3_RECONCILE !== "1" || !env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID)
       return null;
+    const extraZones = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES);
+    if (/^kitshn\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/i.test(env.KITSHN_HOST)) {
+      if (
+        env.KITSHN_ZONE !== "" ||
+        env.CLOUDFLARE_ZONE_ID !== "" ||
+        extraZones.length > 0 ||
+        env.KITSHN_OLD_HOST
+      )
+        return null;
+    } else if (!env.KITSHN_ZONE || !env.CLOUDFLARE_ZONE_ID) return null;
     const machines = () => placeMachines(loadGraph(this.ctx.storage.sql));
     return {
       client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
       zoneId: env.CLOUDFLARE_ZONE_ID,
-      extraZones: parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES),
+      extraZones,
       edgeScript: EDGE_SCRIPT,
       tunnelOf: (placeId) => machines().get(placeId)?.tunnelId ?? null,
       teamName: env.ACCESS_TEAM_DOMAIN.split(".")[0] || null,
@@ -640,7 +651,7 @@ async function fromBucket(
 /** K-1116: the page and file libraries, each on its own host of the zone. */
 const LIBRARIES = ["page", "file"] as const;
 const libraryHost = (library: (typeof LIBRARIES)[number], zone: string) => `${library}s.${zone}`;
-const libraryHosts = (zone: string) => LIBRARIES.map((library) => libraryHost(library, zone));
+const libraryHosts = (zone: string) => (zone ? LIBRARIES.map((library) => libraryHost(library, zone)) : []);
 
 /** The uploads of an Active Site in R2, which takes a stream only with a known length (`FixedLengthStream`). */
 const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
@@ -662,7 +673,9 @@ export async function serveHost(
   stub: DurableObjectStub<ProductionKitshnV3>,
 ): Promise<Response> {
   const url = new URL(request.url);
-  const library = LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null;
+  const library = env.KITSHN_ZONE
+    ? (LIBRARIES.find((each) => url.hostname === libraryHost(each, env.KITSHN_ZONE)) ?? null)
+    : null;
   // K-1116: a page or a file opens over HTTPS only. 308 keeps the method.
   if (library !== null && url.protocol === "http:") {
     url.protocol = "https:";

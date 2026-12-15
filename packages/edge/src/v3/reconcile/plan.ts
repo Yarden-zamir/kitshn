@@ -508,6 +508,7 @@ export function opensPublicOps(graph: Graph, now: number, pauseMode: PauseMode):
 
 /** The key of the `/public/op` application. No card id starts with `:`, so no card key equals one. */
 export const PUBLIC_OP_KEY = ":public-op";
+export const PUBLIC_OP_POLICY_KEY = `${PUBLIC_OP_KEY}:bypass`;
 
 /**
  * The Bypass application of `/public/op` on the admin host. The Worker runs every call there as `everyone`, so a
@@ -516,7 +517,7 @@ export const PUBLIC_OP_KEY = ":public-op";
 function publicOpObjects(host: string): DesiredCfObject[] {
   const policy: Extract<DesiredCfObject, { kind: "access_policy" }> = {
     kind: "access_policy",
-    key: `${PUBLIC_OP_KEY}:bypass`,
+    key: PUBLIC_OP_POLICY_KEY,
     body: {
       name: `${ACCESS_NAME_PREFIX}public op bypass`,
       decision: "bypass",
