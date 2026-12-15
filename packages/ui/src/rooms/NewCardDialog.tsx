@@ -3,17 +3,15 @@
 import type { CardId, Graph, JsonObject, RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
-import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { GateTag } from "./ActionGate.tsx";
 import { kernelCall } from "./apply.ts";
-import { RoomSwatch } from "./EntityText.tsx";
+import { RoomSelect } from "./RoomDirectory.tsx";
 import { cardFace, lookName } from "./face.ts";
 import { kernelGate } from "./impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds } from "./model.ts";
-import { roomLabel } from "./MoveTo.tsx";
 import { glyph } from "./CardMark.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
@@ -223,21 +221,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
         />
         <div className="new-card-section">
           <span className="label">Room</span>
-          <div className="room-pills" role="group" aria-label="Room">
-            {rooms.map((room) => (
-              <button
-                key={room.id}
-                type="button"
-                className={cx("room-pill", "new-card-room")}
-                aria-pressed={room.id === roomId}
-                disabled={reading}
-                onClick={() => setSelectedRoom(room.id)}
-              >
-                <RoomSwatch room={room} />
-                <span className="clip">{roomLabel(graph, room)}</span>
-              </button>
-            ))}
-          </div>
+          <RoomSelect rooms={rooms} value={roomId} onChange={setSelectedRoom} disabled={reading} />
         </div>
         <p className="matrix-note">
           {roomId === PRIVATE_ROOM_ID

@@ -1,6 +1,6 @@
 // The choice for a drop on the map: shown when more than one plugin takes it, or when its choice needs a machine, a
 // hostname or a port. The highest-priority choice is picked first; Deploy runs it and shows its progress.
-import { HOSTNAME as PORT_HOSTNAME, type CardId, type RoomId } from "@kitshn/core/client";
+import { HOSTNAME as PORT_HOSTNAME, type CardId, type Room, type RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
 import { UploadMessage } from "../../rooms/UploadMessage.tsx";
@@ -11,6 +11,8 @@ import { DropPreview } from "./DropPreview.tsx";
 import "./make-it.css";
 import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
 import type { DropCandidate, DropField, DropFormat, DropInput, DropOps, DropResult } from "./types.ts";
+import { RoomSelect } from "../RoomDirectory.tsx";
+import { selectedPath } from "../room-path.tsx";
 import "./drop.css";
 
 /** A hostname that a card can claim: lower-case DNS labels with at least one dot, and a top label that starts with a letter. */
@@ -25,7 +27,7 @@ export interface DropDialogProps {
   /** The Room under the drop. */
   readonly roomId: RoomId;
   /** The Rooms the person may pick instead; none hides the picker. */
-  readonly rooms?: readonly { readonly id: RoomId; readonly name: string }[];
+  readonly rooms?: readonly Room[];
   readonly audienceComplete?: boolean;
   readonly publicRooms?: ReadonlySet<RoomId>;
   readonly ops: DropOps;
@@ -368,23 +370,10 @@ export function DropDialog({
             error={shown("port")}
           />
         )}
-        {rooms !== undefined && rooms.length > 1 && (
+        {rooms !== undefined && rooms.length > 0 && (
           <div className="drop-section">
             <span className="label">Room</span>
-            <div className="room-pills" role="group" aria-label="Room">
-              {rooms.map((room) => (
-                <button
-                  key={room.id}
-                  type="button"
-                  className="room-pill"
-                  aria-pressed={room.id === roomId}
-                  disabled={sending || stuck}
-                  onClick={() => setRoomId(room.id)}
-                >
-                  <span className="clip">{room.name}</span>
-                </button>
-              ))}
-            </div>
+            <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} disabled={sending || stuck} />
           </div>
         )}
         {upload && !choice.unavailable && rooms && (
@@ -393,7 +382,7 @@ export function DropDialog({
               ? `Public · Everyone can view this ${upload}.`
               : !audienceComplete
                 ? `This map cannot verify who can view this ${upload}. It may be public. Check Room access before deploying.`
-                : `In ${rooms.find((room) => room.id === roomId)?.name ?? "this Room"}, this ${upload} inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
+                : `In ${selectedPath(rooms, roomId) ?? "this Room"}, this ${upload} inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
           </p>
         )}
         {progress !== null && (

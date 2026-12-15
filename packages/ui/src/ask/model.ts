@@ -130,6 +130,7 @@ export interface DeployPart {
     readonly inherited?: readonly string[];
     readonly id: RoomId;
     readonly name: string;
+    readonly parentRoomId?: RoomId | null;
     readonly canPlace: boolean;
   }[];
   readonly members: readonly {

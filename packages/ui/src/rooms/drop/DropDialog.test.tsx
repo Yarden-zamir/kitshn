@@ -72,8 +72,8 @@ describe("DropDialog", () => {
           candidates={[candidate]}
           roomId={ROOM}
           rooms={[
-            { id: ROOM, name: "Team" },
-            { id: open, name: "Open" },
+            { id: ROOM, parentRoomId: null, name: "Team" },
+            { id: open, parentRoomId: null, name: "Open" },
           ]}
           publicRooms={new Set([open])}
           audienceComplete
@@ -83,6 +83,7 @@ describe("DropDialog", () => {
         />,
       );
       expect(screen.getByText(/inherits existing access/)).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Team" }));
       await user.click(screen.getByRole("button", { name: "Open" }));
       expect(screen.getByText(/Everyone can view/)).toBeTruthy();
       expect(candidate.run).not.toHaveBeenCalled();
@@ -95,7 +96,7 @@ describe("DropDialog", () => {
         <DropDialog
           candidates={[choice({ id })]}
           roomId={ROOM}
-          rooms={[{ id: ROOM, name: "Team" }]}
+          rooms={[{ id: ROOM, parentRoomId: null, name: "Team" }]}
           ops={ops}
           onDone={vi.fn()}
           onClose={vi.fn()}

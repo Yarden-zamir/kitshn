@@ -1364,7 +1364,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               formats={dropChoice.formats}
               fromPicker={dropChoice.fromPicker}
               roomId={dropChoice.roomId}
-              rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}
+              rooms={mapRooms(ready)}
               publicRooms={publicRoomIds(ready, now)}
               audienceComplete={snapshot?.admin === true}
               ops={dropChoice.ops}

@@ -35,6 +35,19 @@ const wire = (label: string) =>
     .closest("li")!;
 
 describe("first-deploy Ask", () => {
+  it("keeps Folder destinations under their Room and honors placement limits", async () => {
+    const deploy = existingRoom.deploy!;
+    const rooms = [
+      { id: "media" as never, name: "Media", parentRoomId: deploy.roomId, canPlace: true },
+      { id: "locked" as never, name: "Locked", parentRoomId: deploy.roomId, canPlace: false },
+      ...deploy.rooms,
+    ];
+    renderDeploy({ ...existingRoom, deploy: { ...deploy, rooms } });
+    await userEvent.click(screen.getByRole("button", { name: /^Room:/ }));
+    expect(screen.getByRole("menuitem", { name: /Sites .*Locked/ })).toHaveProperty("disabled", true);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Sites / Media" }));
+    expect(screen.getByRole("button", { name: "Room: Sites / Media" })).toBeTruthy();
+  });
   it("defaults a missing suggested Room to Create, keeps each Wire apart, and has no Duration strip", async () => {
     renderDeploy(missingRoom);
     expect(screen.getByRole("button", { name: "Room: Create new Room Homelab" })).toBeTruthy();

@@ -1,4 +1,4 @@
-// The Move picker: one pill per Room or Folder that cards can move to (`card.move`), with the gate glyph of the
+// The Move picker: one row per Room or Folder that cards can move to (`card.move`), with the gate glyph of the
 // move. A hover or keyboard focus previews the move, a click runs it. On touch the first tap previews and the second
 // tap moves. The preview is the gate line here and the matrix diff that the caller shows (MatrixDiff.tsx). A move that
 // the preview gates with an Ask goes through the "Why?" step first.
@@ -12,19 +12,18 @@ import { RequiresRow } from "./Impact.tsx";
 import { cardFace } from "./face.ts";
 import { moveDiff, moveGate, tierDiff, type Gate, type TierDiff } from "./impact.ts";
 import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
+import { RoomDirectory } from "./RoomDirectory.tsx";
+import { roomPath } from "./room-path.tsx";
 import { mapRooms } from "./model.ts";
 
 /** `Home lab / Media` for a Folder, the name for a top-level Room. */
-export const roomLabel = (graph: Graph, room: Room) =>
-  room.parentRoomId === null
-    ? room.name
-    : `${graph.rooms.get(room.parentRoomId)?.name ?? "?"} / ${room.name}`;
+export const roomLabel = (graph: Graph, room: Room) => roomPath(graph.rooms, room);
 
 /** The Rooms that hold `cards`, the Room of the first card first. */
 export const roomsOf = (graph: Graph, cards: readonly Card[]): Room[] =>
   [...new Set(cards.map((card) => card.roomId))].flatMap((id) => graph.rooms.get(id) ?? []);
 
-/** Whether the focus came from the keyboard. A tap focuses a pill too, and must not count as its preview. */
+/** Whether the focus came from the keyboard. A tap focuses a row too, and must not count as its preview. */
 function keyboardFocus(element: Element): boolean {
   try {
     return element.matches(":focus-visible");
@@ -97,7 +96,7 @@ export interface RoomPickerProps extends MoveContext {
   readonly onMove: OnMove;
 }
 
-/** The pills of the Move picker, and under them the headline and the gate of the previewed move. */
+/** The rows of the Move picker, and under them the headline and the gate of the previewed move. */
 export function RoomPicker(props: RoomPickerProps) {
   const { graph, cards, viewer, now, admin = true, pauseMode = "off", preview, onPreview, onMove } = props;
   const shown = movePreview(props, preview);
@@ -107,64 +106,64 @@ export function RoomPicker(props: RoomPickerProps) {
   const [asking, setAsking] = useState<MovePreview | null>(null);
   return (
     <div className="room-picker">
-      {/* The preview ends when the pointer leaves the group, not a pill: a preview that changes the height of a
-          centered dialog moves the pills, and a pill that slides from under the pointer must not end it. */}
+      {/* The preview ends when the pointer leaves the group, not a row: a preview that changes the height of a
+          centered dialog moves the rows, and a row that slides from under the pointer must not end it. */}
       <div
-        className="room-pills"
         role="group"
         aria-label="Move to"
-        onPointerDown={press.onPointerDown}
-        onPointerCancel={press.onPointerCancel}
         onPointerLeave={(event) => {
           if (event.pointerType !== "touch") onPreview(null);
         }}
       >
-        {mapRooms(graph).map((room) => {
-          const current = cards.every((card) => card.roomId === room.id);
-          const gate = current
-            ? null
-            : moveGate(graph, viewer, cards, room.id, now, { complete: admin, pauseMode });
-          const blocked = gate?.kind === "deny";
-          return (
-            <button
-              key={room.id}
-              type="button"
-              className={cx("room-pill", preview === room.id && "previewing", blocked && "blocked")}
-              aria-pressed={current}
-              aria-disabled={blocked || undefined}
-              onPointerEnter={(event) => {
-                if (event.pointerType !== "touch") onPreview(current ? null : room.id);
-              }}
-              onFocus={(event) => {
-                if (!current && keyboardFocus(event.currentTarget)) onPreview(room.id);
-              }}
-              onBlur={() => onPreview(null)}
-              onClick={() => {
-                const touch = press.take();
-                if (current) return;
-                if (touch && preview !== room.id) {
-                  onPreview(room.id);
-                  return;
-                }
-                if (gate?.kind === "ask")
-                  setAsking({ to: room, gate, diff: moveDiff(graph, cards, room.id, now) });
-                else if (!blocked) onMove(room.id);
-              }}
-            >
-              <RoomSwatch room={room} />
-              <span className="clip">{roomLabel(graph, room)}</span>
-              {gate && gate.kind !== "allow" && (
-                <span
-                  className="room-pill-gate"
-                  role="img"
-                  aria-label={`${gate.label ?? GATE_LABEL[gate.kind]}: ${gate.reason}`}
-                >
-                  {GATE_GLYPH[gate.kind]}
-                </span>
-              )}
-            </button>
-          );
-        })}
+        <RoomDirectory rooms={mapRooms(graph)} selected={froms[0]?.id ?? null}>
+          {(room) => {
+            const current = cards.every((card) => card.roomId === room.id);
+            const gate = current
+              ? null
+              : moveGate(graph, viewer, cards, room.id, now, { complete: admin, pauseMode });
+            const blocked = gate?.kind === "deny";
+            return (
+              <Button
+                size="sm"
+                className={cx(preview === room.id && "previewing", blocked && "blocked")}
+                onPointerDown={press.onPointerDown}
+                onPointerCancel={press.onPointerCancel}
+                pressed={current}
+                aria-disabled={blocked || undefined}
+                onPointerEnter={(event) => {
+                  if (event.pointerType !== "touch") onPreview(current ? null : room.id);
+                }}
+                onFocus={(event) => {
+                  if (!current && keyboardFocus(event.currentTarget)) onPreview(room.id);
+                }}
+                onBlur={() => onPreview(null)}
+                onClick={() => {
+                  const touch = press.take();
+                  if (current) return;
+                  if (touch && preview !== room.id) {
+                    onPreview(room.id);
+                    return;
+                  }
+                  if (gate?.kind === "ask")
+                    setAsking({ to: room, gate, diff: moveDiff(graph, cards, room.id, now) });
+                  else if (!blocked) onMove(room.id);
+                }}
+              >
+                <RoomSwatch room={room} />
+                <span>{room.name}</span>
+                {gate && gate.kind !== "allow" && (
+                  <span
+                    className="room-pill-gate"
+                    role="img"
+                    aria-label={`${gate.label ?? GATE_LABEL[gate.kind]}: ${gate.reason}`}
+                  >
+                    {GATE_GLYPH[gate.kind]}
+                  </span>
+                )}
+              </Button>
+            );
+          }}
+        </RoomDirectory>
       </div>
       {shown && (
         <div className={cx("move-summary", shown.gate.kind === "deny" && "gate-deny")} role="status">
@@ -219,7 +218,7 @@ export function RoomLine({
       <span className="label">Room</span>
       {children ?? (
         <>
-          {first && <RoomChip room={first} nav={nav} />}
+          {first && <RoomChip room={first} label={roomLabel(graph, first)} nav={nav} />}
           {rest.length > 0 && <span className="muted room-line-more">+{rest.length} more</span>}
         </>
       )}

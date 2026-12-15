@@ -12,7 +12,7 @@ import { Field } from "../primitives/Field.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { GateTag } from "../rooms/ActionGate.tsx";
-import { RoomSwatch } from "../rooms/EntityText.tsx";
+import { RoomSelect } from "../rooms/RoomDirectory.tsx";
 import { kernelGate } from "../rooms/impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
@@ -189,20 +189,7 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
           />
           <div className="new-card-section">
             <span className="label">Room</span>
-            <div className="room-pills" role="group" aria-label="Room">
-              {rooms.map((room) => (
-                <button
-                  key={room.id}
-                  type="button"
-                  className={cx("room-pill", "new-card-room")}
-                  aria-pressed={room.id === roomId}
-                  onClick={() => setRoomId(room.id)}
-                >
-                  <RoomSwatch room={room} />
-                  <span className="clip">{roomLabel(graph, room)}</span>
-                </button>
-              ))}
-            </div>
+            <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} />
           </div>
           <p className="matrix-note">
             {roomId === PRIVATE_ROOM_ID

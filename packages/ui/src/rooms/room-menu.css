@@ -1,0 +1,7 @@
+.room-menu-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-inline-start: 0.85rem;
+  overflow-wrap: anywhere;
+}
