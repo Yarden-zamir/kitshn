@@ -13,6 +13,7 @@
 | Call an API without sharing its key | [Proxies](user/proxies.md) |
 | Run a named task by hand or on a schedule | [Actions](user/actions.md) |
 | React to a change | [Events and subscriptions](user/events.md) |
+| Test pull requests on dedicated Macs | [Optional CI Macs](user/ci-macs.md) |
 | Work from a terminal or agent | [CLI, vault and MCP](user/local-cli.md) |
 
 On a joined machine, run `kitshn skill install` to install the [app guide](../packages/kitshn/skill/SKILL.md) for coding agents.

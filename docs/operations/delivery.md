@@ -4,10 +4,10 @@
 
 The [release workflow](../../.github/workflows/edge.yml) runs `kitshn v3 checks` on each pull request and merge group. GitHub supplies the combined revision for both events. If the repository requires a status check, select this job for both events.
 
-Run these focused checks from the repository root after `pnpm install --frozen-lockfile`.
+Run these focused checks from the repository root after `pnpm install --frozen-lockfile`. On macOS, put Bash 5 or newer first on PATH. The bundled Bash 3.2 can continue after a failed conditional in the release fixtures.
 
 ```sh
-bun test scripts/delivery.test.ts
+bun test --timeout 30000 scripts/delivery.test.ts
 pnpm --filter kitshn exec tsc -p tsconfig.build.json
 pnpm exec tsc -p scripts/app-recipes
 node scripts/check-app-recipes.ts

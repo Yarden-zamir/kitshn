@@ -152,14 +152,16 @@ test("live discovery fails on an empty result or a broken recipe", () => {
   });
 });
 
-function workflow(name: string) {
-  return Bun.YAML.parse(readFileSync(join(root, ".github/workflows", name + ".yml"), "utf8")) as {
+function workflow(name: string, folder = ".github/workflows") {
+  return Bun.YAML.parse(readFileSync(join(root, folder, name + ".yml"), "utf8")) as {
     on: Record<string, unknown>;
     permissions: { contents: string };
     jobs: Record<
       string,
       {
         permissions?: { contents: string };
+        needs?: string[];
+        if?: string;
         outputs?: Record<string, string>;
         steps: {
           id?: string;
@@ -204,6 +206,11 @@ function bundle(dir: string, contents: string, revision = sha) {
 test("the combined revision gets the same offline checks and only publication can write", () => {
   expect(edge.on.pull_request).toBeNull();
   expect(edge.on.merge_group).toMatchObject({ types: ["checks_requested"] });
+  expect(edge.jobs.check).not.toHaveProperty("if");
+  expect(edge.jobs.check!.steps).toContainEqual({
+    run: "bash scripts/ci-check.sh",
+    env: { KITSHN_SHA: "${{ steps.source.outputs.commit }}" },
+  });
   expect(Object.keys(workflow("recipe-compat").on).sort()).toEqual(["schedule", "workflow_dispatch"]);
   expect(edge.permissions.contents).toBe("read");
   for (const [name, job] of Object.entries(edge.jobs)) {
@@ -215,6 +222,103 @@ test("the combined revision gets the same offline checks and only publication ca
       else expect(step.with?.ref).toBe("${{ needs.check.outputs.sha }}");
     }
   }
+});
+
+test("only the current head of an open same-repository pull request reaches fallback CI", () => {
+  const { validate, check, report } = workflow("ci-fallback", "docs/examples").jobs;
+  expect(check?.needs).toContain("validate");
+  expect(report?.needs).toContain("validate");
+  expect(report?.if).toContain("needs.validate.result == 'success'");
+  const script = validate!.steps[0]!.run!;
+  sandbox('echo "$REPLY"', (dir) => {
+    const repo = { full_name: "owner/repo", id: 1 };
+    const run = (head = { repo, sha }, state = "open", pr = "1") =>
+      shell(dir, ["-c", script], {
+        PR: pr,
+        SHA: sha,
+        GITHUB_REPOSITORY: repo.full_name,
+        REPLY: JSON.stringify({ head, base: { repo }, state }),
+      }).status;
+    expect(run()).toBe(0);
+    expect(run({ repo, sha: other })).not.toBe(0);
+    expect(run({ repo: { ...repo, id: 2 }, sha })).not.toBe(0);
+    expect(run(undefined, "closed")).not.toBe(0);
+    expect(run(undefined, "open", "0")).not.toBe(0);
+  });
+});
+
+test("the pinned Mac callback checks and reports only the event revision", () => {
+  sandbox(
+    `[[ "$*" == 'op --as-machine github.set_check_run --input -' ]]
+     cat >> ../calls
+     echo >> ../calls`,
+    (dir) => {
+      const env = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", HOME: dir };
+      const run = (script: string, extra = {}) => {
+        const result = shell(dir, ["-c", script], { ...env, ...extra });
+        expect(result.status, result.output).toBe(0);
+        return result;
+      };
+      const recipe = readFileSync(join(root, "kitshn.recipe.ts"), "utf8");
+      writeFileSync(
+        join(dir, "kitshn.recipe.ts"),
+        recipe.replace("ENABLE_CI_MACS = false", "ENABLE_CI_MACS = true"),
+      );
+      const head = run(
+        `git init -qb main
+         git config user.name fixture
+         git config user.email fixture@example.org
+         mkdir scripts
+         cp "$ROOT/scripts/ci-mac.sh" scripts/
+         echo 'exit 1' > scripts/ci-check.sh
+         git add .
+         git commit -qm deployed
+         git switch -qc candidate
+         echo 'throw new Error("never import the candidate recipe")' > kitshn.recipe.ts
+         echo 'test "$(git rev-parse HEAD)" = "$KITSHN_SHA" && test -z "$KITSHN_EVENT_JSON"' > scripts/ci-check.sh
+         git commit -qam candidate
+         git rev-parse HEAD
+         git commit --allow-empty -qm newer
+         git clone --quiet --bare . mirror.git
+         git --git-dir=mirror.git worktree add -q --detach callback main`,
+        { ROOT: root },
+      ).output.trim();
+      const { calls } = run(
+        `cd callback
+         bun -e '
+             import { execFileSync } from "node:child_process";
+             const { runRecipeCallback } = await import(process.env.CALLBACK);
+             process.execPath = process.cwd() + "/gh";
+             const invoke = (status) => runRecipeCallback({
+               dir: process.cwd(), name: "ci", attempt: 1, checkpoint: null,
+               inputs: { zone: "example.org", zones: ["example.org"], repo: { owner: "o", name: "r", slug: "r" } },
+               event: { subject: "repo", data: { headSha: process.env.HEAD_SHA } },
+               heartbeat: async () => status
+             });
+             await invoke("ok");
+             await invoke("fenced");
+             execFileSync("git", ["branch", "-D", "candidate"]);
+             await invoke("ok");'
+           git diff --exit-code
+           test -z "$(find . -name '.ci-*')"`,
+        {
+          CALLBACK: join(root, "packages/kitshn/src/v3/recipe-callback.ts"),
+          HEAD_SHA: head,
+          KITSHN_EVENT_JSON: "private",
+        },
+      );
+      const report = { cardId: "repo", name: "CI", headSha: head, status: "completed" };
+      expect(
+        calls
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([
+        { ...report, conclusion: "success" },
+        { ...report, conclusion: "failure" },
+      ]);
+    },
+  );
 });
 
 test("publication rejects other refs, a different revision and corrupt artifacts", () => {

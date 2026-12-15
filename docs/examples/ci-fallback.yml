@@ -1,0 +1,91 @@
+name: CI fallback
+run-name: CI fallback for PR #${{ inputs.pr }} at ${{ inputs.sha }}
+
+# Optional template for docs/user/ci-macs.md. Only dispatch for trusted same-repository changes.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The pull request number
+        required: true
+        type: string
+      sha:
+        description: The head commit of the pull request
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ci-fallback-${{ inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check the inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid pull request number"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid revision"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$SHA" '
+              .state == "open" and .head.sha == $sha and
+              .head.repo.full_name == $repo and .head.repo.id == .base.repo.id'
+
+  check:
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bash scripts/ci-check.sh
+        env:
+          KITSHN_SHA: ${{ inputs.sha }}
+
+  # Holds the Checks token and runs none of the code of the pull request.
+  report:
+    needs: [validate, check]
+    if: always() && needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: Report the Check Run "CI"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          RESULT: ${{ needs.check.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          case "$RESULT" in
+            success) conclusion=success ;;
+            cancelled) conclusion=cancelled ;;
+            *) conclusion=failure ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/check-runs" \
+            -f name=CI -f head_sha="$SHA" -f status=completed -f conclusion="$conclusion" -f details_url="$RUN_URL" \
+            -f "output[title]=$RESULT on GitHub Actions (no CI Mac was online)" \
+            -f "output[summary]=No machine of the set CI Macs was online, so kitshn ran this check on GitHub Actions: $RUN_URL"

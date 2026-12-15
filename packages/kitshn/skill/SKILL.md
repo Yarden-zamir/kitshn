@@ -628,6 +628,8 @@ kitshn records the change in History. Undo does not bring back earlier Actions: 
 
 A command or a function runs on a machine of `runOn` where you hold `exec.run`. `secrets` names vault cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
 
+For an example that checks a trusted pull request in a separate checkout, see [Optional CI Macs](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/ci-macs.md).
+
 ### In a recipe
 
 ```ts

@@ -9,7 +9,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: [packages/**, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tsconfig.base.json, .bun-version, .github/workflows/edge.yml]
+    paths: [packages/**, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tsconfig.base.json, .bun-version, scripts/ci-check.sh, .github/workflows/edge.yml]
   # K-723: a prerelease of a PR head, for the CI of a provider in another repo. Its tag `pr-<n>-<sha12>` is never an
   # `edge-<sha12>`, so no deploy, join or daemon update picks it up.
   workflow_dispatch:
@@ -54,31 +54,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - run: pnpm install --frozen-lockfile
-      # wrangler, @cloudflare/vitest-plugin and miniflare each pin a workerd. Two versions
-      # mean that the tests and `wrangler dev` run different runtimes.
-      - name: workerd lockstep
-        run: |
-          versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
-          echo "$versions"
-          test "$(echo "$versions" | wc -l)" -eq 1
-      - run: pnpm run check
-      - run: bun test scripts/delivery.test.ts
-      - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-      - run: pnpm --filter @kitshn/edge run build
+      - run: bash scripts/ci-check.sh
         env:
           KITSHN_SHA: ${{ steps.source.outputs.commit }}
-      - run: pnpm --filter @kitshn/ui exec playwright install --with-deps chromium
-      - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
-      - name: The kitshn types build, and the .d.ts has no imports (K-801)
-        working-directory: packages/kitshn
-        run: |
-          pnpm exec tsc -p tsconfig.build.json
-          ! grep -q '^import' dist/index.d.ts
-      - name: Check pinned consumers against the public types and CLI
-        run: |
-          pnpm exec tsc -p scripts/app-recipes
-          node scripts/check-app-recipes.ts
       - id: worker
         uses: actions/upload-artifact@v7
         with:

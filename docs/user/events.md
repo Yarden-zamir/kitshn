@@ -31,6 +31,8 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
 
 A command or a function runs on a machine of `runOn` where you hold `exec.run`. `secrets` names vault cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
 
+For an example that checks a trusted pull request in a separate checkout, see [Optional CI Macs](ci-macs.md).
+
 ## In a recipe
 
 ```ts
