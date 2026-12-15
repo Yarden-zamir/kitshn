@@ -94,7 +94,8 @@ export function isServerUrl(text: string): boolean {
   const url = new URL(text);
   return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
 }
-export const SERVER_URL_ERROR = "--server takes an HTTP or HTTPS URL without embedded credentials.";
+export const serverUrlError = (source: "--server" | "KITSHN_SERVER") =>
+  source + " takes an HTTP or HTTPS URL without embedded credentials.";
 
 /** The flags of every command that calls kitshn. */
 export const SERVER_FLAGS: readonly FlagSpec[] = [

@@ -6,7 +6,7 @@ import {
   commandIndex,
   isAppRun,
   isServerUrl,
-  SERVER_URL_ERROR,
+  serverUrlError,
   readSocketProblem,
 } from "kitshn/commands";
 import { platform } from "node:os";
@@ -237,7 +237,8 @@ export function parseCommand(
     if (readData && os === "win32") return usage("Use --socket to select a daemon on Windows.");
   }
   const server = values.server ?? (env["KITSHN_SERVER"] || null);
-  if (server !== null && !isServerUrl(server)) return usage(SERVER_URL_ERROR);
+  if (server !== null && !isServerUrl(server))
+    return usage(serverUrlError(values.server === undefined ? "KITSHN_SERVER" : "--server"));
   const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
   const path = os === "win32" ? win32 : posix;
   const machineFile = values.config ?? paths.config;

@@ -12,7 +12,7 @@ import {
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
   isServerUrl,
-  SERVER_URL_ERROR,
+  serverUrlError,
   readSocketProblem,
   commandIndex,
   isAppRun,
@@ -151,7 +151,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   const has = (f: string) => seen.has(f);
   const v = parsed.values;
-  if (typeof v.server === "string" && !isServerUrl(v.server)) return SERVER_URL_ERROR;
+  if (typeof v.server === "string" && !isServerUrl(v.server)) return serverUrlError("--server");
   if (at >= 0 && form.passthrough && (!tail.length || !tail[0])) return "Name a command after --.";
   if (at >= 0 && !form.passthrough) return `${label} takes no command after --.`;
   const arity = form.arity ?? 0;

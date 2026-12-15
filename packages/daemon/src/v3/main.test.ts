@@ -105,6 +105,26 @@ describe("the command of a daemon v3 start", () => {
     });
   });
 
+  it.each(["run", "status", "mesh", "state", "inspect", "ops", "plugins"])(
+    "names the source of an invalid server for %s without printing the value",
+    (name) => {
+      const env = { KITSHN_SERVER: "ftp://private.example" };
+      const result = parseCommand([name], env, "linux", "/h");
+      expect(result).toMatchObject({ kind: "usage", error: expect.stringContaining("KITSHN_SERVER") });
+      if (result.kind !== "usage") throw Error("expected usage");
+      expect(result.error).not.toMatch(/--server|private/);
+      if (name !== "status" && name !== "mesh") {
+        expect(parseCommand([name, "--server", "https://example.invalid"], env, "linux", "/h").kind).toBe(
+          name,
+        );
+        expect(parseCommand([name, "--server", "ftp://private.example"], {}, "linux", "/h")).toMatchObject({
+          kind: "usage",
+          error: expect.stringMatching(/^--server /),
+        });
+      }
+    },
+  );
+
   it("uses Windows paths on Windows", () => {
     expect(
       parseCommand(["run", "--config", "C:\\k\\machine.json"], {}, "win32", "C:\\Users\\u"),
