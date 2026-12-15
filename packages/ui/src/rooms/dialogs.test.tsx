@@ -42,6 +42,30 @@ describe("pending move dialog", () => {
 });
 
 describe("new card dialog", () => {
+  it.each(["pause", "off"] as const)(
+    "checks the selected Room before opening the picker on a partial map (%s)",
+    async (pauseMode) => {
+      const snapshot = { graph: input, admin: false, viewer: "dana", pauseMode } as unknown as RoomsSnapshot;
+      render(
+        <NewCardDialog
+          graph={graph}
+          snapshot={snapshot}
+          now={NOW}
+          run={vi.fn() as never}
+          onCreated={vi.fn()}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      const picker = screen.getByRole("button", { name: "Choose file" }) as HTMLButtonElement;
+      expect(picker.disabled).toBe(pauseMode === "pause");
+      if (pauseMode === "off") {
+        expect(screen.getByRole("button", { name: /Media/ }).getAttribute("aria-pressed")).toBe("true");
+        await userEvent.click(screen.getByRole("button", { name: "Private" }));
+        expect(picker.disabled).toBe(true);
+      }
+    },
+  );
   it("warns that everyone gains view when the Room is public", async () => {
     const snapshot = { graph: input, admin: true, pauseMode: "off" } as unknown as RoomsSnapshot;
     render(
@@ -51,6 +75,7 @@ describe("new card dialog", () => {
         now={NOW}
         run={vi.fn() as never}
         onCreated={vi.fn()}
+        onPick={vi.fn()}
         onClose={vi.fn()}
       />,
     );

@@ -427,6 +427,8 @@ export interface PluginRun {
   readonly joinsMachines?: boolean;
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
   readonly zones?: readonly string[];
+  /** Check the same reserved names and managed zones as a deploy before writing an address. */
+  readonly validateCardHostname?: (host: string, managed: boolean) => void;
   /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
   readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
 }
@@ -727,6 +729,15 @@ async function run(
   if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
   // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
   const claim = writtenClaim(call);
+  // Other capabilities may point to an external address. Only managed Sites need their zone checked here.
+  const workload =
+    call.op === "card.create"
+      ? call.input.capabilities.workload
+      : call.op === "card.set_capability" && call.input.capability === "workload"
+        ? call.input.config
+        : undefined;
+  const siteHosts = workload?.driver === "site" ? configHostnames(workload) : [];
+  for (const host of claim?.hostnames ?? []) plugins.validateCardHostname?.(host, siteHosts.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
   if (taken !== null)
     throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);

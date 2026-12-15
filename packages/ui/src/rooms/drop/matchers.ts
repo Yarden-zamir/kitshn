@@ -1,7 +1,7 @@
 // What each plugin offers for a drop. A handler per plugin reads the payload and answers its choices; the map shows
 // the highest-priority one first. `registerDropHandler` adds or replaces a handler, and the drop accepts of external
 // plugins (`PluginReport.accepts`) become choices too.
-import type { CardId, RoomId } from "@kitshn/core/client";
+import { SESSION_HOST_PREFIX, type CardId, type RoomId } from "@kitshn/core/client";
 import { acceptProblem } from "@kitshn/core/attest";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import type { PluginsList } from "@kitshn/edge/reads";
@@ -82,8 +82,14 @@ export function slug(title: string): string {
   return words.join("-").slice(0, 63).replace(/-+$/, "") || "app";
 }
 
-const hostnameFor = (title: string, ctx: MatchContext) =>
-  ctx.zones[0] === undefined ? undefined : `${slug(title)}.${ctx.zones[0]}`;
+function hostnameFor(title: string, ctx: MatchContext) {
+  const zone = ctx.zones[0]?.toLowerCase();
+  const label = slug(title);
+  if (!zone || ["kitshn", "pages", "files"].includes(label) || label.startsWith(SESSION_HOST_PREFIX))
+    return undefined;
+  const host = label + "." + zone;
+  return ctx.occupiedHosts?.has(host) ? undefined : host;
+}
 
 const edgeOn = (ctx: MatchContext, plugin: string) => ctx.edgePlugins === null || ctx.edgePlugins.has(plugin);
 

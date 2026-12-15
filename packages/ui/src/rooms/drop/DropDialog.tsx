@@ -17,6 +17,7 @@ const FORM_ID = "drop-form";
 
 export interface DropDialogProps {
   readonly candidates: readonly DropCandidate[];
+  readonly fromPicker?: boolean;
   /** The Room under the drop. */
   readonly roomId: RoomId;
   /** The Rooms the person may pick instead; none hides the picker. */
@@ -66,6 +67,7 @@ function problemsOf(choice: DropCandidate, draft: Draft): Partial<Record<DropFie
 export function DropDialog({
   candidates,
   roomId: dropRoomId,
+  fromPicker,
   rooms,
   publicRooms,
   ops,
@@ -138,7 +140,7 @@ export function DropDialog({
       onClose={() => {
         if (!sending) onClose();
       }}
-      heading="Drop on the map"
+      heading={fromPicker ? "New Card" : "Drop on the map"}
       className="drop-dialog"
       footer={
         <>

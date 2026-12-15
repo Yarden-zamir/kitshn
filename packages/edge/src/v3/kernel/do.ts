@@ -1540,6 +1540,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return zoneRequirements(graph, claimedHostnames(sql, graph), claim, op);
   }
 
+  private validateCardHostname(host: string, managed: boolean): void {
+    const cf = this.cloudflare();
+    const extraZoneNames = (cf?.extraZones ?? []).map((zone) => zone.name);
+    // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
+    if (isSessionHost(host))
+      throw new PluginError("refused", `Hostname ${host} is a session host of a machine (kitshn-s-*).`);
+    const connect = cf === null ? this.createConnect() : null;
+    if (
+      host === this.deployment()?.host.toLowerCase() ||
+      cf?.reservedHosts.has(host) ||
+      connect?.reservedHosts?.includes(host) ||
+      connect?.hosts.includes(host)
+    )
+      throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
+    if (managed && cf !== null && cf.zone !== null) {
+      const problem = tunnelHostProblem(host, cf.zone, cf.reservedHosts, extraZoneNames);
+      if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
+    }
+  }
+
   /**
    * Refuses a hostname that `cardId` may not claim: outside the zones, a host of kitshn, held by another card, or, with
    * `claimant`, new in a zone where the claimant holds no `use` on the zone card for its op.
@@ -1550,24 +1570,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     claimant?: HostClaimant,
   ): void {
     const sql = this.ctx.storage.sql;
-    const cf = this.cloudflare();
-    const extraZoneNames = (cf?.extraZones ?? []).map((zone) => zone.name);
     const graph = loadGraph(sql);
     const claimed = claimedHostnames(sql, graph);
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
-      if (isSessionHost(host))
-        throw new PluginError("refused", `Hostname ${host} is a session host of a machine (kitshn-s-*).`);
-      if (cf !== null) {
-        if (cf.reservedHosts.has(host))
-          throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
-        if (cf.zone !== null) {
-          const problem = tunnelHostProblem(host, cf.zone, cf.reservedHosts, extraZoneNames);
-          if (problem !== null)
-            throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
-        }
-      }
+      this.validateCardHostname(host, true);
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
@@ -3409,6 +3416,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
+      validateCardHostname: (host, managed) => this.validateCardHostname(host, managed),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {

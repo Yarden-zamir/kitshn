@@ -1475,6 +1475,23 @@ describe("card.set_place", () => {
 });
 
 describe("card.set_capability", () => {
+  it("keeps installation and session addresses out of Site creation and changes", async () => {
+    const current = await seed();
+    for (const hostname of ["KIT.example.com", "kitshn-s-office.example.com"]) {
+      const workload = { driver: "site", hostname, file: "site.txt" };
+      const created = await op(current, "ana", "card.create", {
+        name: "Lunch",
+        roomId: "private",
+        placeId: null,
+        capabilities: { workload },
+      });
+      const changed = await setConfig(current, "ana", "site", workload);
+      for (const result of [created, changed]) {
+        expect(result.body.error?.code).toBe("refused");
+        expect(result.body.error?.message).toMatch(/reserved host|session host/);
+      }
+    }
+  });
   it("never takes or shares a hostname that another card holds, whatever the caller holds (H6)", async () => {
     const object = await seed();
     // Ana owns the top Room, so she holds every zone and controls every card, and still cannot take app.example.com.
@@ -2360,6 +2377,69 @@ describe("plugin ops", () => {
     expect(
       await runInDurableObject(stub(current), (instance) => instance.bucket.objects.get(served.keys[0]!)),
     ).toEqual({ text: "replacement", contentType: "text/plain" });
+  });
+
+  it("publishes and replaces the map's HTML page, then withdraws public and individual access", async () => {
+    const current = await seed();
+    const hostname = "lunch.example.com";
+    const created = await op(current, "ana", "card.create", {
+      name: "Lunch",
+      roomId: "private",
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname, name: "Lunch" } },
+    });
+    expect(created.body.ok).toBe(true);
+    const cardId = String(created.body.data?.cardId);
+    const contentType = "text/html; charset=utf-8";
+    const publish = (body: string) =>
+      request(current, "ana", "/op/files.publish", {
+        method: "POST",
+        body,
+        headers: { [INPUT_HEADER]: JSON.stringify({ cardId, path: "index.html", contentType }) },
+      });
+    const date = Math.floor(Date.now() / 1000);
+    const view = (member?: "ana" | "bob" | "stranger") =>
+      inDb(current, (sql) =>
+        resolveContent(
+          sql,
+          { kind: "host", hostname, pathname: "/" },
+          {
+            now: Date.now(),
+            login: member
+              ? {
+                  email: people[member].externalId,
+                  passkey: false,
+                  issuedAt: date,
+                  expiresAt: date + 3600,
+                  token: "test",
+                }
+              : null,
+          },
+        ),
+      );
+    expect((await publish("<p>First</p>")).ok).toBe(true);
+    expect((await view()).kind).toBe("private");
+    const owner = await view("ana");
+    if (owner.kind !== "objects") throw new Error("The owner could not open the first page");
+    const key = owner.keys[0]!;
+    const stored = () => runInDurableObject(stub(current), (instance) => instance.bucket.objects.get(key));
+    expect(await stored()).toEqual({ text: "<p>First</p>", contentType });
+    const everyone = await op(current, "ana", "wire.set", share(cardId));
+    expect(await view()).toMatchObject({ kind: "objects", public: true });
+    expect((await publish("<p>Updated 🍜</p>")).ok).toBe(true);
+    expect(await stored()).toEqual({ text: "<p>Updated 🍜</p>", contentType });
+    expect((await op(current, "ana", "wire.delete", { wireId: everyone.body.data?.wireId })).body.ok).toBe(
+      true,
+    );
+    expect((await view()).kind).toBe("private");
+    const friend = await op(current, "ana", "wire.set", { ...share(cardId), who: "bob" });
+    expect(await view("bob")).toEqual(owner);
+    expect((await view("stranger")).kind).toBe("private");
+    expect((await op(current, "ana", "wire.delete", { wireId: friend.body.data?.wireId })).body.ok).toBe(
+      true,
+    );
+    expect((await view("bob")).kind).toBe("private");
+    expect(await view("ana")).toEqual(owner);
   });
 
   it("creates a single-file site and publishes to its configured address", async () => {

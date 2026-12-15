@@ -51,6 +51,7 @@ export interface MatchContext {
   readonly machines: readonly DropMachine[];
   /** The DNS zones of kitshn, for a default hostname. */
   readonly zones: readonly string[];
+  readonly occupiedHosts?: ReadonlySet<string>;
   /** The edge plugins that are on; null when unknown, which offers every built-in. */
   readonly edgePlugins: ReadonlySet<string> | null;
 }

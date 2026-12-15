@@ -69,6 +69,7 @@ const commonRoutes = {
   "GET /user/tokens/verify": ok({ status: "active" }),
   "GET /accounts": ok([{ id: "acc", name: "Account" }]),
   "GET /zones": ok([{ id: "zone", name: "example.com" }]),
+  "GET /zones/zone/dns_records": ok([]),
   "GET /accounts/acc/access/organizations": ok({ auth_domain: "team.cloudflareaccess.com" }),
   "GET /accounts/acc/access/identity_providers": ok([{ type: "onetimepin" }]),
   "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: "jwt", buckets: [] }),
@@ -239,9 +240,25 @@ const DEAD_V2_BINDINGS = [
 ];
 
 describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
+  const guidedHost = "kitshn.example.com";
   const answers = "Example.com\nme+site@example.com\nsynthetic-token\n";
   it("uses the reviewed address and owner, hides the token and restores the terminal", () => {
-    const { run, plain, modes, secretPuts } = bootstrap(freshRoutes, {}, answers + "y\n");
+    const { run, plain, modes, secretPuts } = bootstrap(
+      {
+        ...freshRoutes,
+        "GET /accounts/acc/access/policies": ok([
+          {
+            name: "kitshn circle Owner",
+            id: "owner",
+            include: [{ email: { email: "Me+site@Example.com" } }],
+          },
+        ]),
+        "GET /accounts/acc/workers/domains": ok([{ hostname: guidedHost, service: "kitshn" }]),
+        [`GET /zones/zone/dns_records?name=${guidedHost}`]: ok([{ type: "AAAA" }]),
+      },
+      {},
+      "Example.com\nMe+Site@Example.com\n  synthetic-token  \ny\n",
+    );
     expect(run.status, run.stderr).toBe(0);
     expect(plain.get("KITSHN_HOST")).toBe("kitshn.example.com");
     expect(plain.get("OWNER_EMAILS")).toBe("me+site@example.com");
@@ -283,6 +300,27 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(calls.some(({ method, path }) => method !== "GET" && !path.endsWith("/telemetry/query"))).toBe(
       false,
     );
+  });
+  it.each([
+    ["DNS record", "GET /zones/zone/dns_records?name=pages.example.com", [{ type: "CNAME" }]],
+    [
+      "another Access application",
+      "GET /accounts/acc/access/apps",
+      [existingApp(`${guidedHost}/join`, "kitshnOther", [])],
+    ],
+    [
+      "different owner rules",
+      "GET /accounts/acc/access/policies",
+      [{ name: "kitshn fresh passkey", include: [{ email: { email: "other@example.com" } }] }],
+    ],
+  ] as const)("checks %s before confirmation or writes", (reason, route, results) => {
+    const { run, calls } = bootstrap({ ...freshRoutes, [route]: ok(results) }, {}, answers + "y\n");
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain(reason);
+    expect(run.stderr).not.toContain("Continue with this account?");
+    expect(
+      calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/telemetry/query")),
+    ).toEqual([]);
   });
   it("does not offer publishing when only the map is installed", () => {
     const { run } = bootstrap({

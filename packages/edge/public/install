@@ -84,13 +84,14 @@ if [ "${1:-}" = --interactive ]; then
   KITSHN_HOST=kitshn.$domain
   printf 'Owner email for sign-in: ' >&2
   read -r KITSHN_OWNER_EMAILS <&3 || die "setup cancelled."
+  KITSHN_OWNER_EMAILS=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rr 'ascii_downcase')
   printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rse 'test("^[^@,[:space:]]+@[^@,[:space:]]+[.][^@,[:space:]]+$")' >/dev/null ||
     die "enter one email address where you can receive a sign-in code."
   trap 'stty "$tty_state" <&3' EXIT
   trap 'exit 1' HUP INT TERM
   stty -echo <&3
   printf 'Cloudflare account API token (hidden): ' >&2
-  IFS= read -r CLOUDFLARE_API_TOKEN <&3 || die "setup cancelled."
+  read -r CLOUDFLARE_API_TOKEN <&3 || die "setup cancelled."
   stty "$tty_state" <&3
   trap - EXIT HUP INT TERM
   printf '\n' >&2
@@ -250,14 +251,33 @@ fi
 if [ "${1:-}" = --interactive ]; then
   [ "$ZONE_NAME" = "$domain" ] || die "enter the Cloudflare zone $ZONE_NAME, then run setup again."
   existing_host=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_HOST") | .text][0] // ""')
-  existing_owners=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "OWNER_EMAILS") | .text][0] // ""')
+  existing_owners=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "OWNER_EMAILS") | .text][0] // "" | ascii_downcase')
   [ -z "$existing_host" ] || [ "$existing_host" = "$KITSHN_HOST" ] || die "this account already runs kitshn at $existing_host. Use that map."
   [ -z "$existing_owners" ] || [ "$existing_owners" = "$KITSHN_OWNER_EMAILS" ] || die "use the original owner email. Manage owners on the existing map."
+  NEED='"Account > Access: Apps and Policies > Edit"'
+  existing_apps=$(api GET "/accounts/$ACCOUNT/access/apps?per_page=1000")
+  # A stopped first install may already have created the sign-in policies. Never silently reuse a different owner.
+  if [ -z "$existing_owners" ]; then
+    existing_policies=$(api GET "/accounts/$ACCOUNT/access/policies?per_page=1000")
+    printf '%s' "$existing_policies" | jq -e --arg owner "$KITSHN_OWNER_EMAILS" '
+      all(.[] | select(.name == "kitshn circle Owner" or .name == "kitshn fresh passkey");
+        [.include[]? | .email.email // "" | ascii_downcase] == [$owner])' >/dev/null ||
+      die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
+  fi
   NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'
   for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
+    printf '%s' "$existing_apps" | jq -e --arg h "$host" '
+      any(.[] | select(((.name // "") | startswith("kitshn ")) | not);
+        any((.domain, .self_hosted_domains[]?, .destinations[]?.uri) | strings; (split("/")[0] | ascii_downcase) == $h))' >/dev/null &&
+      die "another Access application covers $host or one of its paths. Choose another domain."
     domains=$(api GET "/accounts/$ACCOUNT/workers/domains?hostname=$host")
     printf '%s' "$domains" | jq -e --arg h "$host" --arg script "$SCRIPT" 'any(.[]; .hostname == $h and .service != $script)' >/dev/null &&
       die "$host already serves another Worker. Choose another domain."
+    if ! printf '%s' "$domains" | jq -e --arg h "$host" 'any(.[]; .hostname == $h)' >/dev/null; then
+      records=$(api GET "/zones/$ZONE/dns_records?name=$host")
+      printf '%s' "$records" | jq -e 'any(.[]; .type == "A" or .type == "AAAA" or .type == "CNAME")' >/dev/null &&
+        die "$host already has a DNS record. Choose another domain."
+    fi
   done
   say "Map: https://$KITSHN_HOST    Owner: $KITSHN_OWNER_EMAILS"
   say "This installs or updates the kitshn Worker, keeps its existing token or stores the first one, and uses pages.$ZONE_NAME and files.$ZONE_NAME."

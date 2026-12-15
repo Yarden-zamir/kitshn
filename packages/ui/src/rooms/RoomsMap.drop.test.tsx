@@ -84,20 +84,29 @@ function dragOver(target: Element, dt: DataTransfer) {
 }
 
 describe("drops from outside the page", () => {
-  it("offers the same Site dialog from New without publishing on selection", async () => {
-    const { call } = renderApp();
-    await room("Private");
-    const picker = screen.getByLabelText("HTML page") as HTMLInputElement;
-    const open = vi.spyOn(picker, "click");
-    await userEvent.click(screen.getByRole("button", { name: "New" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Publish HTML" }));
-    expect(open).toHaveBeenCalledTimes(1);
-    await userEvent.upload(picker, new File(["<p>Lunch</p>"], "lunch.html", { type: "text/html" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Drop on the map" }));
-    expect(dialog.getByText(/In Private,/)).toBeTruthy();
-    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-    expect(call).not.toHaveBeenCalled();
-  });
+  it.each(["lunch.html", "notes.txt"])(
+    "reviews %s from New Card without creating anything on selection",
+    async (filename) => {
+      const { call } = renderApp({ demo: false });
+      await room("Private");
+      await userEvent.click(screen.getByRole("button", { name: "New" }));
+      await userEvent.click(screen.getByRole("menuitem", { name: "New Card" }));
+      const form = within(await screen.findByRole("dialog", { name: "New Card" }));
+      const picker = form.getByLabelText("Start from a file") as HTMLInputElement;
+      const open = vi.spyOn(picker, "click");
+      await userEvent.type(form.getByLabelText("Name"), "Today");
+      await userEvent.click(form.getByRole("button", { name: "Games" }));
+      await userEvent.click(form.getByRole("button", { name: "Choose file" }));
+      expect(open).toHaveBeenCalledTimes(1);
+      await userEvent.upload(picker, new File(["Lunch"], filename));
+      await screen.findByRole("button", { name: filename.endsWith(".html") ? "Deploy Site" : "Deploy File" });
+      const dialog = within(screen.getByRole("dialog", { name: "New Card" }));
+      expect((dialog.getByLabelText("Name") as HTMLInputElement).value).toBe("Today");
+      expect(dialog.getByRole("button", { name: "Games" }).getAttribute("aria-pressed")).toBe("true");
+      await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+      expect(call).not.toHaveBeenCalled();
+    },
+  );
   it("frames the Room under the drag and keeps it while the drag crosses the cards inside", async () => {
     renderApp();
     const games = await room("Games");
@@ -149,7 +158,9 @@ describe("drops from outside the page", () => {
           wires: graph.wires
             .filter(({ targetId, who }) => targetId === KITSHN_ROOM_ID && who === viewer)
             .map((wire) => ({ ...wire, who: owners.id, needsPasskey: false })),
-          cards: graph.cards.filter((card) => isZoneCard(card) || card.id === PLACE_EDGE_ID),
+          cards: graph.cards
+            .filter((card) => isZoneCard(card) || card.id === PLACE_EDGE_ID)
+            .map((card) => (isZoneCard(card) ? { ...card, name: "My domain" } : card)),
         },
       });
       const { call } = renderApp({ source, demo: false });

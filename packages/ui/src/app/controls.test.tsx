@@ -303,6 +303,27 @@ describe("App card tabs", () => {
     expect(await screen.findByText("example/Notes")).toBeTruthy();
   });
 
+  it.each(["editable", "staging", "view only"] as const)(
+    "shows replacement only on editable edge Sites (%s)",
+    async (mode) => {
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      const snapshot = await source.load();
+      vi.spyOn(source, "load").mockResolvedValue({
+        ...snapshot,
+        ...(mode === "view only"
+          ? { admin: false, viewer: snapshot.graph.members.find((m) => m.id === "dana")!.id }
+          : {}),
+        siteReleases:
+          mode === "staging" ? { "trek-site": { revision: "next", active: null, state: "staging" } } : {},
+      });
+      render(<App demo source={source} />);
+      await room("Sites");
+      fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
+      await screen.findByRole("tab", { name: "Overview" });
+      expect(Boolean(screen.queryByRole("region", { name: "File upload" }))).toBe(mode === "editable");
+      if (mode === "staging") expect(screen.getByText(/This site uses releases/)).toBeTruthy();
+    },
+  );
   it("opens the Active Site tab of a site card, and saves its config through the site source", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const configure = vi.spyOn(source.sites, "configure");
@@ -566,7 +587,7 @@ describe("topbar + menu", () => {
       within(screen.getByRole("menu", { name: "New" }))
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["New Room", "New Card", "Publish HTML", "New Member", "Add machine"]);
+    ).toEqual(["New Room", "New Card", "New Member", "Add machine"]);
     await userEvent.click(screen.getByRole("menuitem", { name: "New Member" }));
     expect(await dialog("New Member")).toBeTruthy();
   });

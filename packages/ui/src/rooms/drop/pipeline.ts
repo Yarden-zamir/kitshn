@@ -1,6 +1,14 @@
 // The drop code that App.tsx loads with `import()` on the first drop on the map, so neither the first load of the map
 // nor the `/ask` page pays for the matchers, the executors and the tar packer.
-import { isZoneCard, type CardId, type Graph, type RoomId, isMachineCard } from "@kitshn/core/client";
+import {
+  cardHostnames,
+  isZoneCard,
+  zoneOfCard,
+  type CardId,
+  type Graph,
+  type RoomId,
+  isMachineCard,
+} from "@kitshn/core/client";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { cardFace } from "../face.ts";
 import { DropFailed } from "./deploy.ts";
@@ -18,7 +26,7 @@ export type DropPlan =
   | { readonly kind: "choose"; readonly candidates: readonly DropCandidate[] }
   | { readonly kind: "run"; readonly choice: DropCandidate };
 
-/** Reads a taken drop and matches it. `runAtOnce: false` (the demo map) always lets the person choose. */
+/** Reads a taken drop and matches it. `runAtOnce: false` (the demo map and file picker) always lets the person choose. */
 export async function planDrop(taken: TakenDrop, ctx: MatchContext, runAtOnce: boolean): Promise<DropPlan> {
   const candidates = await matchDropPayload(await normalizeTaken(taken), ctx);
   if (candidates.length === 0) return { kind: "none" };
@@ -34,17 +42,26 @@ export const leftCardsOf = (error: unknown): readonly CardId[] =>
  * The context of a drop on `roomId`, from the live map. `plugins` is the `plugins.list` read, or null when the viewer
  * cannot list plugins (owners only): the machine cards stand in, and every built-in edge plugin counts as on.
  */
-export function matchContextOf(graph: Graph, roomId: RoomId, plugins: PluginsList | null): MatchContext {
+export function matchContextOf(
+  graph: Graph,
+  roomId: RoomId,
+  plugins: PluginsList | null,
+  adminHost?: string,
+): MatchContext {
   const cards = [...graph.cards.values()];
   const places = cards.filter(isMachineCard).map((card) => {
     const face = cardFace(card);
     return { id: card.id, name: face.title, online: face.status === "online" };
   });
-  const zones = cards.flatMap((card) => (isZoneCard(card) ? [card.name] : []));
+  const zones = cards.flatMap((card) => (isZoneCard(card) ? [zoneOfCard(card.id)] : []));
   return {
     roomId,
     machines: dropMachinesOf(plugins, places),
     zones,
+    occupiedHosts: new Set([
+      ...cards.flatMap(cardHostnames),
+      ...(adminHost ? [adminHost.toLowerCase()] : []),
+    ]),
     edgePlugins:
       plugins === null
         ? null

@@ -93,7 +93,7 @@ import { SiteCardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { publicGate, kernelGate } from "../rooms/impact.ts";
+import { cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -157,6 +157,7 @@ interface DropChoice {
   readonly candidates: readonly DropCandidate[];
   readonly roomId: RoomId;
   readonly ops: DropOps;
+  readonly fromPicker: boolean;
 }
 
 const cardsText = (count: number) => (count === 1 ? "1 card" : `${count} cards`);
@@ -279,7 +280,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
-  const sitePicker = useRef<HTMLInputElement>(null);
   /** The card that a panel points at on the map. */
   const [spotlight, setSpotlight] = useState<CardId | null>(null);
   /** The app cards whose app this tab removed or tore down, so their delete needs no warning. */
@@ -612,7 +612,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** Prevents a second drop from overwriting the first while it is still reading or running at once. */
   const dropBusy = useRef(false);
 
-  const runDrop = async (roomId: RoomId, taken: TakenDrop) => {
+  const runDrop = async (roomId: RoomId, taken: TakenDrop, pickedName?: string) => {
     if (ready === null) return;
     const graphNow = ready;
     store.setNotice("Reading the drop…");
@@ -631,7 +631,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     const drop = await loadDrop().catch(failed("Could not load the drop code"));
     if (drop === null) return;
     const plan = await drop
-      .planDrop(taken, drop.matchContextOf(graphNow, roomId, await plugins), !demo)
+      .planDrop(
+        taken,
+        drop.matchContextOf(graphNow, roomId, await plugins, window.location.hostname),
+        !demo && pickedName === undefined,
+      )
       .catch(failed("Could not read the drop"));
     if (plan === null) return;
     if (plan.kind === "none") {
@@ -643,7 +647,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (plan.kind === "choose") {
       store.setNotice(null);
       const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
-      setDropChoice({ candidates: plan.candidates, roomId, ops });
+      const candidates = pickedName
+        ? plan.candidates.map((choice) => ({ ...choice, defaultTitle: pickedName }))
+        : plan.candidates;
+      if (pickedName !== undefined) setNewCard(false);
+      setDropChoice({ candidates, roomId, ops, fromPicker: pickedName !== undefined });
       return;
     }
     const { choice } = plan;
@@ -655,13 +663,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (result !== null) dropDone(result, choice);
   };
 
-  const dropOn = async (roomId: RoomId, taken: TakenDrop) => {
+  const dropOn = async (roomId: RoomId, taken: TakenDrop, pickedName?: string) => {
     if (dropBusy.current) {
       store.setNotice("Wait for the current drop to finish.");
       return;
     }
     dropBusy.current = true;
-    await runDrop(roomId, taken).finally(() => {
+    await runDrop(roomId, taken, pickedName).finally(() => {
       dropBusy.current = false;
     });
   };
@@ -690,29 +698,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
-  const pickSite = (file: File | undefined) => {
-    if (!file || !ready || !snapshot) return;
-    if (!/\.html?$/i.test(file.name)) {
-      store.setNotice("Choose an HTML file to publish a site.");
-      return;
-    }
-    const gate = kernelGate(
-      ready,
-      snapshot.viewer,
-      {
-        op: "card.create",
-        input: { name: "New site", roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: {} },
-      },
-      now,
-      { complete: snapshot.admin, pauseMode: snapshot.pauseMode },
-    );
-    if (gate.kind === "deny" || !ready.rooms.has(PRIVATE_ROOM_ID)) {
-      store.setNotice(gate.kind === "deny" ? gate.reason : "Drop the page on a Room you control.");
-      return;
-    }
-    void dropOn(PRIVATE_ROOM_ID, { looseFiles: [file], entries: [], plain: "", uriList: "" });
-  };
-
   /** What `+` of the topbar and the palette create. */
   const creates = [
     { id: "new-room", label: "New Room", icon: "folder", keywords: "add room", run: () => setNewRoom(true) },
@@ -720,15 +705,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       id: "new-card",
       label: "New Card",
       icon: "card",
-      keywords: "add card secret value store file site",
+      keywords: "add card secret value store file site upload publish html",
       run: () => setNewCard(true),
-    },
-    {
-      id: "publish-site",
-      label: "Publish HTML",
-      icon: "globe",
-      keywords: "site page upload file website",
-      run: () => sitePicker.current?.click(),
     },
     {
       id: "new-member",
@@ -889,17 +867,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   return (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
-        <input
-          hidden
-          ref={sitePicker}
-          type="file"
-          accept=".html,.htm"
-          aria-label="HTML page"
-          onChange={(event) => {
-            pickSite(event.target.files?.[0]);
-            event.target.value = "";
-          }}
-        />
         <header className="topbar">
           <button
             type="button"
@@ -1301,6 +1268,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Suspense fallback={null}>
             <DropDialog
               candidates={dropChoice.candidates}
+              fromPicker={dropChoice.fromPicker}
               roomId={dropChoice.roomId}
               rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}
               publicRooms={publicRoomIds(ready, now)}
@@ -1320,6 +1288,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               map.current?.focusRoom(roomId);
               openCardPanel(cardId);
             }}
+            onPick={(file, roomId, title) =>
+              dropOn(roomId, { looseFiles: [file], entries: [], plain: "", uriList: "" }, title)
+            }
             onClose={() => setNewCard(false)}
           />
         )}
@@ -1835,7 +1806,9 @@ function CardPanel({
         )}
         {driver === "site" &&
           card.placeId === PLACE_EDGE_ID &&
-          (site && snapshot.siteReleases[card.id]?.active ? (
+          snapshot.pauseMode === "off" &&
+          cardOpGate(graph, snapshot.viewer, card, "control", "files.publish", now).kind !== "deny" &&
+          (site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
           ) : (
             <FileViewer

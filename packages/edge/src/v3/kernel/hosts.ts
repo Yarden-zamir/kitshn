@@ -1,13 +1,6 @@
 // The hostnames that cards hold: in their body, or as a tunnel exposure that the daemon of their place reported
 // (connect.ts). Every comparison uses lowercase, as DNS does, so `App.example.com` cannot pass as a second hostname.
-import {
-  workloadDriver,
-  addressConfigs,
-  runsOn,
-  type CardCapabilities,
-  type CardId,
-  type Graph,
-} from "@kitshn/core";
+import { workloadDriver, cardHostnames, runsOn, type CardId, type Graph } from "@kitshn/core";
 import { Schema } from "effect";
 import { Service } from "../../../../daemon/src/v3/protocol.ts";
 import { CardIdSchema } from "../plugins/contract.ts";
@@ -162,36 +155,7 @@ export function daemonTunnels(
   return result;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const texts = (value: unknown): string[] =>
-  typeof value === "string"
-    ? [value]
-    : Array.isArray(value)
-      ? value.filter((each): each is string => typeof each === "string")
-      : [];
-
-/** The lowercase host of one address: the host of a URL, else the text itself. null for an empty text or a bad URL. */
-function hostOf(text: string): string | null {
-  const trimmed = text.trim().toLowerCase();
-  if (!trimmed.includes("://")) return trimmed === "" ? null : trimmed;
-  return URL.canParse(trimmed) ? new URL(trimmed).hostname : null;
-}
-
-/** Every hostname that a card body names: `hostname`, `hostnames`, `address` and the v2 `addresses`, in lowercase. */
-/** The hostnames that a card holds in the configs of its workload and external capabilities (`addressConfigs`). */
-export const cardHostnames = (card: { readonly capabilities: CardCapabilities }): string[] => [
-  ...new Set(addressConfigs(card).flatMap(configHostnames)),
-];
-
-/** The hostnames that one config names: `hostname`, `hostnames`, `address` and the kitshn 2 copy `v2.addresses`. */
-export function configHostnames(body: unknown): string[] {
-  if (!isRecord(body)) return [];
-  const v2 = isRecord(body["v2"]) ? body["v2"]["addresses"] : undefined;
-  const all = [body["hostname"], body["hostnames"], body["address"], v2].flatMap(texts);
-  return [...new Set(all.flatMap((text) => hostOf(text) ?? []))];
-}
+export { cardHostnames, configHostnames } from "@kitshn/core";
 
 /**
  * The hostnames that cards hold, and the card of each: every card body, then the daemon exposures of every bucket

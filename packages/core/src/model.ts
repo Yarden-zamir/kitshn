@@ -38,6 +38,9 @@ export function zoneCardId(zone: string): CardId | null {
   return `zone-${name.replaceAll(".", "_")}` as CardId;
 }
 
+/** The domain of a zone card, from its fixed id (`zoneCardId`). */
+export const zoneOfCard = (cardId: CardId): string => cardId.slice("zone-".length).replaceAll("_", ".");
+
 /** The zone card ids that may hold a hostname, the longest zone first: `a.b.c` gives `a.b.c`, `b.c`, then `c`. */
 export function zoneCardIdsOf(hostname: string): CardId[] {
   const labels = hostname.trim().toLowerCase().split(".");

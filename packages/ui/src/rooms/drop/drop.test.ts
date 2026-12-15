@@ -178,6 +178,10 @@ describe("files", () => {
     ]) {
       const site = await pick(payload, "files:site");
       expect(site.suggestHostname?.("New Name")).toBe("new-name.example.com");
+      for (const name of ["Kitshn", "pages", "files", "kitshn-s-laptop"])
+        expect(site.suggestHostname?.(name)).toBeUndefined();
+      const taken = await pick(payload, "files:site", ctx({ occupiedHosts: new Set(["taken.example.com"]) }));
+      expect(taken.suggestHostname?.("Taken")).toBeUndefined();
       expect(input(site).hostname).toBeNull();
       const noZone = await pick(payload, "files:site", ctx({ zones: [] }));
       expect(noZone.suggestHostname?.("New Name")).toBeUndefined();

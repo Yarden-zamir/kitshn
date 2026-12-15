@@ -5,6 +5,7 @@ import {
   cardTarget,
   isZoneCard,
   evaluateRule,
+  zoneOfCard,
   zoneCardId,
   zoneCardIdsOf,
   type CardId,
@@ -47,8 +48,7 @@ export function syncZoneCards(sql: SqlStorage, zones: readonly string[]): void {
   }
 }
 
-/** The domain of a zone card, from its fixed id (`zoneCardId`). */
-export const zoneOfCard = (cardId: CardId): string => cardId.slice("zone-".length).replaceAll("_", ".");
+export { zoneOfCard } from "@kitshn/core";
 
 /** The zone card that governs a hostname: the card of its longest zone that has one, or null. */
 export function zoneCardOf(graph: Graph, hostname: string): CardId | null {
