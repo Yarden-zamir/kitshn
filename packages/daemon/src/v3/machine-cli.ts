@@ -8,6 +8,7 @@
 import type { CliIo, Fetch } from "kitshn/v3";
 import { CliError, errorText } from "kitshn/cli-error";
 import { shellLine, wantsColor } from "kitshn/help";
+import { processInput } from "kitshn/process-io";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { text } from "node:stream/consumers";
@@ -222,8 +223,8 @@ export const processIo = (version: string): MachineIo => ({
   err: (line) => console.error(line),
   write: writeTo(process.stdout),
   writeErr: writeTo(process.stderr),
-  stdin: () => text(process.stdin),
-  input: () => process.stdin,
+  stdin: () => text(processInput()),
+  input: processInput,
   onSignal: (handler) => {
     const listeners = LOCAL_SIGNALS.map((name) => [`SIG${name}`, () => handler(name)] as const);
     for (const [signal, listener] of listeners) process.on(signal, listener);
