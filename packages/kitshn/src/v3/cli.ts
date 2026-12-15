@@ -101,6 +101,7 @@ import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
+import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
@@ -1671,6 +1672,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     // Help needs no server and no login, so it goes before every other check.
     const helpFlag = own.includes("--help") || own.includes("-h");
     if (command === undefined && (own.length === 0 || helpFlag)) return help(undefined, io, scope);
+    const problem = validateCommand(argv, scope);
+    if (problem !== null) return usage(problem);
     if (command === "help") return help(loose[1] ?? (helpFlag ? "help" : undefined), io, scope);
     if (command !== undefined && !COMMANDS.has(command)) {
       io.err(`kitshn: ${unknownCommand(command, scope)}`);
@@ -1701,8 +1704,6 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       return usage(errorText(error));
     }
     const { values, positionals } = parsed;
-    if (values["wait-for-approval"] !== undefined && command !== "deploy")
-      return usage("--wait-for-approval goes with deploy.");
     const rest = positionals.slice(1);
     if (command === "skill") {
       if (sub !== "show" || own.length !== 2 || tail.length) return usage("Use kitshn skill show.");
@@ -1777,16 +1778,6 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       json: values.json ?? false,
       timeoutMs: timeoutOf(values.timeout),
     };
-    // The flags of clip and paste mean nothing elsewhere: `-c` in `kitshn run box sh -c ...` must not vanish silently.
-    const clipFlag = (["to", "from", "once", "clear", "copy"] as const).find(
-      (flag) => values[flag] !== undefined,
-    );
-    if (clipFlag !== undefined && command !== "clip" && command !== "paste")
-      return usage(`--${clipFlag} goes with clip or paste, not ${command}.`);
-    if (values.offline !== undefined && command !== "send")
-      return usage(`--offline goes with send, not ${command}.`);
-    if (values.out !== undefined && !(command === "run" && values.sync === true))
-      return usage("--out goes with run --sync: it names a path to copy back from the scratch folder.");
     switch (command) {
       case "deploy": {
         const wait = values["wait-for-approval"];
@@ -1814,6 +1805,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000)
           return usage("--tail takes a number from 1 to 5000.");
         const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
+        if (values.tail !== undefined && kind !== "compose") return usage(logLimitError(kind));
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "share": {

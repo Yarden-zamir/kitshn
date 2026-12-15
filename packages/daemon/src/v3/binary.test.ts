@@ -3,26 +3,31 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildCli, invoke, isolatedEnv } from "./binary-fixture.ts";
+
+const folder = mkdtempSync(join(tmpdir(), "k3-"));
+const binary = join(folder, "kitshn");
+const cli = join(folder, "kitshn.mjs");
+beforeAll(() => {
+  const build = spawnSync("bun", ["build", "src/v3/main.ts", "--compile", `--outfile=${binary}`], {
+    cwd: new URL("../..", import.meta.url).pathname,
+    encoding: "utf8",
+    env: isolatedEnv(folder),
+    timeout: 45_000,
+  });
+  expect(build.status, build.stderr).toBe(0);
+}, 60_000);
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe("the compiled daemon", () => {
   // A module that main.ts loads and that imports a value of main.ts waits for the entry, which waits for it: from source
   // every command runs, but the release binary hangs, and an update strands the machine. So each kind of command that
   // loads its own modules runs here once: `run` (daemon.ts), `status` (machine-cli.ts) and a setup command
   // (setup-cli.ts).
-  const folder = mkdtempSync(join(tmpdir(), "k3-"));
-  const binary = join(folder, "kitshn");
   const machineFile = join(folder, "machine.json");
-  beforeAll(() => {
-    const build = spawnSync("bun", ["build", "src/v3/main.ts", "--compile", `--outfile=${binary}`], {
-      cwd: new URL("../..", import.meta.url).pathname,
-      encoding: "utf8",
-    });
-    expect(build.status, build.stderr).toBe(0);
-  }, 60_000);
-  afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
   const run = (...args: string[]) =>
-    spawnSync(binary, args, { encoding: "utf8", env: { ...process.env, HOME: folder }, timeout: 20_000 });
+    spawnSync(binary, args, { encoding: "utf8", env: isolatedEnv(folder), cwd: folder, timeout: 20_000 });
 
   it("starts: it reaches its machine files instead of hanging on the import of its modules", () => {
     const ran = run("run", "--data", folder, "--config", machineFile);
@@ -60,3 +65,103 @@ describe("the compiled daemon", () => {
     expect(readFileSync(join(app, "kitshn-env.d.ts"), "utf8")).toContain("defineApp");
   });
 });
+
+describe.each([
+  { name: "npm CLI", executable: ["node", cli] },
+  { name: "compiled daemon", executable: [binary] },
+])("$name argument handling", ({ name, executable }) => {
+  if (name === "npm CLI") beforeAll(() => buildCli(folder, cli), 60_000);
+
+  it("shows help for a subcommand without a server or login", async () => {
+    const result = await invoke(executable, "asks wait arbitrary --help", "offline");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("asks wait");
+    expect(result.calls).toEqual([]);
+  });
+
+  it("checks grammar before resolving the caller's identity", async () => {
+    const result = await invoke(executable, "deploy web", "invalid");
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.stderr).toContain("--app web");
+    expect(result.calls).toEqual([]);
+  });
+
+  it.each([
+    ["deploy web", /--app web/],
+    ["deploy --check", /\bkitshn check\b/],
+    ["restart box api", /--service/],
+    ["rollback box r-41", /--release/],
+    ["op jobs.list --arg cardId=box", /JSON|tool call/],
+    ["tool call state.read --passkey", /--passkey/],
+    ["op state.read --passkey --passkey", /--passkey/],
+    ["logs box --plugin cf-app --tail 1", /--tail/],
+    ["check --json", /--json/],
+    ["run box df -h", /--/],
+  ] as const)("rejects %s before running a recipe or sending any request", async (command, hint) => {
+    const result = await invoke(executable, command);
+    expect({ code: result.code, calls: result.calls, evaluated: result.evaluated }, result.stderr).toEqual({
+      code: 2,
+      calls: [],
+      evaluated: false,
+    });
+    expect(result.stderr).toMatch(hint);
+  });
+
+  it("deploy --app web requests approval for web alone", async () => {
+    const result = await invoke(executable, "deploy --app web");
+    expect(result.code, result.stderr).toBe(3);
+    expect(result.evaluated).toBe(true);
+    expect(result.calls).toMatchObject([
+      { path: "/op/deploy.context" },
+      { path: "/op/release.deploy", input: { cardId: "web" } },
+    ]);
+  });
+
+  it.each([
+    ["restart box --service api", "/op/compose.restart", { cardId: "box", service: "api" }],
+    ["rollback box --release r-41", "/op/compose.rollback", { cardId: "box", releaseTag: "r-41" }],
+    ["op state.read --passkey", "/op/passkey/state.read", {}],
+    ["logs box --plugin compose --tail 1", "/op/compose.logs", { cardId: "box", tail: 1 }],
+  ] as const)("preserves the requested arguments for %s", async (command, path, input) => {
+    const result = await invoke(executable, command);
+    expect(result.code, result.stderr).toBe(3);
+    expect(result.calls.filter((call) => call.path !== "/op/deploy.context")).toMatchObject([
+      { path, input },
+    ]);
+  });
+
+  it("keeps repeated tool arguments", async () => {
+    const result = await invoke(executable, "tool call card.move --arg cardId=box --arg toRoomId=home");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.calls).toMatchObject([
+      {
+        path: "/mcp",
+        input: {
+          method: "tools/call",
+          params: { name: "card.move", arguments: { cardId: "box", toRoomId: "home" } },
+        },
+      },
+    ]);
+  });
+
+  it.each([{ argv: ["df", "-h"] }, { argv: ["echo", "--as-machine", "--help", "--", "two words"] }])(
+    "passes $argv through after --",
+    async ({ argv }) => {
+      const result = await invoke(executable, ["run", "box", "--", ...argv]);
+      expect(result.code, result.stderr).toBe(3);
+      expect(result.calls).toMatchObject([
+        { path: "/op/state.read" },
+        { path: "/op/exec.run", input: { cardId: "place-1", argv } },
+      ]);
+    },
+  );
+});
+
+it.each(["--as-machine state --as-machine", "--as-machine deploy --as-machine"])(
+  "the daemon rejects duplicate identity flags before routing %s",
+  async (command) => {
+    const result = await invoke([binary], command, "offline");
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.stderr).toContain("--as-machine");
+  },
+);

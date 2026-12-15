@@ -658,6 +658,16 @@ async function app(
   io: MachineIo,
   shim = false,
 ): Promise<number> {
+  if (!shim) {
+    const { validateCommand } = await import("kitshn/grammar");
+    const problem = validateCommand(argv, "daemon");
+    if (problem !== null) {
+      const { usageHint } = await import("kitshn/help");
+      const hint = argv[0] && !argv[0].startsWith("-") ? usageHint(argv[0], "daemon", argv[1]) : "";
+      io.err(`kitshn: ${problem}${hint ? "\n" + hint : ""}`);
+      return 2;
+    }
+  }
   const { runCli, runSshShim, COMMANDS, COMPLETE_COMMAND, SERVER_COMMANDS, SSH_PROXY_FLAG, isLocalSshAgent } =
     await import("kitshn/v3");
   // The ProxyCommand of `kitshn ssh` joins the Session of its parent, so it needs no identity.

@@ -6,6 +6,10 @@ The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, k
 
 Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
 
+**Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags and flags the chosen command ignores. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
+
+Use `restart box --service api` and `rollback box --release r-41` to select a service or revision. Pass JSON to `op`. Use `tool call <tool> --arg key=value` for named tool arguments. Only `op` supports `--passkey` for a direct operation call. Put the remote command after `--`, as in `kitshn run box -- df -h`.
+
 ```sh
 export KITSHN_SERVER=https://kitshn.example.com
 kitshn login

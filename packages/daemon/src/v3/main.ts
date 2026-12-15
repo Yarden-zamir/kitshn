@@ -153,6 +153,8 @@ export function parseCommand(
   }
   if (name === undefined || name === AS_MACHINE || name === "--help" || name === "-h")
     return { kind: "help", command: null };
+  if (name === "help" && rest.filter((word) => !word.startsWith("-")).length > 1)
+    return { kind: "usage", command: "help", error: "help takes one command." };
   if (name === "help") {
     // `kitshn help --help` is the help of help; `kitshn help --as-machine run` the help of run.
     const target = rest.find((word) => !word.startsWith("-"));
@@ -201,6 +203,7 @@ export function parseCommand(
   try {
     parsed = parseArgs({
       args: rest,
+      tokens: true,
       allowPositionals: true,
       options: {
         data: { type: "string" },
@@ -214,6 +217,16 @@ export function parseCommand(
   } catch (error) {
     return usage(error instanceof Error ? error.message : String(error));
   }
+  const seen = new Set<string>();
+  for (const token of parsed.tokens) {
+    if (token.kind === "option-terminator") return usage(`${name} takes no command after --.`);
+    if (token.kind !== "option") continue;
+    if (seen.has(token.name)) return usage(`Pass --${token.name} only once.`);
+    seen.add(token.name);
+    if (token.value === "") return usage(`--${token.name} needs a value.`);
+  }
+  if ((name === "status" || name === "mesh") && seen.has("server"))
+    return usage(`${name} takes no --server.`);
   const positionals = name === "inspect" ? parsed.positionals.slice(1) : parsed.positionals;
   if (positionals.length > 0) return usage(`unexpected argument ${positionals.join(" ")}`);
   const { values } = parsed;
@@ -324,10 +337,17 @@ async function main() {
       process.exit(await cli.runMachineCommand(command, cli.processIo(VERSION)));
       return;
     }
-    case "setup":
+    case "setup": {
+      const { validateCommand } = await import("kitshn/grammar");
+      const problem = validateCommand(process.argv.slice(2), "daemon");
+      if (problem !== null) {
+        console.error(`kitshn: ${problem} Run kitshn ${command.name} --help.`);
+        process.exit(2);
+      }
       // It loads only here, so `kitshn run` keeps its small start (K-629).
       await (await import("./setup-cli.ts")).runSetupCommand(command.name, command.args);
       return;
+    }
     case "job-shim":
       await (await import("./job-shim.ts")).runJobShim(command.folder);
       process.exit(0);

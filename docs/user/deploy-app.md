@@ -123,7 +123,7 @@ Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3
 ## Recover a deploy
 
 - If a key fails validation, check its source and preview policy. After a store change, `kitshn redeploy web-prod` refreshes the values. A GitHub parameter can require another workflow dispatch.
-- For a machine build, check that the daemon is online. Read `kitshn logs web-prod --tail 50` and `kitshn stats web-prod`. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
+- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` only for Compose history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
 - To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 - For a Site, check **Releases** after activation. A route can still await verification. If cleanup fails, keep the new Site active and retry the printed `release.activate` command with the same identity. Finish cleanup before another release.
 - Before you [move a Worker or Compose app to a site](places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.

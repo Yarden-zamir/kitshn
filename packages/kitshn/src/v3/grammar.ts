@@ -1,0 +1,223 @@
+// Validate before identity selection. Only the words on our side of -- belong to Kitshn.
+import { parseArgs, type ParseArgsConfig } from "node:util";
+import { COMMAND_SPECS, flagsFor, specsNamed, type Scope, type CommandSpec } from "./commands.ts";
+
+const valueFlags = new Set(
+  COMMAND_SPECS.flatMap((spec) =>
+    flagsFor(spec, "daemon")
+      .filter((flag) => flag.value !== undefined)
+      .map((flag) => "--" + flag.name),
+  ),
+);
+
+/** Locate the command without treating a global flag value as its name. */
+function commandName(words: readonly string[]) {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (!word.startsWith("-")) return word;
+    if (valueFlags.has(word)) i++;
+  }
+  return undefined;
+}
+
+function optionsOf(spec: CommandSpec, scope: Scope) {
+  const options: NonNullable<ParseArgsConfig["options"]> = Object.create(null);
+  for (const flag of flagsFor(spec, scope)) {
+    options[flag.name] = {
+      type: flag.value === undefined ? "boolean" : "string",
+      ...(flag.multiple ? { multiple: true } : {}),
+      ...(flag.short ? { short: flag.short } : {}),
+    };
+  }
+  return options;
+}
+
+/** Return only syntax guidance. A rejected operand may be a secret or untrusted app text. */
+function extra(name: string, args: readonly string[]) {
+  const example = (at: number, fallback: string) => (/^[\w.-]+$/.test(args[at] ?? "") ? args[at] : fallback);
+  switch (name) {
+    case "deploy":
+      return `To deploy one app, use kitshn deploy --app ${example(0, "<key>")}.`;
+    case "restart":
+      return `Use kitshn restart ${example(0, "<card>")} --service ${example(1, "<name>")}.`;
+    case "rollback":
+      return `Use kitshn rollback ${example(0, "<card>")} --release ${example(1, "<tag>")}.`;
+    case "vault set":
+      return "vault set takes no value argument, which ps would show. Pipe the value on stdin.";
+    case "send":
+      return "send takes one file and one machine.";
+    default:
+      return `${name} takes no extra arguments.`;
+  }
+}
+
+export function logLimitError(kind: string) {
+  return `--tail is unavailable for ${kind} logs. Omit --tail or use it with Compose history.`;
+}
+
+/** A null result permits parsing by the handler. This never reads files, credentials or server state. */
+export function validateCommand(argv: readonly string[], scope: Scope): string | null {
+  const at = argv.indexOf("--");
+  const own = at < 0 ? argv : argv.slice(0, at);
+  const tail = at < 0 ? [] : argv.slice(at + 1);
+  if (scope === "daemon" && (argv[0] === "--version" || argv[0] === "-v"))
+    return argv.length === 1 ? null : "Use kitshn version --json for JSON output.";
+  const name = commandName(own);
+  if (name === undefined)
+    return (own.length === 0 && at < 0) || own.includes("--help") || own.includes("-h")
+      ? null
+      : "Name a command. Run kitshn --help.";
+  const specs = specsNamed(name, scope);
+  // Keep the existing unknown-command suggestions, help and private completion protocol.
+  if (!specs.length || name === "__complete" || own.includes("--help") || own.includes("-h")) return null;
+  const first = own[own.indexOf(name) + 1];
+  const spec =
+    specs.find(
+      (s) =>
+        s.scope === "daemon" &&
+        (name === "ssh"
+          ? first === "install"
+          : name === "skill"
+            ? first !== "show"
+            : name === "run"
+              ? at < 0 && (first === undefined || first.startsWith("-"))
+              : true),
+    ) ?? specs[0]!;
+  const options = optionsOf(spec, scope);
+  let parsed;
+  try {
+    parsed = parseArgs({ args: [...own], allowPositionals: true, options, tokens: true });
+  } catch (error) {
+    if (name === "deploy" && own.includes("--check"))
+      return "deploy takes no --check. Use kitshn check to validate a recipe.";
+    if (name === "op" && own.some((w) => w === "--arg" || w.startsWith("--arg=")))
+      return "op takes JSON. Pass a JSON argument or use kitshn tool call <tool> --arg key=value.";
+    if (name === "do" && own.includes("--env"))
+      return "An Action takes no --env. Use --secrets for its environment.";
+    if (own.includes("--offline") && name !== "send") return `--offline goes with send, not ${name}.`;
+    if (name === "tool" && own.includes("--passkey"))
+      return "tool does not support --passkey. For an operation that needs caller proof use kitshn op <name> --passkey.";
+    // parseArgs suggests moving unknown options after -- even for commands with no passthrough.
+    const option =
+      error instanceof Error ? /Unknown option '(-[a-zA-Z0-9-]+)'/.exec(error.message)?.[1] : null;
+    return option
+      ? `${name} takes no ${option}.`
+      : error instanceof Error
+        ? error.message
+        : "Invalid command flags.";
+  }
+  const [, ...rest] = parsed.positionals;
+  const sub = spec.subcommands?.find((s) => s.name === rest[0]);
+  if (spec.subcommands && !sub && spec.arity === undefined)
+    return `${name} takes ${spec.subcommands.map((s) => s.name).join(", ")}.`;
+  const form = sub ?? spec;
+  const label = sub ? name + " " + sub.name : name;
+  const operands = sub ? rest.slice(1) : rest;
+  const allowed = flagsFor(spec, scope, sub?.name ?? "");
+  const seen = new Set<string>();
+  for (const token of parsed.tokens) {
+    if (token.kind !== "option") continue;
+    const flag = allowed.find((f) => f.name === token.name);
+    if (!flag) return `${label} takes no --${token.name}.`;
+    if (seen.has(token.name) && !flag.multiple) return `Pass --${token.name} only once.`;
+    seen.add(token.name);
+    if (token.value === "") return `--${token.name} needs a value.`;
+    if (
+      typeof flag.completes === "object" &&
+      token.value !== undefined &&
+      !flag.completes.values.includes(token.value)
+    )
+      return `--${token.name} takes ${flag.completes.values.join(" or ")}.`;
+  }
+  const has = (f: string) => seen.has(f);
+  const v = parsed.values;
+  if (at >= 0 && !form.passthrough) return `${label} takes no command after --.`;
+  const arity = form.arity ?? 0;
+  const [min, max] = typeof arity === "number" ? [arity, arity] : arity;
+  if (operands.length > max) return extra(label, operands);
+  if (operands.length < min || operands.slice(0, min).some((word) => word === "")) {
+    if (name === "send") return "send needs a file and a machine.";
+    if (name === "vault") return `${label} needs ${operands[0] ? "a key" : "a store"}.`;
+    return `${label} needs ${min === 1 ? "an argument" : min + " arguments"}.`;
+  }
+  if (spec.scope === "daemon") {
+    // Setup handlers take the subcommand or code first and read separate flag values.
+    if ((sub || name === "join") && first !== rest[0]) return `Put the ${name} argument before its flags.`;
+    for (const token of parsed.tokens) {
+      if ((sub || name === "join") && token.kind === "option" && token.inlineValue)
+        return `Give --${token.name} its value as a separate word.`;
+    }
+    if (name === "join" && !has("server")) return "join needs --server <address>.";
+    if (has("lines") && !(Number.isInteger(Number(v.lines)) && Number(v.lines) > 0))
+      return "--lines takes a positive whole number.";
+    return null;
+  }
+  if (has("timeout") && name !== "asks" && (!has("json") || has("detach")))
+    return "--timeout goes with --json, and not with --detach.";
+  if (has("timeout") && !(Number.isFinite(Number(v.timeout)) && Number(v.timeout) >= 0))
+    return "--timeout takes seconds.";
+  if (has("wait-for-approval")) {
+    const ms = Math.round(Number(v["wait-for-approval"]) * 1000);
+    if (!(ms > 0 && ms <= 86400000)) return "--wait-for-approval takes positive seconds up to 86400.";
+  }
+  if (has("port") && !(Number.isInteger(Number(v.port)) && Number(v.port) >= 1 && Number(v.port) <= 65535))
+    return "--port takes a number from 1 to 65535.";
+  if (has("tail")) {
+    if (!(Number.isInteger(Number(v.tail)) && Number(v.tail) >= 1 && Number(v.tail) <= 5000))
+      return "--tail takes a number from 1 to 5000.";
+    if (has("live")) return logLimitError("live");
+    if (typeof v.plugin === "string" && v.plugin !== "compose") return logLimitError(v.plugin);
+  }
+  if (has("plugin") && has("dir")) return "--dir looks up the plugin. Omit it when using --plugin.";
+  if (name === "run" || label === "vault run") {
+    if (operands.length === 1 && !tail.length) return `${label} needs a command after --.`;
+    if (has("sync") && (has("json") || has("detach") || has("timeout")))
+      return "run --sync streams the command in a Session. Omit --json, --detach and --timeout.";
+    if (has("sync") && has("no-stdin")) return "run --sync uses stdin to send the folder. Omit --no-stdin.";
+    if (!has("sync") && (has("dir") || has("out"))) return "--dir and --out go with run --sync.";
+  }
+  if (name === "do" && has("stdin") && (has("json") || has("detach")))
+    return "--stdin needs a foreground Action. Omit --json and --detach.";
+  if (name === "ssh" && has("user") && operands[0]!.lastIndexOf("@") > 0)
+    return "Give the SSH user once, with user@machine or --user.";
+  if (name === "send" && has("ttl") && !has("offline")) return "--ttl goes with send --offline.";
+  if (name === "clip" && has("clear") && (has("ttl") || has("once")))
+    return "clip --clear takes no --ttl or --once.";
+  if (has("card") && (has("from") || has("to")))
+    return "Name the machine once with --card or a machine flag.";
+  if (name === "share" && !has("card") && !/^(?:localhost:)?[0-9]+$/.test(operands[0]!))
+    return "share needs --card for a file.";
+  if (name === "share" && has("card") && operands[0]!.startsWith("localhost:") && !has("hostname"))
+    return "A localhost card needs --hostname.";
+  if (name === "share" && has("card") && ["ttl", "room", "public", "machine"].some(has))
+    return "--ttl, --public, --room and --machine only work without --card.";
+  if (name === "ssh-agent") {
+    if (!sub && !has("target")) return "ssh-agent needs --target <machine>.";
+    if (has("env") && tail.length) return "--env prints the socket for a shell. Omit it with -- <command>.";
+    if (has("target") && has("data")) return "Only local SSH keys use --data.";
+    if (!has("target") && ["server", "as-machine", "intent", "passkey"].some(has))
+      return "Local SSH keys take no server or identity flags.";
+  }
+  if (label === "tool list" && has("intent")) return "tool list takes no --intent.";
+  if (has("input") && operands.length > 1)
+    return `${label} takes its input as an argument or with --input, not both.`;
+  if (v.input === "-" && v.body === "-") return "--body - cannot read stdin. Give --body a file path.";
+  const pairs = name === "do" ? operands.slice(2) : name === "tool" ? v.arg : v.env;
+  if (Array.isArray(pairs)) {
+    const keys = new Set<string>();
+    for (const pair of pairs) {
+      if (typeof pair !== "string") return "Expected a key=value pair.";
+      const equals = pair.indexOf("=");
+      if (equals < 1)
+        return name === "do"
+          ? "An Action param is name=value."
+          : name === "tool"
+            ? "--arg takes key=value."
+            : "--env takes KEY=VALUE.";
+      const key = pair.slice(0, equals);
+      if (keys.has(key)) return "Each input key may be given only once.";
+      keys.add(key);
+    }
+  }
+  return null;
+}

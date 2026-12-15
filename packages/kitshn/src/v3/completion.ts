@@ -24,7 +24,7 @@ import {
   COMPLETION_SHELLS,
   HELP_FLAG,
   commandNames,
-  flagsOf,
+  flagsFor,
   specsNamed,
   type Completes,
   type FlagSpec,
@@ -274,8 +274,16 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   let pending: FlagSpec | null = null;
   const specs = () => (command === null ? [] : specsNamed(command, scope));
   const flags = (): FlagSpec[] => [
-    ...(command === null ? [] : specs().flatMap(flagsOf)),
-    ...(scope === "daemon" ? [AS_MACHINE_FLAG] : []),
+    ...(command === null && scope === "daemon" ? [AS_MACHINE_FLAG] : []),
+    ...specs().flatMap((spec) =>
+      flagsFor(
+        spec,
+        scope,
+        positionals.length === 0
+          ? undefined
+          : (spec.subcommands?.find((sub) => sub.name === positionals[0])?.name ?? ""),
+      ),
+    ),
   ];
   // `--server <url>` takes a value anywhere on the line, also before the command.
   const known = (): FlagSpec[] => [SERVER_FLAG, ...flags()];
@@ -301,7 +309,10 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   if (command !== null && specs().length === 0) return { ...NONE, ...parsed() };
   if (pending !== null) return { ...planOf(pending.completes, current, positionals, scope), ...parsed() };
   if (current.startsWith("-")) {
-    const global = command === null ? [HELP_FLAG, { name: "version", about: "print the version" }] : [];
+    const global =
+      command === null
+        ? [HELP_FLAG, ...(scope === "daemon" ? [{ name: "version", about: "print the version" }] : [])]
+        : [];
     return { ...NONE, candidates: flagCandidates([...flags(), ...global]), ...parsed() };
   }
   if (command === null) return { ...NONE, candidates: commandCandidates(scope), ...parsed() };

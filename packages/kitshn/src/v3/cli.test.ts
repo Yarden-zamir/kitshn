@@ -1356,6 +1356,10 @@ describe("kitshn logs", () => {
     ).toBe(EXIT.ok);
     expect(op("deploy.recipe_read")?.input).toEqual({ cardId: "box" });
     expect(op("cf-app.logs")?.input).toMatchObject({ cardId: "box" });
+    await server.close();
+    expect(await cli(["logs", "box", "--tail", "1"], () => run(stored))).toBe(EXIT.usage);
+    expect(server.calls.map((call) => call.path)).toEqual(["/op/deploy.recipe_read"]);
+    expect(err.at(-1)).toContain("--tail is unavailable");
   });
 
   it("needs --plugin without a recipe", async () => {
