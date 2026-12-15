@@ -1,6 +1,6 @@
 # Use kitshn from your terminal
 
-The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine, moves files and text between your devices and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
+The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine, moves files and text between your devices and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, an Ask waits for approval (exit code `3` and an `/ask` link), or Kitshn refuses it. See [Choose the next action](agent-guide.md).
 
 ## Before you start
 
