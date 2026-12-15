@@ -119,7 +119,7 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { deployPlugin, type DeployPluginConfig } from "./deploy.ts";
-import { claimedHostnames, retainedSiteHosts } from "./hosts.ts";
+import { claimedHostnames } from "./hosts.ts";
 import {
   syncZoneCards,
   zoneClaimRefusal,
@@ -226,6 +226,7 @@ import {
   NO_ASK_HINT,
   commit,
   pauseModeOf,
+  retainedSiteHosts,
   runOp,
   type AnyOpResult,
   type AskHint,

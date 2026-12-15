@@ -3,16 +3,7 @@
 import { workloadDriver, cardHostnames, runsOn, type CardId, type Graph } from "@kitshn/core";
 import { Schema } from "effect";
 import { Service } from "../../../../daemon/src/v3/protocol.ts";
-import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { CardIdSchema } from "../plugins/contract.ts";
-
-/** Only addresses the existing Site actually serves can survive an update at the primary apex. */
-export function retainedSiteHosts(graph: Graph, cardId: CardId) {
-  const previous = graph.cards.get(cardId)?.capabilities.workload?.config;
-  return previous?.driver === "site" && Schema.is(FilesData)(previous)
-    ? siteHostnames(previous).map((host) => host.toLowerCase())
-    : [];
-}
 
 /** Capability 3: the `plugin_kv` kind of the tunnel exposures that a daemon reported. Scope key: `<placeId>/<plugin>`. */
 export const DAEMON_EXPOSURES_KIND = "daemon-exposures";

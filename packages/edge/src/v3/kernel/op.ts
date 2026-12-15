@@ -147,7 +147,8 @@ import { executionContext, type ExecutionCause, jobAudience, type Broadcast } fr
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
-import { claimedHostnames, configHostnames, retainedSiteHosts } from "./hosts.ts";
+import { claimedHostnames, configHostnames } from "./hosts.ts";
+import { FilesData, siteHostnames } from "../plugins/files.ts";
 import {
   CapabilityError,
   checkNewCard,
@@ -245,6 +246,14 @@ export interface PluginCaller {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Only addresses the existing Site actually serves can survive an update at the primary apex. */
+export function retainedSiteHosts(graph: Graph, cardId: CardId) {
+  const previous = graph.cards.get(cardId)?.capabilities.workload?.config;
+  return previous?.driver === "site" && Schema.is(FilesData)(previous)
+    ? siteHostnames(previous).map((host) => host.toLowerCase())
+    : [];
+}
 
 /** The hostnames that the configs of a write name. */
 const configsHostnames = (configs: Iterable<JsonObject>) => [
