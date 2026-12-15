@@ -54,7 +54,7 @@ export function cardDiagnostics(data: unknown): CardDiagnostics {
 }
 
 const appClient = (opts?: GateCall) =>
-  builtinClient<Blob>((name, input, body) => callPluginOp(name, input, body, opts));
+  builtinClient<Blob>((name, input, body) => callPluginOp(name, input, body, { ...opts, interactive: true }));
 export const httpAppOps: AppOpsSource = {
   diagnostics: async (cardId) =>
     cardDiagnostics(pluginData(await appClient()("diagnostics.read", { cardId }))),

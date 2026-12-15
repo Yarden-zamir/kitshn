@@ -25,6 +25,20 @@ export interface AnswerOptions {
   readonly keepalive: boolean;
 }
 
+/** A stale preview can miss a passkey. Retry only a definite refusal, never a pagehide flush. */
+export async function answerAsk(source: AskSource, input: AskAnswer, options: AnswerOptions) {
+  const result = await source.answer(input, options);
+  if (
+    !options.passkey &&
+    !options.keepalive &&
+    !result.ok &&
+    "error" in result &&
+    result.error.code === "passkey"
+  )
+    return source.answer(input, { passkey: true, keepalive: false });
+  return result;
+}
+
 export interface AskSource {
   /** The approver's queue of Asks. It holds `askId` when that Ask still exists. */
   readonly load: (askId: AskId) => Promise<readonly AskView[]>;
@@ -161,8 +175,9 @@ export const httpSource: AskSource = {
     const queue = one === null || pending.some((ask) => ask.id === askId) ? pending : [one, ...pending];
     return queue.map(toAskView);
   },
-  answer: (input, options) => callOp("ask.answer", input, options),
-  revoke: (askId, passkey = false) => callOp("ask.answer", { askId, answer: "revoke" }, { passkey }),
+  answer: (input, options) => callOp("ask.answer", input, { ...options, interactive: true }),
+  revoke: (askId, passkey = false) =>
+    callOp("ask.answer", { askId, answer: "revoke" }, { passkey, interactive: true }),
   probePasskey: () => void probePasskeySession(),
   preparePasskey: preparePasskeyOnClick,
   subscribe(onAsk, opened) {

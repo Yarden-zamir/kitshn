@@ -26,7 +26,7 @@ export function callPluginOp(
   name: PluginOpName,
   input: unknown,
   bytes: Blob | null = null,
-  opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
+  opts: Pick<CallOpOptions, "passkey" | "intent" | "interactive"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
     bytes === null
@@ -52,7 +52,7 @@ export type ExecOpResult<K extends ExecOpName> =
 export async function callExecOp<K extends ExecOpName>(
   name: K,
   input: ExecOpRequest<K>,
-  opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
+  opts: Pick<CallOpOptions, "passkey" | "intent" | "interactive"> = {},
 ): Promise<ExecOpResult<K>> {
   return (await callPluginOp(name, input, null, opts)) as ExecOpResult<K>;
 }

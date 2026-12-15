@@ -235,7 +235,7 @@ export type RunAction = (
 ) => Promise<PluginOpResult>;
 
 export const httpRunAction: RunAction = (cardId, action, params, opts) =>
-  callPluginOp(actionOp(action.name), { cardId, params, detach: true }, null, opts);
+  callPluginOp(actionOp(action.name), { cardId, params, detach: true }, null, { ...opts, interactive: true });
 
 /** What the last scheduled run did: `ScheduleOutcome` of packages/edge/src/v3/kernel/schedules.ts. */
 export type ScheduleOutcome =

@@ -390,6 +390,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
   const store = useRooms(source, dispatchEvent);
   const loginPrompt = useLoginPrompt();
+  // A silent cookie check lets the next gated action open Access on the original gesture.
+  useEffect(() => {
+    const probe = source.asks.probePasskey;
+    if (!probe) return;
+    probe();
+    window.addEventListener("focus", probe);
+    return () => window.removeEventListener("focus", probe);
+  }, [source]);
   const loadInbox = async (announce: string | null) => {
     // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
     source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
@@ -446,7 +454,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setTheme(next);
   };
   /**
-   * `pause.set` outside the store's batches: its answer may ask for the passkey route, which the dialog offers. The
+   * `pause.set` outside the store's batches: its answer may ask for the passkey route, which the dialog retries once. The
    * topbar shows it as pending until the reload after it lands.
    */
   const setPause: SetPause = (input, passkey) =>

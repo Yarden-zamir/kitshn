@@ -246,7 +246,7 @@ export const httpRoomsSource: RoomsSource = {
     });
     if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
   },
-  call: (name, input, options) => callOp(name, input, options),
+  call: (name, input, options) => callOp(name, input, { ...options, interactive: name !== "ask.read" }),
   subscribe(onEvent, onStatus) {
     const connection = connectLive({
       url: liveUrl(window.location),

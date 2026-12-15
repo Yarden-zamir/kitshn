@@ -155,14 +155,14 @@ export function importOf(text: string): SiteImport | { readonly problem: string 
   return { version: 1, ...(kv === undefined ? {} : { kv }), ...(rows === undefined ? {} : { rows }) };
 }
 
-const call = async (name: `site.${string}`, input: unknown) =>
-  pluginData(await callPluginOpWithPasskey(name, input));
+const call = async (name: `site.${string}`, input: unknown, interactive = true) =>
+  pluginData(await callPluginOpWithPasskey(name, input, null, { interactive }));
 
 export const httpSites: SitesSource = {
   async configure(cardId, active) {
     await call("site.configure", { cardId, active });
   },
-  kvGet: async (cardId, key) => decodeEntry(await call("site.kv_get", { cardId, key })),
+  kvGet: async (cardId, key) => decodeEntry(await call("site.kv_get", { cardId, key }, false)),
   kvSet: async (cardId, key, value, ifVersion) =>
     decodeEntry(
       await call("site.kv_set", {
@@ -173,18 +173,18 @@ export const httpSites: SitesSource = {
       }),
       "site.kv_set",
     ),
-  rows: async (cardId, query) => decodeRows(await call("site.rows_list", { cardId, ...query })),
+  rows: async (cardId, query) => decodeRows(await call("site.rows_list", { cardId, ...query }, false)),
   async deleteRow(cardId, collection, id) {
     await call("site.rows_mutate", { cardId, collection, action: "delete", id });
   },
   sql: async (cardId, sql) => decodeQuery(await call("site.sql", { cardId, sql })),
   async uploadStats(cardId) {
-    const data = await call("site.uploads_stats", { cardId });
+    const data = await call("site.uploads_stats", { cardId }, false);
     if (!isRecord(data) || typeof data.count !== "number" || typeof data.totalBytes !== "number")
       return fail("site.uploads_stats");
     return { count: data.count, totalBytes: data.totalBytes };
   },
-  deliveries: async (cardId) => decodeDeliveries(await call("site.deliveries", { cardId })),
+  deliveries: async (cardId) => decodeDeliveries(await call("site.deliveries", { cardId }, false)),
   async replay(cardId, deliveryId) {
     const data = await call("site.replay", { cardId, deliveryId });
     if (!isDelivery(data)) return fail("site.replay");

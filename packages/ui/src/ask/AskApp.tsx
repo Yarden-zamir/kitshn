@@ -7,7 +7,7 @@ import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { DURATIONS, type AskAnswer, type AskState, type AskView } from "./model.ts";
 import { EMPTY_QUEUE, queueReducer } from "./queue.ts";
-import type { AskSource } from "./source.ts";
+import { answerAsk, type AskSource } from "./source.ts";
 
 export const UNDO_MS = 5_000;
 
@@ -19,8 +19,7 @@ type UndoWindow = {
 };
 /** The open Undo window's toast. A notice never replaces it, so a failure of one Ask keeps the Undo of another. */
 type UndoToast = { readonly text: string; readonly askId: AskId } | null;
-/** A result or failure. `passkeyRetry`: retry the answer over the passkey route. */
-type Notice = { readonly text: string; readonly passkeyRetry?: AskAnswer } | null;
+type Notice = { readonly text: string } | null;
 type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
@@ -130,17 +129,14 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
   const send = async (input: AskAnswer, passkey: boolean, keepalive: boolean) => {
     try {
       setSending((list) => [...list, input.askId]);
-      const result = await source.answer(input, { passkey, keepalive });
+      const result = await answerAsk(source, input, { passkey, keepalive });
       const message = failure(result);
       if (result.ok) {
         const state = answerState(input, result.data);
         dispatch({ type: "answered", id: input.askId, state, now: Date.now() });
         return;
       }
-      const passkeyRetry =
-        !passkey && !result.ok && "error" in result && result.error.code === "passkey" ? input : undefined;
-      // Not a transition: React holds a transition until every open action ends, such as the Undo window of another Ask.
-      setNotice({ text: message!, ...(passkeyRetry ? { passkeyRetry } : {}) });
+      setNotice({ text: message! });
     } catch (error) {
       unreached(error, "answer");
     } finally {
@@ -252,8 +248,7 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
   const busyRef = useRef(false);
   busyRef.current = busy;
   // Check the passkey login before the click, and again on tab return, so one click opens the popup when it must.
-  const wantsPasskey =
-    (serverAsk?.state.status === "pending" && serverAsk.needsPasskey) || notice?.passkeyRetry !== undefined;
+  const wantsPasskey = serverAsk?.state.status === "pending" && serverAsk.needsPasskey;
   useEffect(() => {
     if (!wantsPasskey) return;
     const probe = () => {
@@ -312,18 +307,7 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
               {loginPromptText(loginPrompt)}
             </Toast>
           )}
-          {notice && (
-            <Toast
-              action={
-                notice.passkeyRetry === undefined
-                  ? undefined
-                  : { label: "Confirm with passkey", onClick: () => answerWithPasskey(notice.passkeyRetry!) }
-              }
-              onDismiss={() => setNotice(null)}
-            >
-              {notice.text}
-            </Toast>
-          )}
+          {notice && <Toast onDismiss={() => setNotice(null)}>{notice.text}</Toast>}
           {shownUndo && (
             <Toast action={{ label: "Undo", onClick: () => undo.current?.decide("undo") }}>
               {shownUndo.text}
