@@ -1,6 +1,6 @@
 #!/bin/sh
-# kitshn bootstrap (K-1201 to K-1207). It sets up kitshn on a Cloudflare account, and a second
-# run changes only what is not right yet (K-1205). It uses only sh, curl, jq and tar (K-1203).
+# kitshn bootstrap (K-1201 to K-1207). A rerun reuses resources and uploads the selected Worker bundle.
+# Requires sh, curl, jq, tar and base64. Guided setup also needs a terminal and stty.
 #
 #   curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | sh -s -- --interactive
 # Automation supplies CLOUDFLARE_API_TOKEN, KITSHN_HOST and KITSHN_OWNER_EMAILS without --interactive.
