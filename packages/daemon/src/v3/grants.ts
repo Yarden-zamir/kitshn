@@ -138,6 +138,7 @@ function preservesAccess(before: CardAccess["audiences"], after: CardAccess["aud
           old.aud === next.aud &&
           old.passkey === next.passkey &&
           old.passkeyAfter === next.passkeyAfter &&
+          JSON.stringify(old.passkeyFor) === JSON.stringify(next.passkeyFor) &&
           (old.passkeyBefore ?? 0) <= (next.passkeyBefore ?? 0)
         );
       }))
@@ -232,14 +233,27 @@ export const accessKeys = (teamDomain: string): JWTVerifyGetKey => {
 
 export const ACCESS_TOKEN_HEADER = "cf-access-jwt-assertion";
 
+function cutoff(entry: CardAccess["audiences"][number], email: string) {
+  if (!entry.passkeyFor) return entry.passkeyAfter;
+  if (
+    entry.passkey ||
+    entry.passkeyAfter !== undefined ||
+    !entry.passkeyFor.emails.includes(email.toLowerCase())
+  )
+    return undefined;
+  return entry.passkeyFor.after;
+}
+
 function provesPasskey(audiences: CardAccess["audiences"], payload: JWTPayload, email: string): boolean {
   // jose accepts any overlap. Proof must identify one application and one rule for it.
   const tags = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
   if (tags.length !== 1) return false;
   const matches = audiences.filter(({ aud }) => aud === tags[0]);
   if (matches.length !== 1) return false;
-  const { passkey, passkeyAfter, passkeyBefore } = matches[0]!;
-  if (passkeyAfter === undefined) return passkey && passkeyBefore === undefined;
+  const entry = matches[0]!;
+  const { passkeyBefore } = entry;
+  const passkeyAfter = cutoff(entry, email);
+  if (passkeyAfter === undefined) return entry.passkey && !entry.passkeyFor && passkeyBefore === undefined;
   const { iat, exp } = payload;
   const now = Math.floor(Date.now() / 1000);
   return (
@@ -288,13 +302,14 @@ export async function verifyVisitor(
     const observed = () =>
       tags?.length === 1 ? access.audiences(cardId).find((a) => a.aud === tags[0]) : undefined;
     const entry = observed();
+    const after = entry && cutoff(entry, email);
     if (
       entry?.passkeyBefore !== undefined &&
-      entry.passkeyAfter !== undefined &&
+      after !== undefined &&
       payload.exp !== undefined &&
       payload.iat !== undefined &&
       Number.isSafeInteger(payload.iat) &&
-      payload.iat > entry.passkeyAfter &&
+      payload.iat > after &&
       payload.iat >= entry.passkeyBefore &&
       payload.iat <= Math.floor(Date.now() / 1000) &&
       !payload["common_name"]

@@ -1754,7 +1754,7 @@ it.each([
   }),
 );
 
-it("requires both the exact Cloudflare policy and an exclusively passkey-gated machine card", () =>
+it("requires a sole passkey policy and grant set for audience-wide machine proof", () =>
   withDb(async (sql) => {
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
     putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
@@ -1866,4 +1866,109 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
     proofs.graphChanged();
     await pending;
     expect(read()).toEqual(plain);
+  }));
+
+it("scopes machine passkey proof to the verified people on a shared host", () =>
+  withDb(async (sql) => {
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("local", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
+    const target = { targetKind: "card", targetId: "local" } as const;
+    for (const id of ["ana", "bo"]) {
+      putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id + "@example.com", body: {} });
+      putWire(sql, wire(id, { ...target, who: id, needsPasskey: id === "ana" }));
+    }
+    const domain = "local.example.com";
+    const email = (email: string) => ({ email: { email } });
+    const policy = (role: string, precedence: number) => ({
+      name: "kitshn local " + role,
+      id: role,
+      precedence,
+      decision: "allow",
+      updated_at: new Date(NOW - 5000).toISOString(),
+      require: [],
+      exclude: [],
+    });
+    const people = { ...policy("people", 1), include: [email("bo@example.com")] };
+    const mfa = {
+      ...policy("people-passkey", 2),
+      include: [email("Ana@example.com"), email("former@example.com")],
+      mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key", "biometrics"] },
+    };
+    const tokens = {
+      ...policy("tokens", 3),
+      decision: "non_identity",
+      include: [{ service_token: { token_id: "one" } }],
+      updated_at: new Date(NOW - 2000).toISOString(),
+    };
+    const app = {
+      id: "app",
+      aud: "aud",
+      domain,
+      self_hosted_domains: [domain],
+      type: "self_hosted",
+      name: "kitshn " + domain,
+      updated_at: new Date(NOW - 8000).toISOString(),
+      policies: [people, mfa, tokens],
+    };
+    const row = {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { domain, policyKeys: app.policies.map(({ id }) => "local:" + id) },
+      applied: {
+        id: app.id,
+        aud: app.aud,
+        revoke: false,
+        body: { domain, policies: app.policies.map(({ id, precedence }) => ({ id, precedence })) },
+      },
+      error: null,
+      retryAt: null,
+    };
+    store.putCfObject(sql, row);
+    let live: unknown = app;
+    const proofs = new MachineAccess(
+      sql,
+      async () => [live],
+      () => {},
+    );
+    const read = (at = NOW) => cardAccess(sql, loadGraph(sql), "host" as CardId, at, proofs)[0]?.audiences;
+    const plain = { aud: app.aud, passkey: false };
+    expect(read()).toEqual([plain]);
+    await proofs.pending;
+    const verified = {
+      ...plain,
+      passkeyBefore: NOW / 1000,
+      passkeyFor: { after: NOW / 1000 - 2, emails: ["ana@example.com"] },
+    };
+    expect(read()).toEqual([verified]);
+    store.putMeta(sql, SIGNED_OUT_KEY, String(NOW - 1000));
+    expect(read()).toEqual([{ ...verified, passkeyFor: { ...verified.passkeyFor, after: NOW / 1000 - 1 } }]);
+    putWire(sql, wire("ana", target));
+    expect(read()).toEqual([plain]);
+    putWire(sql, wire("ana", { ...target, needsPasskey: true }));
+    store.putCfObject(sql, { ...row, desired: { domain, policyKeys: row.desired.policyKeys.toReversed() } });
+    expect(read()).toEqual([plain]);
+    store.putCfObject(sql, row);
+    expect(read(NOW + 120000)).toEqual([plain]);
+    await proofs.pending;
+    for (const drift of [
+      { self_hosted_domains: [domain, "other.example.com"] },
+      { policies: [{ ...people, include: [email("ANA@example.com")] }, mfa, tokens] },
+      { policies: [{ ...people, include: [{ ...email("bo@example.com"), everyone: {} }] }, mfa, tokens] },
+      { policies: [{ ...people, include: [email("*@example.com")] }, mfa, tokens] },
+      { policies: [{ ...people, require: [email("bo@example.com")] }, mfa, tokens] },
+      { policies: [people, { ...mfa, mfa_config: null }, tokens] },
+      { policies: [people, { ...mfa, precedence: 1 }, tokens] },
+      { policies: [people, { ...mfa, name: "kitshn other people-passkey" }, tokens] },
+      { policies: [people, { ...mfa, id: "wrong" }, tokens] },
+      { policies: [people, mfa, { ...tokens, decision: "bypass" }] },
+      { policies: [people, mfa, { ...tokens, include: [email("bo@example.com")] }] },
+      { policies: [people, mfa, { ...tokens, updated_at: "unknown" }] },
+      { policies: [people, mfa] },
+    ]) {
+      live = { ...app, ...drift };
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read()).toEqual([plain]);
+    }
   }));

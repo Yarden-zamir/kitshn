@@ -2017,16 +2017,15 @@ export function cardAccess(
       id: string | null;
       domain: string | null;
       current: number;
-      policy: string | null;
-      role: string | null;
+      policies: string | null;
+      keys: string | null;
     }>(
       `SELECT kind, key, json_extract(applied, '$.aud') AS aud, json_extract(applied,'$.id') AS id,
           json_extract(applied,'$.body.domain') AS domain,
           (error IS NULL AND retry_at IS NULL AND json_extract(desired,'$.domain')=json_extract(applied,'$.body.domain')
             AND json_extract(applied,'$.revoke')=0) AS current,
-          CASE WHEN json_array_length(applied,'$.body.policies')=1 AND json_array_length(desired,'$.policyKeys')=1
-            THEN json_extract(applied,'$.body.policies[0].id') END AS policy,
-          json_extract(desired,'$.policyKeys[0]') AS role
+          json_extract(applied,'$.body.policies') AS policies,
+          json_extract(desired,'$.policyKeys') AS keys
        FROM cf_objects
        WHERE kind IN (?, 'access_app') AND json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != ''`,
       ACCESS_KIND,
@@ -2049,27 +2048,32 @@ export function cardAccess(
     const audiences = [...new Set(matches.map((row) => row.aud))].sort().map((aud) => {
       const plain = { aud, passkey: false };
       const row = matches.find((r) => r.aud === aud)!;
-      if (
-        !proofs ||
-        !row.policy ||
-        row.role !== card.id + ":people-passkey" ||
-        rows.some((other) => other !== row && other.aud === aud)
-      )
-        return plain;
-      const access = compileAccess(graph, card.id, now);
-      if (
-        access.bypass ||
-        !access.allow.length ||
-        !access.allow.every((entry) => entry.verifier === "person" && entry.needsPasskey)
-      )
+      if (!proofs || !row.policies || !row.keys || rows.some((other) => other !== row && other.aud === aud))
         return plain;
       const interval = proofs.interval(
-        { cardId: card.id, domain: row.domain, id: row.id, aud, policyId: row.policy },
+        { cardId: card.id, domain: row.domain, id: row.id, aud, policies: row.policies, keys: row.keys },
         now,
       );
       if (!interval) return plain;
+      const access = compileAccess(graph, card.id, now);
+      if (access.bypass || !access.allow.length) return plain;
       const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
-      return { ...plain, passkeyAfter: after, passkeyBefore: interval.before };
+      const passkeyBefore = interval.before;
+      if (interval.emails === null)
+        return access.allow.every((entry) => entry.verifier === "person" && entry.needsPasskey)
+          ? { ...plain, passkeyAfter: after, passkeyBefore }
+          : plain;
+      const protectedPeople = new Set<string>();
+      const ordinaryPeople = new Set<string>();
+      for (const entry of access.allow) {
+        if (entry.verifier !== "person") continue;
+        (entry.needsPasskey ? protectedPeople : ordinaryPeople).add(entry.externalId.toLowerCase());
+      }
+      const emails = interval.emails.filter(
+        (email) => protectedPeople.has(email) && !ordinaryPeople.has(email),
+      );
+      // Old daemons ignore passkeyFor. Never send the audience-wide cutoff here.
+      return emails.length ? { ...plain, passkeyBefore, passkeyFor: { after, emails } } : plain;
     });
     const t3Site = textField(capabilityConfig(card, "external:t3"), "address");
     const paths = matches.flatMap((row) => proofs?.pathsFor(row.id, row.aud, row.domain, now, t3Site) ?? []);
