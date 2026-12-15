@@ -97,6 +97,13 @@ export function DropDialog({
   if (choice === undefined) return null;
   const problems = problemsOf(choice, draft);
   const site = choice.id === "files:site";
+  const upload = site
+    ? "Site"
+    : choice.id === "files:file"
+      ? "File"
+      : choice.plugin === "files"
+        ? "upload"
+        : null;
   const unaddressed = draft.hostname.trim() === "";
   const suggestion =
     unaddressed && problems.title === undefined ? choice.suggestHostname?.(draft.title) : undefined;
@@ -303,13 +310,13 @@ export function DropDialog({
             </div>
           </div>
         )}
-        {site && !choice.unavailable && rooms && (
+        {upload && !choice.unavailable && rooms && (
           <p role="status" className="drop-description">
             {publicRooms?.has(roomId)
-              ? "Public · Everyone can view sites in this Room."
+              ? `Public · Everyone can view this ${upload}.`
               : !audienceComplete
-                ? "This map cannot verify who can view the Site. It may be public. Check Room access before deploying."
-                : `In ${rooms.find((room) => room.id === roomId)?.name ?? "this Room"}, the site inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
+                ? `This map cannot verify who can view this ${upload}. It may be public. Check Room access before deploying.`
+                : `In ${rooms.find((room) => room.id === roomId)?.name ?? "this Room"}, this ${upload} inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
           </p>
         )}
         {progress !== null && (

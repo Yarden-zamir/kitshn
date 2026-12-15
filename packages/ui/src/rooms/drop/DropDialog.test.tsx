@@ -45,19 +45,49 @@ describe("DropDialog", () => {
     setup([choice({ id: "files:site", optionalInput: ["hostname"], unavailable: "Too many files." })]);
     expect(screen.getByPlaceholderText("app.example.com").hasAttribute("aria-describedby")).toBe(false);
   });
-  it("does not infer a private audience from missing Room visibility", () => {
-    render(
-      <DropDialog
-        candidates={[choice({ id: "files:site" })]}
-        roomId={ROOM}
-        rooms={[{ id: ROOM, name: "Team" }]}
-        ops={ops}
-        onDone={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.getByText(/cannot verify/i)).toBeTruthy();
-  });
+  it.each(["files:file", "files:site", "files:folder", "files:files"])(
+    "updates the %s warning before uploading to a public Room",
+    async (id) => {
+      const user = userEvent.setup();
+      const open = "open" as RoomId;
+      const candidate = choice({ id });
+      render(
+        <DropDialog
+          candidates={[candidate]}
+          roomId={ROOM}
+          rooms={[
+            { id: ROOM, name: "Team" },
+            { id: open, name: "Open" },
+          ]}
+          publicRooms={new Set([open])}
+          audienceComplete
+          ops={ops}
+          onDone={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByText(/inherits existing access/)).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Open" }));
+      expect(screen.getByText(/Everyone can view/)).toBeTruthy();
+      expect(candidate.run).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["files:file", "files:site", "files:folder", "files:files"])(
+    "does not infer a private audience for %s from missing Room visibility",
+    (id) => {
+      render(
+        <DropDialog
+          candidates={[choice({ id })]}
+          roomId={ROOM}
+          rooms={[{ id: ROOM, name: "Team" }]}
+          ops={ops}
+          onDone={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      expect(screen.getByText(/cannot verify/i)).toBeTruthy();
+    },
+  );
   it("picks the first available choice, and a switch takes the defaults of the new one", async () => {
     const site = choice({
       plugin: "files",
