@@ -101,7 +101,7 @@ import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
 import { cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
-import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
+import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { moveCards, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
@@ -165,6 +165,7 @@ interface FilePick {
 
 /** A drop on the map that waits for the person to pick or settle its choice in the drop dialog. */
 interface DropChoice {
+  readonly formats: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
   readonly roomId: RoomId;
   readonly ops: DropOps;
@@ -726,7 +727,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       store.setNotice(null);
       const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
       if (picker) setNewCard(false);
-      setDropChoice({ candidates: plan.candidates, roomId, ops, fromPicker: !!picker });
+      setDropChoice({
+        candidates: plan.candidates,
+        formats: plan.formats,
+        roomId,
+        ops,
+        fromPicker: !!picker,
+      });
       return;
     }
     const { choice } = plan;
@@ -1354,6 +1361,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Suspense fallback={null}>
             <DropDialog
               candidates={dropChoice.candidates}
+              formats={dropChoice.formats}
               fromPicker={dropChoice.fromPicker}
               roomId={dropChoice.roomId}
               rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}

@@ -33,6 +33,7 @@ import {
 import type {
   DropCandidate,
   DropField,
+  DropFormat,
   DropHandler,
   DropMachine,
   DroppedFile,
@@ -118,6 +119,7 @@ const asText = async (file: DroppedFile) => file.file.text();
 // ── files ──────────────────────────────────────────────────────────────────
 
 const filesHandler: DropHandler = {
+  format: { label: "File or Site", input: "A file, HTML page, Markdown document or folder" },
   plugin: "files",
   async match(payload, ctx) {
     if (payload.files.length === 0) return [];
@@ -258,6 +260,7 @@ const filesHandler: DropHandler = {
 // ── stores ─────────────────────────────────────────────────────────────────
 
 const storesHandler: DropHandler = {
+  format: { label: "Secrets or Values", input: "An .env file or KEY=VALUE text" },
   plugin: "stores",
   async match(payload, ctx) {
     if (!edgeOn(ctx, "stores")) return [];
@@ -351,6 +354,11 @@ function composePortOf(text: string): { readonly port: number | null; readonly n
 }
 
 const composeHandler: DropHandler = {
+  format: {
+    label: "Compose or Docker app",
+    input: "A Compose file, Dockerfile or project folder",
+    machine: true,
+  },
   plugin: "compose",
   async match(payload, ctx) {
     if (payload.files.length === 0) return [];
@@ -479,6 +487,7 @@ function cfChoice(
 }
 
 const cfAppHandler: DropHandler = {
+  format: { label: "Cloudflare Worker", input: "A single JS module or built Wrangler project" },
   plugin: "cf-app",
   async match(payload, ctx) {
     if (!edgeOn(ctx, "cf-app") || payload.files.length === 0) return [];
@@ -555,6 +564,7 @@ const firstLocal = (payload: DroppedPayload) =>
   payload.files.length > 0 ? null : (payload.urls.map(localUrl).find((each) => each !== null) ?? null);
 
 const localhostHandler: DropHandler = {
+  format: { label: "Local server", input: "A localhost web URL with a port", machine: true },
   plugin: "localhost",
   match(payload, ctx) {
     const local = firstLocal(payload);
@@ -581,6 +591,7 @@ const localhostHandler: DropHandler = {
 };
 
 const portsHandler: DropHandler = {
+  format: { label: "Network port", input: "A local URL with a TCP or UDP port", machine: true },
   plugin: "ports",
   match(payload, ctx) {
     const local = firstLocal(payload);
@@ -610,6 +621,7 @@ const portsHandler: DropHandler = {
 // ── github ─────────────────────────────────────────────────────────────────
 
 const githubHandler: DropHandler = {
+  format: { label: "GitHub repo", input: "A GitHub repository URL and an installed GitHub App" },
   plugin: "github",
   match(payload, ctx) {
     if (!edgeOn(ctx, "github") || payload.files.length > 0) return [];
@@ -721,6 +733,41 @@ for (const handler of [
   githubHandler,
 ])
   registerDropHandler(handler);
+
+// Explain other inputs independently of execution. An example must never become a runnable choice.
+export function otherFormats(ctx: MatchContext, choices: readonly DropCandidate[]): DropFormat[] {
+  const matched = new Set(choices.map((c) => c.plugin));
+  const formats: DropFormat[] = [];
+  for (const { plugin, format } of handlers.values()) {
+    if (!format || matched.has(plugin)) continue;
+    const { label, input, machine } = format;
+    const enabled = machine ? machinesFor(ctx, plugin).length > 0 : edgeOn(ctx, plugin);
+    const status = !enabled
+      ? machine
+        ? "Needs an online machine"
+        : "Plugin off"
+      : ctx.edgePlugins === null
+        ? "Support unknown"
+        : machine
+          ? "Machine online"
+          : "Plugin on";
+    formats.push({ label, input, status });
+  }
+  const seen = new Set<string>();
+  for (const machine of ctx.machines) {
+    if (!machine.online) continue;
+    for (const { plugin, spec } of machine.accepts) {
+      const input = [...(spec.extensions ?? []), ...(spec.filenames ?? []), ...(spec.urlPatterns ?? [])].join(
+        ", ",
+      );
+      const key = JSON.stringify([plugin, spec.label, input]);
+      if (seen.has(key) || choices.some((c) => c.plugin === plugin && c.label === spec.label)) continue;
+      seen.add(key);
+      formats.push({ label: spec.label, input, status: "Machine online" });
+    }
+  }
+  return formats;
+}
 
 const RECIPE_NOTE =
   "This folder has a kitshn.recipe.ts. The drop deploys the plain folder; run kitshn deploy for its env, stores, previews and the rest of the recipe.";

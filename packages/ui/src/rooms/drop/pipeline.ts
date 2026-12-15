@@ -13,10 +13,10 @@ import type { PluginsList } from "@kitshn/edge/reads";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import { cardFace } from "../face.ts";
 import { DropFailed } from "./deploy.ts";
-import { canRunImmediately, dropMachinesOf, matchDropPayload } from "./matchers.ts";
+import { canRunImmediately, dropMachinesOf, matchDropPayload, otherFormats } from "./matchers.ts";
 import { normalizeTaken } from "./normalize.ts";
 import type { TakenDrop } from "./take.ts";
-import type { DropCandidate, DropOps, MatchContext } from "./types.ts";
+import type { DropCandidate, DropFormat, DropOps, MatchContext } from "./types.ts";
 
 export { httpDropOps } from "./deploy.ts";
 export { defaultInput } from "./matchers.ts";
@@ -24,7 +24,11 @@ export { defaultInput } from "./matchers.ts";
 /** What a drop does: nothing takes it, the person picks or settles a choice, or its one choice runs at once. */
 export type DropPlan =
   | { readonly kind: "none" }
-  | { readonly kind: "choose"; readonly candidates: readonly DropCandidate[] }
+  | {
+      readonly kind: "choose";
+      readonly candidates: readonly DropCandidate[];
+      readonly formats: readonly DropFormat[];
+    }
   | { readonly kind: "run"; readonly choice: DropCandidate };
 
 /** Reads a taken drop and matches it. `runAtOnce: false` (the demo map and file picker) always lets the person choose. */
@@ -38,7 +42,9 @@ export async function planDrop(
   const candidates = title ? matched.map((choice) => ({ ...choice, defaultTitle: title })) : matched;
   if (candidates.length === 0) return { kind: "none" };
   const choice = runAtOnce ? canRunImmediately(candidates) : null;
-  return choice === null ? { kind: "choose", candidates } : { kind: "run", choice };
+  return choice === null
+    ? { kind: "choose", candidates, formats: otherFormats(ctx, candidates) }
+    : { kind: "run", choice };
 }
 
 /** The cards that a failed drop made and could not take back. */

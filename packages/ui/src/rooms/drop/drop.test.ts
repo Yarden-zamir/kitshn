@@ -173,9 +173,21 @@ describe("files", () => {
     const header = "data:text/html;name=lunch.html;charset=utf-8,";
     const taken = drag(header + encodeURIComponent(html));
     expect(taken.looseFiles[0]?.name).toBe("lunch.html");
-    const plan = await planDrop(taken, ctx(), true);
+    const plan = await planDrop(
+      taken,
+      ctx({ edgePlugins: new Set(["files", "github"]), machines: [] }),
+      true,
+    );
     expect(plan.kind).toBe("choose");
     if (plan.kind !== "choose") throw Error();
+    expect(plan.formats).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: "GitHub repo", status: "Plugin on" }),
+        expect.objectContaining({ label: "Cloudflare Worker", status: "Plugin off" }),
+        expect.objectContaining({ label: "Compose or Docker app", status: "Needs an online machine" }),
+      ]),
+    );
+    expect(plan.formats.some((f) => f.label === "File or Site")).toBe(false);
     const site = plan.candidates[0]!;
     expect(site.id).toBe("files:site");
     const { ops, calls } = fakeOps();

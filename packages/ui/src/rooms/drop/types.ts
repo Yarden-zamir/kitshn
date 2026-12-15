@@ -126,7 +126,14 @@ export interface DropCandidate {
   readonly run: (input: DropInput, ops: DropOps) => Promise<DropResult>;
 }
 
+export interface DropFormat {
+  readonly label: string;
+  readonly input: string;
+  readonly status: string;
+}
+
 export interface DropHandler {
+  readonly format?: { label: string; input: string; machine?: boolean };
   readonly plugin: string;
   readonly match: (
     payload: DroppedPayload,

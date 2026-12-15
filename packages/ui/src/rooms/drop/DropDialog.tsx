@@ -10,7 +10,7 @@ import { Field } from "../../primitives/Field.tsx";
 import { DropPreview } from "./DropPreview.tsx";
 import "./make-it.css";
 import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
-import type { DropCandidate, DropField, DropInput, DropOps, DropResult } from "./types.ts";
+import type { DropCandidate, DropField, DropFormat, DropInput, DropOps, DropResult } from "./types.ts";
 import "./drop.css";
 
 /** A hostname that a card can claim: lower-case DNS labels with at least one dot, and a top label that starts with a letter. */
@@ -19,6 +19,7 @@ const MAX_TITLE = 80;
 const FORM_ID = "drop-form";
 
 export interface DropDialogProps {
+  readonly formats?: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
   readonly fromPicker?: boolean;
   /** The Room under the drop. */
@@ -77,6 +78,7 @@ const fieldNames: Record<DropField, string> = {
 };
 
 export function DropDialog({
+  formats,
   candidates,
   roomId: dropRoomId,
   fromPicker,
@@ -217,9 +219,26 @@ export function DropDialog({
           void deploy();
         }}
       >
+        {formats?.length ? (
+          <details className="drop-formats">
+            <summary>
+              <span className="label">Make it</span> <span>Other formats ({formats.length})</span>
+            </summary>
+            <ul>
+              {formats.map(({ label, input, status }, i) => (
+                <li key={i}>
+                  <strong>{label}</strong>
+                  <span>{status}</span>
+                  <p>{input}</p>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : (
+          candidates.length > 1 && <span className="label">Make it</span>
+        )}
         {candidates.length > 1 ? (
           <div className="drop-section">
-            <span className="label">Make it</span>
             <div className="drop-choices" role="group" aria-label="Make it">
               {candidates.map((each, index) => {
                 const selected = each === choice;
@@ -263,7 +282,9 @@ export function DropDialog({
             ))}
           </div>
         ) : (
-          <p className="drop-description">{choice.description}</p>
+          <p className="drop-description">
+            <strong>{choice.label}</strong> · {choice.description}
+          </p>
         )}
         {choice.preview && <DropPreview preview={choice.preview} />}
         {choice.note !== undefined && <p className="drop-note">{choice.note}</p>}
