@@ -496,8 +496,12 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     const port =
       (field === "compose" ? app.compose!.port : undefined) ?? options.port ?? (await deps.freePort());
     // An Active Site: kitshn answers /_kitshn/* on the port of try and passes the rest to wrangler on a port of its own.
-    const wranglerPort = active === null ? port : await deps.freePort();
+    let wranglerPort = port;
     if (active !== null) {
+      // freePort releases its socket, so the next allocation can return the same number.
+      for (let attempt = 0; attempt < 3 && wranglerPort === port; attempt++)
+        wranglerPort = await deps.freePort();
+      if (wranglerPort === port) throw new CliError("Could not find a separate port for Wrangler.");
       const front = await startActiveTry({
         config: active,
         identity: process.env.KITSHN_TRY_AS ?? "use",
