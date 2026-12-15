@@ -71,7 +71,12 @@ export interface NewCardDialogProps {
   readonly run: ReturnType<typeof useRooms>["run"];
   /** Opens the new card's panel and focuses its Room. */
   readonly onCreated: (cardId: CardId, roomId: RoomId) => void;
-  readonly onPick: (file: File, roomId: RoomId, title: string) => Promise<void>;
+  readonly onPick: (
+    file: File,
+    roomId: RoomId,
+    title: string,
+    onError: (message: string) => void,
+  ) => Promise<void>;
   readonly onClose: () => void;
 }
 
@@ -79,8 +84,9 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
   const rooms = mapRooms(graph);
   const picker = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
   // Default only to a Room with visible authority. Private cannot be chosen implicitly on a partial denial.
-  const gateFor = (targetRoomId: RoomId) =>
+  const gateFor = (targetRoomId: RoomId, complete = true) =>
     kernelGate(
       graph,
       snapshot.viewer,
@@ -89,7 +95,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
         input: { name: "New card", roomId: targetRoomId, placeId: null, capabilities: {} },
       }),
       now,
-      { pauseMode: snapshot.pauseMode },
+      { complete, requireVisibleWire: true, pauseMode: snapshot.pauseMode },
     );
 
   const [choice, setChoice] = useState<Choice>("vault");
@@ -106,7 +112,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
 
   const title = name.trim();
   const badFileName = choice === "file" && title !== "" && !isValidFileName(title);
-  const gate = gateFor(roomId);
+  const gate = gateFor(roomId, snapshot.admin);
   const ready = !reading && title !== "" && !badFileName && gate.kind !== "deny";
 
   /**
@@ -127,9 +133,8 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
   return (
     <Dialog
       open
-      onClose={() => {
-        if (!reading) onClose();
-      }}
+      busy={reading}
+      onClose={onClose}
       heading="New Card"
       footer={
         <>
@@ -164,10 +169,16 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
               const file = event.target.files?.[0];
               event.target.value = "";
               if (!file || reading || gate.kind === "deny") return;
+              setPickError(null);
               setReading(true);
-              void onPick(file, roomId, title).finally(() => setReading(false));
+              void onPick(file, roomId, title, setPickError).finally(() => setReading(false));
             }}
           />
+          {pickError && (
+            <p role="alert" className="everyone-danger">
+              {pickError}
+            </p>
+          )}
           <span className="matrix-note">
             Review how to use your file before uploading, or start with a preset below.
           </span>

@@ -152,6 +152,12 @@ const SITE_TABS: readonly { readonly id: SiteTab; readonly label: string }[] = [
 /** The rest of the drop code, loaded on the first drop on the map. */
 const loadDrop = () => import("../rooms/drop/pipeline.ts");
 
+/** Picker errors stay in the New Card dialog until the file has a matching choice. */
+interface FilePick {
+  readonly title: string;
+  readonly onError: (message: string) => void;
+}
+
 /** A drop on the map that waits for the person to pick or settle its choice in the drop dialog. */
 interface DropChoice {
   readonly candidates: readonly DropCandidate[];
@@ -612,10 +618,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** Prevents a second drop from overwriting the first while it is still reading or running at once. */
   const dropBusy = useRef(false);
 
-  const runDrop = async (roomId: RoomId, taken: TakenDrop, pickedName?: string) => {
+  const runDrop = async (roomId: RoomId, taken: TakenDrop, picker?: FilePick) => {
     if (ready === null) return;
     const graphNow = ready;
-    store.setNotice("Reading the drop…");
+    const report = picker?.onError ?? store.setNotice;
+    if (!picker) store.setNotice("Reading the drop…");
     // `plugins.list` answers owners only; anyone else matches against the machine cards (dropMachinesOf).
     const plugins =
       snapshot?.admin === true ? source.panels.plugins().catch(() => null) : Promise.resolve(null);
@@ -625,33 +632,31 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         // The cards that a failed drop could not take back (its message names them): selected, so they are easy to delete.
         const left = leftCards(error);
         if (left.length > 0) selectCards(new Set(left));
-        store.setNotice(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+        report(`${what}: ${error instanceof Error ? error.message : String(error)}`);
         return null;
       };
     const drop = await loadDrop().catch(failed("Could not load the drop code"));
     if (drop === null) return;
+    const context = drop.matchContextOf(graphNow, roomId, await plugins, window.location.hostname);
     const plan = await drop
-      .planDrop(
-        taken,
-        drop.matchContextOf(graphNow, roomId, await plugins, window.location.hostname),
-        !demo && pickedName === undefined,
-      )
+      .planDrop(taken, context, !demo && !picker, picker?.title)
       .catch(failed("Could not read the drop"));
     if (plan === null) return;
     if (plan.kind === "none") {
-      store.setNotice(
-        "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
+      report(
+        taken.looseFiles.length && context.edgePlugins?.has("files") === false
+          ? "File storage is off. Ask the owner to enable R2 in Cloudflare and run setup again."
+          : picker
+            ? "No plugin on this map can use that file. Choose another file."
+            : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
       );
       return;
     }
     if (plan.kind === "choose") {
       store.setNotice(null);
       const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
-      const candidates = pickedName
-        ? plan.candidates.map((choice) => ({ ...choice, defaultTitle: pickedName }))
-        : plan.candidates;
-      if (pickedName !== undefined) setNewCard(false);
-      setDropChoice({ candidates, roomId, ops, fromPicker: pickedName !== undefined });
+      if (picker) setNewCard(false);
+      setDropChoice({ candidates: plan.candidates, roomId, ops, fromPicker: !!picker });
       return;
     }
     const { choice } = plan;
@@ -663,13 +668,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (result !== null) dropDone(result, choice);
   };
 
-  const dropOn = async (roomId: RoomId, taken: TakenDrop, pickedName?: string) => {
+  const dropOn = async (roomId: RoomId, taken: TakenDrop, picker?: FilePick) => {
     if (dropBusy.current) {
-      store.setNotice("Wait for the current drop to finish.");
+      (picker?.onError ?? store.setNotice)("Wait for the current drop to finish.");
       return;
     }
     dropBusy.current = true;
-    await runDrop(roomId, taken, pickedName).finally(() => {
+    await runDrop(roomId, taken, picker).finally(() => {
       dropBusy.current = false;
     });
   };
@@ -1288,8 +1293,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               map.current?.focusRoom(roomId);
               openCardPanel(cardId);
             }}
-            onPick={(file, roomId, title) =>
-              dropOn(roomId, { looseFiles: [file], entries: [], plain: "", uriList: "" }, title)
+            onPick={(file, roomId, title, onError) =>
+              dropOn(roomId, { looseFiles: [file], entries: [], plain: "", uriList: "" }, { title, onError })
             }
             onClose={() => setNewCard(false)}
           />
@@ -1807,7 +1812,10 @@ function CardPanel({
         {driver === "site" &&
           card.placeId === PLACE_EDGE_ID &&
           snapshot.pauseMode === "off" &&
-          cardOpGate(graph, snapshot.viewer, card, "control", "files.publish", now).kind !== "deny" &&
+          cardOpGate(graph, snapshot.viewer, card, "control", "files.publish", now, {
+            ...gateOpts,
+            requireVisibleWire: true,
+          }).kind !== "deny" &&
           (site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
           ) : (

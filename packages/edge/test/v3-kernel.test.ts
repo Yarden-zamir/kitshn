@@ -1475,6 +1475,35 @@ describe("card.set_place", () => {
 });
 
 describe("card.set_capability", () => {
+  it("uses configured addresses and zones for Sites even without reconciliation", async () => {
+    const current = await seed();
+    await runInDurableObject(stub(current), (instance) => {
+      instance.offlineZones = true;
+    });
+    for (const hostname of [
+      "pages.example.com",
+      "files.example.com",
+      "previous.example.com",
+      "outside.test",
+      "example.com",
+      "demo.example.com",
+      "extra.org",
+    ]) {
+      const workload = { driver: "site", hostname, file: "site.txt" };
+      const allowed = hostname === "demo.example.com" || hostname === "extra.org";
+      const changed = await setConfig(current, "ana", "site", workload);
+      expect(changed.body.ok, hostname).toBe(allowed);
+      if (!allowed) {
+        const created = await op(current, "ana", "card.create", {
+          name: "Test",
+          roomId: "private",
+          placeId: null,
+          capabilities: { workload },
+        });
+        expect(created.body.error?.code, hostname).toBe("refused");
+      }
+    }
+  });
   it("keeps installation and session addresses out of Site creation and changes", async () => {
     const current = await seed();
     for (const hostname of ["KIT.example.com", "kitshn-s-office.example.com"]) {

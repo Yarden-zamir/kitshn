@@ -303,14 +303,26 @@ describe("App card tabs", () => {
     expect(await screen.findByText("example/Notes")).toBeTruthy();
   });
 
-  it.each(["editable", "staging", "view only"] as const)(
+  it.each(["editable", "staging", "view only", "nested set"] as const)(
     "shows replacement only on editable edge Sites (%s)",
     async (mode) => {
       const source = demoRoomsSource({ latencyMs: 0, live: false });
       const snapshot = await source.load();
       vi.spyOn(source, "load").mockResolvedValue({
         ...snapshot,
-        ...(mode === "view only"
+        ...(mode === "nested set"
+          ? {
+              graph: {
+                ...snapshot.graph,
+                wires: snapshot.graph.wires.map((w) =>
+                  w.id === "w-sites-you"
+                    ? { ...w, who: snapshot.graph.members.find((m) => m.id === "owners")!.id }
+                    : w,
+                ),
+              },
+            }
+          : {}),
+        ...(mode === "view only" || mode === "nested set"
           ? { admin: false, viewer: snapshot.graph.members.find((m) => m.id === "dana")!.id }
           : {}),
         siteReleases:
@@ -320,7 +332,9 @@ describe("App card tabs", () => {
       await room("Sites");
       fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
       await screen.findByRole("tab", { name: "Overview" });
-      expect(Boolean(screen.queryByRole("region", { name: "File upload" }))).toBe(mode === "editable");
+      expect(Boolean(screen.queryByRole("region", { name: "File upload" }))).toBe(
+        mode === "editable" || mode === "nested set",
+      );
       if (mode === "staging") expect(screen.getByText(/This site uses releases/)).toBeTruthy();
     },
   );

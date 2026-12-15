@@ -322,7 +322,7 @@ function composeChoice(
   bundle: (input: DropInput) => Promise<{ readonly entries: readonly TarEntry[]; readonly file: string }>,
 ): DropCandidate {
   const machine = onMachine(ctx, "compose", ["hostname"]);
-  const defaultHostname = hostnameFor(base.defaultTitle, ctx);
+  const defaultHostname = hostnameFor(ctx.title ?? base.defaultTitle, ctx);
   const unavailable = base.unavailable ?? machine.unavailable;
   return {
     plugin: "compose",

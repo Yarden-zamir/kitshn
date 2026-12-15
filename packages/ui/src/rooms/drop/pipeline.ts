@@ -27,8 +27,14 @@ export type DropPlan =
   | { readonly kind: "run"; readonly choice: DropCandidate };
 
 /** Reads a taken drop and matches it. `runAtOnce: false` (the demo map and file picker) always lets the person choose. */
-export async function planDrop(taken: TakenDrop, ctx: MatchContext, runAtOnce: boolean): Promise<DropPlan> {
-  const candidates = await matchDropPayload(await normalizeTaken(taken), ctx);
+export async function planDrop(
+  taken: TakenDrop,
+  ctx: MatchContext,
+  runAtOnce: boolean,
+  title?: string,
+): Promise<DropPlan> {
+  const matched = await matchDropPayload(await normalizeTaken(taken), title ? { ...ctx, title } : ctx);
+  const candidates = title ? matched.map((choice) => ({ ...choice, defaultTitle: title })) : matched;
   if (candidates.length === 0) return { kind: "none" };
   const choice = runAtOnce ? canRunImmediately(candidates) : null;
   return choice === null ? { kind: "choose", candidates } : { kind: "run", choice };

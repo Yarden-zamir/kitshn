@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { filesPlugin, type Bucket } from "./files.ts";
 import { createRegistry } from "./registry.ts";
 import { callPlugin, cardId, cardsOf, pluginCard } from "./testkit.ts";
+import { world, FakeCloudflare, ZONE, EDGE_SCRIPT } from "../reconcile/testkit.ts";
+import { exposuresOf } from "../kernel/cloudflare.ts";
 
 /** A fake R2 bucket that reads each stream to its end, as R2 does. */
 function fakeBucket() {
@@ -39,6 +41,31 @@ const cards = cardsOf(
 const body = (text: string) => new Response(text).body!;
 
 describe("files", () => {
+  it("only reconciles R2 addresses within the configured zones and outside installation hosts", () => {
+    const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
+    const graph = world([], {
+      site: {
+        kind: "site",
+        body: {
+          hostnames: ["pages.example.com", "example.com", "outside.test", "app.example.com", "extra.org"],
+        },
+      },
+    });
+    const exposures = exposuresOf(graph, registry, {
+      client: new FakeCloudflare(),
+      zoneId: ZONE,
+      edgeScript: EDGE_SCRIPT,
+      tunnelOf: () => null,
+      teamName: null,
+      zone: "example.com",
+      reservedHosts: new Set(["pages.example.com"]),
+      extraZones: [{ name: "extra.org", id: "second" }],
+    });
+    expect(exposures.map(({ hostname, zoneId }) => [hostname, zoneId])).toEqual([
+      ["app.example.com", ZONE],
+      ["extra.org", "second"],
+    ]);
+  });
   it("refuses a second writer and deletion while an imported file slot is in use", async () => {
     const { bucket } = fakeBucket();
     const gate = Promise.withResolvers<void>();

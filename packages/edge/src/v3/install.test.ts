@@ -59,7 +59,7 @@ if [ -z "$answer" ]; then
   esac
 fi
 if [ -n "$out" ]; then printf '%s' "$answer" >"$out"; else printf '%s' "$answer"; fi
-[ -z "$code" ] || printf 200
+[ -z "$code" ] || printf '%s' "$(printf '%s' "$answer" | jq -r '.httpStatus // 200')"
 `;
 
 const ok = (result: unknown) => ({ success: true, errors: [], result });
@@ -70,6 +70,7 @@ const commonRoutes = {
   "GET /accounts": ok([{ id: "acc", name: "Account" }]),
   "GET /zones": ok([{ id: "zone", name: "example.com" }]),
   "GET /zones/zone/dns_records": ok([]),
+  "GET /zones/zone/workers/routes": ok([]),
   "GET /accounts/acc/access/organizations": ok({ auth_domain: "team.cloudflareaccess.com" }),
   "GET /accounts/acc/access/identity_providers": ok([{ type: "onetimepin" }]),
   "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: "jwt", buckets: [] }),
@@ -304,6 +305,16 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
   it.each([
     ["DNS record", "GET /zones/zone/dns_records?name=pages.example.com", [{ type: "CNAME" }]],
     [
+      "Workers Route",
+      "GET /zones/zone/workers/routes",
+      [{ pattern: "https://files.example.com/assets/*", script: "legacy" }],
+    ],
+    [
+      "another Access application",
+      "GET /accounts/acc/access/apps",
+      [existingApp("*.example.com", "Other", [])],
+    ],
+    [
       "another Access application",
       "GET /accounts/acc/access/apps",
       [existingApp(`${guidedHost}/join`, "kitshnOther", [])],
@@ -322,6 +333,20 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       calls.filter(({ method, path }) => method !== "GET" && !path.endsWith("/telemetry/query")),
     ).toEqual([]);
   });
+  it.each(["GET /accounts/acc/access/identity_providers", "PUT /accounts/acc/access/organizations"])(
+    "names the Access permission for %s after preflight",
+    (route) => {
+      const { run } = bootstrap(
+        { ...freshRoutes, [route]: { success: false, httpStatus: 403, errors: [{ message: "denied" }] } },
+        {},
+        answers + "y\n",
+      );
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain(
+        'The token needs "Account > Access: Organizations, Identity Providers, and Groups > Edit"',
+      );
+    },
+  );
   it("does not offer publishing when only the map is installed", () => {
     const { run } = bootstrap({
       ...freshRoutes,

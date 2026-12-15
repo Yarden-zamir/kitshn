@@ -46,6 +46,8 @@ export interface DropMachine {
 }
 
 export interface MatchContext {
+  /** A name supplied before matching, for defaults derived from the title. */
+  readonly title?: string;
   /** The Room under the drop. */
   readonly roomId: RoomId;
   readonly machines: readonly DropMachine[];

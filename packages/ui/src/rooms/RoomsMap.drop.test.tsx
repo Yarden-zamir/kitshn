@@ -84,6 +84,27 @@ function dragOver(target: Element, dt: DataTransfer) {
 }
 
 describe("drops from outside the page", () => {
+  it("keeps the picker open during matching, reports missing storage inside it and lets the builder retry", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const plugins = await source.panels.plugins();
+    const pending = Promise.withResolvers<typeof plugins>();
+    vi.spyOn(source.panels, "plugins").mockReturnValueOnce(pending.promise);
+    const { call } = renderApp({ source, demo: false });
+    await room("Private");
+    await userEvent.click(screen.getByRole("button", { name: "New" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "New Card" }));
+    const dialog = await screen.findByRole("dialog", { name: "New Card" });
+    const picker = within(dialog).getByLabelText("Start from a file");
+    const retry = () => userEvent.upload(picker, new File(["Lunch"], "notes.txt"));
+    await retry();
+    expect(within(dialog).getByText("Reading file…")).toBeTruthy();
+    expect(fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }))).toBe(false);
+    pending.resolve({ ...plugins, edgePlugins: [] });
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("enable R2");
+    await retry();
+    await screen.findByRole("button", { name: "Deploy File" });
+    expect(call).not.toHaveBeenCalled();
+  });
   it.each(["lunch.html", "notes.txt"])(
     "reviews %s from New Card without creating anything on selection",
     async (filename) => {

@@ -265,11 +265,19 @@ if [ "${1:-}" = --interactive ]; then
       die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
   fi
   NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'
+  routes=$(api GET "/zones/$ZONE/workers/routes")
+  # Access destinations and Workers Routes may cover an entire domain, or only a path on a host.
+  # shellcheck disable=SC2016 # $h and $pattern are jq variables.
+  host_match='def covers($h): strings | ascii_downcase | sub("^https?://"; "") | split("/")[0] |
+    . as $pattern | . == $h or (startswith("*") and ($h | endswith($pattern[1:])));'
   for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
-    printf '%s' "$existing_apps" | jq -e --arg h "$host" '
+    printf '%s' "$existing_apps" | jq -e --arg h "$host" "$host_match"'
       any(.[] | select(((.name // "") | startswith("kitshn ")) | not);
-        any((.domain, .self_hosted_domains[]?, .destinations[]?.uri) | strings; (split("/")[0] | ascii_downcase) == $h))' >/dev/null &&
+        any((.domain, .self_hosted_domains[]?, .destinations[]?.uri) | strings; covers($h)))' >/dev/null &&
       die "another Access application covers $host or one of its paths. Choose another domain."
+    printf '%s' "$routes" | jq -e --arg h "$host" --arg script "$SCRIPT" "$host_match"'
+      any(.[] | select(.script and .script != $script); .pattern | covers($h))' >/dev/null &&
+      die "a Workers Route covers $host or one of its paths. Choose another domain."
     domains=$(api GET "/accounts/$ACCOUNT/workers/domains?hostname=$host")
     printf '%s' "$domains" | jq -e --arg h "$host" --arg script "$SCRIPT" 'any(.[]; .hostname == $h and .service != $script)' >/dev/null &&
       die "$host already serves another Worker. Choose another domain."
@@ -299,6 +307,7 @@ say "  bundle version $(cat "$WORK/bundle/version")"
 manifest=$(jq -c 'map_values({hash, size})' "$WORK/bundle/assets.json")
 
 say "3. One-time PIN login (K-102) and GitHub login"
+NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
 IDPS=$(api GET "/accounts/$ACCOUNT/access/identity_providers")
 if printf '%s' "$IDPS" | jq -e 'any(.[]; .type == "onetimepin")' >/dev/null; then
   kept "One-time PIN login"

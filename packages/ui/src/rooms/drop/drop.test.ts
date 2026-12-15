@@ -9,6 +9,7 @@ import {
   registerDropHandler,
 } from "./matchers.ts";
 import { DropFailed } from "./deploy.ts";
+import { planDrop } from "./pipeline.ts";
 import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
 import { composePorts, parseEnv } from "./text.ts";
@@ -433,6 +434,19 @@ describe("compose", () => {
     );
     expect(await ids(pulls)).toEqual(["compose:file", "files:file"]);
     expect((await pick(pulls, "compose:file")).defaultPort).toBe(5432);
+    const plan = await planDrop(
+      { looseFiles: pulls.files.map((each) => each.file), entries: [], plain: "", uriList: "" },
+      ctx(),
+      false,
+      "My Lunch",
+    );
+    expect(plan).toMatchObject({
+      kind: "choose",
+      candidates: [
+        { id: "compose:file", defaultTitle: "My Lunch", defaultHostname: "my-lunch.example.com" },
+        { id: "files:file", defaultTitle: "My Lunch" },
+      ],
+    });
     const builds = loose(file("compose.yml", composeText));
     expect(await ids(builds)).toEqual(["files:file", "compose:file"]);
     expect((await pick(builds, "compose:file")).unavailable).toContain("drop its whole folder");

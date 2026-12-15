@@ -42,6 +42,34 @@ describe("pending move dialog", () => {
 });
 
 describe("new card dialog", () => {
+  it("keeps an explicitly selected Room usable when its control set has hidden members", async () => {
+    const owners = input.members.find((m) => m.id === "owners")!;
+    const partial = buildGraph({
+      ...input,
+      wires: input.wires.map((w) => (w.id === "w-sites-you" ? { ...w, who: owners.id } : w)),
+    });
+    const snapshot = {
+      graph: input,
+      admin: false,
+      viewer: "dana",
+      pauseMode: "off",
+    } as unknown as RoomsSnapshot;
+    render(
+      <NewCardDialog
+        graph={partial}
+        snapshot={snapshot}
+        now={NOW}
+        run={vi.fn() as never}
+        onCreated={vi.fn()}
+        onPick={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Sites" }));
+    await userEvent.type(screen.getByLabelText("Name"), "Lunch");
+    for (const name of ["Choose file", "Create card"])
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(false);
+  });
   it.each(["pause", "off"] as const)(
     "checks the selected Room before opening the picker on a partial map (%s)",
     async (pauseMode) => {

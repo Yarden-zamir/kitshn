@@ -1542,20 +1542,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private validateCardHostname(host: string, managed: boolean): void {
     const cf = this.cloudflare();
-    const extraZoneNames = (cf?.extraZones ?? []).map((zone) => zone.name);
     // Only the daemon of a machine holds its session host (K-637), also where the reconciler is off.
     if (isSessionHost(host))
       throw new PluginError("refused", `Hostname ${host} is a session host of a machine (kitshn-s-*).`);
     const connect = cf === null ? this.createConnect() : null;
-    if (
-      host === this.deployment()?.host.toLowerCase() ||
-      cf?.reservedHosts.has(host) ||
-      connect?.reservedHosts?.includes(host) ||
-      connect?.hosts.includes(host)
-    )
+    const reserved =
+      cf?.reservedHosts ??
+      new Set(
+        [...(connect?.hosts ?? []), ...(connect?.reservedHosts ?? [])].map((name) => name.toLowerCase()),
+      );
+    if (host === this.deployment()?.host.toLowerCase() || reserved.has(host))
       throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
-    if (managed && cf !== null && cf.zone !== null) {
-      const problem = tunnelHostProblem(host, cf.zone, cf.reservedHosts, extraZoneNames);
+    const zone = cf?.zone ?? connect?.zone;
+    if (managed && zone) {
+      const extraZoneNames = cf?.extraZones?.map((zone) => zone.name) ?? connect?.extraZones ?? [];
+      const problem = tunnelHostProblem(host, zone, reserved, extraZoneNames);
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
     }
   }
