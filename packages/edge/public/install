@@ -68,7 +68,8 @@ fetch_jq() {
   curl -fsSL "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-$asset" -o "$WORK/jq" ||
     die "Could not download jq. Install jq and run setup again."
   if command -v sha256sum >/dev/null; then sum=$(sha256sum <"$WORK/jq")
-  else sum=$(shasum -a 256 <"$WORK/jq"); fi
+  elif command -v shasum >/dev/null; then sum=$(shasum -a 256 <"$WORK/jq")
+  else die "Install jq or a SHA-256 utility, then run setup again."; fi
   [ "${sum%% *}" = "$digest" ] || die "Could not verify the jq download."
   chmod 700 "$WORK/jq"
   PATH=$WORK:$PATH
@@ -288,6 +289,10 @@ zones='[]'
 custom_hosts=""
 case "$KITSHN_HOST:$saved_host" in
   workers.dev:* | *.workers.dev:* | *:*.workers.dev)
+    case "$saved_host" in
+      "" | *.workers.dev) ;;
+      *) die "This account already uses $saved_host. Run setup with its original domain." ;;
+    esac
     workers_dev=true
     address=$(workers_address)
     [ "$settings" = "{}" ] || [ "$saved_host" = "$address" ] || die "This account already uses $saved_host. Run setup with its original address."
@@ -326,10 +331,10 @@ if [ "$workers_dev" = false ] || [ -n "${domain:-}" ]; then
 fi
 kept "account $ACCOUNT, map $KITSHN_HOST, $TOKEN_KIND token"
 check_worker() {
+  NEED='"Account > Workers Scripts > Edit"'
   if [ "$workers_dev" = true ]; then
     [ "$(workers_address)" = "$KITSHN_HOST" ] || die "The workers.dev address changed during setup."
   fi
-  NEED='"Account > Workers Scripts > Edit"'
   current_worker=$(worker_revision)
   [ "$current_worker" = "$worker" ] || die "Worker $SCRIPT changed during setup. Review the current Worker and run setup again."
   current_settings=$(worker_settings "$current_worker")
@@ -450,6 +455,7 @@ check_dns() {
   fi
 }
 
+adding_zone=false
 if [ "${1:-}" = --interactive ]; then
   guided_owner=$KITSHN_OWNER_EMAILS
   if [ "$settings" != "{}" ]; then
@@ -475,7 +481,14 @@ if [ "${1:-}" = --interactive ]; then
     fi
   done
   say "Map: https://$KITSHN_HOST    Owners: $KITSHN_OWNER_EMAILS"
-  say "This installs or updates the kitshn Worker and keeps its existing token or stores the first one."
+  if [ "$workers_dev" = true ] && [ -n "$ZONE" ] && [ -z "$saved_zone" ]; then
+    adding_zone=true
+    say "Adding $ZONE_NAME replaces the Worker's stored token with the one you entered."
+  elif [ "${KITSHN_SET_TOKEN:-}" = 1 ]; then
+    say "This updates the kitshn Worker and replaces its stored API token."
+  else
+    say "This installs or updates the kitshn Worker and keeps its existing token or stores the first one."
+  fi
   if [ -n "$ZONE" ]; then say "Publishing uses pages.$ZONE_NAME and files.$ZONE_NAME."; fi
   say "It creates or reuses the kitshn bucket if R2 is enabled."
   say "It updates Access for the whole team $TEAM, including passkeys and a one-month inactive seat limit."
@@ -937,8 +950,15 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
     keep_bindings: ["secret_text"]
   } + (if $migrations == null then {} else {migrations: $migrations} end)')
 printf '%s' "$metadata" >"$WORK/metadata.json"
+store_token() {
+  api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
+    "$(jq -nc --arg token "$CLOUDFLARE_API_TOKEN" '{name:"CLOUDFLARE_API_TOKEN",text:$token,type:"secret_text"}')" >/dev/null
+  changed "stored the API token as the Worker secret CLOUDFLARE_API_TOKEN (K-406)"
+}
 # Asset staging can take minutes. Recheck before the first secret or script write.
 check_worker
+# Keep the existing map usable if the new publishing token cannot be stored.
+if [ "$adding_zone" = true ]; then store_token; fi
 i=0
 while [ "$i" -lt "$(printf '%s' "$SECRET_UPDATES" | jq length)" ]; do
   update=$(printf '%s' "$SECRET_UPDATES" | jq -c ".[$i]")
@@ -957,12 +977,12 @@ if [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" != true ]; then
 fi
 changed "uploaded the Worker $SCRIPT"
 secrets=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets")
-if printf '%s' "$secrets" | jq -e 'any(.[]; .name == "CLOUDFLARE_API_TOKEN")' >/dev/null && [ "${KITSHN_SET_TOKEN:-}" != 1 ]; then
-  kept "Worker secret CLOUDFLARE_API_TOKEN (set KITSHN_SET_TOKEN=1 to replace it)"
-else
-  api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
-    "$(jq -nc --arg token "$CLOUDFLARE_API_TOKEN" '{name:"CLOUDFLARE_API_TOKEN",text:$token,type:"secret_text"}')" >/dev/null
-  changed "stored the API token as the Worker secret CLOUDFLARE_API_TOKEN (K-406)"
+if [ "$adding_zone" = false ]; then
+  if printf '%s' "$secrets" | jq -e 'any(.[]; .name == "CLOUDFLARE_API_TOKEN")' >/dev/null && [ "${KITSHN_SET_TOKEN:-}" != 1 ]; then
+    kept "Worker secret CLOUDFLARE_API_TOKEN (set KITSHN_SET_TOKEN=1 to replace it)"
+  else
+    store_token
+  fi
 fi
 if { [ -n "${KITSHN_GITHUB_APP_ID:-}" ] && [ -z "${KITSHN_GITHUB_APP_KEY:-}" ]; } || { [ -z "${KITSHN_GITHUB_APP_ID:-}" ] && [ -n "${KITSHN_GITHUB_APP_KEY:-}" ]; }; then
   die "set both KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY, or neither"

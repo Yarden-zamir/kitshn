@@ -159,7 +159,7 @@ details summary {
 #lunch-file[draggable="true"] {
   cursor: grab;
 }
-#lunch-file:active {
+#lunch-file[draggable="true"]:active {
   cursor: grabbing;
 }
 .step {

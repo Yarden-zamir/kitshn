@@ -15,8 +15,8 @@ from pathlib import Path
 from winpty import PtyProcess
 
 public = Path("packages/edge/public")
-entry = (public / "install.ps1").read_text()
-shell = (public / "install").read_text()
+entry = (public / "install.ps1").read_text(encoding="utf-8")
+shell = (public / "install").read_text(encoding="utf-8")
 token = "synthetic-token-123"
 asset = bytes(range(256))
 digest = "ab" * 16
@@ -119,8 +119,8 @@ with tempfile.TemporaryDirectory(prefix="Windows setup ") as directory, HTTPServ
     local = f"http://127.0.0.1:{server.server_port}"
     shell = shell.replace("https://api.cloudflare.com/client/v4", local)
     shell = shell.replace("https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-edge.tar.gz", local + "/bundle")
-    (root / "install").write_text(shell, newline="\r\n")
-    (root / "entry.ps1").write_text(entry, newline="\r\n")
+    (root / "install").write_text(shell, encoding="utf-8", newline="\r\n")
+    (root / "entry.ps1").write_text(entry, encoding="utf-8", newline="\r\n")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     run(root, "n", "setup cancelled before making changes")
     run(root, "y", "Installed kitshn smoke at https://kitshn.example.com")

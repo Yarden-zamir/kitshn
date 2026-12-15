@@ -588,7 +588,8 @@ export async function reconcileCloudflare(input: {
   /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
 }): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
-  const { sql, graph, registry, config, now, expired, pending = pendingSiteRoutes(sql) } = input;
+  const { sql, graph, registry, config, now, expired } = input;
+  const pending = config.zoneId ? (input.pending ?? pendingSiteRoutes(sql)) : [];
   const reports = config.zoneId ? daemonTunnels(sql, graph) : [];
   const exposures = config.zoneId ? exposuresOf(graph, registry, config, reports) : [];
   const tunnels = config.zoneId ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();

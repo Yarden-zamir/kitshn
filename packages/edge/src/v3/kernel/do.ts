@@ -1564,7 +1564,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
     const zone = cf?.zone ?? connect?.zone;
     // An upgrade may retain the primary apex of an existing Site. Reserved and session hosts always fail above.
-    if (managed && cf?.zoneId === "")
+    if (managed && (cf?.zoneId === "" || zone === ""))
       throw new PluginError("refused", "Add a DNS zone before publishing a hostname.");
     if (managed && zone && !(retainedSite && host === zone.toLowerCase())) {
       const extraZoneNames = cf?.extraZones?.map((zone) => zone.name) ?? connect?.extraZones ?? [];

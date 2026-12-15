@@ -84,6 +84,10 @@ describe("workers.dev map", () => {
       expect([...loadGraph(sql).cards.keys()]).toEqual([PLACE_EDGE_ID]);
       expect(map.createCloudflare()?.reservedHosts).toEqual(new Set([settings.KITSHN_HOST]));
       expect(() => map.publishHost()).toThrow(/DNS zone/);
+      for (const overrides of [{ KITSHN_V3_RECONCILE: "0" }, { CLOUDFLARE_API_TOKEN: "" }]) {
+        const disabled = new MapObject(state, { ...settings, ...overrides });
+        expect(() => disabled.publishHost()).toThrow(/DNS zone/);
+      }
       const cf = map.cf;
       cf.accessApps = [
         {

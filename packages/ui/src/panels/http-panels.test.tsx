@@ -499,7 +499,10 @@ describe("over the Worker", () => {
       },
       "POST /api/notifications/mute": { ok: true, data: { mutes: { machine: "forever" } } },
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
-      "GET /api/plugins": pluginsBody,
+      "GET /api/plugins": {
+        ...pluginsBody,
+        runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
+      },
     });
     const newDevice = {
       endpoint: "https://push.example.com/y",
@@ -538,7 +541,8 @@ describe("over the Worker", () => {
     expect(await screen.findByText(/Signed out of 1 sites\. 1 are left \(b\)/)).toBeTruthy();
 
     const runtime = screen.getByRole("region", { name: "Runtime and Worker" });
-    expect(await within(runtime).findByText("kit.example.com")).toBeTruthy();
+    expect(await within(runtime).findByText("kitshn.studio.workers.dev")).toBeTruthy();
+    expect(within(runtime).getByText("No custom domain")).toBeTruthy();
     expect(
       within(within(runtime).getByRole("listitem", { name: "Reconciler" })).getByText("ON"),
     ).toBeTruthy();

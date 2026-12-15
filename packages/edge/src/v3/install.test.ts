@@ -632,18 +632,41 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     { [subdomain]: ok({ subdomain: "wrong.host" }) },
     { [subdomain]: { ...ok({ subdomain: "studio" }), onRefresh: ok({ subdomain: "changed" }) } },
     { [apps]: ok([existingApp(accountHost + "/op", "Other", [])]) },
-    { [scripts]: ok([worker]), [settings]: rerun[settings] },
   ])("refuses an unavailable, changed or conflicting workers.dev map before writes %#", (routes) => {
     const { run, calls } = bootstrap({ ...freeRoutes, ...routes }, {}, freeInput);
     expect(run.status).not.toBe(0);
     expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
   });
 
-  it("adds publishing to an existing workers.dev map without moving its address", () => {
-    const { run, plain, bodies } = bootstrap(
+  it("points an existing map back to its own domain before looking up workers.dev", () => {
+    const { run, calls } = bootstrap(rerun, {}, freeInput);
+    expect(run.stderr).toContain("already uses " + HOST);
+    expect(calls.some((c) => c.path.endsWith("/workers/subdomain"))).toBe(false);
+  });
+
+  it("names the Workers permission if the subdomain recheck is refused", () => {
+    const { run } = bootstrap(
+      {
+        ...freeRoutes,
+        [subdomain]: {
+          ...ok({ subdomain: "studio" }),
+          onRefresh: { success: false, httpStatus: 403, errors: [] },
+        },
+      },
+      {},
+      freeInput,
+    );
+    expect(run.stderr).toContain("Account > Workers Scripts > Edit");
+  });
+
+  it.each(["n", "y"])("reviews adding publishing without moving the map (answer %s)", (answer) => {
+    const { run, plain, bodies, secretPuts, calls } = bootstrap(
       {
         ...freeRoutes,
         [scripts]: ok([worker]),
+        "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([
+          { name: "CLOUDFLARE_API_TOKEN", type: "secret_text" },
+        ]),
         [settings]: ok({
           bindings: [
             { type: "durable_object_namespace", class_name: "Kitshn" },
@@ -653,11 +676,24 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
         }),
       },
       {},
-      answers + "y\n",
+      answers + answer + "\n",
     );
+    expect(run.stdout + run.stderr).toContain("replaces the Worker's stored token");
+    if (answer === "n") {
+      expect(run.status).not.toBe(0);
+      expect(secretPuts).toEqual([]);
+      return;
+    }
     expect(run.status, run.stderr).toBe(0);
     expect(plain.get("KITSHN_HOST")).toBe(accountHost);
     expect(plain.get("KITSHN_ZONE")).toBe("example.com");
+    expect(secretPuts.filter(({ name }) => name === "CLOUDFLARE_API_TOKEN").map(({ text }) => text)).toEqual([
+      "synthetic-token",
+    ]);
+    const writes = calls.filter((c) => c.method === "PUT").map((c) => c.path);
+    expect(writes.indexOf("/accounts/acc/workers/scripts/kitshn/secrets")).toBeLessThan(
+      writes.indexOf("/accounts/acc/workers/scripts/kitshn"),
+    );
     expect(
       bodies("PUT", "/accounts/acc/workers/domains").map((x) => (x as { hostname: string }).hostname),
     ).toEqual(["pages.example.com", "files.example.com"]);
