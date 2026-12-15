@@ -42,6 +42,7 @@ export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
 
 /** kitshn, or something in front of it such as Access, answered HTTP with no op result. */
 export class HttpAnswerError extends CliError {}
+export class TransientHttpError extends HttpAnswerError {}
 
 /** A write reached the transport and receipt recovery could not confirm its outcome. */
 export class UnconfirmedCommandError extends HttpAnswerError {}
@@ -149,17 +150,23 @@ export function opClient(
     };
     options.signal?.throwIfAborted();
     try {
-      const response = await fetcher(url, init);
+      const response = await fetcher(url, init).catch((error: unknown) => {
+        if (name === "ask.read" && !options.signal?.aborted)
+          throw new TransientHttpError("Could not read the Ask.", { cause: error });
+        throw error;
+      });
+      const AnswerError =
+        response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
       const type = response.headers.get("content-type") ?? "";
       if (!type.startsWith("application/json")) {
         const text = await response.text().catch(() => "");
-        throw new HttpAnswerError(
+        throw new AnswerError(
           `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
         );
       }
       const answer = toAnswer(await response.json().catch(() => null));
       if (answer === null)
-        throw new HttpAnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
+        throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
       return answer;
     } catch (error) {
       if (

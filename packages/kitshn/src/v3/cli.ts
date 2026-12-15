@@ -948,9 +948,9 @@ async function deployApp(
         const link = askLink(client.server, askId);
         const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
         if (approvalMs === null) {
-          if (name === FIELD_TARGETS["cf-app"].deploy && cfApp.assets)
+          if (cfApp.assets)
             throw new AskedError(
-              `${name} waits for approval: ${link}${warning}\nA new upload needs its own approval. Repeat the deploy with --wait-for-approval 120 and approve the new Ask.`,
+              `${name} waits for approval: ${link}${warning}\nRun the deploy with --wait-for-approval 120 to keep the same upload. Choose Once at each approval link.`,
             );
           return dataOf(client, name, answer);
         }

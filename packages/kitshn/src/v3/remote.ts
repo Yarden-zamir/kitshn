@@ -14,6 +14,7 @@ import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import {
+  TransientHttpError,
   credentials,
   hasOidc,
   opClient,
@@ -1220,6 +1221,9 @@ export async function pollAsk(
     const data = await callData(remote.client, "ask.read", { askId }, signal ? { signal } : {}).catch(
       (error) => {
         if (signal?.aborted) return null;
+        // A bounded wait can survive a dropped read. Never retry a refusal or the write here.
+        if (signal && until !== null && Date.now() < until && error instanceof TransientHttpError)
+          return { state: "pending" };
         throw error;
       },
     );

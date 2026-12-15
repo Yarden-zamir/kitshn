@@ -909,6 +909,34 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     );
 
     const session = "cf-app.assets_session";
+    it("explains how to keep the upload at the first asset Ask", async () => {
+      const code = await cli(["deploy"], (call) =>
+        call.path === "/op/" + session ? ask(session) : answer(call),
+      );
+      expect(code).toBe(EXIT.asked);
+      expect(err.join("\n")).toContain("--wait-for-approval");
+      expect(op("cf-app.deploy")).toBeUndefined();
+    });
+    it.each(["socket", "gateway"])("retries a failed %s read and stops on refusal", async (kind) => {
+      const fetcher = globalThis.fetch;
+      let reads = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        if (url instanceof URL && url.pathname === "/op/ask.read" && ++reads === 1) {
+          if (kind === "socket") throw new TypeError("fetch failed");
+          return new Response("Unavailable", { status: 503 });
+        }
+        return fetcher(url, init);
+      });
+      const code = await cli(wait, (call) => {
+        if (call.path === "/op/ask.read") return refuse("access changed");
+        return call.path === "/op/" + session ? ask(session) : answer(call);
+      });
+      expect(code).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("access changed");
+      expect(reads).toBe(2);
+      expect(calls(session)).toHaveLength(1);
+      expect(op("cf-app.deploy")).toBeUndefined();
+    });
     it.each([
       { state: "denied" },
       { state: "expired" },
