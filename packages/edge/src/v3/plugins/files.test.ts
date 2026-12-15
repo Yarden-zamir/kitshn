@@ -82,6 +82,8 @@ describe("files", () => {
         },
       },
       library: () => ({
+        revision: 0,
+        isCurrent: () => true,
         fileName: "report.pdf",
         key: "files/f1/report.pdf.1",
         address: "https://files.example.com/report/report.pdf",
