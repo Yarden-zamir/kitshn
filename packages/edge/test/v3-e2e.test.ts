@@ -5294,6 +5294,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     try {
       const { thumbprint } = await sessionKey();
       const base = { cardId: "groceries", params: { service: "web" }, key: thumbprint };
+      for (const route of ["action.run", "action.restart"]) {
+        const mixed = await op("partner", route, { ...base, action: "restart", body: { quantity: 2 } });
+        expect(mixed.status).toBe(400);
+      }
       const asked = await op("partner", "action.restart", base);
       expect(asked.status).toBe(202);
       const view = (await (

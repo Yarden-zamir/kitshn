@@ -304,6 +304,17 @@ describe("kitshn run", () => {
 });
 
 describe("kitshn do", () => {
+  it("keeps explicit stdin on the direct Action session without a structured edit", async () => {
+    const machine = fakeMachine(echoJob(0));
+    const bytes = Buffer.from([0x61, 0x00, 0xff]);
+    const code = await cli(["do", "web", "adjust", "--stdin"], (call) => machine.grant(call), machine, {
+      input: () => chunks(bytes),
+    });
+    expect(code, lines.join("\n")).toBe(EXIT.ok);
+    expect(op("action.adjust")?.input).toMatchObject({ cardId: "web", stdin: true });
+    expect(op("actions.edit_v1")).toBeUndefined();
+    expect(Buffer.concat(stdout)).toEqual(bytes);
+  });
   it("calls action.<name> with typed params, and refuses a name that could change the op path", async () => {
     const done = {
       kind: "done",

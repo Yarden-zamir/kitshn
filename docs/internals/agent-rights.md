@@ -39,6 +39,12 @@ A machine is a Member of kitshn: its `place` leaf. An integrated agent can use a
   - A service token or login identifies the encrypted cache. The OS keychain protects its key. A locked keychain leaves the file intact. Attested and OIDC callers get no cache.
   - Revocation takes effect on the next online check. A disconnected client can retain its copy until expiry. A process can keep any secret it already received. See the [cache tests](../../packages/kitshn/src/v3/vault-cache.test.ts).
 
+### Conditional Action proof
+
+Only the synthetic fixture installs `actions.edit_v1`. The default Worker omits it. Check the advertised tool, the installed Action and the target revision before sending an edit. Keep a stable request ID. The manual command uses the named Action’s Wire and binds a single approval to the destination, definition revision, expected predecessor and exact input. The review includes a private reference derived from that binding. The target validates the same fields and checks the predecessor atomically. Legacy Action execution and direct stdin remain separate.
+
+A lost response leaves the effect uncertain. Read the target before any new edit. In the fixture, adding two reads a quantity and conditionally sets the new total. A saved plan survives a failed item sync. The operation never replaces a cart. Reading the target confirms current state without proving which request caused it. The fixture uses a dedicated edge card without ordinary Actions so an older client cannot run a command with the edit body discarded. Explicit stdin stays on its original command path.
+
 ## Consent and revocation
 
 - **approval/review-effects** Two visitors can submit identical input. Only the original continuation can redeem anonymous consent on a retry. A change to the audience or either party's authority can invalidate consent. See the [approval tests](../../packages/edge/test/v3-kernel.test.ts).

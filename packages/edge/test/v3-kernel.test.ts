@@ -1,3 +1,8 @@
+import { actionsPlugin } from "../src/v3/plugins/actions.ts";
+import { editRegistry, structuredEdit } from "./structured-edit.ts";
+import { mcpTools } from "../src/v3/kernel/mcp.ts";
+import { groceriesTarget } from "./structured-target.ts";
+import { Schema } from "effect";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
@@ -2781,6 +2786,251 @@ describe("plugin ops", () => {
     expect(JSON.stringify(asks)).not.toContain("hunter2");
   });
 
+  it("binds a structured edit to an installed target and retries only that approved edit", async () => {
+    const object = await seed();
+    const target = groceriesTarget();
+    const item = "private-input-sentinel";
+    const prev = target.read(item);
+    const input = {
+      cardId: "app",
+      action: "adjust",
+      destination: "groceries",
+      definitionRevision: "v1",
+      expectedRevision: prev.revision,
+      body: { item, quantity: prev.quantity + 2 },
+    };
+    const name = "actions.edit_v1";
+    let dispatches = 0;
+    let lost = false,
+      malformed = false,
+      probes = 0;
+    const invoke = (
+      raw: unknown,
+      id: string,
+      installed = true,
+      operation = name,
+      who = "agent",
+      extra: Partial<Caller> = {},
+    ) =>
+      runInDurableObject(stub(object), async (_, state) => {
+        const edit = structuredEdit({
+          graph: () => loadGraph(state.storage.sql),
+          cardId: "app" as CardId,
+          action: "adjust",
+          destination: "groceries",
+          definitionRevision: "v1",
+          body: Schema.Struct({
+            item: Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(80)),
+            quantity: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 999 })),
+          }),
+          result: Schema.Union([
+            Schema.Struct({
+              ok: Schema.Literal(true),
+              plan: Schema.Literal("saved"),
+              revision: Schema.String,
+              cartSync: Schema.Literals(["synced", "failed"]),
+            }),
+            Schema.Struct({
+              ok: Schema.Literal(false),
+              error: Schema.Literals(["unsupported", "invalid", "conflict", "replay"]),
+            }),
+          ]),
+          supports: (...args) => {
+            probes++;
+            return target.supports(...args);
+          },
+          edit: async (request) => {
+            dispatches++;
+            const result = await target.edit(request);
+            if (lost) throw Error(item);
+            if (malformed) return { ok: true } as typeof result;
+            return result;
+          },
+        });
+        const caller: Caller = {
+          memberId: who as MemberId,
+          passkey: false,
+          preview: false,
+          ask: NO_ASK_HINT,
+          plugin: null,
+          ...extra,
+        };
+        const actions = actionsPlugin({
+          graph: () => loadGraph(state.storage.sql),
+          schedules: () => [],
+          reservedTargets: () => ({ hosts: [], zones: [] }),
+          webhookToken: async () => {
+            throw Error();
+          },
+          configure: async () => {
+            throw Error();
+          },
+        });
+        const registry = installed ? editRegistry(actions, edit, caller, id) : createRegistry([actions]);
+        expect(mcpTools(registry).some((tool) => tool.name === name)).toBe(installed);
+        return (
+          await runOp(state.storage, caller, operation, raw, Date.now(), {
+            askKey: new Uint8Array(32),
+            registry,
+            body: null,
+            publish: () => {},
+            ...(id ? { requestId: id } : {}),
+          })
+        ).result;
+      });
+    const blocked = await invoke(input, "blocked", true, name, "stranger");
+    expect(blocked).toMatchObject({ ok: false, error: { code: "refused" } });
+    for (const patch of [
+      { cardId: "absent" },
+      { destination: "other" },
+      { definitionRevision: "old" },
+      { action: "other" },
+    ]) {
+      expect(await invoke({ ...input, ...patch }, crypto.randomUUID(), true, name, "stranger")).toEqual(
+        blocked,
+      );
+    }
+    for (const extra of [
+      { preview: true },
+      { memberId: "everyone" as MemberId },
+      { siteButton: { cardId: "app" as CardId, grantedBy: "ana" as MemberId } },
+      { plugin: { name: "fixture", placeId: "app" as CardId } },
+    ]) {
+      expect(await invoke(input, crypto.randomUUID(), true, name, "agent", extra)).toMatchObject({
+        ok: false,
+        error: { code: "refused" },
+      });
+    }
+    expect(await invoke(input, "")).toMatchObject({ ok: false, error: { code: "refused" } });
+    for (const [level, op] of [
+      ["view", "action.adjust"],
+      ["use", "action.other"],
+    ] as const) {
+      await inDb(object, (sql) => putWire(sql, wire("limited", { who: "bob", level, ops: [op] })));
+      expect((await invoke(input, crypto.randomUUID(), true, name, "bob")).ok).toBe(false);
+    }
+    expect(probes).toBe(0);
+    const original = await inDb(object, (sql) => getCard(sql, "app")!);
+    for (const changed of [
+      withCapability(original, "actions", { adjust: { run: ["test"], level: "use" } }),
+      { ...original, placeId: "worker" as CardId },
+    ]) {
+      await inDb(object, (sql) => putCard(sql, changed));
+      expect((await invoke(input, crypto.randomUUID())).ok).toBe(false);
+    }
+    await inDb(object, (sql) => {
+      putCard(sql, original);
+      putWire(sql, wire("w-agent", { who: "agent", level: "use", ops: ["action.adjust"], asks: "ana" }));
+    });
+    for (const extra of [
+      { stdin: true },
+      { extra: true },
+      { body: { ...input.body, extra: true } },
+      { body: { ...input.body, item: "x".repeat(17000) } },
+      { destination: "other" },
+      { definitionRevision: "v0" },
+    ]) {
+      const result = await invoke({ ...input, ...extra }, crypto.randomUUID());
+      expect(result).toMatchObject({ ok: false, error: expect.anything() });
+      expect(JSON.stringify(result)).not.toContain(item);
+    }
+    expect((await invoke(input, "old-worker", false)).ok).toBe(false);
+    expect((await invoke(input, "old-client", true, "action.run")).ok).toBe(false);
+    target.enabled = false;
+    expect((await invoke(input, "rolled-back")).ok).toBe(false);
+    target.enabled = true;
+    expect(dispatches).toBe(0);
+    expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
+    const asked = await invoke(input, "edit-1");
+    if (!("askId" in asked)) throw Error(JSON.stringify(asked));
+    const askId = asked.askId;
+    const status = (requestId: string, who: string) => invoke({ requestId }, "", true, "command.status", who);
+    expect(await status("edit-1", "agent")).toMatchObject({ ok: true, data: { outcome: "ask", askId } });
+    expect((await status("edit-1", "stranger")).ok).toBe(false);
+    expect((await op(object, "stranger", "ask.read", { askId })).body.ok).toBe(false);
+    expect((await op(object, "ana", "ask.read", { askId })).body.data).toMatchObject({
+      requestedDuration: "once",
+      effects: expect.arrayContaining([expect.stringMatching(/^Edit reference /)]),
+    });
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.nextAction).toMatchObject({
+      kind: "wait",
+    });
+    const approve = (duration: string) =>
+      op(object, "ana", "ask.answer", {
+        askId,
+        answer: "approve",
+        duration,
+        opScope: "op",
+        targetScope: "card",
+      });
+    expect((await approve("1h")).body.ok).toBe(false);
+    expect((await approve("once")).body.ok).toBe(true);
+    target.enabled = false;
+    expect((await invoke(input, "edit-1")).ok).toBe(false);
+    target.enabled = true;
+    for (const patch of [{ body: { item, quantity: 4 } }, { expectedRevision: "1" }]) {
+      expect(await invoke({ ...input, ...patch }, crypto.randomUUID())).toMatchObject({
+        ok: false,
+        askId: expect.any(String),
+      });
+    }
+    expect(dispatches).toBe(0);
+    target.failSync = true;
+    expect(await invoke(input, "edit-1")).toMatchObject({
+      ok: true,
+      data: { plan: "saved", cartSync: "failed" },
+    });
+    expect(await invoke(input, "edit-1")).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await status("edit-1", "agent")).toMatchObject({
+      ok: true,
+      data: { outcome: "committed", result: null },
+    });
+    expect(dispatches).toBe(1);
+    expect(target.read(item).quantity).toBe(2);
+    expect(await invoke(input, "stale", true, name, "ana")).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    lost = true;
+    const next = { ...input, expectedRevision: "1", body: { item, quantity: 3 } };
+    const reply = await invoke(next, "lost-reply", true, name, "ana");
+    expect(reply).toMatchObject({ ok: false, error: { message: expect.stringContaining("unknown") } });
+    expect(JSON.stringify(reply)).not.toContain(item);
+    expect(await invoke(next, "lost-reply", true, name, "ana")).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    expect(await status("lost-reply", "ana")).toMatchObject({ ok: true, data: { outcome: "unknown" } });
+    expect((await status("lost-reply", "agent")).ok).toBe(false);
+    expect(dispatches).toBe(3);
+    expect(target.read(item)).toEqual({ quantity: 3, revision: "2" });
+    lost = false;
+    malformed = true;
+    expect(await invoke({ ...next, expectedRevision: "2" }, "bad-result", true, name, "ana")).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("invalid edit result") },
+    });
+    expect(target.read(item).revision).toBe("3");
+    expect(dispatches).toBe(4);
+    expect(
+      await inDb(object, (sql) =>
+        sql
+          .exec(
+            "SELECT caller, state, count(*) AS n FROM jobs WHERE kind = 'action' GROUP BY caller, state ORDER BY caller",
+          )
+          .toArray(),
+      ),
+    ).toEqual([
+      { caller: "agent", state: "succeeded", n: 1 },
+      { caller: "ana", state: "failed", n: 3 },
+    ]);
+    const evidence = await inDb(object, (sql) =>
+      ["asks", "command_receipts", "jobs", "changes"].map((table) =>
+        sql.exec("SELECT * FROM " + table).toArray(),
+      ),
+    );
+    expect(JSON.stringify(evidence)).not.toContain(item);
+  });
   async function migratedFile() {
     const current = await seed();
     await inDb(current, (sql) => {

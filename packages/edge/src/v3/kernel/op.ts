@@ -1036,6 +1036,7 @@ export function gate(
     hash: string;
     requirements: readonly Requirement[];
     verifiedFile?: string;
+    oneTimeReview?: () => readonly string[];
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
@@ -1118,6 +1119,7 @@ export function gate(
       throw new OpFailure("refused", UNBOUND_UPLOAD);
     throw refusal(graph, caller.memberId, verdict, call.op, now);
   }
+  const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
     return { kind: "run", approval: null };
@@ -1167,7 +1169,12 @@ export function gate(
       storage,
       graph,
       caller,
-      { ...call, pending: verdict.pending, ...(repoRun === undefined ? {} : { repoRun }) },
+      {
+        ...call,
+        ...(effects ? { oneUse: true, effects } : {}),
+        pending: verdict.pending,
+        ...(repoRun === undefined ? {} : { repoRun }),
+      },
       now,
       command,
     ),
@@ -1320,6 +1327,7 @@ async function runPlugin(
           text: reviewText,
           hash,
           requirements: call.requirements,
+          ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
           ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
         },
         paused,

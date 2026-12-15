@@ -811,6 +811,13 @@ function actionPlan(
 ): Plan {
   const { publish } = plugins;
   const staticForm = name === "action.run";
+  if (
+    isRecord(rawInput) &&
+    ["body", "destination", "definitionRevision", "expectedRevision"].some((field) =>
+      Object.hasOwn(rawInput, field),
+    )
+  )
+    throw invalid("This Action route cannot accept a structured edit.");
   // A2: an Action gets variables only from its stores. Decoding would drop the field without a word.
   if (isRecord(rawInput) && Object.hasOwn(rawInput, "env"))
     throw invalid("An Action takes no env: put the variables in a store and name it in secrets.");
