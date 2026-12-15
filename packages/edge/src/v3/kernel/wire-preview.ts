@@ -109,6 +109,42 @@ function sitePolicy(graph: Graph, target: Target, { now, pauseMode }: WirePrevie
   };
 }
 
+/** Both sides of a preview and the current card use the original viewer's visibility. */
+export function accessAudience(
+  snapshot: Graph,
+  target: Target,
+  context: WirePreviewContext,
+  full: boolean,
+  wires: ReadonlySet<WireId>,
+  change?: { id: WireId; oldId: WireId | null },
+) {
+  const { now, memberId } = context;
+  return {
+    grants: effectiveAudience(snapshot, target, now).grants.flatMap((grant) => {
+      const { source, leafId, level, ops, asks, endsAt, needsPasskey } = grant;
+      const proposed = change !== undefined && source.wireId === change.id;
+      if (!proposed && !wires.has(source.wireId)) return [];
+      // Visibility of a set and a leaf separately does not establish a visible membership path.
+      if (!full && leafId !== source.who && leafId !== memberId) return [];
+      return [
+        {
+          leafId,
+          level,
+          ops,
+          asks,
+          endsAt,
+          needsPasskey,
+          who: source.who,
+          on: source.on,
+          wireId: proposed ? change.oldId : source.wireId,
+          inherited: targetKey(source.on) !== targetKey(target),
+        },
+      ];
+    }),
+    site: full ? sitePolicy(snapshot, target, context) : null,
+  };
+}
+
 const blocked = <R extends string>(reason: R) => ({ kind: "blocked", reason }) as const;
 const unavailable = { kind: "unavailable" } as const;
 
@@ -175,30 +211,8 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   }
   if (!checkK105(after, now).ok) return blocked("owner-lockout");
 
-  const audience = (snapshot: Graph, target: Target) => ({
-    grants: effectiveAudience(snapshot, target, now).grants.flatMap((grant) => {
-      const { source, leafId, level, ops, asks, endsAt, needsPasskey } = grant;
-      const proposed = snapshot === after && source.wireId === id;
-      if (!proposed && !wires.has(source.wireId)) return [];
-      // Visibility of a set and a leaf separately does not establish a visible membership path.
-      if (!full && leafId !== source.who && leafId !== memberId) return [];
-      return [
-        {
-          leafId,
-          level,
-          ops,
-          asks,
-          endsAt,
-          needsPasskey,
-          who: source.who,
-          on: source.on,
-          wireId: proposed ? oldId : source.wireId,
-          inherited: targetKey(source.on) !== targetKey(target),
-        },
-      ];
-    }),
-    site: full ? sitePolicy(snapshot, target, context) : null,
-  });
+  const audience = (snapshot: Graph, target: Target) =>
+    accessAudience(snapshot, target, context, full, wires, snapshot === after ? { id, oldId } : undefined);
   const targets = new Map(kernelRequirements(graph, call).map((need) => [targetKey(need), asTarget(need)]));
   const recipient = next && graph.members.get(next.who);
   const effects =

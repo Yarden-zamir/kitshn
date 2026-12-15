@@ -1,0 +1,207 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildGraph, type Wire } from "@kitshn/core";
+import { M, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
+import { createRegistry } from "../plugins/registry.ts";
+import { encodeSpec } from "./asks.ts";
+import * as graph from "./graph.ts";
+import { introspectionPlugins, type IntrospectSource } from "./introspect.ts";
+import { NO_ASK_HINT, runOp } from "./op.ts";
+
+const owner = wire("owner", onRoom("kitshn"), "alice", { level: "control" });
+const inherited = wire("reading", onRoom("work"), "bob");
+const direct = wire("editing", onCard("app"), "bob", {
+  level: "use",
+  ops: ["files.write"],
+  asks: "alice",
+  needsPasskey: true,
+  endsAt: 200,
+});
+const { id, ...fields } = direct;
+const grant = { op: "wire.set", input: { ...fields, wireId: null } };
+const revoke = { op: "wire.delete", input: { wireId: id } };
+const pending = JSON.stringify(
+  encodeSpec({
+    op: "wire.set",
+    text: "request",
+    requirements: [],
+    pending: [],
+    usedAt: null,
+    intent: null,
+    requestedDuration: "once",
+    answer: null,
+    requestedWire: grant.input,
+  }),
+);
+
+afterEach(() => vi.restoreAllMocks());
+
+function fixture(extra: Wire[] = [], pause = "off") {
+  vi.spyOn(graph, "loadGraph").mockReturnValue(buildGraph(world([owner, inherited, direct, ...extra])));
+  const sql = {
+    exec(query: string, key: string) {
+      if (query.startsWith("SELECT value FROM meta") && key === "pause_mode")
+        return { toArray: () => [{ value: pause }] };
+      if (query.startsWith("SELECT id FROM asks WHERE state = 'pending'"))
+        return { toArray: () => [{ id: "mine" }, { id: "other" }] };
+      if (query.startsWith("SELECT * FROM asks WHERE id = ?"))
+        return {
+          toArray: () => [
+            {
+              id: key,
+              caller: key === "mine" ? "alice" : "bob",
+              state: "pending",
+              expires_at: 300,
+              spec: pending,
+            },
+          ],
+        };
+      throw new Error("Unexpected database access");
+    },
+  } as unknown as SqlStorage;
+  const registry = createRegistry(introspectionPlugins({ sql } as IntrospectSource));
+  const run = async (input: object, viewer = "alice", passkey = false) => {
+    const outcome = await runOp(
+      {
+        sql,
+        transactionSync() {
+          throw new Error("Unexpected write");
+        },
+      },
+      { memberId: M(viewer), preview: false, passkey, ask: NO_ASK_HINT, plugin: null },
+      "state.access",
+      { _passive: true, ...input },
+      100,
+      { registry, passive: true, body: null },
+    );
+    expect(outcome.events).toEqual([]);
+    if (!outcome.result.ok) throw new Error(JSON.stringify(outcome.result));
+    return outcome.result.data;
+  };
+  return { run, registry };
+}
+
+describe("passive state.access", () => {
+  it("requires an explicit passive marker and decodes only Wire calls", () => {
+    const { registry } = fixture();
+    for (const input of [
+      { cardId: "app" },
+      { _passive: false, call: grant },
+      { _passive: true, call: { op: "card.delete", input: { cardId: "app" } } },
+      { _passive: true, call: { op: "wire.set", input: { ...grant.input, ops: [] } } },
+      { _passive: true, call: revoke, expectedWire: { id } },
+    ])
+      expect(() => registry.prepare("state.access", input)).toThrow();
+  });
+  it("returns complete visible Wires, their active grants and the exact card only", async () => {
+    const hidden = wire("private", onCard("app"), "ci");
+    const { run } = fixture([hidden]);
+    const lookup = { cardId: "app" };
+    expect(await run(lookup)).toMatchObject({
+      kind: "card",
+      caller: "alice",
+      partial: false,
+      wires: [direct, hidden],
+      inheritedWires: [inherited, owner],
+    });
+    const mine = await run(lookup, "bob");
+    expect(mine).toMatchObject({
+      kind: "card",
+      caller: "bob",
+      partial: true,
+      cardId: "app",
+      wires: [direct],
+      inheritedWires: [inherited],
+      site: null,
+      grants: expect.arrayContaining([
+        expect.objectContaining({
+          wireId: id,
+          inherited: false,
+          ops: direct.ops,
+          asks: "alice",
+          endsAt: 200,
+          needsPasskey: true,
+        }),
+        expect.objectContaining({ wireId: "reading", inherited: true }),
+      ]),
+    });
+    expect(JSON.stringify(mine)).not.toContain("private");
+    for (const cardId of ["box", "absent"])
+      expect(await run({ cardId }, "bob")).toEqual({ kind: "unavailable", caller: "bob", partial: true });
+  });
+  it("keeps group membership private even for the card controller", async () => {
+    const { run } = fixture([
+      wire("manage", onCard("app"), "bob", { level: "control" }),
+      wire("group", onCard("app"), "team"),
+    ]);
+    const data = await run({ cardId: "app" }, "bob");
+    expect(data).toMatchObject({
+      partial: true,
+      grants: expect.arrayContaining([expect.objectContaining({ leafId: "bob", who: "team" })]),
+    });
+    expect(JSON.stringify(data)).not.toContain('"leafId":"alice"');
+  });
+  it("uses the authenticated caller, its pending proposals and the reviewed predecessor", async () => {
+    const { run } = fixture();
+    expect(await run({ call: grant })).toMatchObject({
+      kind: "direct",
+      caller: "alice",
+      partial: false,
+      previous: null,
+      proposed: grant.input,
+      pendingProposals: ["mine"],
+    });
+    expect(await run({ call: revoke, expectedWire: direct })).toMatchObject({
+      kind: "direct",
+      previous: direct,
+      proposed: null,
+      targets: [
+        { resulting: { grants: expect.arrayContaining([expect.objectContaining({ wireId: "reading" })]) } },
+      ],
+    });
+    expect(await run({ call: revoke, expectedWire: { ...direct, endsAt: null } })).toMatchObject({
+      kind: "blocked",
+      reason: "stale",
+    });
+    expect(await run({ call: revoke, caller: "alice" }, "bob")).toEqual({
+      caller: "bob",
+      partial: true,
+      kind: "blocked",
+      reason: "missing-access",
+    });
+    expect(await run({ call: { op: "wire.delete", input: { wireId: "owner" } } }, "bob")).toEqual({
+      caller: "bob",
+      partial: true,
+      kind: "unavailable",
+    });
+  });
+  it("uses caller proof from the transport only", async () => {
+    const { run } = fixture([wire("key", onCard("app"), "bob", { level: "control", needsPasskey: true })]);
+    expect(await run({ call: revoke, passkey: true }, "bob")).toMatchObject({
+      kind: "caller-proof",
+      partial: true,
+    });
+    expect(await run({ call: revoke }, "bob", true)).toMatchObject({ kind: "direct", partial: true });
+  });
+  it("identifies proposal approval without giving the caller grant authority", async () => {
+    const { run } = fixture([
+      wire("agent", onCard("app"), "ci", { level: "control", ops: ["wire.set"], asks: "alice" }),
+      wire("map", onRoom("kitshn"), "ci", { level: "control", ops: ["state.read"] }),
+    ]);
+    expect(await run({ call: grant }, "ci")).toMatchObject({
+      kind: "approval",
+      caller: "ci",
+      approverId: "alice",
+      oneUse: true,
+      pendingProposals: [],
+    });
+    expect(await run({ call: { ...grant, input: { ...grant.input, wireId: id } } }, "ci")).toMatchObject({
+      kind: "blocked",
+      reason: "above-caller",
+    });
+  });
+  it("uses the current Pause without mutating or spending consent", async () => {
+    const { run } = fixture([], "lockdown");
+    expect(await run({ call: grant })).toMatchObject({ kind: "blocked", reason: "paused" });
+    expect(await run({ call: revoke })).toMatchObject({ kind: "direct" });
+  });
+});
