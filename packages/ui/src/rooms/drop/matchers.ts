@@ -18,6 +18,7 @@ import {
   MAX_SITE_FILES,
   sitePages,
 } from "./deploy.ts";
+import { githubRepoOf } from "../github-repo.ts";
 import { MAX_DROP_FILES } from "./normalize.ts";
 import { extractExposePort, synthesizeComposeYml, type TarEntry } from "./tar.ts";
 import {
@@ -616,38 +617,6 @@ const portsHandler: DropHandler = {
 };
 
 // ── github ─────────────────────────────────────────────────────────────────
-
-/** The first path segments of github.com that are pages of GitHub, not an owner. */
-const GITHUB_PAGES = new Set([
-  "settings",
-  "orgs",
-  "topics",
-  "explore",
-  "marketplace",
-  "notifications",
-  "pulls",
-  "issues",
-  "new",
-  "login",
-  "signup",
-  "sponsors",
-]);
-
-/** `owner/name` of a GitHub repo URL (`.git` and a trailing path dropped), or null. */
-export function githubRepoOf(url: string): string | null {
-  if (!URL.canParse(url)) return null;
-  const parsed = new URL(url);
-  if (
-    parsed.protocol !== "https:" ||
-    (parsed.hostname !== "github.com" && parsed.hostname !== "www.github.com")
-  )
-    return null;
-  const [owner, rawName] = parsed.pathname.split("/").filter((part) => part !== "");
-  const name = rawName?.endsWith(".git") ? rawName.slice(0, -4) : rawName;
-  if (owner === undefined || name === undefined || name === "" || GITHUB_PAGES.has(owner.toLowerCase()))
-    return null;
-  return `${owner}/${name}`;
-}
 
 const githubHandler: DropHandler = {
   plugin: "github",
