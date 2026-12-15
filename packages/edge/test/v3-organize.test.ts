@@ -285,6 +285,11 @@ describe(command, () => {
         who: "everyone",
       }),
     );
+    expect(await op(command, folder, "partner")).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await op("command.status", { requestId: folder.requestId }, "partner")).toMatchObject({
+      data: { outcome: "ask", askId: first },
+    });
+    folder.requestId = "fresh-review";
     const second = await approve();
     expect(second).not.toBe(first);
     expect((await snapshot()).changes).toHaveLength(0);

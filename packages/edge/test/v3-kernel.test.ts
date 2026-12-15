@@ -55,6 +55,7 @@ import {
   checkK105,
   compileAccess,
   opNames,
+  recoverCommand,
   validateGraph,
   type AskId,
   type CardId,
@@ -76,7 +77,7 @@ import {
 } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
-import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
+import { MAX_ASK_REFERENCES, nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
 import {
   createAsk,
   gate,
@@ -429,13 +430,145 @@ describe("recovering a command", () => {
     expect(await remove()).toEqual(first);
     expect(await inDb(object, (sql) => getCard(sql, "app"))).toBeNull();
   });
-  it("leaves no receipt for reads, refusal or a pending Ask", async () => {
+  const input = { cardId: "app", notes: "private test input" };
+  const submit = (object: string, id = "one") => send(object, "agent", "card.set_data", input, id);
+  const lookup = (object: string, requestId = "one") =>
+    send(object, "agent", "command.status", { requestId });
+  const answer = (object: string, askId: string | undefined, duration = "once") =>
+    send(object, "ana", "ask.answer", {
+      askId,
+      answer: "approve",
+      duration,
+      targetScope: "card",
+      opScope: "op",
+    });
+
+  it("joins concurrent calls, resumes once and prefers the requester's own receipt", async () => {
+    const object = await seed();
+    const [a, b] = await Promise.all([submit(object), submit(object)]);
+    expect(a.askId).toBeTruthy();
+    expect(b).toEqual(a);
+    expect(await recoverCommand("card.set_data", "one", () => lookup(object))).toEqual(a);
+    expect(typeof (await recoverCommand("room.create", "one", () => lookup(object)))).toBe("string");
+    expect(await submit(object, "alias")).toEqual(a);
+    expect((await answer(object, a.askId)).ok).toBe(true);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId: a.askId });
+    const [first, second] = await Promise.all([submit(object), submit(object)]);
+    expect(first.ok).toBe(true);
+    expect(second).toEqual(first);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "confirmed", result: first.data });
+    expect((await submit(object, "alias")).error?.code).toBe("refused");
+    expect((await lookup(object, "alias")).data).toMatchObject({ outcome: "ask", askId: a.askId });
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+  });
+  it("rejects changed inputs and directly authorized operations racing for the same id", async () => {
+    const object = await seed();
+    const outcomes = await Promise.all([
+      submit(object),
+      send(object, "agent", "card.set_data", { ...input, notes: "other" }),
+    ]);
+    expect(outcomes.filter((r) => r.askId)).toHaveLength(1);
+    expect(outcomes.filter((r) => r.error?.code === "invalid")).toHaveLength(1);
+    expect(
+      (await send(object, "agent", "ask.cancel", { askId: outcomes.find((r) => r.askId)?.askId })).error
+        ?.code,
+    ).toBe("invalid");
+    expect(
+      await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks WHERE state='pending'").one().n),
+    ).toBe(1);
+  });
+  for (const decision of ["denied", "expired", "timed", "drifted"])
+    it("stops at the original Ask when " + decision, async () => {
+      const object = await seed();
+      const { askId } = await submit(object);
+      if (decision === "denied")
+        expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
+      if (decision === "expired") await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at=0"));
+      if (decision === "timed") expect((await answer(object, askId, "1h")).ok).toBe(true);
+      if (decision === "drifted")
+        expect((await op(object, "ana", "card.set_data", { ...input, notes: "changed" })).body.ok).toBe(true);
+      expect((await submit(object)).error?.code).toBe("refused");
+      expect((await lookup(object)).data).toMatchObject({ outcome: "ask", askId });
+      expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(1);
+    });
+  it("bounds aliases without evicting the first binding or exposing raw ids", async () => {
+    const object = await seed();
+    const original = await submit(object, "sensitive-id");
+    for (let i = 1; i < MAX_ASK_REFERENCES; i++) expect(await submit(object, "alias-" + i)).toEqual(original);
+    expect(await submit(object, "overflow")).toEqual({ ...original, requestRecovery: "unavailable" });
+    expect((await lookup(object, "overflow")).error?.code).toBe("not-found");
+    expect(await submit(object, "sensitive-id")).toEqual(original);
+    expect((await lookup(object, "sensitive-id")).data?.askId).toBe(original.askId);
+    const stored = await inDb(object, (sql) =>
+      ["asks", "command_receipts"].flatMap((table) => sql.exec("SELECT * FROM " + table).toArray()),
+    );
+    expect(JSON.stringify(stored)).not.toContain("sensitive-id");
+    const sweepAt = await receiptAlarm(object);
+    await inDb(object, (sql) => {
+      sweepReceipts(sql, sweepAt!);
+    });
+    expect((await lookup(object, "sensitive-id")).error?.code).toBe("not-found");
+  });
+  it("recovers a plugin Ask and then its committed dispatch without replaying private output", async () => {
+    const object = await seed();
+    const remove = () => send(object, "agent", "files.delete", { cardId: "app", path: null });
+    const { askId } = await remove();
+    expect(askId).toBeTruthy();
+    expect((await lookup(object)).data).toEqual({ outcome: "ask", op: "files.delete", askId });
+    expect((await answer(object, askId)).ok).toBe(true);
+    const results = await Promise.all([remove(), remove()]);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.filter((result) => result.error?.code === "refused")).toHaveLength(1);
+    expect((await lookup(object)).data).toMatchObject({ outcome: "committed", result: null });
+  });
+  it("does not associate streamed bytes with metadata alone", async () => {
+    const object = await seed();
+    const response = await request(object, "agent", "/op/files.publish", {
+      method: "POST",
+      body: "hello",
+      headers: {
+        "x-kitshn-request-id": "one",
+        [INPUT_HEADER]: JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" }),
+      },
+    });
+    // The upload policy can refuse outright or return an Ask. Neither binds streamed bytes.
+    expect([202, 403]).toContain(response.status);
+    expect((await lookup(object)).error?.code).toBe("not-found");
+  });
+  it("does not associate private reads or join codes", async () => {
+    const object = await seed();
+    expect((await send(object, "agent", "machine.join", { roomId: "team" })).askId).toBeTruthy();
+    expect(
+      (await send(object, "agent", "secrets.read", { cardId: "vault", key: "TOKEN" })).askId,
+    ).toBeTruthy();
+    expect((await lookup(object)).error?.code).toBe("not-found");
+    expect(await receiptAlarm(object)).toBeNull();
+  });
+  it("rolls back an Ask if its association fails and skips unsupplied request ids", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      sql.exec(
+        "CREATE TRIGGER fail_link BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT, 'test interruption'); END",
+      ),
+    );
+    expect((await submit(object)).error).toBeDefined();
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(0);
+    expect((await op(object, "agent", "card.set_data", input)).status).toBe(202);
+    expect(await receiptAlarm(object)).toBeNull();
+  });
+  it("recovers a lost Ask reply only for the requester and schedules cleanup", async () => {
     const object = await seed();
     const input = { cardId: "app", notes: "x" };
     expect((await send(object, "bob", "card.set_data", input)).ok).toBe(false);
     expect((await send(object, "agent", "card.set_data", input)).askId).toBeTruthy();
     expect((await send(object, "ana", "command.status", { requestId: "one" })).ok).toBe(false);
-    expect(await receiptAlarm(object)).toBeNull();
+    expect((await send(object, "agent", "command.status", { requestId: "one" })).data).toMatchObject({
+      outcome: "ask",
+      op: "card.set_data",
+      askId: expect.any(String),
+    });
+    expect(await receiptAlarm(object)).toBeGreaterThan(Date.now());
+    expect(await alarmAt(object)).toBe(await receiptAlarm(object));
   });
 });
 

@@ -3462,6 +3462,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
+    if (outcome.storedAskReference) await this.scheduleAlarm(null);
     // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
     if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();

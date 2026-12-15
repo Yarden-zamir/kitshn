@@ -400,6 +400,8 @@ export type AnyOpResult =
   Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
 
 export interface OpOutcome {
+  /** A new Ask reference needs the receipt cleanup alarm even if no command ran. */
+  readonly storedAskReference?: true;
   readonly result: AnyOpResult;
   readonly events: readonly Broadcast[];
 }
@@ -750,6 +752,7 @@ async function run(
           },
           paused,
           now,
+          plugins.command,
         );
   if (gated.kind === "ask") return gated.outcome;
   // An outright run, including a caller with only wire.set, has no approver to confer access.
@@ -780,7 +783,7 @@ async function run(
       if (used !== null) markUsed(sql, used.id as AskId, now);
       const result = stageIcon(sql, call.input, image, now);
       if (!result) throw invalid("Icon storage is full. Images in use or in History stay available.");
-      plugins.command?.confirm(result);
+      plugins.command?.confirm(result, used?.id);
       return result;
     });
     return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
@@ -790,7 +793,7 @@ async function run(
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
       const result = joinMachine(sql, graph, caller, call.input, joinCode, now);
-      plugins.command?.confirm(result);
+      plugins.command?.confirm(result, used?.id);
       return result;
     });
     // A join code changes no row of the map until a machine trades it.
@@ -808,7 +811,7 @@ async function run(
       planned,
       used?.id as AskId | undefined,
     );
-    plugins.command?.confirm(result);
+    plugins.command?.confirm(result, used?.id);
     return result;
   });
   const changeId = "changeId" in data ? data.changeId : null;
@@ -1010,6 +1013,7 @@ export function gate(
   },
   paused: boolean,
   now: number,
+  command?: Command,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
@@ -1068,7 +1072,10 @@ export function gate(
     now,
   );
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
-  if (verdict.verdict === "run") return { kind: "run", approval: null };
+  if (verdict.verdict === "run") {
+    command?.requireExactAsk(undefined);
+    return { kind: "run", approval: null };
+  }
   if (unboundUpload(call.op)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
@@ -1083,8 +1090,10 @@ export function gate(
     anonymous && !retry
       ? null
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
-  if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire))
+  if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire)) {
+    command?.requireExactAsk(approval.id);
     return { kind: "run", approval };
+  }
   if (anonymous && retry) {
     const pending = store.findPendingAsk(
       storage.sql,
@@ -1114,6 +1123,7 @@ export function gate(
       caller,
       { ...call, pending: verdict.pending, ...(repoRun === undefined ? {} : { repoRun }) },
       now,
+      command,
     ),
   };
 }
@@ -1178,14 +1188,22 @@ async function runPlugin(
   }
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
-    : gate(storage, graph, caller, { op: name, text, hash, requirements: call.requirements }, paused, now);
+    : gate(
+        storage,
+        graph,
+        caller,
+        { op: name, text, hash, requirements: call.requirements },
+        paused,
+        now,
+        plugins.command,
+      );
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
   // Used before the first await, so a second re-send cannot run on the same approval.
   if (used !== null || plugins.command)
     storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
-      plugins.command?.dispatch();
+      plugins.command?.dispatch(used?.id);
     });
   const context: OpContext = {
     caller: {
@@ -1416,6 +1434,7 @@ export function createAsk(
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   },
   now: number,
+  command?: Command,
 ): OpOutcome {
   const approver = pickApprover(ask.pending);
   if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
@@ -1479,7 +1498,7 @@ export function createAsk(
   };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
-  const created = storage.transactionSync(() => {
+  const { created, recovery } = storage.transactionSync(() => {
     // An older decision cannot revive if the graph later returns to its old shape.
     storage.sql.exec(
       "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true')) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
@@ -1493,9 +1512,10 @@ export function createAsk(
       { caller: caller.memberId, shape: op, target: targetKey(firstPending.requirement), argsHash },
       now,
     );
-    if (prior && decodeSpec(prior.spec).review !== spec.review)
-      storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", prior.id);
-    return store.createAsk(
+    const changed = prior && decodeSpec(prior.spec).review !== spec.review;
+    command?.requireExactAsk(changed ? undefined : prior?.id);
+    if (prior && changed) storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", prior.id);
+    const result = store.createAsk(
       storage.sql,
       {
         id: crypto.randomUUID(),
@@ -1509,6 +1529,8 @@ export function createAsk(
       },
       now,
     );
+    const recovery = result.kind === "capped" ? undefined : command?.associate(result.ask.id);
+    return { created: result, recovery };
   });
   if (created.kind === "capped")
     throw new OpFailure(
@@ -1520,7 +1542,16 @@ export function createAsk(
     created.kind === "created"
       ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
-  return { result: { ok: false, askId, ...(continuation ? { continuation } : {}) }, events };
+  return {
+    result: {
+      ok: false,
+      askId,
+      ...(recovery === "unavailable" ? { requestRecovery: recovery } : {}),
+      ...(continuation ? { continuation } : {}),
+    },
+    events,
+    ...(recovery === "stored" ? { storedAskReference: true } : {}),
+  };
 }
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {

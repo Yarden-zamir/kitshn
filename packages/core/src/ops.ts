@@ -548,13 +548,16 @@ export const kernelOps = {
   }),
   "command.status": defineOp({
     input: Schema.Struct({ requestId: Id }),
-    output: Schema.Struct({
-      id: Id,
-      op: Schema.String,
-      acceptedAt: Time,
-      outcome: Schema.Literals(["unknown", "committed", "confirmed"]),
-      result: Schema.Unknown,
-    }),
+    output: Schema.Union([
+      Schema.Struct({ op: Schema.String, outcome: Schema.Literal("ask"), askId: AskId }),
+      Schema.Struct({
+        id: Id,
+        op: Schema.String,
+        acceptedAt: Time,
+        outcome: Schema.Literals(["unknown", "committed", "confirmed"]),
+        result: Schema.Unknown,
+      }),
+    ]),
     description:
       "Look up your own request after a lost reply. Unknown means check the target before acting. Private results never replay.",
     read: "caller",
@@ -600,7 +603,12 @@ export interface OpError {
 /** The answer of `/op/<name>`: the output, an Ask to wait on, or an error. */
 export type OpResult<K extends OpName> =
   | { readonly ok: true; readonly data: OpOutput<K> }
-  | { readonly ok: false; readonly askId: AskIdType; readonly continuation?: string }
+  | {
+      readonly ok: false;
+      readonly askId: AskIdType;
+      readonly continuation?: string;
+      readonly requestRecovery?: "unavailable";
+    }
   | { readonly ok: false; readonly error: OpError };
 
 export const opNames = Object.keys(kernelOps) as OpName[];

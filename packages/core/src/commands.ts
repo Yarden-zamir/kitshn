@@ -1,3 +1,4 @@
+import type { AskId } from "./model.ts";
 import { receiptOperations } from "./receipts.generated.ts";
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
 
@@ -32,11 +33,17 @@ export async function recoverCommand(
     receipt !== null &&
     "op" in receipt &&
     receipt.op === name &&
-    "outcome" in receipt &&
-    receipt.outcome === "confirmed" &&
-    "result" in receipt &&
-    receipt.result !== null
-  )
-    return { ok: true as const, data: receipt.result };
+    "outcome" in receipt
+  ) {
+    if (
+      receipt.outcome === "ask" &&
+      "askId" in receipt &&
+      typeof receipt.askId === "string" &&
+      REQUEST_ID.test(receipt.askId)
+    )
+      return { ok: false as const, askId: receipt.askId as AskId };
+    if (receipt.outcome === "confirmed" && "result" in receipt && receipt.result !== null)
+      return { ok: true as const, data: receipt.result };
+  }
   return `No reply for ${name}. Check command.status with requestId ${requestId} and verify the target before retrying.`;
 }

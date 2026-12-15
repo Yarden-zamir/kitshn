@@ -106,10 +106,13 @@ async function request(who: Who, path: string, init: RequestInit = {}) {
 const send = async (who: Who, path: string, init: RequestInit = {}) =>
   worker.fetch(await request(who, path, init), who === "dev" ? DEV_ENV : v3Env);
 
-const op = async (who: Who, name: string, input: unknown) => {
+const op = async (who: Who, name: string, input: unknown, requestId?: string) => {
   const response = await send(who, `/op/${name}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(requestId ? { "x-kitshn-request-id": requestId } : {}),
+    },
     body: JSON.stringify(legacyOpInput(name, input)),
   });
   return { status: response.status, body: (await response.json()) as { ok: boolean; data?: unknown } };
@@ -4366,7 +4369,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     await askingWires(["exec.run", "secrets.inject"]);
     try {
       const call = { cardId: "vps-1", argv: ["backup.sh"], detach: true, secrets: ["my-secrets"] };
-      const asked = await op("partner", "exec.run", call);
+      const asked = await op("partner", "exec.run", call, "backup-request");
       expect(asked.status).toBe(202);
       const askId = (asked.body as { askId?: string }).askId;
       expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
@@ -4390,7 +4393,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         sql.exec("UPDATE asks SET spec=json_remove(spec, '$.jobId') WHERE id=?", askId),
       );
       expect(await read("owner")).toMatchObject({ nextAction: { kind: "verify", reason: "jobUnavailable" } });
-      // The approval was the call: the same call again makes a new Ask.
+      expect((await op("partner", "command.status", { requestId: "backup-request" })).body.data).toEqual({
+        op: "exec.run",
+        outcome: "ask",
+        askId,
+      });
+      expect((await op("partner", "exec.run", call, "backup-request")).status).toBe(403);
+      expect(daemon.messages.filter((message) => message.type === "job-start")).toHaveLength(1);
+      // A new intention still makes a new Ask.
       expect((await op("partner", "exec.run", call)).status).toBe(202);
       const stored = await inObject((sql) =>
         JSON.parse(sql.exec<{ spec: string }>("SELECT spec FROM asks WHERE id = ?", askId).one().spec),

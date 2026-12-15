@@ -12,6 +12,7 @@ import {
   execOps,
   type OpError,
 } from "@kitshn/core";
+import { getAsk } from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
@@ -35,6 +36,10 @@ type Receipt = {
 
 const read = (sql: SqlStorage, scope: string) =>
   sql.exec<Receipt>("SELECT * FROM command_receipts WHERE scope = ?", scope).toArray()[0];
+
+// HMAC scopes contain no colon. Ask references expire with receipts, but never count as dispatch.
+const askScope = (scope: string) => "ask:" + scope;
+export const MAX_ASK_REFERENCES = 8;
 
 function scopeOf(sql: SqlStorage, key: Uint8Array<ArrayBuffer>, caller: Caller, requestId: string) {
   if (!REQUEST_ID.test(requestId)) throw new CommandError("invalid", "Invalid command request id.");
@@ -61,9 +66,14 @@ export async function commandStatus(
 ): Promise<OpOutcome> {
   if (caller.memberId === EVERYONE_MEMBER_ID || caller.siteButton || caller.plugin)
     throw new CommandError("refused", "Sign in to recover your own commands.");
-  const row = read(sql, await scopeOf(sql, key, caller, requestId));
-  if (!row)
+  const scope = await scopeOf(sql, key, caller, requestId);
+  const row = read(sql, scope);
+  if (!row) {
+    const link = read(sql, askScope(scope));
+    if (link && getAsk(sql, link.id)?.caller === caller.memberId)
+      return { result: { ok: true, data: { outcome: "ask", op: link.op, askId: link.id } }, events: [] };
     throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
+  }
   const data = {
     id: row.id,
     op: row.op,
@@ -107,20 +117,27 @@ export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
 export class Command {
   readonly id = crypto.randomUUID();
   private dispatched = false;
+  private linkedAsk: string | undefined;
   constructor(
     private readonly sql: SqlStorage,
     private readonly scope: string,
     private readonly name: string,
     private readonly binding: string,
     private readonly now: number,
+    private readonly recoverAsk: boolean,
   ) {}
 
   // Check before planning and again after an async gate. The first call may have removed its own targets.
   replay(): OpOutcome | undefined {
     const row = read(this.sql, this.scope);
-    if (!row) return;
-    if (row.binding !== this.binding || row.op !== this.name)
+    const record = row ?? read(this.sql, askScope(this.scope));
+    if (!record) return;
+    if (record.binding !== this.binding || record.op !== this.name)
       throw new CommandError("invalid", "This request id already belongs to a different command.");
+    if (!row) {
+      this.linkedAsk = record.id;
+      return;
+    }
     if (row.result === null)
       throw new CommandError(
         "refused",
@@ -131,7 +148,40 @@ export class Command {
     return { result: { ok: true, data: JSON.parse(row.result) as unknown }, events: [] };
   }
 
-  private insert(outcome: Receipt["outcome"], result: string | null) {
+  // A changed gate, a new direct grant or a different approval cannot resume this request.
+  requireExactAsk(id: string | undefined) {
+    if (this.linkedAsk !== undefined && this.linkedAsk !== id)
+      throw new CommandError(
+        "refused",
+        "This request already has an Ask. Read it before taking further action.",
+      );
+  }
+
+  // Called inside createAsk's transaction, including when the gate reuses a pending Ask.
+  associate(id: string): "stored" | "unavailable" | undefined {
+    this.requireExactAsk(id);
+    if (!this.recoverAsk || this.linkedAsk !== undefined) return;
+    // Reserve by Ask primary key. Reusing the same request never spends another slot.
+    const reserved = this.sql.exec(
+      `UPDATE asks SET spec=json_set(spec, '$.requestReferences', coalesce(json_extract(spec,'$.requestReferences'),0)+1)
+       WHERE id=? AND state='pending' AND coalesce(json_extract(spec,'$.requestReferences'),0) < ?`,
+      id,
+      MAX_ASK_REFERENCES,
+    );
+    if (!reserved.rowsWritten) return "unavailable";
+    this.sql.exec(
+      "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,'unknown',NULL)",
+      askScope(this.scope),
+      id,
+      this.name,
+      this.binding,
+      this.now,
+    );
+    return "stored";
+  }
+
+  private insert(outcome: Receipt["outcome"], result: string | null, approval?: string) {
+    this.requireExactAsk(approval);
     this.sql.exec(
       "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,?,?)",
       this.scope,
@@ -145,8 +195,8 @@ export class Command {
   }
 
   // Only kernel outputs made of ids, counts and flags may cross the durable boundary.
-  confirm<T>(data: T): T {
-    this.insert("confirmed", this.name === "machine.join" ? null : JSON.stringify(data));
+  confirm<T>(data: T, approval?: string): T {
+    this.insert("confirmed", this.name === "machine.join" ? null : JSON.stringify(data), approval);
     return data;
   }
 
@@ -159,8 +209,8 @@ export class Command {
     );
   }
 
-  dispatch() {
-    this.insert("unknown", null);
+  dispatch(approval?: string) {
+    this.insert("unknown", null, approval);
     this.dispatched = true;
   }
 
@@ -197,7 +247,19 @@ export async function prepareCommand(
     scopeOf(sql, plugins.askKey, caller, id),
     askBinding(plugins.askKey, "command.input", { name, input }),
   ]);
-  return new Command(sql, scope, name, binding, now);
+  const op = plugins.registry.ops.get(name)?.op;
+  const recoverAsk =
+    (supplied !== undefined || name === "organize.createRoomAndMove") &&
+    caller.memberId !== EVERYONE_MEMBER_ID &&
+    !caller.plugin &&
+    !caller.siteButton &&
+    name !== "machine.join" &&
+    !name.startsWith("client.") &&
+    op?.gate !== "handler" &&
+    op?.body !== "bytes" &&
+    !op?.unbound?.length &&
+    plugins.body === null;
+  return new Command(sql, scope, name, binding, now, recoverAsk);
 }
 
 const DAY = 86_400_000;

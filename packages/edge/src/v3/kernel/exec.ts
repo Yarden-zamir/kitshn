@@ -480,6 +480,8 @@ export async function runExec(
       },
       paused,
       now,
+      // A private Session binds its per-call key in the Pass, outside the Ask.
+      plan.session === null ? command : undefined,
     );
     if (gated.kind === "ask") return gated.outcome;
     approval = gated.approval;
@@ -487,7 +489,7 @@ export async function runExec(
   plan.check();
   storage.transactionSync(() => {
     if (approval !== null) markUsed(sql, approval.id as AskId, now);
-    command?.dispatch();
+    command?.dispatch(approval?.id);
     plan.write(pass, approval !== null || approved !== null, approval?.id as AskId | undefined);
   });
   try {
