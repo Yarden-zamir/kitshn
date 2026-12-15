@@ -1,0 +1,9 @@
+# Choose the next action
+
+Identify the caller, target Card, environment, intended audience and result the user needs. Keep the supplied identity. Check inherited Wires and shared settings before making a change. A switch for all Compose backups affects every app.
+
+- **Unexpected manual step.** Trace the workflow from the affected person’s starting point. Check whether Kitshn can send the request or resume the operation. Preserve the person’s consent. If a product you maintain forces routine users through an avoidable workaround, fix the cause within scope. Otherwise record the failing step, intended experience, owner and decision needed.
+- **Missing access.** Check the effective Wires and the actual response. A refusal without an Ask leaves no pending approval. For a new grant to another Member, check for duplicates and specify the recipient, Card, rights and lifetime. If your Wire requires approval for `wire.set`, you can [propose the grant](local-cli.md#call-ops-and-handle-approvals) with `wireId: null` even beyond your own access. The approver must hold those rights. Replacing an existing Wire requires you to hold them yourself.
+- **Pending Ask.** Share the actual review link. After approval, follow `ask.read`. Repeat the exact call only when directed. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
+- **Lost reply.** Check the [command receipt](local-cli.md#call-ops-and-handle-approvals), Job or release and the target. A write can succeed before the response is lost. Verify the effect before retrying.
+- **Verify the outcome.** Exercise the original action with the intended permissions. For an [external app](machines.md#connect-an-external-app), Kitshn enforces routing and grants. T3 handles OAuth. Check that a fresh connection finishes and the requested action works on the selected destination. Discovery and saved grants alone cannot establish that.

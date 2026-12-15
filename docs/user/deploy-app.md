@@ -104,7 +104,7 @@ jobs:
 
 1. Install the kitshn GitHub App and allow the repo owner on your server. The workflow uses GitHub OIDC and skips forks.
 2. Deploy production first. A push needs a trusted ref for production. The defaults are `main`, `master` and tags. Check the repo card’s `trustedRefs` and the recipe’s `branch` filter.
-3. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Ask an owner for the required grant. Retry the workflow after the grant.
+3. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Check whether you can [propose the missing grant](local-cli.md#call-ops-and-handle-approvals). If only an owner can act, identify the required access. Verify the grant and check for an automatic restart before retrying.
 4. For Compose, Workers and sites, omit `card` to find or create the card by repo and app key. Review the first deploy’s `/ask` link. Check the Room, machine, keys and each suggested Wire. Approval can restart the workflow and grant the repo `control` on the card. An explicit `card` needs that grant in advance.
 5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
 
