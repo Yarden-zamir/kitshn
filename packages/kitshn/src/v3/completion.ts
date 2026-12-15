@@ -401,7 +401,6 @@ export interface StateNames {
     readonly actions: readonly { readonly name: string; readonly title: string }[];
   }[];
   readonly rooms: readonly { readonly id: string; readonly name: string }[];
-  readonly members?: StateNames["rooms"];
 }
 
 /** A pending Ask: its id, and its op as the description. Its text can hold a whole command line, so it is never cached. */
@@ -413,6 +412,8 @@ export interface AskName {
 /** Where the names come from: kitshn, through a cache. */
 export interface NameSource {
   readonly state: () => Promise<StateNames>;
+  /** Member names stay out of the on-disk label cache. */
+  readonly members?: () => Promise<readonly { id: string; name: string }[]>;
   readonly params?: (cardId: string, action: string) => Promise<Readonly<Record<string, DiscoveryParam>>>;
   /** The key names of a store card: never its values. */
   readonly keys: (cardId: string) => Promise<readonly string[]>;
@@ -442,7 +443,6 @@ export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateN
         })) ?? [],
     })),
     rooms: state.rooms,
-    members: state.members,
   };
 }
 
@@ -457,6 +457,7 @@ export async function remoteSource(
   const read = () => (snapshot ??= passiveState(client, catalog));
   const source: NameSource = {
     state: async () => stateNames(await read()),
+    members: async () => (await read()).members,
     params: async (cardId, id) => {
       const action = describeTarget(await read(), { kind: "action", cardId, id });
       return action && !action.hidden ? action.params : {};
@@ -507,6 +508,15 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
     case "op":
     case "tool":
       return [...(await source.tools())];
+
+    case "target": {
+      if (dynamic.type === "action")
+        return (await source.state()).cards.flatMap((card) =>
+          card.actions.map((a) => ({ value: a.name, about: card.title })),
+        );
+      const rows = dynamic.type === "room" ? (await source.state()).rooms : await source.members?.();
+      return (rows ?? []).map(({ id, name }) => ({ value: id, about: name }));
+    }
     case "param": {
       const params = (await source.params?.(dynamic.card, dynamic.action)) ?? {};
       return Object.entries(params).flatMap(([name, param]): Candidate[] => {
@@ -541,13 +551,6 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
       return state.machines.map((machine) => ({
         value: `${uniqueName(machine.name, machine.id, machineNames)}:`,
         about: machine.connected ? "online" : "offline",
-      }));
-    case "target":
-      if (dynamic.type === "action")
-        return state.cards.flatMap((card) => card.actions.map((a) => ({ value: a.name, about: card.title })));
-      return (dynamic.type === "room" ? state.rooms : (state.members ?? [])).map(({ id, name }) => ({
-        value: id,
-        about: name,
       }));
     case "card":
       return state.cards.map((card) => ({ value: card.id, about: `${card.title} (${card.look})` }));
