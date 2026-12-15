@@ -125,6 +125,12 @@ describe("visitor check from the Access token", async () => {
   const now = Math.floor(Date.now() / 1000);
   const fresh = { email: "Ann@X.io", iat: now - 1 };
   const mfa = { aud: "aud-mfa", passkey: false, passkeyAfter: now - 2, passkeyBefore: now };
+  const shared = {
+    aud: mfa.aud,
+    passkey: false,
+    passkeyBefore: now,
+    passkeyFor: { after: mfa.passkeyAfter, emails: ["ann@x.io"] },
+  };
   const access = new AccessTable();
   access.replace(team, [
     {
@@ -241,7 +247,11 @@ describe("visitor check from the Access token", async () => {
     const hostname = "t3-studio-mcp.example.com";
     const grants = new GrantTable();
     const current = new AccessTable();
-    const grant = { ...table("app", []), capabilities: ["external:t3"], tunnelHosts: [site, hostname] };
+    const grant = {
+      ...table("app", [row("ann@x.io", "view", true)]),
+      capabilities: ["external:t3"],
+      tunnelHosts: [site, hostname],
+    };
     grants.replace([grant], "h");
     const post = [
       {
@@ -354,6 +364,15 @@ describe("visitor check from the Access token", async () => {
       expect((await send(path)).status, path).toBe(403);
     }
     expect((await send("/", "GET", site)).status).toBe(403);
+    const approval = async () =>
+      fetch("http://127.0.0.1:" + gate.port + "/oauth/mcp/authorize", {
+        keepalive: false,
+        headers: { host: hostname, [ACCESS_TOKEN_HEADER]: await sign(fresh, mfa.aud) },
+      });
+    current.replace(team, [Schema.decodeUnknownSync(CardAccess)({ ...policy, audiences: [shared] })]);
+    expect((await approval()).status).toBe(200);
+    current.replace(team, [policy]);
+    expect((await approval()).status).toBe(403);
     for (routes of [
       [ui],
       [mcp],
@@ -420,6 +439,53 @@ describe("visitor check from the Access token", async () => {
     );
     for (const other of ["aud-app", "aud-other", "aud-passkey"])
       expect(await verify(await sign(fresh, [mfa.aud, other]))).toEqual(person("ann@x.io"));
+  });
+
+  it("rechecks only eligible people on shared hosts and drops proof when membership changes", async () => {
+    const current = new AccessTable();
+    const cardId = C("app");
+    const apply = (entry: CardAccess["audiences"][number]) =>
+      current.replace(team, [{ cardId, audiences: [entry] }]);
+    const check = async (claims: Record<string, unknown> = fresh, aud: string | string[] = mfa.aud) =>
+      verifyVisitor(current, cardId, { [ACCESS_TOKEN_HEADER]: await sign(claims, aud) }, () => jwks);
+    // A daemon that drops the new optional field sees no audience-wide proof.
+    const previous = Schema.Struct({
+      aud: Schema.String,
+      passkey: Schema.Boolean,
+      passkeyAfter: Schema.optionalKey(Schema.Int),
+      passkeyBefore: Schema.optionalKey(Schema.Int),
+    });
+    apply(Schema.decodeUnknownSync(previous)(shared));
+    expect(await check()).toEqual(person("ann@x.io"));
+    apply({ ...shared, passkeyAfter: mfa.passkeyAfter });
+    expect(await check()).toEqual(person("ann@x.io"));
+    apply({ ...shared, passkeyBefore: fresh.iat });
+    const closed: CardId[] = [];
+    current.onChange((cards) => closed.push(...cards));
+    let checks = 0;
+    current.requestCheck = () => {
+      checks++;
+      apply(shared);
+    };
+    expect(await check({ ...fresh, email: "bo@x.io" })).toEqual(person("bo@x.io"));
+    expect(await check({ ...fresh, common_name: "service" })).toEqual(person("ann@x.io"));
+    expect(await check({ common_name: "service" })).toEqual({
+      verifier: "token",
+      externalId: "service",
+      passkey: false,
+    });
+    expect(await check(fresh, [mfa.aud, "other"])).toEqual(person("ann@x.io"));
+    expect(await check({ ...fresh, iat: mfa.passkeyAfter })).toEqual(person("ann@x.io"));
+    expect(await check({ ...fresh, exp: now })).toBeNull();
+    expect(checks).toBe(0);
+    expect(await check()).toEqual(person("ann@x.io", true));
+    expect(checks).toBe(1);
+    expect(closed).toEqual([]);
+    apply({ ...shared, passkeyFor: { ...shared.passkeyFor, emails: ["bo@x.io"] } });
+    expect(await check()).toEqual(person("ann@x.io"));
+    expect(closed).toEqual([cardId]);
+    apply({ ...shared, passkeyFor: { ...shared.passkeyFor, emails: ["bo@x.io"], after: fresh.iat } });
+    expect(closed).toEqual([cardId, cardId]);
   });
 
   it("waits for a newer observation and refuses a policy change during the wait", async () => {

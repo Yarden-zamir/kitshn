@@ -5,69 +5,152 @@ import { T3_MCP_POST_PATHS } from "../../../../daemon/src/v3/protocol.ts";
 import { getMeta, putMeta } from "../db/store.ts";
 import { ACCESS_NAME_PREFIX, foreignPaths } from "../reconcile/plan.ts";
 
+const mfa = Schema.is(
+  Schema.Struct({
+    mfa_disabled: Schema.Literal(false),
+    allowed_authenticators: Schema.Array(Schema.Literals(["biometrics", "security_key"])).check(
+      Schema.isMinLength(1),
+    ),
+  }),
+);
 const passkeyApp = Schema.decodeUnknownOption(
   Schema.Struct({
     id: Schema.String,
     name: Schema.String,
     domain: Schema.String,
     aud: Schema.String,
+    type: Schema.optionalKey(Schema.String),
+    self_hosted_domains: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
     updated_at: Schema.String,
-    policies: Schema.Tuple([
+    policies: Schema.Array(
       Schema.Struct({
         id: Schema.String,
         name: Schema.String,
         updated_at: Schema.String,
-        decision: Schema.Literal("allow"),
-        mfa_config: Schema.Struct({
-          mfa_disabled: Schema.Literal(false),
-          allowed_authenticators: Schema.Array(Schema.Literals(["biometrics", "security_key"])),
-        }),
+        decision: Schema.Literals(["allow", "non_identity"]),
+        mfa_config: Schema.optionalKey(Schema.Unknown),
+        precedence: Schema.optionalKey(Schema.Int),
+        uid: Schema.optionalKey(Schema.String),
+        include: Schema.optionalKey(Schema.Unknown),
+        require: Schema.optionalKey(Schema.Unknown),
+        exclude: Schema.optionalKey(Schema.Unknown),
       }),
-    ]),
+    ),
   }),
 );
+const emails = Schema.decodeUnknownOption(
+  Schema.Array(Schema.Struct({ email: Schema.Struct({ email: Schema.String }) })).check(
+    Schema.isMinLength(1),
+  ),
+  { onExcessProperty: "error" },
+);
+const tokens = Schema.decodeUnknownOption(
+  Schema.Array(Schema.Struct({ service_token: Schema.Struct({ token_id: Schema.NonEmptyString }) })).check(
+    Schema.isMinLength(1),
+  ),
+  { onExcessProperty: "error" },
+);
+const empty = Schema.is(Schema.Tuple([]));
+const appliedPolicies = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        precedence: Schema.optionalKey(Schema.Int),
+      }),
+    ),
+  ),
+);
+const desiredKeys = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 export type PasskeyHost = {
   readonly cardId: string;
   readonly domain: string;
   readonly id: string;
   readonly aud: string;
-  readonly policyId: string;
+  readonly policies: string;
+  readonly keys: string;
 };
 
-/** Match each provider identity, not just the hostname or the policy that we planned. */
+type Proof = {
+  after: number;
+  policies: { id: string; name: string; role: string }[];
+  emails: string[] | null;
+};
+
+/** The signed email must identify exactly one admission rule. Only accept the
+ * literal selectors and policy order that policiesOf emits for a shared host. */
 function passkeyEvidence(apps: readonly unknown[], now: number) {
-  const proofs = new Map<string, number>();
+  const proofs = new Map<string, Proof>();
+  if (apps.length >= 1000) return proofs;
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   for (const entry of apps) {
-    if (entry && typeof entry === "object" && "aud" in entry && typeof entry.aud === "string") {
-      if (seen.has(entry.aud)) duplicates.add(entry.aud);
-      seen.add(entry.aud);
+    if (!entry || typeof entry !== "object") continue;
+    for (const key of ["id", "aud"] as const) {
+      const value = (entry as Record<string, unknown>)[key];
+      if (typeof value !== "string") continue;
+      if (seen.has(key + value)) duplicates.add(key + value);
+      seen.add(key + value);
     }
   }
   for (const entry of apps) {
     const parsed = passkeyApp(entry);
     if (parsed._tag === "None") continue;
     const app = parsed.value;
-    const policy = app.policies[0];
+    const { policies } = app;
+    const shared = policies.length > 1;
     if (
       !app.id ||
       !app.aud ||
-      duplicates.has(app.aud) ||
-      !policy.id ||
+      duplicates.has("id" + app.id) ||
+      duplicates.has("aud" + app.aud) ||
       !app.domain ||
       app.domain.includes("/") ||
       app.name !== ACCESS_NAME_PREFIX + app.domain ||
-      !policy.mfa_config.allowed_authenticators.length
+      !policies.length ||
+      policies.length > 3 ||
+      new Set(policies.map((p) => p.id)).size !== policies.length ||
+      (shared &&
+        (app.type !== "self_hosted" ||
+          app.self_hosted_domains?.length !== 1 ||
+          app.self_hosted_domains[0] !== app.domain))
     )
       continue;
-    const updated = Math.max(Date.parse(app.updated_at), Date.parse(policy.updated_at));
-    if (!(updated > 0 && updated <= now)) continue;
-    proofs.set(
-      JSON.stringify([app.id, app.aud, app.domain, policy.id, policy.name]),
-      Math.floor(updated / 1000),
-    );
+    const updates = [app.updated_at, ...policies.map((p) => p.updated_at)].map(Date.parse);
+    if (!updates.every((time) => time > 0 && time <= now)) continue;
+    const roles = [
+      ...(policies[0]!.name.endsWith(" people") ? ["people"] : []),
+      "people-passkey",
+      ...(policies.at(-1)!.name.endsWith(" tokens") ? ["tokens"] : []),
+    ];
+    if (roles.length !== policies.length) continue;
+    const people = new Set<string>();
+    const eligible: string[] = [];
+    const valid = policies.every((policy, index) => {
+      const role = roles[index]!;
+      if (!policy.id || (policy.uid !== undefined && policy.uid !== policy.id)) return false;
+      if (role === "people-passkey" && !mfa(policy.mfa_config)) return false;
+      if (!shared) return policy.decision === "allow";
+      if (policy.precedence !== index + 1 || !empty(policy.require) || !empty(policy.exclude)) return false;
+      if (role === "tokens")
+        return policy.decision === "non_identity" && tokens(policy.include)._tag === "Some";
+      const selectors = emails(policy.include);
+      if (policy.decision !== "allow" || selectors._tag === "None") return false;
+      for (const selector of selectors.value) {
+        const address = selector.email.email.toLowerCase();
+        if (!/^[^\s@*]{1,64}@[^\s@*]{1,253}$/.test(address) || people.has(address)) return false;
+        people.add(address);
+        if (role === "people-passkey") eligible.push(address);
+      }
+      return true;
+    });
+    if (valid)
+      proofs.set(JSON.stringify([app.id, app.aud, app.domain]), {
+        after: Math.floor(Math.max(...updates) / 1000),
+        policies: policies.map(({ id, name }, index) => ({ id, name, role: roles[index]! })),
+        emails: shared ? eligible.sort() : null,
+      });
   }
   return proofs;
 }
@@ -206,7 +289,7 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
 export class MachineAccess {
   private pathAudiences: Set<string>;
   private paths = new Map<string, HostPaths>();
-  private proofs = new Map<string, number>();
+  private proofs = new Map<string, Proof>();
   private checkedAt = -Infinity;
   pending: Promise<boolean> | undefined;
   private observedAt = -Infinity;
@@ -297,9 +380,25 @@ export class MachineAccess {
 
   interval(host: PasskeyHost, now: number) {
     this.refresh(now);
-    const name = ACCESS_NAME_PREFIX + host.cardId + " people-passkey";
-    const after = this.proofs.get(JSON.stringify([host.id, host.aud, host.domain, host.policyId, name]));
+    const proof = this.proofs.get(JSON.stringify([host.id, host.aud, host.domain]));
     const before = Math.floor(this.observedAt / 1000);
-    return after === undefined || before * 1000 + LEASE_MS <= now + 15000 ? null : { after, before };
+    if (!proof || before * 1000 + LEASE_MS <= now + 15000) return null;
+    const applied = appliedPolicies(host.policies);
+    const keys = desiredKeys(host.keys);
+    if (
+      applied._tag === "None" ||
+      keys._tag === "None" ||
+      applied.value.length !== proof.policies.length ||
+      keys.value.length !== proof.policies.length ||
+      !proof.policies.every(
+        ({ id, name, role }, i) =>
+          applied.value[i]!.id === id &&
+          (proof.emails === null || applied.value[i]!.precedence === i + 1) &&
+          keys.value[i] === host.cardId + ":" + role &&
+          name === ACCESS_NAME_PREFIX + host.cardId + " " + role,
+      )
+    )
+      return null;
+    return { after: proof.after, before, emails: proof.emails };
   }
 }

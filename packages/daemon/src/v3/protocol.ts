@@ -209,6 +209,13 @@ export const CardAccess = Schema.Struct({
       passkey: Schema.Boolean,
       /** Only tokens issued after this UTC epoch second prove the application's exclusive MFA policy. */
       passkeyAfter: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      /** Shared hosts prove a passkey only for these signed person identities. */
+      passkeyFor: Schema.optionalKey(
+        Schema.Struct({
+          after: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+          emails: Schema.Array(Text).check(Schema.isMinLength(1)),
+        }),
+      ),
       passkeyBefore: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
   ),

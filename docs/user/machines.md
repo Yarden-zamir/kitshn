@@ -60,6 +60,8 @@ On Linux, check `loginctl show-user "$USER" -p Linger`. To start the services wi
 
 To link from another machine, give the **source machine Member** a Wire on the **destination T3 card**. Start with `view` for read-only access. Check `t3_environment_links` on the source. The reverse direction needs a separate grant. This Wire grants no shell access on the machine card.
 
+A private machine app can serve people with passkeys, people with ordinary logins and machines together. Give each passkey user only passkey grants on that app. If you change the Access policy, sign in again. Update both the Worker and the daemon for shared hosts.
+
 For MCP clients that sign in with OAuth, enable **MCP OAuth address** in T3 under **Settings → Machines → kitshn**. Use the second address, for example `https://t3-studio-mcp.example.com/mcp`. Keep the primary T3 address and the approval pages behind Access.
 
 The second host needs one separate Access path application with an unconditional Bypass for everyone. The owner manages this application. It must list exactly these paths on that host.
