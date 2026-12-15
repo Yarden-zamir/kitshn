@@ -18,6 +18,9 @@ export type JobId = string & Brand.Brand<"JobId">;
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
 export type AskState = (typeof ASK_STATES)[number];
 
+/** A hostname of an exposure: lowercase labels, as Cloudflare DNS takes them. */
+export const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
 /** The longest zone name whose card id fits a `CardId` (64 characters). */
 const ZONE_NAME_MAX = 64 - "zone-".length;
 const ZONE_NAME_CHARS = new Set("abcdefghijklmnopqrstuvwxyz0123456789.-");

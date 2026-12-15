@@ -1,6 +1,7 @@
 // `kitshn share <port>` with no --card: shares a local port for as long as the command runs. It makes a `local-port`
 // card on the machine, starts its exposure (`localhost.share`), and deletes the card on Ctrl-C, SIGTERM or at the end
 // of --ttl. With --public, a Wire of `everyone` that ends at the same time lets anyone open it.
+import { HOSTNAME, zoneCardId, zoneOfCard, type CardId } from "@kitshn/core/client";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -115,12 +116,15 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       ? (state.cards.find((card) => card.id === machine.placeId)?.roomId ??
         usage(`kitshn does not show the Room of ${machine.name}: name one with --room.`))
       : roomOf(state.rooms, share.room);
-  const zone = state.cards.flatMap((card) => (card.look === "zone" ? [card.title] : []))[0] ?? state.zone;
-  const hostname =
-    share.hostname ??
-    (zone === null
-      ? usage("kitshn shows no zone for the address: name one with --hostname.")
-      : `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`);
+  let hostname = share.hostname;
+  if (hostname === undefined) {
+    const card = state.cards.find((card) => card.look === "zone" || Object.hasOwn(card.configs, "zone"));
+    const zone = card ? zoneOfCard(card.id as CardId) : state.zone;
+    if (zone === null || (card && zoneCardId(zone) !== card.id))
+      return usage("kitshn shows no valid zone for the address. Supply a name with --hostname.");
+    hostname = `${share.port}-${labelOf(machine.name) || "machine"}.${zone}`;
+  }
+  if (!HOSTNAME.test(hostname)) return usage("Use a lowercase DNS name such as --hostname app.example.com.");
   // Catch signals before creating the card and keep catching through cleanup so Ctrl-C never leaks the card.
   let signalled = false;
   let resolveSignal = () => {};
