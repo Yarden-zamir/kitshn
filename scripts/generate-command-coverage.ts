@@ -188,6 +188,11 @@ const coverage: Record<string, Coverage> = {
     "Check the target ID and available Action inputs.",
     "No diagnostics or command execution. Ambiguous matches require a selection.",
   ],
+  "app:access": [
+    "Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change.",
+    "Check the Ask decision and look up effective access again for the affected Member.",
+    "Requires a visible card and server support. A partial view cannot establish that access is absent.",
+  ],
   "app:draft": [
     "Prepares a detached Action for review using passive discovery.",
     "Check the exact card, Action and inputs in the map palette before submitting.",

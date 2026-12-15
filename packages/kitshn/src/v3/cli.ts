@@ -1498,6 +1498,16 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
 // ── main ─────────────────────────────────────────────────────────────────────
 
 export const OPTIONS = {
+  level: { type: "string" },
+  until: { type: "string" },
+  approver: { type: "string" },
+  op: { type: "string", multiple: true },
+  permanent: { type: "boolean" },
+  unrestricted: { type: "boolean" },
+  "no-approver": { type: "boolean" },
+  "require-passkey": { type: "boolean" },
+  "no-require-passkey": { type: "boolean" },
+  preview: { type: "boolean" },
   dir: { type: "string" },
   server: { type: "string" },
   app: { type: "string" },
