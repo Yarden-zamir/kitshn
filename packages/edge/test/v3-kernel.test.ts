@@ -625,6 +625,37 @@ describe("/op: Run, Ask, Refuse", () => {
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
   });
 
+  it("checks the reviewed Wire and viewer again before editing or revoking", async () => {
+    const object = await seed();
+    const created = await op(object, "ana", "wire.set", share("app"));
+    const wireId = String(created.body.data?.wireId);
+    const expectedWire = await inDb(object, (sql) => getWire(sql, wireId));
+    const edit = { ...share("app"), wireId, endsAt: Date.now() + 600000 };
+    const review = { viewerId: "ana", expectedWire };
+    const revoke = { reviewedWire: review, input: { wireId } };
+    expect(
+      (await op(object, "ana", "wire.delete", { ...revoke, reviewedWire: { ...review, viewerId: "other" } }))
+        .body.ok,
+    ).toBe(false);
+    expect((await op(object, "ana", "wire.set", { reviewedWire: review, input: edit })).body.ok).toBe(true);
+    expect(
+      (await op(object, "ana", "wire.set", { reviewedWire: review, input: { ...edit, endsAt: null } })).body
+        .error?.code,
+    ).toBe("invalid");
+    expect((await op(object, "ana", "wire.delete", revoke)).body.error?.code).toBe("invalid");
+    const updated = await inDb(object, (sql) => getWire(sql, wireId));
+    expect(updated?.endsAt).toBe(edit.endsAt);
+    expect(
+      (
+        await op(object, "ana", "wire.delete", {
+          ...revoke,
+          reviewedWire: { ...review, expectedWire: updated },
+        })
+      ).body.ok,
+    ).toBe(true);
+    expect(await inDb(object, (sql) => getWire(sql, wireId))).toBeNull();
+  });
+
   it("stops ops that raise access during a pause and lets lowering ones run (K-1504)", async () => {
     const object = await seed();
     expect((await op(object, "ana", "pause.set", { paused: true })).body).toEqual({

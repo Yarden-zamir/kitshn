@@ -153,7 +153,9 @@ describe("one card per invocation", () => {
     const [url, init] = fetch.mock.calls[0]!;
     expect(url.pathname).toBe("/op/wire.set");
     expect(new Headers(init.headers).get("x-kitshn-request-id")).toBe("request");
-    expect(JSON.parse(String(init.body))).toEqual({
+    const payload = JSON.parse(String(init.body));
+    expect(payload.reviewedWire).toEqual({ viewerId: "caller", expectedWire: null });
+    expect(payload.input).toEqual({
       wireId: null,
       targetKind: "card",
       targetId: "first",
@@ -176,7 +178,13 @@ describe("one card per invocation", () => {
       "edit2",
     );
     await run(["revoke", id], {}, "delete");
-    expect(fetch.mock.calls.map(([url, init]) => [url.pathname, JSON.parse(String(init.body))])).toEqual([
+    expect(
+      fetch.mock.calls.map(([url, init]) => {
+        const payload = JSON.parse(String(init.body));
+        expect(payload.reviewedWire).toEqual({ viewerId: "caller", expectedWire: wire });
+        return [url.pathname, payload.input];
+      }),
+    ).toEqual([
       ["/op/wire.set", { ...fields, wireId: id, level: "use" }],
       ["/op/wire.set", { ...fields, wireId: id, ops: null, endsAt: null, asks: null, needsPasskey: false }],
       ["/op/wire.delete", { wireId: id }],

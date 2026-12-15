@@ -250,7 +250,11 @@ export async function executeAccess<View, Impact>(
     return fail("The Wire has expired. Review its lifetime before submitting.");
   let answer: Answer;
   try {
-    answer = await client.call(mutation.op, mutation.input, { requestId });
+    answer = await client.call(
+      mutation.op,
+      { reviewedWire: { viewerId: state.viewerId, expectedWire: mutation.before }, input: mutation.input },
+      { requestId },
+    );
   } catch (error) {
     if (!(error instanceof UnconfirmedCommandError)) throw error;
     // OpClient already attempted receipt recovery. Never repeat the write on a lost reply.

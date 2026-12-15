@@ -147,7 +147,7 @@ import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
-import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
+import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import {
@@ -612,7 +612,14 @@ async function run(
   now: number,
   plugins: PluginRun,
 ) {
-  const call = decode(name, rawInput);
+  // Nest the input so an older Worker cannot discard the condition and perform an unconditional change.
+  const reviewed =
+    (name === "wire.set" || name === "wire.delete") &&
+    isRecord(rawInput) &&
+    Object.hasOwn(rawInput, "reviewedWire")
+      ? rawInput
+      : null;
+  const call = decode(name, reviewed ? reviewed["input"] : rawInput);
   const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
   if (call.op === "card.stage_icon" && image === null)
     throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KiB that matches contentType.");
@@ -649,7 +656,11 @@ async function run(
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const [hash, joinCode] = await Promise.all([
-    askBinding(plugins.askKey, text, binding === null ? call.input : { input: call.input, binding }),
+    askBinding(
+      plugins.askKey,
+      text,
+      reviewed ?? (binding === null ? call.input : { input: call.input, binding }),
+    ),
     call.op === "machine.join" ? newJoinCode() : null,
   ]);
   const replay = plugins.command?.replay();
@@ -658,6 +669,24 @@ async function run(
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
+  if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
+    const guard = reviewed["reviewedWire"];
+    const id = call.input.wireId;
+    const current =
+      id === null
+        ? null
+        : holdsTopRoom(graph, caller.memberId, READ_MAP, now)
+          ? graph.wires.get(id)
+          : visibleGraph(graph, caller.memberId, now).wires.find((wire) => wire.id === id);
+    if (
+      !isRecord(guard) ||
+      guard["viewerId"] !== caller.memberId ||
+      current === undefined ||
+      !Object.hasOwn(guard, "expectedWire") ||
+      canonicalJson(guard["expectedWire"]) !== canonicalJson(current)
+    )
+      throw invalid("Access changed. Review the Wire again.");
+  }
   if (call.op === "organize.createRoomAndMove") {
     if (
       canonicalJson(binding) !==
