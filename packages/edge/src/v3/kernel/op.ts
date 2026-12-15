@@ -1100,7 +1100,18 @@ export function gate(
     { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
     now,
   );
-  if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
+  if (verdict.verdict === "refuse") {
+    // A passkey is useful here only when it grants direct access to the bytes.
+    if (
+      verdict.reason === "missing" &&
+      verdict.passkeyHelps &&
+      unboundUpload(call.op) &&
+      evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: call.requirements }, now)
+        .verdict === "ask"
+    )
+      throw new OpFailure("refused", UNBOUND_UPLOAD);
+    throw refusal(graph, caller.memberId, verdict, call.op, now);
+  }
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
     return { kind: "run", approval: null };

@@ -2153,6 +2153,21 @@ describe("raw upload approval boundary", () => {
       return response.json<OpAnswer>();
     };
 
+    it(name + " offers proof only if it unlocks direct upload", async () => {
+      const object = await seed();
+      const grant = (asks: string | null) =>
+        inDb(object, (sql) =>
+          putWire(sql, wire("proof", { who: "bob", needsPasskey: true, asks, ops: [name] })),
+        );
+      await grant("ana");
+      expect(await upload(object, "bob", original)).toMatchObject({
+        ok: false,
+        error: { code: "refused", message: expect.stringContaining("uploaded bytes") },
+      });
+      await grant(null);
+      expect(await upload(object, "bob", original)).toMatchObject({ ok: false, error: { code: "passkey" } });
+    });
+
     it(name + " accepts directly permitted uploads", async () => {
       const object = await seed();
       expect(await upload(object, "ana", original)).toMatchObject({ ok: true, data: result });
