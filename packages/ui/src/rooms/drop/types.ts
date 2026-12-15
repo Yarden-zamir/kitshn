@@ -110,6 +110,8 @@ export interface DropCandidate {
   readonly needsInput: readonly DropField[];
   /** Fields the dialog also shows, that may stay empty. */
   readonly optionalInput?: readonly DropField[];
+  /** Local source of the front page, read only while previewing this choice. */
+  readonly preview?: { readonly source: DroppedFile; readonly markdown?: boolean };
   readonly defaultTitle: string;
   readonly defaultHostname?: string;
   /** Suggestions from visible zones. Selecting one is optional and never reserves the address. */

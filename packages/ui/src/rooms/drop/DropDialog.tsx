@@ -7,7 +7,8 @@ import { UploadMessage } from "../../rooms/UploadMessage.tsx";
 import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
-import { Tag } from "../../primitives/Tag.tsx";
+import { DropPreview } from "./DropPreview.tsx";
+import "./make-it.css";
 import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
 import type { DropCandidate, DropField, DropInput, DropOps, DropResult } from "./types.ts";
 import "./drop.css";
@@ -67,6 +68,14 @@ function problemsOf(choice: DropCandidate, draft: Draft): Partial<Record<DropFie
   return out;
 }
 
+const fieldNames: Record<DropField, string> = {
+  title: "name",
+  machine: "machine",
+  hostname: "address",
+  port: "port",
+  room: "Room",
+};
+
 export function DropDialog({
   candidates,
   roomId: dropRoomId,
@@ -80,6 +89,7 @@ export function DropDialog({
 }: DropDialogProps) {
   const first = candidates.find((choice) => choice.unavailable === undefined) ?? candidates[0];
   const [chosenId, setChosenId] = useState(first?.id ?? "");
+  const [hint, setHint] = useState<string>();
   const [draft, setDraft] = useState<Draft>(() => draftOf(first));
   const addressField = useRef<HTMLInputElement>(null);
   const [roomId, setRoomId] = useState(dropRoomId);
@@ -127,10 +137,16 @@ export function DropDialog({
   const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !stuck;
   const shown = (field: DropField) => (tried ? (problems[field] ?? null) : null);
 
+  const nextDraft = (next: DropCandidate) => ({
+    ...draftOf(next),
+    ...(titleEdited ? { title: draft.title } : {}),
+  });
   const choose = (next: DropCandidate) => {
+    setHint(next.id);
+    if (next === choice) return;
     if (sending || stuck || next.unavailable !== undefined) return;
     setChosenId(next.id);
-    setDraft({ ...draftOf(next), ...(titleEdited ? { title: draft.title } : {}) });
+    setDraft(nextDraft(next));
     setAlert(null);
     setTried(false);
   };
@@ -201,34 +217,55 @@ export function DropDialog({
           void deploy();
         }}
       >
-        {candidates.length > 1 && (
+        {candidates.length > 1 ? (
           <div className="drop-section">
             <span className="label">Make it</span>
             <div className="drop-choices" role="group" aria-label="Make it">
-              {candidates.map((each) => (
-                <button
-                  key={each.id}
-                  type="button"
-                  className="drop-choice"
-                  aria-pressed={each.id === choice.id}
-                  // Focusable with its reason, so a keyboard or a screen reader still learns why it cannot run.
-                  aria-disabled={each.unavailable !== undefined || stuck ? true : undefined}
-                  disabled={sending || stuck}
-                  onClick={() => choose(each)}
-                >
-                  <span className="drop-choice-head">
-                    <span className="drop-choice-label">{each.label}</span>
-                    <Tag tone={each.id === choice.id ? "plain" : "stone"}>{each.plugin}</Tag>
-                  </span>
-                  {each.unavailable !== undefined && (
-                    <span className="drop-choice-why">{each.unavailable}</span>
-                  )}
-                </button>
-              ))}
+              {candidates.map((each, index) => {
+                const selected = each === choice;
+                const issues = selected ? problems : problemsOf(each, nextDraft(each));
+                const fields = (Object.keys(issues) as DropField[]).map((field) => fieldNames[field]);
+                return (
+                  <Button
+                    key={each.id}
+                    pressed={selected}
+                    className="drop-choice"
+                    aria-disabled={each.unavailable !== undefined || undefined}
+                    aria-describedby={`drop-hint-${index}`}
+                    disabled={sending || stuck}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === "mouse") setHint(each.id);
+                    }}
+                    onPointerLeave={(event) => {
+                      if (event.pointerType === "mouse") setHint(undefined);
+                    }}
+                    onFocus={() => setHint(each.id)}
+                    onBlur={() => setHint(undefined)}
+                    onClick={() => choose(each)}
+                  >
+                    {each.label}
+                    <small>
+                      {each.unavailable
+                        ? "Unavailable"
+                        : fields.length
+                          ? `Needs ${fields.join(", ")}`
+                          : "Available"}
+                    </small>
+                  </Button>
+                );
+              })}
             </div>
+            {candidates.map((each, index) => (
+              <div key={each.id} id={`drop-hint-${index}`} hidden={(hint ?? choice.id) !== each.id}>
+                <p className="drop-description">{each.description}</p>
+                {each.unavailable && <p className="drop-description">{each.unavailable}</p>}
+              </div>
+            ))}
           </div>
+        ) : (
+          <p className="drop-description">{choice.description}</p>
         )}
-        <p className="drop-description">{choice.description}</p>
+        {choice.preview && <DropPreview preview={choice.preview} />}
         {choice.note !== undefined && <p className="drop-note">{choice.note}</p>}
         {choice.unavailable !== undefined && candidates.length === 1 && (
           <p className="matrix-alert" role="alert">

@@ -222,3 +222,32 @@ describe("DropDialog", () => {
     expect(run).not.toHaveBeenCalled();
   });
 });
+
+it("explains alternatives without selecting on focus or hover and keeps a disabled tap passive", async () => {
+  const file = choice({});
+  const app = choice({
+    id: "app",
+    label: "App",
+    description: "Run on a machine.",
+    needsInput: ["machine", "hostname"],
+    machines: [machine("one"), machine("two")],
+  });
+  const blocked = choice({ id: "blocked", label: "Worker", unavailable: "Build first." });
+  const { user } = setup([file, app, blocked]);
+  const alternative = screen.getByRole("button", { name: /App Needs machine, address/ });
+  const visible = (text: string) => screen.getByText(text).closest("[hidden]") === null;
+  await user.hover(alternative);
+  expect(visible(app.description)).toBe(true);
+  await user.unhover(alternative);
+  expect(visible(app.description)).toBe(false);
+  await user.tab({ shift: true });
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(alternative);
+  expect(visible(app.description)).toBe(true);
+  const worker = screen.getByRole("button", { name: /Worker Unavailable/ });
+  await user.pointer({ keys: "[TouchA]", target: worker });
+  expect(visible("Build first.")).toBe(true);
+  expect(screen.getByRole("button", { name: /File Available/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(file.run).not.toHaveBeenCalled();
+  expect(blocked.run).not.toHaveBeenCalled();
+});

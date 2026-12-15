@@ -121,29 +121,23 @@ const filesHandler: DropHandler = {
   plugin: "files",
   async match(payload, ctx) {
     if (payload.files.length === 0) return [];
-    if (!edgeOn(ctx, "files")) {
-      const page = single(payload);
-      if (!page || !/\.html?$/i.test(page.path)) return [];
+    const one = single(payload);
+    const index = payload.isFolder
+      ? (atRoot(payload, ["index.html"]) ?? atRoot(payload, ["dist/index.html"]))
+      : undefined;
+    const out: DropCandidate[] = [];
+    const fileChoices = () => {
+      if (edgeOn(ctx, "files")) return out;
+      // A local preview still works when neither storage option can deploy.
+      if (!out.some((choice) => choice.preview)) return [];
       const unavailable =
         "Site storage is off. Ask the owner to enable R2 in Cloudflare and run setup again.";
-      return [
-        {
-          plugin: "files",
-          id: "files:site",
-          cardLook: "site",
-          label: "Site",
-          description: "Publish this HTML page on your domain.",
-          defaultTitle: stem(page.path),
-          priority: 80,
-          needsInput: [],
-          unavailable,
-          run: async () => {
-            throw new Error(unavailable);
-          },
-        },
-      ];
-    }
-    const out: DropCandidate[] = [];
+      return out.map((choice) => ({
+        ...choice,
+        unavailable,
+        run: () => Promise.reject(new Error(unavailable)),
+      }));
+    };
     const siteAddress = {
       optionalInput: ["hostname"],
       suggestHostnames: (title: string) => ctx.zones.flatMap((zone) => hostnameFor(title, ctx, zone) ?? []),
@@ -152,14 +146,13 @@ const filesHandler: DropHandler = {
       payload.files.length > MAX_FILE_CARDS
         ? `A drop makes at most ${MAX_FILE_CARDS} file cards; this one has ${payload.files.length} files.`
         : undefined;
-    const one = single(payload);
     if (one !== null) {
       out.push({
         plugin: "files",
         id: "files:file",
         cardLook: "file",
         label: "File",
-        description: "Keep the file as a file card. Give it an address later to share it.",
+        description: "Keep the original file on a card. You can give it an address later.",
         priority: 60,
         needsInput: [],
         defaultTitle: baseName(one.path),
@@ -172,7 +165,8 @@ const filesHandler: DropHandler = {
           id: "files:site",
           cardLook: "site",
           label: "Site",
-          description: "Publish the page as the front page (index.html) of a site.",
+          description: "Use this page as the site’s index.html.",
+          preview: { source: one },
           priority: 80,
           needsInput: [],
           ...siteAddress,
@@ -191,6 +185,7 @@ const filesHandler: DropHandler = {
           cardLook: "site",
           label: "Site from markdown",
           description: "Turn the markdown into a styled page and publish it as a site.",
+          preview: { source: one, markdown: true },
           priority: 80,
           needsInput: [],
           ...siteAddress,
@@ -204,7 +199,7 @@ const filesHandler: DropHandler = {
             );
           },
         });
-      return out;
+      return fileChoices();
     }
     const name = payload.folderName ?? `${payload.files.length} files`;
     if (!payload.isFolder) {
@@ -220,14 +215,10 @@ const filesHandler: DropHandler = {
         ...(tooMany === undefined ? {} : { unavailable: tooMany }),
         run: (input, ops) => deployFiles(payload.files, input, ops),
       });
-      return out;
+      return fileChoices();
     }
-    const index = atRoot(payload, ["index.html"])
-      ? ""
-      : atRoot(payload, ["dist/index.html"])
-        ? "dist/"
-        : null;
-    const pages = sitePages(payload.files, index ?? "");
+    const root = index?.path === "dist/index.html" ? "dist/" : "";
+    const pages = sitePages(payload.files, root);
     const tooBig =
       pages.length > MAX_SITE_FILES
         ? `A site drop publishes at most ${MAX_SITE_FILES} files; this one has ${pages.length}. Run kitshn deploy.`
@@ -236,12 +227,12 @@ const filesHandler: DropHandler = {
       plugin: "files",
       id: "files:site",
       cardLook: "site",
-      label: index === null ? "Shared folder site" : "Static site",
-      description:
-        index === null
-          ? "Publish every file of the folder at its path, as a site to browse and download from."
-          : `Publish ${index === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`,
-      priority: index === null ? 40 : 100,
+      label: !index ? "Shared folder site" : "Static site",
+      description: !index
+        ? "Publish every file of the folder at its path, as a site to browse and download from."
+        : `Publish ${root === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`,
+      ...(index && { preview: { source: index } }),
+      priority: index ? 100 : 40,
       needsInput: [],
       ...siteAddress,
       defaultTitle: name,
@@ -260,7 +251,7 @@ const filesHandler: DropHandler = {
       ...(tooMany === undefined ? {} : { unavailable: tooMany }),
       run: (input, ops) => deployFiles(payload.files, input, ops, input.title.slice(0, 80)),
     });
-    return out;
+    return fileChoices();
   },
 };
 
