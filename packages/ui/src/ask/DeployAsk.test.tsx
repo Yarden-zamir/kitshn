@@ -44,6 +44,8 @@ describe("first-deploy Ask", () => {
     ];
     renderDeploy({ ...existingRoom, deploy: { ...deploy, rooms } });
     await userEvent.click(screen.getByRole("button", { name: /^Room:/ }));
+    expect(screen.queryByRole("menuitem", { name: "Sites / Media" })).toBeNull();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Folders in Sites", expanded: false }));
     expect(screen.getByRole("menuitem", { name: /Sites .*Locked/ })).toHaveProperty("disabled", true);
     await userEvent.click(screen.getByRole("menuitem", { name: "Sites / Media" }));
     expect(screen.getByRole("button", { name: "Room: Sites / Media" })).toBeTruthy();

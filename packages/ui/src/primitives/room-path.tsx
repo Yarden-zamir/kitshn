@@ -1,5 +1,5 @@
 import type { Room, RoomId } from "@kitshn/core/client";
-import type { MenuItem } from "../primitives/Menu.tsx";
+import type { MenuItem } from "./Menu.tsx";
 import "./room-menu.css";
 
 type Entry = Pick<Room, "id" | "name"> & { readonly parentRoomId?: RoomId | null };
@@ -28,22 +28,33 @@ export function roomBranches<T extends Entry>(rooms: readonly T[]) {
   return roots.map((room) => ({ room, folders: children.get(room.id)! }));
 }
 
-/** Mixed menus keep their keyboard navigation and show each branch already unfolded. */
-export function roomMenuItems<T extends Entry>(rooms: readonly T[], item: (room: T) => MenuItem): MenuItem[] {
-  return roomBranches(rooms).flatMap(({ room, folders }) => [
-    item(room),
-    ...folders.map((folder) => {
-      const choice = item(folder);
-      return {
-        ...choice,
-        label: (
-          <span className="room-menu-folder">
-            <span aria-hidden="true">└</span>
-            <span className="sr-only">{room.name} / </span>
-            {choice.label}
-          </span>
-        ),
-      };
-    }),
-  ]);
+/** History and first-deploy approval mix Rooms with other kinds of menu item. */
+export function roomMenuItems<T extends Entry>(
+  rooms: readonly T[],
+  selected: RoomId | undefined,
+  item: (room: T) => MenuItem,
+): MenuItem[] {
+  return roomBranches(rooms).map(({ room, folders }) => {
+    if (!folders.length) return item(room);
+    return {
+      ...item(room),
+      branch: {
+        label: "Folders in " + room.name,
+        expanded: folders.some((folder) => folder.id === selected),
+        items: folders.map((folder) => {
+          const choice = item(folder);
+          return {
+            ...choice,
+            label: (
+              <span className="room-menu-folder">
+                <span aria-hidden="true">└</span>
+                <span className="sr-only">{room.name} / </span>
+                {choice.label}
+              </span>
+            ),
+          };
+        }),
+      },
+    };
+  });
 }

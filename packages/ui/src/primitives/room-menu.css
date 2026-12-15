@@ -5,3 +5,10 @@
   padding-inline-start: 0.85rem;
   overflow-wrap: anywhere;
 }
+.menu-branch,
+.menu-branch > div {
+  display: grid;
+}
+.menu-branch > div {
+  grid-template-columns: auto 1fr;
+}

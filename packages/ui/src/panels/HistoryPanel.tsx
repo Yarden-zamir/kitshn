@@ -18,7 +18,7 @@ import {
   type HistoryStatus,
 } from "@kitshn/core/history";
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { roomPath, roomMenuItems } from "../rooms/room-path.tsx";
+import { roomPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { useHistoryFeed } from "./useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -590,7 +590,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
     menu?.which === "target"
       ? [
           { id: "all", label: "All targets", onSelect: () => setScope({ cardId: null, roomId: null }) },
-          ...roomMenuItems([...graph.rooms.values()], (room) => ({
+          ...roomMenuItems([...graph.rooms.values()], scopeRoom?.id, (room) => ({
             id: `room ${room.id}`,
             label: (
               <span className="history-menu-room">

@@ -12,7 +12,7 @@ import "./make-it.css";
 import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
 import type { DropCandidate, DropField, DropFormat, DropInput, DropOps, DropResult } from "./types.ts";
 import { RoomSelect } from "../RoomDirectory.tsx";
-import { selectedPath } from "../room-path.tsx";
+import { selectedPath } from "../../primitives/room-path.tsx";
 import "./drop.css";
 
 /** A hostname that a card can claim: lower-case DNS labels with at least one dot, and a top label that starts with a letter. */

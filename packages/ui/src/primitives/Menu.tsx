@@ -21,6 +21,8 @@ export interface MenuItem {
   /** Why a disabled item is off, or what an item needs (a passkey, an approval). It shows under the label, so it never
    * hides in a tooltip. */
   readonly hint?: string;
+  /** A separate toggle keeps a selectable parent distinct from its children. */
+  readonly branch?: { label: string; items: readonly MenuItem[]; expanded: boolean };
 }
 
 export interface MenuProps {
@@ -52,6 +54,9 @@ export interface MenuPopoverProps {
 /** The popover of a menu, in a portal: arrow keys move, Escape closes, a press outside closes. */
 export function MenuPopover({ label, items, anchor, align, onClose, opener }: MenuPopoverProps) {
   const menu = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(
+    () => new Set(items.filter((item) => item.branch?.expanded).map((item) => item.id)),
+  );
 
   useLayoutEffect(() => {
     const element = menu.current;
@@ -61,8 +66,9 @@ export function MenuPopover({ label, items, anchor, align, onClose, opener }: Me
     const left = align === "end" ? anchor.x - width : anchor.x;
     element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
     element.style.top = `${Math.max(EDGE, Math.min(anchor.y, window.innerHeight - height - EDGE))}px`;
-    element.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
-  }, [anchor, align]);
+    if (!element.contains(document.activeElement))
+      element.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
+  }, [anchor, align, expanded]);
 
   useEffect(() => {
     const onPointerDown = (event: globalThis.PointerEvent) => {
@@ -91,6 +97,23 @@ export function MenuPopover({ label, items, anchor, align, onClose, opener }: Me
     event.stopPropagation();
   };
 
+  const option = (item: MenuItem) => (
+    <button
+      key={item.id}
+      type="button"
+      role="menuitem"
+      tabIndex={-1}
+      className={cx(item.danger && "danger", item.hint !== undefined && "has-hint")}
+      disabled={item.disabled}
+      onClick={() => {
+        onClose(true);
+        item.onSelect();
+      }}
+    >
+      {item.label}
+      {item.hint !== undefined && <span className="menu-hint">{item.hint}</span>}
+    </button>
+  );
   return createPortal(
     // The pop-in of `.menu` and the right-corner `transform-origin` of `.menu.end` live in app/app.css, not in
     // primitives.css: the Approval page shows no menu, so the `/ask` bundle stays in its budget.
@@ -101,23 +124,34 @@ export function MenuPopover({ label, items, anchor, align, onClose, opener }: Me
       className={cx("menu", align === "end" && "end")}
       onKeyDown={onMenuKeyDown}
     >
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="menuitem"
-          tabIndex={-1}
-          className={cx(item.danger && "danger", item.hint !== undefined && "has-hint")}
-          disabled={item.disabled}
-          onClick={() => {
-            onClose(true);
-            item.onSelect();
-          }}
-        >
-          {item.label}
-          {item.hint !== undefined && <span className="menu-hint">{item.hint}</span>}
-        </button>
-      ))}
+      {items.map((item) => {
+        const { branch } = item;
+        if (!branch) return option(item);
+        const open = expanded.has(item.id);
+        return (
+          <div key={item.id} role="group" className="menu-branch">
+            <div>
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                aria-label={branch.label}
+                aria-expanded={open}
+                onClick={() => {
+                  const next = new Set(expanded);
+                  if (open) next.delete(item.id);
+                  else next.add(item.id);
+                  setExpanded(next);
+                }}
+              >
+                {open ? "▾" : "▸"}
+              </button>
+              {option(item)}
+            </div>
+            {open && branch.items.map(option)}
+          </div>
+        );
+      })}
     </div>,
     document.body,
   );

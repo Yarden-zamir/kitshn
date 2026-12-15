@@ -32,7 +32,7 @@
   overflow-wrap: anywhere;
 }
 .drop-preview > div {
-  height: clamp(5rem, 18vh, 9rem);
+  height: clamp(5rem, 15dvh, 9rem);
   overflow: hidden;
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);

@@ -25,7 +25,7 @@ import {
 import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { RoomDirectory } from "./RoomDirectory.tsx";
-import { roomPath } from "./room-path.tsx";
+import { roomPath } from "../primitives/room-path.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";

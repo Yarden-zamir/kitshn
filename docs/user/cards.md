@@ -10,6 +10,16 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 - Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
 - Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
 
+## Drop a page on the map
+
+Drag an HTML page, Markdown document or site folder onto a Room. Under **Make it**, focus or hover over a choice to see what it does. **Other formats** lists inputs for other plugins and shows which capabilities the map can verify.
+
+The local preview shows a static view of the front page with inline styles. Scripts and external resources stay off. A large page or a page that needs JavaScript may have no preview. Review the source before publishing.
+
+Open **Room** to browse Folders. The arrow expands a branch without selecting it. Check the audience after changing Rooms. For a Site, choose a suggested address, enter your own or leave it blank to save the Site without a web link. Kitshn checks the address when you deploy.
+
+When a change requires a passkey, Kitshn tries to open confirmation from the action you chose. If the browser blocks the popup, use the confirmation button to continue.
+
 ## Review a request for a new Wire
 
 Check the recipient, access level, card or Room and expiry before you approve.

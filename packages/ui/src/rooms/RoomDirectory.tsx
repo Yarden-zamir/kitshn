@@ -2,7 +2,7 @@ import type { Room, RoomId } from "@kitshn/core/client";
 import { useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { RoomSwatch } from "./EntityText.tsx";
-import { roomBranches, roomPath } from "./room-path.tsx";
+import { roomBranches, roomPath } from "../primitives/room-path.tsx";
 import "./room-directory.css";
 
 /** The caller supplies the action so a disclosure never picks, moves or previews a Room. */

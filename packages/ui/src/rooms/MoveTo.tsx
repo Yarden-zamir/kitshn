@@ -13,7 +13,7 @@ import { cardFace } from "./face.ts";
 import { moveDiff, moveGate, tierDiff, type Gate, type TierDiff } from "./impact.ts";
 import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import { RoomDirectory } from "./RoomDirectory.tsx";
-import { roomPath } from "./room-path.tsx";
+import { roomPath } from "../primitives/room-path.tsx";
 import { mapRooms } from "./model.ts";
 
 /** `Home lab / Media` for a Folder, the name for a top-level Room. */

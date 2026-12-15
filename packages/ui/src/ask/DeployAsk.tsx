@@ -15,7 +15,7 @@ import { Field } from "../primitives/Field.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { cx } from "../primitives/cx.ts";
-import { selectedPath, roomMenuItems } from "../rooms/room-path.tsx";
+import { selectedPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import { AskDoes, AskSays, CallerDetails } from "./AskParts.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
@@ -364,7 +364,7 @@ function FirstDeployAsk(props: DeployAskProps) {
           },
         ]
       : []),
-    ...roomMenuItems(deploy.rooms, (each) => ({
+    ...roomMenuItems(deploy.rooms, pickRoom?.id, (each) => ({
       id: each.id,
       label: each.name,
       disabled: !each.canPlace,

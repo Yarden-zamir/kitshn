@@ -39,3 +39,15 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
+
+.dialog.drop-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+}
+.drop-dialog .panel-foot {
+  flex-wrap: wrap;
+}
+.drop-dialog .form {
+  gap: 8px;
+}
