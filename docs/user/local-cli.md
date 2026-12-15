@@ -54,7 +54,7 @@ kitshn access revoke wire-123 --preview
 
 Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. An operation filter alone does not grant Site editor sign-in.
 
-Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require an exact Wire ID. If the Wire changed, look up access again. Check each Ask separately and verify remaining access after each change. Other Wires can still grant access.
+Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Check each Ask separately and verify remaining access after each change. Other Wires can still grant access.
 
 ## Call ops and handle approvals
 

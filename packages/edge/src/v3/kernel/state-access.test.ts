@@ -108,6 +108,7 @@ describe("passive state.access", () => {
       kind: "card",
       caller: "bob",
       partial: true,
+      directWiresComplete: false,
       cardId: "app",
       wires: [direct],
       inheritedWires: [inherited],
@@ -136,6 +137,7 @@ describe("passive state.access", () => {
     const data = await run({ cardId: "app" }, "bob");
     expect(data).toMatchObject({
       partial: true,
+      directWiresComplete: true,
       grants: expect.arrayContaining([expect.objectContaining({ leafId: "bob", who: "team" })]),
     });
     expect(JSON.stringify(data)).not.toContain('"leafId":"alice"');

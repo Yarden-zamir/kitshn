@@ -149,6 +149,47 @@ describe("access dispatch", () => {
     expect(r.paths).toEqual([...reads, "/op/wire.delete", "/op/state.access"]);
     expect(r.text.split("Observed access")[1]).toContain("inherited room home");
   });
+  it.each([true, false])(
+    "verifies removal only with a complete direct Wire list (%s)",
+    async (directWiresComplete) => {
+      const r = await cli("revoke wire1 --json", [
+        catalog(),
+        ok(state),
+        ok({ ...impact, partial: true, previous: wire, proposed: null, pendingProposals: null }),
+        ok({ changeId: "saved" }),
+        ok({ ...card, partial: true, directWiresComplete, wires: [] }),
+      ]);
+      expect(r.code).toBe(directWiresComplete ? 0 : 1);
+      expect(JSON.parse(r.text).verification).toBe(directWiresComplete ? "verified" : "partial");
+    },
+  );
+  it("keeps a delegated grant committed when its recipient is outside the caller's view", async () => {
+    const r = await cli(create + " --json", [
+      catalog(),
+      ok(state),
+      ok({ ...impact, ...approval, partial: true }),
+      ok({ wireId: "added", changeId: "saved" }),
+      ok({ ...card, partial: true, directWiresComplete: false }),
+    ]);
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.text)).toMatchObject({
+      verification: "partial",
+      answer: ok({ wireId: "added", changeId: "saved" }),
+    });
+    expect(r.error).toContain("card controller");
+  });
+  it("ignores unrelated incomplete Wires when reviewing a grant", async () => {
+    const mixed = {
+      ...state,
+      cards: [
+        ...state.cards,
+        { id: "other", wires: [{ targetKind: "card", targetId: "other", id: "incomplete" }] },
+      ],
+    };
+    const r = await cli(create + " --preview", [catalog(), ok(mixed), ok(impact)]);
+    expect(r.code, r.error).toBe(0);
+    expect(r.paths).toEqual(reads);
+  });
   it("matches the new Wire ID to the projected grants and reports missing effective access", async () => {
     const { wireId: _, ...record } = grant;
     const added = { ...record, id: "new" };

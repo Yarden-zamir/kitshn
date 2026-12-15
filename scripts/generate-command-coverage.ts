@@ -191,7 +191,7 @@ const coverage: Record<string, Coverage> = {
   "app:access": [
     "Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change.",
     "Check the Ask decision and look up effective access again for the affected Member.",
-    "Requires a visible card and server support. A partial view cannot establish that access is absent.",
+    "Edits and revocations apply only to direct card Wires. A partial view can hide inherited access.",
   ],
   "app:draft": [
     "Prepares a detached Action for review using passive discovery.",

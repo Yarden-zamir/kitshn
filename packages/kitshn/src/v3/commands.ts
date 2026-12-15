@@ -469,7 +469,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "kitshn access revoke wire-1 --preview",
     ],
     notes: [
-      "Use the exact Wire ID for edits and revocations. Edits keep conditions you omit.",
+      "Use a direct card Wire ID for edits and revocations. Inherited Room Wires are read-only here. Edits keep conditions you omit.",
       "Use action.<name> for an Action and secrets.read.<key> or values.read.<key> for one key.",
       "Other Wires may still grant access. Run kitshn access <card> again to check.",
     ],

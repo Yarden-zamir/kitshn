@@ -1878,6 +1878,7 @@ export type AdapterOperations = {
           readonly partial: boolean;
           readonly cardId: string;
           readonly name: string;
+          readonly directWiresComplete: boolean;
           readonly wires: globalThis.ReadonlyArray<
             | {
                 readonly id: string;

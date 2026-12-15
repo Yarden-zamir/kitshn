@@ -31,7 +31,14 @@ type Audience = {
 };
 type Scope = { caller: string; partial: boolean };
 type Card = Scope &
-  Audience & { kind: "card"; cardId: CardId; name: string; wires: Wire[]; inheritedWires: Wire[] };
+  Audience & {
+    kind: "card";
+    directWiresComplete?: boolean;
+    cardId: CardId;
+    name: string;
+    wires: Wire[];
+    inheritedWires: Wire[];
+  };
 type Gate =
   | { kind: "direct" }
   | { kind: "approval"; approverId: string; oneUse: boolean; approverNeedsPasskey: boolean };
@@ -192,7 +199,7 @@ export async function access(
     return fail("This server does not advertise passive state.access.");
   const state = await passiveState(client, support);
   const wires = state.wireViews
-    .filter((w) => command.kind === "grant" || (command.kind !== "lookup" && w["id"] === command.wireId))
+    .filter((w) => (command.kind === "edit" || command.kind === "revoke") && w["id"] === command.wireId)
     .map(wireRecord);
   const line = (text: string) => {
     if (!flags.json) io.out(safeText(text));
@@ -223,7 +230,11 @@ export async function access(
       const { op, input, before } = mutation;
       const impact = await read({ call: { op, input }, ...(before && { expectedWire: before }) });
       if (impact.kind === "card") return fail("Missing Wire review.");
-      const review = reviewOf(mutation, impact, wires);
+      const relevant =
+        mutation.op === "wire.set" && mutation.before === null
+          ? state.wireViews.filter((w) => w["targetId"] === mutation.input.targetId).map(wireRecord)
+          : wires;
+      const review = reviewOf(mutation, impact, relevant);
       line(state.viewerId + " on " + new URL(client.server).origin);
       showReview(review, line);
       return review;
@@ -280,9 +291,10 @@ export async function access(
     return finish(EXIT.failed, { verification: "unavailable" });
   }
   const wireId = "wireId" in answer.data ? answer.data.wireId : null;
+  const complete = observed.directWiresComplete === true || !observed.partial;
   const wireConfirmed =
     mutation.op === "wire.delete"
-      ? !observed.partial && !observed.wires.some((w) => w.id === mutation.input.wireId)
+      ? complete && !observed.wires.some((w) => w.id === mutation.input.wireId)
       : wireId !== null &&
         (mutation.input.wireId === null || mutation.input.wireId === wireId) &&
         observed.wires.some((w) => w.id === wireId && same(asInput(w), { ...mutation.input, wireId: w.id }));
@@ -304,6 +316,12 @@ export async function access(
     same(grants(projected.resulting, mutation.input.wireId), grants(observed, changedId));
   line("Observed access");
   showCard(observed, line);
+  if (!complete && changedId && !observed.wires.some((w) => w.id === changedId)) {
+    io.err(
+      "Wire change committed. Your view does not show all direct Wires. Ask a card controller to verify access before retrying.",
+    );
+    return finish(EXIT.failed, { verification: "partial", observed });
+  }
   if (!verified) io.err("Wire change committed. The visible card does not confirm the projected access.");
   else line("Verified the Wire and its visible effective grants.");
   return finish(verified ? EXIT.ok : EXIT.failed, {
