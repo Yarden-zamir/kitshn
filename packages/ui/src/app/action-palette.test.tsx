@@ -331,7 +331,10 @@ describe("Action discovery from the loaded map", () => {
     fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
     await reload({ graph: { ...graph, cards: graph.cards.filter((card) => card.id !== "shared") } });
     expect(screen.getByText("Sending request…")).toBeTruthy();
-    await act(async () => pending.resolve({ ok: false, askId: "request-1" as AskId }));
+    await act(async () =>
+      pending.resolve({ ok: false, askId: "request-1" as AskId, requestRecovery: "unavailable" }),
+    );
+    expect(await screen.findByText(/Save the Ask link/)).toBeTruthy();
     expect(await screen.findByRole("link", { name: "Open the Ask ↗" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open Activity" })).toBeNull();
     expect(runAction).toHaveBeenCalledTimes(1);

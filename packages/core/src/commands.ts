@@ -20,6 +20,8 @@ export function requestIdOf(name: string, input: unknown, supplied?: string): st
   return supplied ?? crypto.randomUUID();
 }
 
+export const ASK_RECOVERY_LIMIT = "Save the Ask link. This request ID cannot recover it.";
+
 /** Recovery is a read. A missing receipt does not prove that the operation failed. */
 export async function recoverCommand(
   name: string,

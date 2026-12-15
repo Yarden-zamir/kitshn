@@ -1,6 +1,6 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
 import { CliError, UsageError, fail } from "../cli-error.ts";
-import type { SignalName } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, type SignalName } from "@kitshn/core/client";
 import {
   askLink,
   type CallOptions,
@@ -49,6 +49,7 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
   if ("askId" in answer)
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
+        (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
         `Check the decision before repeating the call. Approval can start a Job.\n  kitshn asks wait ${answer.askId}`,
     );
   const hint =

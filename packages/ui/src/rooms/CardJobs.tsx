@@ -3,7 +3,7 @@
 // a row that says so, with the next and last scheduled run from `actions.schedules`. A Job row shows its state (`lost`
 // too) and exit code, its output in the Session viewer, and Attach and Stop where the viewer may use them.
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
-import { formatDoDraft, type DoDraft } from "@kitshn/core/client";
+import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
 import { useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
@@ -276,7 +276,8 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (job
     return {
       text:
         "askId" in result
-          ? `${action.title} waits for an approval. It starts once someone approves the Ask.`
+          ? `${action.title} waits for an approval. It starts once someone approves the Ask.` +
+            (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,
     };

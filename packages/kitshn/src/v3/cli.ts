@@ -24,6 +24,7 @@ import {
   NO_ASK_HEADER,
   type BuiltinOutput,
   type RunOnTarget,
+  ASK_RECOVERY_LIMIT,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
@@ -956,14 +957,15 @@ async function deployApp(
 
         const { askId } = answer;
         const link = askLink(client.server, askId);
+        const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
         if (approvalMs === null) {
           if (name === FIELD_TARGETS["cf-app"].deploy && cfApp.assets)
             throw new AskedError(
-              `${name} waits for approval: ${link}\nA new upload needs its own approval. Repeat the deploy with --wait-for-approval 120 and approve the new Ask.`,
+              `${name} waits for approval: ${link}${warning}\nA new upload needs its own approval. Repeat the deploy with --wait-for-approval 120 and approve the new Ask.`,
             );
           return dataOf(client, name, answer);
         }
-        io.err(`kitshn: ${label}${name} waits for approval: ${link}`);
+        io.err(`kitshn: ${label}${name} waits for approval: ${link}${warning}`);
         await waitForWorkerApproval(target, name, askId, approvalMs);
         const retry = await client.call(name, input);
         if (!retry.ok && "askId" in retry)

@@ -16,7 +16,12 @@ import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore } from "./
 /** The answer of one op: its output, an Ask to wait on, or an error. Bytes flow in Sessions (session.ts). */
 export type OpAnswer<T = unknown> =
   | { readonly ok: true; readonly data: T }
-  | { readonly ok: false; readonly askId: string; readonly continuation?: string }
+  | {
+      readonly ok: false;
+      readonly askId: string;
+      readonly continuation?: string;
+      readonly requestRecovery?: "unavailable";
+    }
   | { readonly ok: false; readonly error: OpError };
 
 export interface CallOptions {
@@ -89,6 +94,7 @@ function toAnswer(value: unknown): OpAnswer | null {
     return {
       ok: false,
       askId: value["askId"],
+      ...(value["requestRecovery"] === "unavailable" ? { requestRecovery: "unavailable" as const } : {}),
       ...(typeof value["continuation"] === "string" ? { continuation: value["continuation"] } : {}),
     };
   const error = value["error"];
