@@ -104,7 +104,7 @@ import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
-import { discover, discoverySupport } from "./discover.ts";
+import { discover, discoverySupport, supportsPassive } from "./discover.ts";
 import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
@@ -1432,9 +1432,7 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 const LOCALHOST = "localhost:";
 
 async function importedDestination(client: OpClient, mcp: McpTarget, cardId: string) {
-  const { tools } = await discoverySupport(mcp);
-  const meta = tools.find((tool) => tool.name === "state.file_destination")?.["_meta"];
-  if (!isRecord(meta) || meta["kitshn.com/passive"] !== 1) return null;
+  if (!supportsPassive(await discoverySupport(mcp), "state.file_destination")) return null;
 
   const data = await callData(client, "state.file_destination", { _passive: true, cardId });
   if (!isRecord(data) || data.cardId !== cardId)

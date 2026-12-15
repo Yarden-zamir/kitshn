@@ -10,7 +10,7 @@ import {
 } from "./access.ts";
 import { askLink, type OpClient } from "./client.ts";
 import { EXIT, callData, dataOf, isRecord, safeText, type CliIo } from "./common.ts";
-import { discoverySupport, passiveState } from "./discover.ts";
+import { discoverySupport, passiveState, supportsPassive } from "./discover.ts";
 import type { McpTarget } from "./tool.ts";
 
 type Access = BuiltinOutput<"state.access">;
@@ -153,8 +153,7 @@ export async function access(
 ) {
   const command = parseAccess(args, flags);
   const support = await discoverySupport(mcp);
-  const meta = support.tools.find((t) => t.name === "state.access")?.["_meta"];
-  if (!isRecord(meta) || meta["kitshn.com/passive"] !== 1)
+  if (!supportsPassive(support, "state.access"))
     return fail("This server does not advertise passive state.access.");
   const state = await passiveState(client, support);
   const wires = state.wireViews
