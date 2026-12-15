@@ -42,6 +42,7 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import {
+  askBinding,
   AUTO_SETS,
   DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
@@ -66,11 +67,18 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
-import type { AskView } from "../src/v3/kernel/asks.ts";
+import {
+  decodeSpec,
+  recordAnswer,
+  requirementsText,
+  reviewKey,
+  type AskView,
+} from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
 import {
+  createAsk,
   gate,
   spendApproval,
   NO_ASK_HINT,
@@ -1953,6 +1961,125 @@ describe("/mcp", () => {
     });
     expect((await call("ana", "card.nope", {})).error?.code).toBe(-32602);
   });
+});
+
+describe("raw upload approval boundary", () => {
+  for (const { name, input, original, replacement, result } of [
+    {
+      name: "files.publish",
+      input: { cardId: "app", path: null, contentType: "text/plain" },
+      original: "first",
+      replacement: "other",
+      result: { key: "files/app/app.txt" },
+    },
+    {
+      name: "cf-app.assets_upload",
+      input: { cardId: "worker", jwt: "fixture", contentType: "multipart/form-data; boundary=test" },
+      original: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYQ==\r\n--test--\r\n',
+      replacement: '--test\r\nContent-Disposition: form-data; name="asset"\r\n\r\nYg==\r\n--test--\r\n',
+      result: { jwt: null },
+    },
+  ]) {
+    const upload = async (object: string, who: Who, body: string) => {
+      const response = await request(object, who, "/op/" + name, {
+        method: "POST",
+        headers: { [INPUT_HEADER]: JSON.stringify(input) },
+        body,
+      });
+      return response.json<OpAnswer>();
+    };
+
+    it(name + " accepts directly permitted uploads", async () => {
+      const object = await seed();
+      expect(await upload(object, "ana", original)).toMatchObject({ ok: true, data: result });
+    });
+
+    it(name + " prevents one-time approval of different bytes", async () => {
+      const object = await seed();
+      const first = await upload(object, "agent", original);
+      expect(first.ok).toBe(false);
+      if (first.askId) {
+        const answer = await op(object, "ana", "ask.answer", {
+          askId: first.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        });
+        expect(answer.body.ok).toBe(true);
+        expect.soft((await upload(object, "agent", replacement)).ok).toBe(false);
+      } else {
+        expect(first.error?.code).toBe("refused");
+      }
+      if (name === "files.publish")
+        expect(
+          await runInDurableObject(
+            stub(object),
+            (instance) => instance.bucket.objects.get("files/app/app.txt")?.text,
+          ),
+        ).toBeUndefined();
+    });
+
+    it(name + " neither recommends nor spends a legacy metadata-only approval", async () => {
+      const object = await seed();
+      // Recreate an already approved row even when new upload requests stop before Ask creation.
+      const askId = await runInDurableObject(stub(object), async (_, { storage }) => {
+        const { sql } = storage;
+        const graph = loadGraph(sql);
+        const requirement = {
+          targetKind: "card",
+          targetId: input.cardId as CardId,
+          level: "control",
+          op: name,
+        } as const;
+        const requirements = [requirement];
+        const text = requirementsText(name, requirements);
+        const hash = await askBinding(await askBindingKey(sql, TEST_MASTER_KEY), text, input);
+        const now = Date.now();
+        const { result } = createAsk(
+          storage,
+          graph,
+          {
+            memberId: "agent" as MemberId,
+            passkey: false,
+            preview: false,
+            ask: NO_ASK_HINT,
+            plugin: null,
+          },
+          {
+            op: name,
+            text,
+            hash,
+            requirements,
+            pending: [{ requirement, approvers: ["ana" as MemberId] }],
+          },
+          now,
+        );
+        if (result.ok || !("askId" in result)) throw new Error("Expected a legacy Ask");
+        const ask = store.decideAsk(sql, result.askId, "approved")!;
+        const answer = {
+          by: "ana",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+          requirements,
+        } as const;
+        recordAnswer(sql, result.askId, {
+          ...answer,
+          review: reviewKey(graph, ask, decodeSpec(ask.spec), now, answer),
+        });
+        return result.askId;
+      });
+      const read = async () => (await op(object, "agent", "ask.read", { askId })).body.data;
+      expect.soft(await read()).toMatchObject({
+        state: "approved",
+        used: false,
+        nextAction: { kind: "verify", reason: "unbound" },
+      });
+      expect.soft((await upload(object, "agent", replacement)).ok).toBe(false);
+      expect(await read()).toMatchObject({ used: false });
+    });
+  }
 });
 
 describe("ask.read", () => {
