@@ -99,8 +99,14 @@ describe("caller-scoped discovery", () => {
     });
     expect(findTargets(visible, { ...query, roomId: "office" }).exact?.id).toBe("shared");
     expect(findTargets(visible, { ...query, placeId: "box" }).exact?.id).toBe("list");
-    expect(findTargets(visible, { ...query, placeId: "unlisted" }).matches).toEqual([]);
-    expect(findTargets({ ...visible, rooms: [] }, { ...query, roomId: "home" }).matches).toEqual([]);
+    expect(findTargets(visible, { ...query, placeId: "unlisted" }).exact).toMatchObject({
+      id: "shared",
+      place: null,
+    });
+    expect(findTargets({ ...visible, rooms: [] }, { ...query, roomId: "home" }).exact).toMatchObject({
+      id: "list",
+      room: null,
+    });
     expect(findTargets(visible, { kind: "action", text: "set" }).resolution).toBe("ambiguous");
     expect(findTargets(visible, { kind: "action", text: "set", cardId: "shared" }).exact).toMatchObject({
       cardId: "shared",

@@ -395,7 +395,7 @@ describe("CardOps", () => {
       { roomId: "games", placeId: "studio" },
     );
     const runAction = vi.fn<RunAction>(async () => ({ ok: false, askId: "ask-9" as AskId }));
-    renderOps({ card: valheim, runAction });
+    const { rerender, ...props } = renderOps({ card: valheim, runAction });
     await userEvent.click(await screen.findByRole("button", { name: "Save world Approval" }));
     const why = await screen.findByRole("dialog", { name: "Ask dana" });
     await userEvent.type(
@@ -415,6 +415,13 @@ describe("CardOps", () => {
     expect((await screen.findByRole("link", { name: "Open the Ask ↗" })).getAttribute("href")).toBe(
       "/ask/ask-9",
     );
+    rerender(
+      <CardOps
+        {...props}
+        card={{ ...valheim, capabilities: { workload: valheim.capabilities.workload! } }}
+      />,
+    );
+    expect(screen.getByRole("link", { name: "Open the Ask ↗" }).getAttribute("href")).toBe("/ask/ask-9");
   });
 
   it("removes a Compose app with its volumes only after the confirm", async () => {

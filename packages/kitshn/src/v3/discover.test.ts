@@ -141,17 +141,27 @@ describe("scoped Action discovery", () => {
     expect((await tab("do", "groceries", "search", "area=d")).out).toEqual([":", "area=dairy"]);
     expect((await tab("do", "groceries", "search", "area", "=", "d")).out).toEqual([":", "dairy"]);
     expect((await tab("do", "groceries", "search", "area", "=")).out).toEqual([":", "produce", "dairy"]);
+    expect(server.calls.filter((c) => c.path === "/op/state.read")).toHaveLength(2);
+    expect((await tab("do", "groceries", "search", "=")).out).toEqual([":"]);
+    expect((await tab("do", "groceries", "search", "--detach", "=")).out).toEqual([":"]);
     expect((await tab("do", "groceries", "internal", "")).out).toEqual([":"]);
     expect(server.calls.filter((c) => c.path !== "/mcp").every((c) => c.path === "/op/state.read")).toBe(
       true,
     );
   });
+  it("respects the target kind when completing searches", async () => {
+    expect((await tab("ls", "--kind", "room", "")).out).toEqual([":", "home", "work"]);
+    expect((await tab("show", "--kind=action", "")).out).toEqual([":", "search"]);
+    expect((await tab("show", "--kind", "member", "")).out).toEqual([":"]);
+  });
   it("invalidates labels after the server changes visibility or withdraws support", async () => {
     expect((await tab("do", "")).out).toContain("groceries");
     expect((await tab("do", "")).out).toContain("groceries");
     expect(server.calls.filter((c) => c.path === "/op/state.read")).toHaveLength(1);
+    expect((await tab("do", "groceries", "search", "area=")).out).toContain("area=dairy");
     scope = "viewer-b";
     allowed = false;
+    expect((await tab("do", "groceries", "search", "area=")).out).toEqual([":"]);
     expect((await tab("do", "")).out).toEqual([":"]);
     scope = "viewer-a";
     advertised = false;

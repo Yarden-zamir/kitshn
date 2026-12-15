@@ -58,7 +58,7 @@ export function matching(entries: readonly PaletteEntry[], query: string): Palet
   const ranked = entries
     .filter((entry) => {
       const haystack =
-        `${entry.label} ${entry.group} ${entry.detail ?? ""} ${entry.hint ?? ""} ${entry.keywords ?? ""}`.toLowerCase();
+        `${entry.label} ${GROUP_HEADING[entry.group]} ${entry.detail ?? ""} ${entry.hint ?? ""} ${entry.keywords ?? ""}`.toLowerCase();
       return words.every((word) => haystack.includes(word));
     })
     .map((entry) => ({ entry, rank: rank(entry, text, words) }));

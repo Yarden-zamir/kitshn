@@ -16,7 +16,7 @@ import {
   type MemberId,
   type RoomId,
   type Target,
-  describeTarget,
+  hostsOf,
   PLACE_EDGE_ID,
   daemonGrants,
   hasCapability,
@@ -93,7 +93,7 @@ import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
-import { SiteCardMark, glyph } from "../rooms/CardMark.tsx";
+import { SiteCardMark, CardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
@@ -274,7 +274,6 @@ function actionEntries(
         icon: <Icon name="bolt" />,
         detail,
         hint: `${card.id} · ${action.name}`,
-        keywords: "Action",
         run: () => onSelect(selectAction(card, snapshot.viewer, action.name)),
       });
   }
@@ -884,12 +883,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     })),
     ...[...graph.cards.values()].map((each): PaletteEntry => {
       const face = cardFace(each);
-      const target = describeTarget({ cards: [each], rooms: [] }, each.id);
       return {
         id: `card:${each.id}`,
         group: "Card",
         label: face.title,
-        icon: glyph(face.icon),
+        icon: <CardMark card={each} fallback={face.icon} localOnly />,
         hint: lookName(lookOf(each)),
         detail: [
           each.id,
@@ -898,7 +896,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         ]
           .filter(Boolean)
           .join(" · "),
-        keywords: [target?.look, ...(target?.hosts ?? [])].join(" "),
+        keywords: [lookOf(each), ...hostsOf(each)].join(" "),
         run: () => {
           map.current?.focusRoom(each.roomId);
           openCardPanel(each.id);

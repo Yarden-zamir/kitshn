@@ -163,6 +163,7 @@ export type Dynamic =
       readonly used: readonly string[];
       readonly key: string | null;
     }
+  | { readonly kind: "target"; readonly type: "room" | "member" | "action" }
   | { readonly kind: "machine-path" }
   | { readonly kind: "action"; readonly card: string }
   | { readonly kind: "store-key"; readonly store: string };
@@ -282,6 +283,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   let server: string | null = null;
   let asMachine = false;
   const positionals: string[] = [];
+  let kind: string | undefined;
   let pending: FlagSpec | null = null;
   const specs = () => {
     if (command === null) return [];
@@ -306,6 +308,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   const parsed = () => ({ command, server, asMachine });
   for (const [index, word] of before.entries()) {
     if (pending !== null) {
+      if (pending.name === "kind") kind = word;
       if (pending.name === "server") server = word;
       pending = null;
       continue;
@@ -318,6 +321,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
         command === null
           ? prefixValueFlag(word, before[index + 1] ?? current, scope)
           : flagOf(word, [SERVER_FLAG, ...flags()]);
+      if (word.startsWith("--kind=")) kind = word.slice(7);
       if (word.startsWith("--server=")) server = word.slice("--server=".length);
       else if (flag?.value !== undefined && !word.includes("=")) pending = flag;
       continue;
@@ -340,6 +344,8 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   }
   if (command === null) return { ...NONE, candidates: commandCandidates(scope), ...parsed() };
   const index = positionals.length;
+  if ((command === "ls" || command === "show") && (kind === "room" || kind === "member" || kind === "action"))
+    return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "target", type: kind } : null };
   if (command === "do" && index >= 2) {
     const eq = current.indexOf("=");
     return {
@@ -395,6 +401,7 @@ export interface StateNames {
     readonly actions: readonly { readonly name: string; readonly title: string }[];
   }[];
   readonly rooms: readonly { readonly id: string; readonly name: string }[];
+  readonly members?: StateNames["rooms"];
 }
 
 /** A pending Ask: its id, and its op as the description. Its text can hold a whole command line, so it is never cached. */
@@ -435,6 +442,7 @@ export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateN
         })) ?? [],
     })),
     rooms: state.rooms,
+    members: state.members,
   };
 }
 
@@ -533,6 +541,13 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
       return state.machines.map((machine) => ({
         value: `${uniqueName(machine.name, machine.id, machineNames)}:`,
         about: machine.connected ? "online" : "offline",
+      }));
+    case "target":
+      if (dynamic.type === "action")
+        return state.cards.flatMap((card) => card.actions.map((a) => ({ value: a.name, about: card.title })));
+      return (dynamic.type === "room" ? state.rooms : (state.members ?? [])).map(({ id, name }) => ({
+        value: id,
+        about: name,
       }));
     case "card":
       return state.cards.map((card) => ({ value: card.id, about: `${card.title} (${card.look})` }));
@@ -713,11 +728,14 @@ export function cachedSource(
     }
   };
   return {
+    ...source,
     state: () => cached("state", source.state),
-    keys: source.keys,
-    tools: () => cached("tools", source.tools),
-    asks: source.asks,
-    ...(source.params ? { params: source.params } : {}),
+    ...(source.params
+      ? {
+          params: (card: string, action: string) =>
+            cached(JSON.stringify(["params", card, action]), () => source.params!(card, action)),
+        }
+      : {}),
   };
 }
 
@@ -753,6 +771,11 @@ export async function completeLines(
     ? [...words.slice(0, index), prefix + (words.at(-1) === "=" ? "" : words.at(-1))]
     : words;
   const plan = split ? planCompletion(input, scope) : original;
+  if (
+    split &&
+    (plan.dynamic?.kind !== "param" || plan.dynamic.key !== words[index] || words[index]?.startsWith("-"))
+  )
+    return [":"];
   const candidates = [...plan.candidates];
   if (plan.dynamic !== null && source !== null) {
     try {

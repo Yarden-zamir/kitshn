@@ -111,7 +111,7 @@ export function CardActions(props: CardActionsProps) {
     async () => (scheduled ? schedules(card.id) : null),
     `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
   );
-  if (shown.length === 0 && hiddenAuto.length === 0)
+  if (!busy && !outcome && shown.length === 0 && hiddenAuto.length === 0)
     return open && <UnavailableAction onClose={() => setOpen(null)} />;
 
   const send = async (

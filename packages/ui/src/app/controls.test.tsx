@@ -803,7 +803,12 @@ describe("⌘K palette", () => {
     expect(groups.slice(0, 5)).toEqual(["Manage", "Views", "Panels", "Rooms", "Open · Cards"]);
     for (const option of within(palette).getAllByRole("option"))
       expect(option.querySelector(".palette-icon")?.firstElementChild).toBeTruthy();
-    await userEvent.type(within(palette).getByRole("combobox"), "sam");
+    const query = within(palette).getByRole("combobox");
+    for (const heading of ["Manage", "Open · Cards"]) {
+      fireEvent.change(query, { target: { value: heading } });
+      expect(within(palette).getByRole("group", { name: heading })).toBeTruthy();
+    }
+    fireEvent.change(query, { target: { value: "sam" } });
     expect(
       within(palette)
         .getAllByRole("group")

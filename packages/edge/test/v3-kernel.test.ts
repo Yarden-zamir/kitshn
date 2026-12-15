@@ -5537,6 +5537,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
           { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "state.read", arguments: args } },
         ],
         ["/deploy/op/state.read", args],
+        ["/api/machines/join-token", args],
       ] as const) {
         expect(
           (await request(object, who, path, { method: "POST", body: JSON.stringify(body) })).status,

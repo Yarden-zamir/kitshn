@@ -92,7 +92,7 @@ function contextOf(visible: VisibleState) {
   });
 }
 
-function hostsOf(card: VisibleCard): string[] {
+export function hostsOf(card: VisibleCard): string[] {
   const configs =
     "configs" in card
       ? Object.keys(card.configs)
@@ -221,9 +221,9 @@ export function findTargets(visible: VisibleState, query: TargetQuery | string =
     const summarize = contextOf(visible);
     for (const card of visible.cards) {
       if (!card.id || (cardId !== undefined && card.id !== cardId)) continue;
+      if (roomId !== undefined && card.roomId !== roomId) continue;
+      if (placeId !== undefined && card.placeId !== placeId) continue;
       const match = summarize(card);
-      if (roomId !== undefined && match.room?.id !== roomId) continue;
-      if (placeId !== undefined && match.place?.id !== placeId) continue;
       if (kind !== "action") add(match, term ? hostsOf(card) : []);
       if (kind !== "card") for (const { match: action } of actionsOf(card, match)) add(action);
     }

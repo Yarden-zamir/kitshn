@@ -2832,9 +2832,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
           : url.pathname;
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
+    const machineRoute = machineAdminRoute(path);
     const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
     const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
-    const postOp = request.method === "POST" && opCall;
+    const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
     const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
     const input = !postOp
       ? Option.none()
@@ -2846,7 +2847,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input));
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
-    const incomplete = postOp && Option.isNone(input) && machineAdminRoute(path) === null;
+    const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
     const keepIdentity = passive || incomplete || (path === "/mcp" && tool === null);
     if (!keepIdentity) {
       const seed = this.bootstrap(request);
@@ -2921,15 +2922,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const now = Date.now();
 
     // Before the op dispatch: `/op/passkey/machines/*` is the passkey path of these routes (K-1723), not an op.
-    const machineRoute = machineAdminRoute(path);
     if (machineRoute !== null) {
       if (passive) return error(403, "refused", "Machine administration does not support passive discovery.");
       if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
       if (machineRoute.kind === "join") {
         // The route of the map and the CLI for the op `machine.join`: the same rule, Asks and Pause.
-        const body = opCall ? input : await readJson(request);
-        if (Option.isNone(body)) return error(400, "invalid", "Send { name?, roomId? } as JSON.");
-        const outcome = await this.op(caller, "machine.join", body.value);
+        if (Option.isNone(input)) return error(400, "invalid", "Send { name?, roomId? } as JSON.");
+        const outcome = await this.op(caller, "machine.join", input.value);
         return outcome.result.ok ? Response.json(outcome.result, { status: 201 }) : answer(outcome);
       }
       // A new key raises access, so it needs what an owner op needs: a passkey where the Wire asks one.
