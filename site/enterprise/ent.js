@@ -1,4 +1,4 @@
-// kitshn for enterprise: the rule evaluator, an Ask of an agent, and the copy button. Plain script, no build, like the rest of the site. Without it, each part shows its first state.
+// kitshn for enterprise: the rule evaluator and an agent’s Ask. Plain script, no build, like the rest of the site. Without it, each part shows its first state.
 
 // Each table cell learns its column's name, for the stacked rows of a phone (ent.css).
 for (const table of document.querySelectorAll(".ent-table")) {
@@ -6,22 +6,6 @@ for (const table of document.querySelectorAll(".ent-table")) {
   for (const row of table.querySelectorAll("tbody tr")) {
     [...row.children].forEach((cell, i) => (cell.dataset.column = names[i] ?? ""));
   }
-}
-
-// The button copies its text, and says so for a moment.
-for (const button of document.querySelectorAll("[data-copy]")) {
-  const label = button.textContent;
-  let timer = 0;
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(button.dataset.copy);
-      button.textContent = "Copied ✓";
-    } catch {
-      button.textContent = "Copy failed. See all install steps";
-    }
-    clearTimeout(timer);
-    timer = setTimeout(() => (button.textContent = label), 2000);
-  });
 }
 
 // Access: the one rule (docs/v3/architecture.md section 2.2). Each lane is one Wire. A lane passes when every chip of

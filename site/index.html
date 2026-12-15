@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="/try.css?v=20261209" />
     <script src="/try.js?v=20261209" defer></script>
     <script src="/projects.js?v=20261209" defer></script>
+    <script src="/setup.js?v=20261216" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -43,7 +44,7 @@
             on the free plan of your own Cloudflare account.
           </p>
           <div class="actions">
-            <a class="btn primary big" href="/install/">Get started free</a>
+            <a class="btn primary big" href="/install/">Get started</a>
             <a class="btn big" href="/architecture/">How it works</a>
           </div>
         </div>
@@ -60,7 +61,7 @@
           </div>
           <div class="actions">
             <a class="btn primary big" href="/install/">See all install steps</a>
-            <button class="btn primary big" type="button" data-copy="Walk me through https://kitshn.com/install/ on my own Cloudflare account. Check prerequisites and explain the account changes. I will run the guided installer in my terminal, enter the token there and register my passkey. Never ask for the token or a login code. Then help me build a single HTML page and choose who can open it.">Copy setup prompt for AI</button>
+            <button class="btn primary big" type="button" data-agent-prompt>Copy agent prompt</button>
           </div>
         </div>
       </section>
@@ -457,22 +458,5 @@
       <a href="https://github.com/Yarden-zamir/kitshn/blob/main/LICENSE">MIT license</a>
       <span class="muted">This site deploys with kitshn.</span>
     </footer>
-    <script>
-      // The button copies its command, and says so for a moment.
-      for (const button of document.querySelectorAll("[data-copy]")) {
-        const label = button.textContent;
-        let timer = 0;
-        button.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(button.dataset.copy);
-            button.textContent = "Copied ✓";
-          } catch {
-            button.textContent = "Copy failed. See all install steps";
-          }
-          clearTimeout(timer);
-          timer = setTimeout(() => (button.textContent = label), 2000);
-        });
-      }
-    </script>
   </body>
 </html>

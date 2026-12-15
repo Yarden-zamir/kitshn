@@ -19,6 +19,8 @@ import { syncFreshPasskey } from "../reconcile/fresh-passkey.ts";
 import { adminPeople, syncAdminApp } from "../reconcile/admin.ts";
 import {
   ACCESS_NAME_PREFIX,
+  PUBLIC_OP_KEY,
+  PUBLIC_OP_POLICY_KEY,
   freshPasskeyPolicy,
   planDesired,
   type AccessAppListing,
@@ -43,7 +45,7 @@ import { pauseModeOf } from "./op.ts";
 
 export interface CloudflareConfig {
   readonly client: CfApiClient;
-  /** The primary Cloudflare zone id (`CLOUDFLARE_ZONE_ID`). */
+  /** The primary Cloudflare zone id (`CLOUDFLARE_ZONE_ID`). Empty for account Access only. */
   readonly zoneId: string;
   /** K-1111, K-817: further zones from `KITSHN_ZONES` whose hostnames use their own zone id. */
   readonly extraZones?: readonly Zone[];
@@ -586,10 +588,11 @@ export async function reconcileCloudflare(input: {
   /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
 }): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
-  const { sql, graph, registry, config, now, expired, pending = pendingSiteRoutes(sql) } = input;
-  const reports = daemonTunnels(sql, graph);
-  const exposures = exposuresOf(graph, registry, config, reports);
-  const tunnels = placedTunnels(sql, graph, config);
+  const { sql, graph, registry, config, now, expired } = input;
+  const pending = config.zoneId ? (input.pending ?? pendingSiteRoutes(sql)) : [];
+  const reports = config.zoneId ? daemonTunnels(sql, graph) : [];
+  const exposures = config.zoneId ? exposuresOf(graph, registry, config, reports) : [];
+  const tunnels = config.zoneId ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();
   const serviceTokenId = serviceTokenIds(sql, graph);
   const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null, exposures);
   // Every exposure and every placed card may need an Access application, which the engine may adopt. `sessions.hostnames`
@@ -623,9 +626,20 @@ export async function reconcileCloudflare(input: {
     console.warn(
       `v3 keeps the ingress, DNS and Access of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
     );
+  const objects = sqlCfObjectStore(sql);
+  // An absent desired row normally means delete. On workers.dev only /public/op belongs to this engine.
+  if (!config.zoneId) {
+    objects.get = () => null;
+    objects.list = (kind) => {
+      const key =
+        kind === "access_app" ? PUBLIC_OP_KEY : kind === "access_policy" ? PUBLIC_OP_POLICY_KEY : null;
+      const row = key === null ? null : store.getCfObject(sql, kind, key);
+      return row === null ? [] : [row];
+    };
+  }
   const run = {
     desired: plan.objects,
-    store: sqlCfObjectStore(sql),
+    store: objects,
     client: config.client,
     now,
     heldTunnels: plan.heldTunnels.map((held) => held.tunnelId),

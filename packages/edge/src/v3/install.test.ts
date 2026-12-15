@@ -600,6 +600,104 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     expect(run.stderr).toContain("map.home.example.com already has a DNS record");
     expect(run.stderr).not.toContain("Continue with this account?");
   });
+  const accountHost = "kitshn.studio.workers.dev";
+  const subdomain = "GET /accounts/acc/workers/subdomain";
+  const freeRoutes = { ...freshRoutes, [subdomain]: ok({ subdomain: "studio" }) };
+  const freeInput = "\nme+site@example.com\nsynthetic-token\ny\n";
+
+  it("installs a workers.dev map with separate Access audiences and no DNS zone", () => {
+    const { run, plain, calls, bodies } = bootstrap(freeRoutes, {}, freeInput);
+    expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_HOST")).toBe(accountHost);
+    expect(plain.get("KITSHN_ZONE")).toBe("");
+    expect(plain.get("CLOUDFLARE_ZONE_ID")).toBe("");
+    expect(plain.get("ACCESS_ADMIN_AUD")).toBe(aud(accountHost));
+    expect(plain.get("ACCESS_PASSKEY_AUD")).toBe(aud(accountHost + "/op/passkey"));
+    expect(calls.some((c) => c.path.startsWith("/zones") || c.path.endsWith("/workers/domains"))).toBe(false);
+    expect(bodies("POST", "/accounts/acc/workers/scripts/kitshn/subdomain")).toEqual([
+      { enabled: true, previews_enabled: false },
+    ]);
+    expect(
+      bodies("POST", "/accounts/acc/access/apps").every(
+        (app) => (app as { domain: string }).domain.split("/")[0] === accountHost,
+      ),
+    ).toBe(true);
+    expect(run.stdout).toContain("https://" + accountHost);
+    expect(run.stdout).not.toContain("/install/#deploy");
+    expect(run.stdout + run.stderr).not.toContain("synthetic-token");
+  });
+
+  it.each([
+    { [subdomain]: ok({}) },
+    { [subdomain]: ok({ subdomain: "wrong.host" }) },
+    { [subdomain]: { ...ok({ subdomain: "studio" }), onRefresh: ok({ subdomain: "changed" }) } },
+    { [apps]: ok([existingApp(accountHost + "/op", "Other", [])]) },
+  ])("refuses an unavailable, changed or conflicting workers.dev map before writes %#", (routes) => {
+    const { run, calls } = bootstrap({ ...freeRoutes, ...routes }, {}, freeInput);
+    expect(run.status).not.toBe(0);
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
+
+  it("points an existing map back to its own domain before looking up workers.dev", () => {
+    const { run, calls } = bootstrap(rerun, {}, freeInput);
+    expect(run.stderr).toContain("already uses " + HOST);
+    expect(calls.some((c) => c.path.endsWith("/workers/subdomain"))).toBe(false);
+  });
+
+  it("names the Workers permission if the subdomain recheck is refused", () => {
+    const { run } = bootstrap(
+      {
+        ...freeRoutes,
+        [subdomain]: {
+          ...ok({ subdomain: "studio" }),
+          onRefresh: { success: false, httpStatus: 403, errors: [] },
+        },
+      },
+      {},
+      freeInput,
+    );
+    expect(run.stderr).toContain("Account > Workers Scripts > Edit");
+  });
+
+  it.each(["n", "y"])("reviews adding publishing without moving the map (answer %s)", (answer) => {
+    const { run, plain, bodies, secretPuts, calls } = bootstrap(
+      {
+        ...freeRoutes,
+        [scripts]: ok([worker]),
+        "GET /accounts/acc/workers/scripts/kitshn/secrets": ok([
+          { name: "CLOUDFLARE_API_TOKEN", type: "secret_text" },
+        ]),
+        [settings]: ok({
+          bindings: [
+            { type: "durable_object_namespace", class_name: "Kitshn" },
+            { name: "KITSHN_HOST", text: accountHost },
+            { name: "OWNER_EMAILS", text: "me+site@example.com" },
+          ],
+        }),
+      },
+      {},
+      answers + answer + "\n",
+    );
+    expect(run.stdout + run.stderr).toContain("replaces the Worker's stored token");
+    if (answer === "n") {
+      expect(run.status).not.toBe(0);
+      expect(secretPuts).toEqual([]);
+      return;
+    }
+    expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_HOST")).toBe(accountHost);
+    expect(plain.get("KITSHN_ZONE")).toBe("example.com");
+    expect(secretPuts.filter(({ name }) => name === "CLOUDFLARE_API_TOKEN").map(({ text }) => text)).toEqual([
+      "synthetic-token",
+    ]);
+    const writes = calls.filter((c) => c.method === "PUT").map((c) => c.path);
+    expect(writes.indexOf("/accounts/acc/workers/scripts/kitshn/secrets")).toBeLessThan(
+      writes.indexOf("/accounts/acc/workers/scripts/kitshn"),
+    );
+    expect(
+      bodies("PUT", "/accounts/acc/workers/domains").map((x) => (x as { hostname: string }).hostname),
+    ).toEqual(["pages.example.com", "files.example.com"]);
+  });
   it("uses the reviewed address and owner, hides the token and restores the terminal", () => {
     const { run, plain, modes, secretPuts } = bootstrap(
       {
@@ -951,7 +1049,10 @@ function runWithTools(script: string, args: string[], tools: string[], fakes: st
       const real = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
       symlinkSync(real, join(dir, tool));
     }
-    for (const fake of fakes) writeFileSync(join(dir, fake), "#!/bin/sh\n", { mode: 0o755 });
+    for (const fake of fakes) {
+      const body = fake === "curl" ? 'echo corrupt > "$4"' : "";
+      writeFileSync(join(dir, fake), "#!/bin/sh\n" + body, { mode: 0o755 });
+    }
     writeFileSync(join(dir, "id"), `#!/bin/sh\necho ${uid}\n`, { mode: 0o755 });
     return spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env: { PATH: dir, HOME: dir } });
   } finally {
@@ -960,6 +1061,18 @@ function runWithTools(script: string, args: string[], tools: string[], fakes: st
 }
 
 describe("a missing tool of the install script", () => {
+  it("rejects a corrupt temporary jq before asking for account details", () => {
+    const run = runWithTools(
+      installPath,
+      ["--interactive"],
+      ["tar", "base64", "mktemp", "uname", "rm", process.platform === "darwin" ? "shasum" : "sha256sum"],
+      ["curl"],
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Could not verify the jq download");
+    expect(run.stderr).not.toContain("Cloudflare domain");
+  });
+
   it.each([
     ["apt-get", "sudo apt-get update && sudo apt-get install -y jq coreutils"],
     ["dnf", "sudo dnf install -y jq coreutils"],

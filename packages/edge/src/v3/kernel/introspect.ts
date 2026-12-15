@@ -69,7 +69,7 @@ import { accessAudience, previewWire } from "./wire-preview.ts";
 export interface Deployment {
   readonly version: string;
   readonly host: string;
-  readonly zone: string;
+  readonly zone: string | null;
 }
 
 /** Everything the introspection ops read, from the Durable Object. */

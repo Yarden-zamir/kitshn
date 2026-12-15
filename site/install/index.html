@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
     <title>Install kitshn</title>
-    <meta name="description" content="Set up your own map on Cloudflare, publish a small site and share it with everyone or a friend." />
+    <meta name="description" content="Set up a private kitshn map on Cloudflare from macOS, Linux or Windows. No domain purchase required." />
     <meta property="og:title" content="Install kitshn" />
     <meta property="og:url" content="https://kitshn.com/install/" />
     <meta property="og:image" content="https://kitshn.com/social-preview.png" />
@@ -13,9 +13,10 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261215" />
-    <link rel="stylesheet" href="/install/install.css?v=20261215" />
-    <script src="/install/install.js?v=20261215" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261216" />
+    <link rel="stylesheet" href="/install/install.css?v=20261216" />
+    <script src="/setup.js?v=20261216" defer></script>
+    <script src="/install/install.js?v=20261216" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -31,11 +32,13 @@
     <main>
       <section class="wrap install-hero">
         <h1>Install <span class="mark">kitshn</span></h1>
-        <p class="lede">Set up your map on Cloudflare. Build a small app, put it on your domain and choose who can use it.</p>
+        <p class="lede">Start a private map on Cloudflare. Use a free <code>workers.dev</code> address or bring your own domain.</p>
         <div class="actions">
-          <a class="btn primary" href="#need">Set up my map</a>
-          <a class="btn" href="#deploy">I have a map. Build a site</a>
+          <button class="btn primary" type="button" data-agent-prompt>Copy agent prompt</button>
+          <a class="btn" href="#need">Set up my map</a>
+          <a class="btn" href="#deploy">I have a map</a>
         </div>
+        <p class="muted">Paste the prompt into your agent for a guided setup, even if you need a Cloudflare account.</p>
       </section>
 
       <div class="wrap progress" id="progress">
@@ -45,89 +48,102 @@
       </div>
 
       <section class="wrap" id="need">
-        <div class="install-head"><h2>Before you start</h2><p>The checklist saves your ticks in this browser. You can skip GitHub, Docker and machine setup for this project.</p></div>
+        <div class="install-head"><h2>Before you start</h2></div>
         <ul class="card needs">
-          <li><label class="tick"><input type="checkbox" data-step="domain" /><span>A <a href="https://dash.cloudflare.com/sign-up">Cloudflare account</a> you manage with an <a href="https://developers.cloudflare.com/fundamentals/manage-domains/add-site/">active domain</a>. Leave <code>kitshn</code>, <code>pages</code> and <code>files</code> free as subdomains.</span></label></li>
-          <li><label class="tick"><input type="checkbox" data-step="signin" /><span>Access to your email and a device that supports passkeys or a security key.</span></label></li>
-          <li><label class="tick"><input type="checkbox" data-step="terminal" /><span>A terminal on macOS or Linux with <code>sh</code>, <code>curl</code>, <code>tar</code>, <code>base64</code>, <code>stty</code> and <a href="https://jqlang.org/download/">jq</a>.</span></label></li>
+          <li><label class="tick"><input type="checkbox" data-step="account" /><span>A Cloudflare account you manage. <a href="https://dash.cloudflare.com/sign-up">Create one</a></span></label></li>
+          <li><label class="tick"><input type="checkbox" data-step="signin" /><span>A security key or passkey provider such as iCloud Keychain, Google Password Manager or Windows Hello.</span></label></li>
+          <li>
+            <label class="tick"><input type="checkbox" data-step="terminal" /><span>A terminal on macOS, Linux or Windows 11.</span></label>
+            <details class="tools">
+              <summary>Which tools do I need?</summary>
+              <p><strong>macOS and Linux</strong> · A standard shell with <code>sh</code>, <code>curl</code>, <code>tar</code>, <code>gzip</code>, <code>base64</code> and <code>stty</code>. If <code>jq</code> is missing, setup verifies a temporary copy with <code>sha256sum</code> or <code>shasum</code> on x86-64 and ARM64.</p>
+              <p><strong>Windows 11</strong> · Use PowerShell with the built-in <code>curl.exe</code> and <code>tar.exe</code>. Setup downloads and verifies temporary copies of 7-Zip, a shell and <code>jq</code> (about 73 MB). No WSL or Git installation required.</p>
+            </details>
+          </li>
         </ul>
       </section>
 
       <section class="wrap" id="setup">
-        <div class="install-head"><span class="label">Part 1</span><h2>Set up your map</h2></div>
+        <div class="install-head"><span class="label">Installation</span><h2>Set up your map</h2></div>
         <ol class="flowsteps">
           <li class="card step" data-card="services">
             <div class="step-main">
-              <h3>Turn on login and storage</h3>
-              <p>Open <a href="https://one.dash.cloudflare.com/">Zero Trust</a> in the same account. If you have no team yet, choose a team name and the Free plan.</p>
-              <p>Enable <a href="https://dash.cloudflare.com/?to=/:account/r2/overview">R2 storage</a> for the site. Review Cloudflare’s billing terms before enabling it. You can open the map without R2 and rerun setup later to publish.</p>
-              <label class="tick done"><input type="checkbox" data-step="services" /><span>I checked both services</span></label>
+              <h3>Set up Cloudflare sign-in</h3>
+              <p>Open <a href="https://one.dash.cloudflare.com/">Zero Trust</a>. If you need a team, choose a name and the Free plan.</p>
+              <p>For a free address, open <a href="https://dash.cloudflare.com/?to=/:account/workers">Workers &amp; Pages</a> in the same account. Choose a <code>workers.dev</code> subdomain if prompted.</p>
+              <label class="tick done"><input type="checkbox" data-step="services" /><span>My team is ready</span></label>
             </div>
-            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Cloudflare</b><span>Zero Trust for sign-in<br />R2 for site files</span></div></div></figure>
+            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Cloudflare</b><span>Zero Trust for sign-in<br />Workers for your map</span></div></div></figure>
           </li>
           <li class="card step" data-card="account-token">
             <div class="step-main">
               <h3>Create an account API token</h3>
-              <p>Open the <a id="token-link" href="https://dash.cloudflare.com/?to=/:account/api-tokens&amp;permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22f7f0eda5697f475c90846e879bab8666%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2282c075da3f4647a2a03becd0fe240f8a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22a1c0fec57cf94af79479a6d827fa518c%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%224e5fd8ac327b4a358e48c66fcbeb856d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b05b28e839c54467a7d6cba5d3abb5a3%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c07321b023e944ff818fec44d8203567%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b89a480218d04ceb98b4fe57ca29dc1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2206f0526e6e464647bd61b63c54935235%22%2C%22type%22%3A%22edit%22%7D%5D&amp;name=kitshn">prefilled token form</a>. Review the permissions and select all zones in this account for the Zone permissions. Create the token and keep it handy for the next step.</p>
-              <p>kitshn stores the token as a Worker secret to manage Cloudflare resources. Enter it only at the hidden terminal prompt. Keep it out of chat and shell history.</p>
+              <p>Open the <a id="token-link" href="https://dash.cloudflare.com/?to=/:account/api-tokens&amp;permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22f7f0eda5697f475c90846e879bab8666%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2282c075da3f4647a2a03becd0fe240f8a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22a1c0fec57cf94af79479a6d827fa518c%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%224e5fd8ac327b4a358e48c66fcbeb856d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b05b28e839c54467a7d6cba5d3abb5a3%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c07321b023e944ff818fec44d8203567%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22b89a480218d04ceb98b4fe57ca29dc1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2206f0526e6e464647bd61b63c54935235%22%2C%22type%22%3A%22edit%22%7D%5D&amp;name=kitshn">prefilled form</a>. Check the account and permissions. If you use your own domain, include its zone. Create the token.</p>
+              <p>Paste it only at the hidden terminal prompt. Kitshn stores it as a Worker secret to manage your account. Keep it out of chat.</p>
               <label class="tick done"><input type="checkbox" data-step="account-token" /><span>I have my token</span></label>
             </div>
             <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Account API token</b><span><span class="see-secret">••••••••••••••••••</span></span></div></div></figure>
           </li>
-          <li class="card step" data-card="guided">
+          <li class="card step" data-card="guided" id="guided">
             <div class="step-main">
-              <h3>Run setup in your terminal</h3>
-              <p>Copy the command as it is. Enter your domain without <code>https://</code>, your sign-in email and the token. Check the account, owner email and addresses before answering <strong>y</strong>.</p>
-              <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | \
-  sh -s -- --interactive</code></pre></div>
-              <p>The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/edge/public/install">installer</a> creates or updates the kitshn Worker, Access applications and R2 bucket. It enables email codes and passkeys for the team and sets inactive seats to expire after a month.</p>
-              <p>If setup stops, fix the reported problem and run it again with the same domain and email. This installs the current release. It keeps existing owners and stored secrets.</p>
-              <label class="tick done"><input type="checkbox" data-step="guided" /><span>Setup printed my map address</span></label>
+              <h3>Run setup</h3>
+              <details class="platform" id="unix" open>
+                <summary>macOS or Linux · Terminal</summary>
+                <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh | sh -s -- --interactive</code></pre></div>
+              </details>
+              <details class="platform" id="windows">
+                <summary>Windows 11 · PowerShell</summary>
+                <div class="code"><button type="button" class="copy">Copy</button><pre><code>&amp; ([scriptblock]::Create(([Net.WebClient]::new().DownloadString('https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.ps1'))))</code></pre></div>
+              </details>
+              <p>Press Enter for <code>workers.dev</code> or enter an active Cloudflare domain like <code>example.com</code>. Enter your email and token. Check the account and addresses before confirming.</p>
+              <details><summary>What changes in my account?</summary>
+                <p>The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/edge/public/install">installer</a> sets up the Worker, Access apps and an R2 bucket if enabled. It enables email codes and passkeys for the team and expires inactive seats after a month.</p>
+                <p>With a custom domain, keep <code>kitshn</code>, <code>pages</code> and <code>files</code> free. Run setup again with the same account to update your map.</p>
+              </details>
+              <label class="tick done"><input type="checkbox" data-step="guided" /><span>I have my map address</span></label>
             </div>
-            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-term"><p>Domain → example.com</p><p>Map → kitshn.example.com</p><p>Continue with this account? [y/N]</p></div></div></figure>
+            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-term"><p>Domain → Enter</p><p>Map → kitshn.studio.workers.dev</p><p>Continue with this account? [y/N]</p></div></div></figure>
           </li>
           <li class="card step" data-card="map">
             <div class="step-main">
-              <h3>Register a passkey and sign in</h3>
-              <p>Open the App Launcher link printed by setup. Verify your email and register a passkey or security key. Then open your map address and sign in. If the Launcher refuses access, check your team’s Launcher policy and the owner email.</p>
-              <p>Look for <strong>Private</strong>, the Cloudflare edge card and your domain. A sensitive change may ask you to confirm with your passkey again.</p>
+              <h3>Sign in to your map</h3>
+              <p>Open the App Launcher link from setup. Confirm your email and register your passkey or security key. Then open the map link and sign in.</p>
+              <p>Look for the <strong>Private</strong> Room and <strong>Cloudflare edge</strong> card. Your map is ready.</p>
               <label class="tick done"><input type="checkbox" data-step="map" /><span>I can open my map</span></label>
             </div>
-            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">Cloudflare edge</span><span class="see-card">example.com</span></span></div></div></figure>
+            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">Cloudflare edge</span></span></div></div></figure>
           </li>
         </ol>
       </section>
 
       <section class="wrap" id="deploy">
-        <div class="install-head"><span class="label">Part 2</span><h2>Build and share a site</h2><p>Use your own HTML or adapt this lunch picker. You need R2 and your real map for this part.</p></div>
+        <div class="install-head"><span class="label">Optional</span><h2>Build and share a site</h2><p>Publishing needs an <a href="https://developers.cloudflare.com/fundamentals/manage-domains/add-site/">active domain</a> and <a href="https://dash.cloudflare.com/?to=/:account/r2/overview">R2 storage</a>. If you add either later, <a href="#guided">run setup again</a> with your domain and a token that includes its zone. Adding a domain replaces the stored token and keeps your map address.</p></div>
         <ol class="flowsteps">
           <li class="card step" data-card="starter">
             <div class="step-main">
-              <h3>Make it yours</h3>
-              <p>Download the page, change the lunch options in a text editor and open it in your browser. Try the button before publishing.</p>
-              <div class="actions"><a class="btn primary" href="/install/lunch.html" download="lunch.html">Download lunch.html</a><a class="btn" href="/install/lunch.html" target="_blank" rel="noopener">Try it</a></div>
-              <label class="tick done"><input type="checkbox" data-step="starter" /><span>I tried my page locally</span></label>
+              <h3>Choose a page</h3>
+              <p>Open your map in another window. Drag the lunch picker onto a Room, or download it to edit the menu first.</p>
+              <div class="actions"><a class="btn primary" id="lunch-file" href="/install/lunch.html" download="lunch.html" draggable="false">Download lunch.html</a><a class="btn" href="/install/lunch.html" target="_blank" rel="noopener">Try it</a></div>
+              <label class="tick done"><input type="checkbox" data-step="starter" data-optional /><span>I chose a page</span></label>
             </div>
             <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Where should we eat?</b><span>Falafel <span class="see-btn yes">Pick another</span></span></div></div></figure>
           </li>
           <li class="card step" data-card="publish">
             <div class="step-main">
-              <h3>Give it an address</h3>
-              <p>Choose <strong>New → New Card → Choose file</strong> on your map or drop the file onto a Room. Choose <strong>Site</strong>. Use the suggested address or enter an unused one on your domain. Without an address there’s no link to share.</p>
-              <p>Check the Room and who can see it, then choose <strong>Deploy Site</strong>. Check the card’s Access Matrix for existing permissions. Open the address as the owner and try your button. If the page is missing, check the card and R2 setup before dropping again. Each drop creates another card.</p>
-              <p>Change a lunch option and save it again. On the same card, open <strong>Overview</strong>, choose your edited file and select <strong>Replace index.html</strong>. Refresh the original address to see the change.</p>
-              <label class="tick done"><input type="checkbox" data-step="publish" /><span>I opened my site on my domain</span></label>
+              <h3>Publish your page</h3>
+              <p>If you downloaded the file, use <strong>New → New Card → Choose file</strong>. Choose <strong>Site</strong> and an unused address.</p>
+              <p>Check the Room and its audience before choosing <strong>Deploy Site</strong>. Open the address to test it.</p>
+              <p>To update that address, use <strong>Overview → Replace index.html</strong> on the same card.</p>
+              <label class="tick done"><input type="checkbox" data-step="publish" data-optional /><span>I opened my site</span></label>
             </div>
             <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Site · Lunch</b><span>lunch.example.com</span></div></div></figure>
           </li>
           <li class="card step" data-card="audience">
             <div class="step-main">
               <h3>Choose who can open it</h3>
-              <p>If your Room already gives Everyone access, your site is public. Otherwise open the card’s <strong>Access Matrix</strong>. Add a Member at <strong>VIEW</strong>.</p>
-              <p><strong>Public site</strong> · Choose <strong>Everyone</strong>. Anyone on the internet can view it. Open the link in a signed-out browser to check.</p>
-              <p><strong>One person</strong> · Choose <strong>+ New Member…</strong> then <strong>Person</strong> and enter their email. For a short demo, choose <strong>1h</strong> under Options. Send the link and have them sign in. A signed-out visitor should still see a login.</p>
-              <p>To stop sharing, remove that Wire. Check for other direct or inherited access and reload the page as the visitor.</p>
-              <label class="tick done"><input type="checkbox" data-step="audience" /><span>I checked access as a visitor</span></label>
+              <p>Check inherited access in the card’s <strong>Access Matrix</strong>. Add <strong>VIEW</strong> for a new Person by email or choose <strong>Everyone</strong> to make the page public.</p>
+              <p>Test the link signed out. A private page should ask you to sign in. To stop sharing, remove the Wire and check for other grants.</p>
+              <label class="tick done"><input type="checkbox" data-step="audience" data-optional /><span>I checked visitor access</span></label>
             </div>
             <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Lunch · VIEW</b><span>Everyone or a person you choose</span></div></div></figure>
           </li>
@@ -135,100 +151,20 @@
       </section>
 
       <section class="wrap" id="machine">
-        <div class="install-head"><span class="label">Part 3, optional</span><h2>Add a machine</h2><p>Host apps or run commands on your own machine. The tunnel needs outbound access to Cloudflare on port 7844. Check your network policy first.</p></div>
-        <ol class="flowsteps">
-          <li class="card step" data-card="joincode">
-            <div class="step-main">
-              <h3>Get a join command</h3>
-              <p>Open <strong>Machines → Add machine</strong>. Choose a name and Room, then select <strong>Make join command</strong>. Check who will inherit access, including through machine groups. Keep the code private. It works once for one hour.</p>
-              <label class="tick done"><input type="checkbox" data-step="joincode" data-optional /><span>Mark this step done</span></label>
-            </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>Add a machine</b><span class="see-secret">curl … | sh -s -- &lt;code&gt;</span><span class="see-note">Works for 1 hour</span></div></div></figure>
-          </li>
-          <li class="card step" data-card="join">
-            <div class="step-main">
-              <h3>Run it on the machine</h3>
-              <p>Copy the command for your OS from the map. Use a regular account. Remote commands run as this user. The installer starts the daemon and Cloudflare Tunnel as user services. If the agent skill fails to install, retry with <code>kitshn skill install</code>. You need no public inbound port.</p>
-              <p>Check <code>kitshn status</code> and wait for <strong>Online</strong>. From an authorized client, run <code>kitshn run build-01 -- whoami</code> with your machine name. <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md">Machine setup and troubleshooting</a> covers shared hosts and optional SSH.</p>
-              <label class="tick done"><input type="checkbox" data-step="join" data-optional /><span>Mark this step done</span></label>
-            </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> daemon installed</p><p><b>✓</b> tunnel started</p><p><b>✓</b> remote account verified</p><p><b>✓</b> machine on your map</p></div></div></figure>
-          </li>
-          <li class="card step" data-card="labels">
-            <div class="step-main">
-              <h3>Allow repository deploys (optional)</h3>
-              <p>For commands and T3 links, skip this step. To accept repository deployments, add the machine to <strong>Deploy machines</strong> in <strong>Who</strong>. Sets such as <code>Docker</code>, <code>Linux</code> and <code>arm64</code> come by themselves, and recipes name them in <code>runsOn</code>. You pick the machine of a Compose app when you approve its first deploy.</p>
-              <label class="tick done"><input type="checkbox" data-step="labels" data-optional /><span>Mark this step done</span></label>
-            </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>build-01</b><span class="see-row"><i class="ok">Deploy machines</i><i class="ok">Docker</i></span></div></div></figure>
-          </li>
-        </ol>
-      </section>
-
-      <section class="wrap" id="more">
-        <div class="install-head"><h2>More options</h2></div>
-        <div class="extras">
-          <div class="card">
-            <h3>Deploy from GitHub</h3>
-            <p>For repeated deploys, <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/deploy-app.md">add a recipe and workflow</a>. Set your own server and configure <code>KITSHN_DEPLOY_OWNERS</code>. Give the repository permission for the target card or to request creation in a Room. Without a configured GitHub App, rerun the workflow after approval.</p>
-          </div>
-          <div class="card">
-            <h3>Pull request previews</h3>
-            <p>A <code>previews</code> block gives each pull request its own card, at an address with <code>{pr}</code> in it, such as <code>site-pr-{pr}.example.com</code>. It starts in <code>Private</code>, or in the Room that <code>previews.suggest.room</code> names, and goes away when the pull request closes.</p>
-          </div>
-          <div class="card">
-            <h3>Values and secrets</h3>
-            <p>A <a href="https://docs.github.com/en/actions/security-guides/using-secrets-in-github-actions">GitHub secret</a> or <a href="https://docs.github.com/en/actions/learn-github-actions/variables">variable</a> named <code>KITSHN_&lt;NAME&gt;</code> reaches the app as <code>&lt;NAME&gt;</code>. A secret only for production goes in the <a href="https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment">GitHub Environment</a> <code>prod</code>. To keep values on your map instead, put them on a card (any card holds secrets and values) and list that card in <code>stores</code> in the recipe. To let a machine or agent call an outside API without its key, make a <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/proxies.md">proxy card</a>.</p>
-          </div>
-          <div class="card">
-            <h3>More addresses</h3>
-            <p><code>hostname</code> takes one address or a list of up to 5. Each one is under your kitshn domain, or under a further domain that you add with <code>KITSHN_ZONES</code> in the setup.</p>
-          </div>
-          <div class="card">
-            <h3>Share a dev server</h3>
-            <p>On a joined machine, share a port for a while. The card goes away when you press Ctrl-C or the time ends. The Wires of the machine's Room decide who gets in; <code>--public</code> lets anyone with the link in.</p>
-            <div class="code"><button type="button" class="copy">Copy</button><pre><code>kitshn share 5173 --ttl 1h</code></pre></div>
-          </div>
-          <div class="card">
-            <h3>Use the terminal</h3>
-            <p>Download the CLI separately from the <a href="https://github.com/Yarden-zamir/kitshn/releases/tag/edge">edge release</a> or use the binary on a joined machine. Browser sign-in needs <code>cloudflared</code>. <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md">Set up the CLI</a> without joining a machine.</p>
-          </div>
-          <div class="card">
-            <h3>Active Sites</h3>
-            <p>Give a <code>site</code> app shared state, rows, uploads, hooks and op buttons with no server. The page imports <code>/_kitshn/sdk.js</code>, and <code>kitshn try</code> runs it on your computer first. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md">Active Sites guide</a>.</p>
-            <div class="code"><button type="button" class="copy">Copy</button><pre><code>site({
-  output: "public",
-  state: true,
-  live: true,
-  collections: { todos: {} },
-}),</code></pre></div>
-          </div>
-          <div class="card">
-            <h3>Backups</h3>
-            <p>When enabled with <code>KITSHN_BACKUP_KEY_NOW=1</code> and <code>KITSHN_V3_BACKUP=1</code>, a <code>backup</code> block backs up the data of a Compose app or a game port to your R2 bucket every night. The <strong>Backups</strong> panel of the map lists each run, and restores one.</p>
-          </div>
-          <div class="card">
-            <h3>Game ports</h3>
-            <p>A <code>ports</code> app opens a TCP or UDP port of a machine at an address of your domain, such as a game server. The <strong>Ports &amp; repos</strong> panel opens and closes each one.</p>
-            <div class="code"><button type="button" class="copy">Copy</button><pre><code>game: ports({
-  hostname: "mc",
-  port: 25565,
-  protocol: "tcp",
-}),</code></pre></div>
-          </div>
+        <div class="install-head"><span class="label">Optional</span><h2>Add a machine</h2></div>
+        <div class="card pad">
+          <p>For machine hosting, use a domain and allow outbound traffic on port 7844. Choose <strong>Machines → Add machine</strong>, pick a Room and check who inherits access.</p>
+          <p>Select <strong>Make join command</strong>. Run it on the machine as the user who should run remote commands. Keep the code private. It works once for an hour.</p>
+          <p>Check for <strong>Online</strong> on the map. <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md">Machine setup and troubleshooting</a></p>
         </div>
       </section>
-
-      <section class="wrap card pad">
-        <h2>Move an app from KitSHn 1</h2>
-        <p>
-          KitSHn 1 deployed over SSH to one VPS with Caddy. kitshn replaces it. To move an app, replace
-          <code>.kitshn.yaml</code> with <code>kitshn.recipe.ts</code>, and point the workflow at
-          <code>kitshn-deploy.yml</code>. A <code>compose.yml</code> of KitSHn 1 keeps working, within the safety checks that kitshn runs on Compose files.
-        </p>
-        <p>
-          Then move the DNS record of the address to kitshn.
-        </p>
+      <section class="wrap" id="more">
+        <h2>Next steps</h2>
+        <div class="actions">
+          <a class="btn" href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/deploy-app.md">Deploy from GitHub</a>
+          <a class="btn" href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md">Use the CLI</a>
+          <a class="btn" href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md">Build an Active Site</a>
+        </div>
       </section>
     </main>
 

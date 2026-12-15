@@ -238,7 +238,9 @@ function RuntimeSection({
               <dt>Host</dt>
               <dd className="mono">{runtime.host ?? "unknown"}</dd>
               <dt>Zone</dt>
-              <dd className="mono">{runtime.zone ?? "unknown"}</dd>
+              <dd className="mono">
+                {runtime.zone ?? (runtime.host?.endsWith(".workers.dev") ? "No custom domain" : "unknown")}
+              </dd>
             </dl>
             <ul className="ops-list" aria-label="Runtime flags">
               {RUNTIME_FLAGS.map(({ key, label, variable }) => (

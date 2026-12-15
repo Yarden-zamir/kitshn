@@ -405,9 +405,12 @@ test("deploy-only retries recheck both tags immediately before each installation
 test("production guide waits for bootstrap publication while PR previews and cleanup remain independent", () => {
   const jobs = workflow("kitshn-site").jobs;
   const release = "https://github.com/Yarden-zamir/kitshn/releases/download/edge";
-  expect(readFileSync(join(root, "site/install/index.html"), "utf8")).toContain(
-    release + "/kitshn-install.sh",
-  );
+  const guide = readFileSync(join(root, "site/install/index.html"), "utf8");
+  const build = readFileSync(join(root, ".github/workflows/edge.yml"), "utf8");
+  for (const name of ["kitshn-install.sh", "kitshn-install.ps1"]) {
+    expect(guide).toContain(release + "/" + name);
+    expect(build).toContain("$out/" + name);
+  }
   expect(readFileSync(join(root, "packages/edge/public/install"), "utf8")).toContain(release + "/" + worker);
   expect(jobs.bootstrap).toMatchObject({
     if: "github.event_name != 'pull_request'",
@@ -420,16 +423,18 @@ test("production guide waits for bootstrap publication while PR previews and cle
   });
 });
 
-test("the guide requires both public files from one matching release", () => {
+test("the guide requires both installers and the bundle from one matching release", () => {
   const check = workflow("kitshn-site").jobs.bootstrap!.steps.find((step) => step.id === "downloads")!.run!;
   sandbox("exit 1", (dir) => {
     const installer = "kitshn-install.sh";
     const source = join(dir, "packages/edge/public");
     mkdirSync(source, { recursive: true });
     writeFileSync(join(source, "install"), "guided");
+    writeFileSync(join(source, "install.ps1"), "windows");
     const release = join(dir, "published");
     mkdirSync(release);
     const publish = (script: string, bundle: string) => {
+      writeFileSync(join(release, "kitshn-install.ps1"), "windows");
       writeFileSync(join(release, installer), script);
       writeFileSync(join(release, worker), bundle);
       const sums = shell(release, ["-c", "sha256sum kitshn* > SHA256SUMS"], {});
@@ -462,6 +467,9 @@ fi
     );
     const run = () => shell(dir, ["-c", check], { FIXTURE: dir });
     publish("old", "before");
+    expect(run().status).not.toBe(0);
+    publish("guided", "current");
+    writeFileSync(join(release, "kitshn-install.ps1"), "old");
     expect(run().status).not.toBe(0);
     publish("guided", "current");
     writeFileSync(join(release, installer), "old");
