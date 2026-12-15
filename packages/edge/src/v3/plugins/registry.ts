@@ -116,6 +116,8 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       if (driver !== undefined && (checksCallerItself(op) || op.ownSlotOnly !== undefined))
         throw new RegistryError(`Workload op ${plugin.kind}.${short} must go through the rule.`);
       const name = `${plugin.kind}.${short}`;
+      if (op.passive && (op.read !== "caller" || op.gate || op.job || op.body || op.ownSlotOnly))
+        throw new RegistryError(`Passive discovery requires a caller-scoped metadata read: ${name}.`);
       // Unreachable while kinds are unique; it guards a future plugin source that names ops in full.
       if (ops.has(name)) throw new RegistryError(`Two plugins declare the op "${name}".`);
       ops.set(name, { name, op });

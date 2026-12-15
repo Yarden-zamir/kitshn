@@ -138,6 +138,7 @@ const operations = types(
           Schema.Struct({
             input: op.input,
             output: Schema.toType(op.output),
+            ...("passive" in op && op.passive ? { passive: Schema.Literal(true) } : {}),
             ...("body" in op && op.body === "bytes" ? { body: Schema.Literal("bytes") } : {}),
           }),
         ]),

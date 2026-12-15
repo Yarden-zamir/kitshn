@@ -25,6 +25,19 @@ const plugin = (kind: string, extra: Partial<OperationGroup> = {}): OperationGro
 });
 
 describe("createRegistry", () => {
+  it("limits passive discovery to caller reads without a Job, raw body or handler gate", () => {
+    const read = { ...noop, passive: true, read: "caller", requires: () => [] } as const;
+    for (const op of [
+      { ...noop, passive: true },
+      { ...read, read: "rule" },
+      { ...read, job: "deploy" },
+      { ...read, body: "bytes" },
+      { ...read, gate: "handler" },
+      { ...read, ownSlotOnly: () => true },
+    ] as const)
+      expect(() => createRegistry([plugin("demo", { ops: { go: op } })])).toThrow(RegistryError);
+  });
+
   it("routes a workload without a presenter and ignores looks claimed by another group", () => {
     const card = pluginCard({ id: "site", kind: "site", body: {} });
     const desired = [

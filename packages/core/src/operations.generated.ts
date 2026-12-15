@@ -1810,7 +1810,7 @@ export type AdapterOperations = {
     readonly output: { readonly signature: string };
   };
   readonly "state.read": {
-    readonly input: {};
+    readonly input: { readonly _passive?: true };
     readonly output: {
       readonly viewer: { readonly memberId: string; readonly name: string };
       readonly admin: boolean;
@@ -1949,6 +1949,7 @@ export type AdapterOperations = {
         readonly expiresAt: number;
       }>;
     };
+    readonly passive: true;
   };
   readonly "stores.check": {
     readonly input: {

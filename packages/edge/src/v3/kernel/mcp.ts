@@ -44,15 +44,17 @@ export const MCP_PASSKEY_MESSAGE =
 
 export interface McpTool {
   readonly name: string;
+  readonly _meta?: { readonly "kitshn.com/passive": 1 };
   readonly description: string;
   readonly inputSchema: object;
   readonly annotations: { readonly readOnlyHint: boolean; readonly destructiveHint: boolean };
 }
 
-/** What the op definition tells about a tool. `read`: it writes nothing and makes no Ask. */
+/** A read can still need approval. Only an advertised passive call rules out an Ask. */
 interface ToolMeta {
   readonly description: string;
   readonly read: boolean;
+  readonly passive?: true | undefined;
 }
 
 const hintProperties = {
@@ -86,7 +88,10 @@ function tool(name: string, input: Schema.Top, meta: ToolMeta): McpTool {
   const properties = meta.read ? {} : { properties: { ...root.properties, ...hintProperties } };
   return {
     name,
-    description: meta.description,
+    ...(meta.passive ? { _meta: { "kitshn.com/passive": 1 as const } } : {}),
+    description: meta.passive
+      ? `${meta.description} For discovery, send _passive: true. This requires an existing Member and never requests or spends approval.`
+      : meta.description,
     inputSchema: { type: "object", ...document.schema, ...properties, ...definitions },
     annotations: { readOnlyHint: meta.read, destructiveHint: !meta.read },
   };
@@ -148,13 +153,17 @@ export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...[...(registry?.ops.values() ?? [])]
     .filter(({ op }) => op.body !== "bytes")
     .map(({ name, op }) =>
-      tool(name, op.input, { description: op.description, read: op.read !== undefined }),
+      tool(name, op.input, { description: op.description, read: op.read !== undefined, passive: op.passive }),
     ),
 ];
 
-/** Whether a JSON-RPC message calls a tool, so it can run an op. Every other method only reads. */
-export const isToolCall = (body: unknown) =>
-  typeof body === "object" && body !== null && (body as { method?: unknown }).method === "tools/call";
+/** Classify the same envelope as handleMcp before resolving a new identity. Notifications run no tool. */
+export function mcpCall(body: unknown) {
+  const request = Schema.decodeUnknownOption(JsonRpcRequest)(body);
+  if (Option.isNone(request) || request.value.id === undefined || request.value.method !== "tools/call")
+    return null;
+  return Option.getOrNull(Schema.decodeUnknownOption(CallParams)(request.value.params));
+}
 
 /** What a tool call tells a new Ask: the `_intent` and `_duration` arguments. */
 export interface McpAskHint {

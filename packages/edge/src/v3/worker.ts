@@ -479,11 +479,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   /** The store holds members, so no seed runs again in this instance. */
   private seeded = false;
 
-  override async fetch(request: Request): Promise<Response> {
+  protected override bootstrap(request: Request) {
     // A seed runs before any other request reads the store, so two first requests cannot both seed. The localhost demo
     // wins over the owner bootstrap; both seed only an empty store.
-    if (!this.seeded) await this.ctx.blockConcurrencyWhile(() => this.seedOnce(request));
-    return super.fetch(request);
+    return this.seeded ? undefined : this.ctx.blockConcurrencyWhile(() => this.seedOnce(request));
   }
 
   private async seedOnce(request: Request): Promise<void> {
