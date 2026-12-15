@@ -3171,6 +3171,23 @@ describe("plugin ops", () => {
       expect((await send("change")).ok).toBe(false);
       expect(await read()).toEqual(before);
       if (who === "agent") await approve();
+      if (who === "ana") {
+        await runInDurableObject(stub(current), (instance, state) => {
+          const bucket = instance.bucket;
+          const put = bucket.put.bind(bucket);
+          bucket.put = async (...args) => {
+            const result = await put(...args);
+            bucket.put = put;
+            state.storage.sql.exec("UPDATE library_addresses SET name='changed' WHERE name='earlier'");
+            return result;
+          };
+        });
+        expect(await send("report")).toMatchObject({ ok: false, error: { code: "refused" } });
+        expect((await read()).data?.revision).toBe(0);
+        await inDb(current, (sql) => {
+          sql.exec("UPDATE library_addresses SET name='earlier' WHERE name='changed'");
+        });
+      }
       const sent = await send("report");
       expect(sent).toMatchObject({
         ok: true,

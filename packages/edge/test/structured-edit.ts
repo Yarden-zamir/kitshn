@@ -4,7 +4,6 @@ import {
   cardTarget,
   capabilityConfig,
   PLACE_EDGE_ID,
-  EVERYONE_MEMBER_ID,
   type Graph,
   type CardId,
 } from "@kitshn/core";
@@ -14,19 +13,14 @@ import { fingerprint } from "../src/v3/kernel/asks.ts";
 import type { Caller } from "../src/v3/kernel/op.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 
+/** The opt-in adapter owns the strict envelope and manual caller checks. Ordinary plugins do not inherit them. */
 export function editRegistry(actions: Plugin, edit: PluginOp, caller: Caller, requestId: string) {
   const registry = createRegistry([{ ...actions, ops: { ...actions.ops, edit_v1: edit } }]);
   return {
     ...registry,
     prepare(name: string, raw: unknown) {
       if (name === "actions.edit_v1") {
-        if (
-          caller.preview ||
-          caller.siteButton ||
-          caller.plugin ||
-          caller.memberId === EVERYONE_MEMBER_ID ||
-          !requestId
-        )
+        if (caller.preview || caller.siteButton || caller.plugin || !requestId)
           throw new PluginError(
             "refused",
             "A manual edit requires a signed-in caller and a stable request ID.",

@@ -1051,6 +1051,8 @@ export function gate(
   now: number,
   command?: Command,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+  if (call.oneTimeReview && caller.memberId === EVERYONE_MEMBER_ID)
+    throw new OpFailure("refused", "Sign in first.");
   const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
   if (scoped !== null) throw scoped;
   // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
@@ -1171,7 +1173,7 @@ export function gate(
       caller,
       {
         ...call,
-        ...(effects ? { oneUse: true, effects } : {}),
+        ...(effects ? { oneUse: true, effects: [...(call.effects ?? []), ...effects] } : {}),
         pending: verdict.pending,
         ...(repoRun === undefined ? {} : { repoRun }),
       },

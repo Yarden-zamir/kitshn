@@ -41,9 +41,9 @@ A machine is a Member of kitshn: its `place` leaf. An integrated agent can use a
 
 ### Conditional Action proof
 
-Only the synthetic fixture installs `actions.edit_v1`. The default Worker omits it. Check the advertised tool, the installed Action and the target revision before sending an edit. Keep a stable request ID. The manual command uses the named Action’s Wire and binds a single approval to the destination, definition revision, expected predecessor and exact input. The review includes a private reference derived from that binding. The target validates the same fields and checks the predecessor atomically. Legacy Action execution and direct stdin remain separate.
+The [synthetic adapter](../../packages/edge/test/structured-edit.ts) alone installs `actions.edit_v1`. It requires a manual caller, a request ID and an exact, bounded input on a dedicated edge card without ordinary Actions. The [kernel tests](../../packages/edge/test/v3-kernel.test.ts) exercise the named Action’s Wire, one-time approval, Job and receipt. The Ask binds the exact input and displays a private reference.
 
-A lost response leaves the effect uncertain. Read the target before any new edit. In the fixture, adding two reads a quantity and conditionally sets the new total. A saved plan survives a failed item sync. The operation never replaces a cart. Reading the target confirms current state without proving which request caused it. The fixture uses a dedicated edge card without ordinary Actions so an older client cannot run a command with the edit body discarded. Explicit stdin stays on its original command path.
+Approval records consent. Target readiness is checked when requesting and retrying the edit. A temporarily unavailable target leaves consent unspent. Only the same supported definition and exact request can use it before expiry. The [target](../../packages/edge/test/structured-target.test.ts) checks the predecessor atomically. Reading its current state after a lost reply cannot prove which request caused it.
 
 ## Consent and revocation
 
