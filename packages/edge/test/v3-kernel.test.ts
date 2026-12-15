@@ -682,6 +682,37 @@ describe("/op: Run, Ask, Refuse", () => {
     expect(await inDb(object, (sql) => getWire(sql, "w-owner"))).toMatchObject({ endsAt: null });
   });
 
+  it("keeps the approval step in the passive HTTP response before and after caller proof", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("ask-key", { who: "bob", needsPasskey: true, asks: "ana", ops: ["wire.set"] })),
+    );
+    const input = {
+      _passive: true,
+      call: { op: "wire.set", input: { ...share("app"), who: "bob", level: "use" } },
+    };
+    const approval = { kind: "approval", approverId: "ana", oneUse: true, approverNeedsPasskey: false };
+    const plain = await op(object, "bob", "state.access", input);
+    expect(plain.body).toMatchObject({
+      ok: true,
+      data: {
+        caller: "bob",
+        kind: "caller-proof",
+        afterProof: approval,
+        proposed: input.call.input,
+        pendingProposals: [],
+      },
+    });
+    const proved = await op(object, "bob", "state.access", input, { passkeyRoute: true, passkeyApp: true });
+    expect(proved.body).toMatchObject({
+      ok: true,
+      data: { ...approval, caller: "bob", pendingProposals: [] },
+    });
+    expect(
+      (await op(object, "ana", "state.access", { _passive: true, cardId: "app" })).body.data?.wires,
+    ).toEqual([]);
+  });
+
   it("checks the reviewed Wire and viewer again before editing or revoking", async () => {
     const object = await seed();
     const created = await op(object, "ana", "wire.set", share("app"));
