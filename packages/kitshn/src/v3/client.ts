@@ -167,7 +167,7 @@ export function opClient(
       }
       const answer = toAnswer(
         await response.json().catch((error: unknown) => {
-          if (name === "ask.read" && response.ok && error instanceof TypeError) transportFailure(error);
+          if (name === "ask.read" && response.ok && !(error instanceof SyntaxError)) transportFailure(error);
           return null;
         }),
       );

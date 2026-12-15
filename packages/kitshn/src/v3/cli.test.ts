@@ -918,7 +918,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(err.join("\n")).toContain("--wait-for-approval");
       expect(op("cf-app.deploy")).toBeUndefined();
     });
-    it.each(["socket", "gateway", "body", "malformed"])(
+    it.each(["socket", "gateway", "body", "reset", "malformed"])(
       "handles a %s read without repeating a write",
       async (kind) => {
         const fetcher = globalThis.fetch;
@@ -928,11 +928,13 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
             if (kind === "socket") throw new TypeError("fetch failed");
             if (kind === "malformed")
               return new Response("{", { headers: { "content-type": "application/json" } });
-            if (kind === "body")
+            if (kind === "body" || kind === "reset")
               return new Response(
                 new ReadableStream({
                   start(controller) {
-                    controller.error(new TypeError("terminated"));
+                    controller.error(
+                      kind === "reset" ? new Error("ECONNRESET") : new TypeError("terminated"),
+                    );
                   },
                 }),
                 { headers: { "content-type": "application/json" } },

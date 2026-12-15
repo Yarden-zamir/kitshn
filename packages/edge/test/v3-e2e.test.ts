@@ -4181,7 +4181,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         stdin: false,
         key: thumbprint,
       };
-      const asked = await op("partner", "exec.run", base);
+      const asked = await op("partner", "exec.run", base, "interactive-run");
+      expect(asked.body).toHaveProperty("requestRecovery", "unavailable");
       expect(asked.status).toBe(202);
       const view = (await (
         await send("owner", `/api/asks/${String(asked.body["askId" as "ok"])}`)

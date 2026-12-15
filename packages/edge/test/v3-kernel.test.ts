@@ -618,7 +618,9 @@ describe("recovering a command", () => {
     );
     expect((await submit(object)).error).toBeDefined();
     expect(await inDb(object, (sql) => sql.exec("SELECT count(*) n FROM asks").one().n)).toBe(0);
-    expect((await op(object, "agent", "card.set_data", input)).status).toBe(202);
+    const asked = await op(object, "agent", "card.set_data", input);
+    expect(asked.status).toBe(202);
+    expect(asked.body).not.toHaveProperty("requestRecovery");
     expect(await receiptAlarm(object)).toBeNull();
   });
   it("recovers a lost Ask reply only for the requester and schedules cleanup", async () => {
@@ -3094,6 +3096,7 @@ describe("plugin ops", () => {
         await request(current, "agent", "/op/files.publish", {
           method: "POST",
           headers: {
+            "x-kitshn-request-id": "replace-file",
             [INPUT_HEADER]: JSON.stringify({ cardId: "app", contentType: "text/plain", replacement }),
           },
           body: "report",
@@ -6525,6 +6528,13 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const input = { key: "app", driver: "cf-worker", hostnames: ["shop.example.com"] };
     const asked = await op(object, shop, "deploy.ensure_card", input);
     expect(asked.status).toBe(202);
+    expect(asked.body).not.toHaveProperty("requestRecovery");
+    const retry = await request(object, shop, "/op/deploy.ensure_card", {
+      method: "POST",
+      headers: { "x-kitshn-request-id": "ensure-shop" },
+      body: JSON.stringify(input),
+    });
+    expect(await retry.json()).toMatchObject({ askId: asked.body.askId, requestRecovery: "unavailable" });
     expect((await askOf(object, "ana", asked.body.askId)).choices).toBeNull();
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
     await until(async () =>

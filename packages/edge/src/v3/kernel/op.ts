@@ -551,8 +551,7 @@ export async function runOp(
       now,
       command ? { ...plugins, command } : plugins,
     );
-    command?.finish(outcome);
-    return outcome;
+    return command ? command.finish(outcome) : outcome;
   } catch (error) {
     return { result: { ok: false, error: toOpError(error) }, events: [] };
   }
@@ -1694,7 +1693,7 @@ export function createAsk(
       },
       now,
     );
-    const recovery = result.kind === "capped" || continuation ? undefined : command?.associate(result.ask.id);
+    const recovery = result.kind !== "capped" && command?.associate(result.ask.id);
     return { created: result, recovery };
   });
   if (created.kind === "capped")
@@ -1711,11 +1710,10 @@ export function createAsk(
     result: {
       ok: false,
       askId,
-      ...(recovery === "unavailable" ? { requestRecovery: recovery } : {}),
       ...(continuation ? { continuation } : {}),
     },
     events,
-    ...(recovery === "stored" ? { storedAskReference: true } : {}),
+    ...(recovery ? { storedAskReference: true } : {}),
   };
 }
 

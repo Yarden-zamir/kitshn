@@ -124,7 +124,7 @@ export class Command {
     private readonly name: string,
     private readonly binding: string,
     private readonly now: number,
-    private readonly recoverAsk: boolean,
+    private readonly askRecovery: "no-id" | "eligible" | "unavailable",
   ) {}
 
   // Check before planning and again after an async gate. The first call may have removed its own targets.
@@ -158,10 +158,9 @@ export class Command {
   }
 
   // Called inside createAsk's transaction, including when the gate reuses a pending Ask.
-  associate(id: string): "stored" | "unavailable" | undefined {
+  associate(id: string): true | undefined {
     this.requireExactAsk(id);
-    if (this.linkedAsk !== undefined) return;
-    if (!this.recoverAsk) return "unavailable";
+    if (this.linkedAsk !== undefined || this.askRecovery !== "eligible") return;
     // Reserve by Ask primary key. Reusing the same request never spends another slot.
     const reserved = this.sql.exec(
       `UPDATE asks SET spec=json_set(spec, '$.requestReferences', coalesce(json_extract(spec,'$.requestReferences'),0)+1)
@@ -169,7 +168,7 @@ export class Command {
       id,
       MAX_ASK_REFERENCES,
     );
-    if (!reserved.rowsWritten) return "unavailable";
+    if (!reserved.rowsWritten) return;
     this.sql.exec(
       "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,'unknown',NULL)",
       askScope(this.scope),
@@ -178,7 +177,7 @@ export class Command {
       this.binding,
       this.now,
     );
-    return "stored";
+    return true;
   }
 
   private insert(outcome: Receipt["outcome"], result: string | null, approval?: string) {
@@ -215,8 +214,23 @@ export class Command {
     this.dispatched = true;
   }
 
-  finish(outcome: OpOutcome) {
-    if (!this.dispatched) return;
+  finish(outcome: OpOutcome): OpOutcome {
+    if (this.dispatched) this.finishDispatch(outcome);
+    // Handler and session gates can return an Ask without passing through associate().
+    const { result } = outcome;
+    if (
+      !result.ok &&
+      "askId" in result &&
+      !result.continuation &&
+      this.askRecovery !== "no-id" &&
+      !outcome.storedAskReference &&
+      this.linkedAsk !== result.askId
+    )
+      return { ...outcome, result: { ...result, requestRecovery: "unavailable" } };
+    return outcome;
+  }
+
+  private finishDispatch(outcome: OpOutcome) {
     if (outcome.result.ok) {
       // Retain only the two public identifiers of a Worker whose script matched the active version.
       const data = outcome.result.data;
@@ -268,8 +282,8 @@ export async function prepareCommand(
     askBinding(plugins.askKey, "command.input", { name, input }),
   ]);
   const op = plugins.registry.ops.get(name)?.op;
+  const hasId = supplied !== undefined || name === "organize.createRoomAndMove";
   const recoverAsk =
-    (supplied !== undefined || name === "organize.createRoomAndMove") &&
     caller.memberId !== EVERYONE_MEMBER_ID &&
     !caller.plugin &&
     !caller.siteButton &&
@@ -279,7 +293,8 @@ export async function prepareCommand(
     op?.body !== "bytes" &&
     !op?.unbound?.length &&
     plugins.body === null;
-  return new Command(sql, scope, name, binding, now, recoverAsk);
+  const recovery = !hasId ? "no-id" : recoverAsk ? "eligible" : "unavailable";
+  return new Command(sql, scope, name, binding, now, recovery);
 }
 
 const DAY = 86_400_000;
