@@ -328,6 +328,18 @@ read_access() {
       else (.include | normalized) == ($owners | normalized) end))' >/dev/null ||
     die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
   check_passkey
+  # The Worker may rename the original circle or maintain a separate admin people policy.
+  # Follow policy IDs on this application. An unattached owner list does not admit anyone.
+  printf '%s\n' "$APPS" "$POLICIES" | jq -se --arg host "$KITSHN_HOST" --arg owner "$guided_owner" '
+    .[1] as $policies |
+    [.[0][] | select(.domain == $host)] as $apps |
+    ($apps | length) <= 1 and all($apps[];
+      [.policies[]? | .id as $id | [$policies[] | select(.id == $id and ($id | type == "string" and length > 0))]] as $attached |
+      .type == "self_hosted" and (.aud | type == "string" and length > 0) and
+      all($attached[]; length == 1 and (.[0].decision == "allow" or .[0].decision == "non_identity")) and
+      any($attached[][0]; .decision == "allow" and .require == [] and .exclude == [] and
+        any(.include[]?; (.email.email? | strings | ascii_downcase) == $owner)))' >/dev/null ||
+    die "Cannot verify owner sign-in to kitshn admin. Check its attached email policies in Cloudflare Access before retrying."
 }
 
 # An exact name, even one with only TXT records, suppresses DNS wildcard synthesis.

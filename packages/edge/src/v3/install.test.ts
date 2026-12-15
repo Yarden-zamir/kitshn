@@ -289,6 +289,47 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       ...["kitshn machines", "kitshn public paths"].map((name) => ({ name, id: policyId(name) })),
     ]),
   };
+  const people = { ...policy, name: "kitshn admin people", id: policyId("kitshn admin people") };
+  const machines = { name: "kitshn machines", id: policyId("kitshn machines"), decision: "non_identity" };
+  const admin = existingApp(HOST, "kitshn admin", [people.name, machines.name]);
+  it.each([
+    { policies: [people], app: existingApp(HOST, "kitshn admin", [machines.name]) },
+    { policies: [people], app: { ...admin, policies: [] } },
+    { policies: [{ ...people, include: [{ email: { email: "first@example.com" } }] }], app: admin },
+    { policies: [{ ...people, exclude: people.include }], app: admin },
+    { policies: [{ ...people, decision: "deny" }], app: admin },
+  ])(
+    "admin admission requires an attached policy allowing the entered owner %#",
+    ({ policies: list, app }) => {
+      const { run, calls } = bootstrap(
+        {
+          ...rerun,
+          [apps + second]: ok([app]),
+          [policies + second]: ok([...list, machines]),
+        },
+        {},
+        answers + "n\n",
+      );
+      expect(run.stderr).toContain("Cannot verify owner sign-in to kitshn admin");
+      expect(run.stderr).not.toContain("jq: error");
+      expect(run.stderr).not.toContain("Continue with this account?");
+      expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+    },
+  );
+  it("checks graph-managed admin admission again after confirmation", () => {
+    const { run, calls } = bootstrap(
+      {
+        ...rerun,
+        [apps + second]: { ...ok([admin]), onRefresh: ok([{ ...admin, policies: [] }]) },
+        [policies + second]: ok([people, machines]),
+      },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("Continue with this account?");
+    expect(run.stderr).toContain("kitshn admin");
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
   it.each([true, false])(
     "keeps graph-managed passkey participants only on the existing application (%s)",
     (attached) => {
@@ -301,7 +342,15 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
           { email: { email: "participant@example.com" } },
         ],
       };
-      const { run } = bootstrap({ ...rerun, [policies + second]: ok([fresh]) }, {}, answers + "n\n");
+      const { run } = bootstrap(
+        {
+          ...rerun,
+          [apps + second]: ok([admin, passkeyApp]),
+          [policies + second]: ok([fresh, people, machines]),
+        },
+        {},
+        answers + "n\n",
+      );
       expect(run.stderr).toContain(attached ? "setup cancelled" : "different owner rules");
     },
   );
