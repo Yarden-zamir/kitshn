@@ -25,6 +25,7 @@ import {
   HELP_FLAG,
   commandFirst,
   commandNames,
+  prefixValueFlags,
   flagsFor,
   specsNamed,
   type Completes,
@@ -293,8 +294,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
       ),
     ),
   ];
-  // `--server <url>` takes a value anywhere on the line, also before the command.
-  const known = (): FlagSpec[] => [SERVER_FLAG, ...flags()];
+  const known = () => (command === null ? prefixValueFlags(scope) : [SERVER_FLAG, ...flags()]);
   const parsed = () => ({ command, server, asMachine });
   for (const word of before) {
     if (pending !== null) {
@@ -315,7 +315,11 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
     else positionals.push(word);
   }
   if (command !== null && specs().length === 0) return { ...NONE, ...parsed() };
-  if (pending !== null) return { ...planOf(pending.completes, current, positionals, scope), ...parsed() };
+  if (pending !== null) {
+    const plan = planOf(pending.completes, current, positionals, scope);
+    // A prefix may select a local path, but cannot establish a caller for remote suggestions.
+    return { ...plan, dynamic: command === null ? null : plan.dynamic, ...parsed() };
+  }
   if (current.startsWith("-")) {
     const global =
       command === null

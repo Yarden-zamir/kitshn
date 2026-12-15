@@ -34,7 +34,7 @@ kitshn asks
 kitshn asks wait ask-123 --timeout 300
 ```
 
-- Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. A refusal or failure exits 1. Bad arguments exit 2.
+- Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. For `tool call`, omit this flag if you already supplied `_intent` in the input. A refusal or failure exits 1. Bad arguments exit 2.
 - For a [local Worker deploy with assets](deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. Each new upload needs its own one-time approval.
 - If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. After approval, read `ask.read` and follow its next instruction. A workflow or detached Job can start automatically. Check its outcome before you repeat any call.
 - To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Approve once and repeat the exact call. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
@@ -47,6 +47,8 @@ A timed decision grants access beyond the immediate request. Check its targets, 
 ## On a joined machine
 
 To set up a host, follow [Add a machine](machines.md). The map command installs both services. A bare `kitshn join` only registers the machine.
+
+For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only when an attested caller cannot read `machine.json` and calls through the daemon. On Windows use `--socket`. Direct calls reject either flag.
 
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 

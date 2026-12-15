@@ -109,10 +109,18 @@ describe.each([
     "op state.read {bad",
     "do box bad/name",
     "cp a b",
+    "clip --clear --ttl example_private",
+    "send a box --offline --ttl example_private",
+    "share 5173 --ttl example_private",
+    "tool call state.read --arg _intent=old --intent new",
+    'tool call state.read {"_intent":"old"} --intent new',
+    "--server example_private deploy",
+    "deploy --server example_private",
     "clip --ttl bad",
     "ssh-agent --target box --ask-timeout abc",
   ])("refuses %s before identity selection", async (line) => {
     const result = await invoke(executable, line, "invalid");
+    expect(result.stdout + result.stderr).not.toContain("example_private");
     expect(result.code, result.stderr).toBe(2);
     expect(result.calls).toEqual([]);
   });
@@ -191,6 +199,9 @@ describe.each([
 });
 
 it.each([
+  "state --as-machine --socket /other.sock",
+  "inspect --as-machine --data /other",
+  "plugins --data /other --socket /other.sock",
   "run box echo --as-machine",
   "ssh box echo --as-machine",
   "vault run personal echo --as-machine",

@@ -1,8 +1,24 @@
 // Validate before identity selection. Only the words on our side of -- belong to Kitshn.
-import { ACTION_NAME } from "@kitshn/core/client";
-import { dropTtlOf, PLUGIN_KIND, remoteEndpoint, shareTtlOf, ttlSecondsOf, validPort } from "./syntax.ts";
+import { ACTION_NAME, INTENT_ARG } from "@kitshn/core/client";
+import {
+  INTENT_CONFLICT,
+  dropTtlOf,
+  PLUGIN_KIND,
+  remoteEndpoint,
+  shareTtlOf,
+  ttlSecondsOf,
+  validPort,
+} from "./syntax.ts";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { commandIndex, isAppRun, flagsFor, specsNamed, type Scope, type CommandSpec } from "./commands.ts";
+import {
+  readSocketProblem,
+  commandIndex,
+  isAppRun,
+  flagsFor,
+  specsNamed,
+  type Scope,
+  type CommandSpec,
+} from "./commands.ts";
 
 function optionsOf(spec: CommandSpec, scope: Scope) {
   const options: NonNullable<ParseArgsConfig["options"]> = Object.create(null);
@@ -133,6 +149,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   const has = (f: string) => seen.has(f);
   const v = parsed.values;
+  if (typeof v.server === "string" && !URL.canParse(v.server))
+    return "--server takes a URL such as https://kitshn.example.com.";
   if (at >= 0 && form.passthrough && (!tail.length || !tail[0])) return "Name a command after --.";
   if (at >= 0 && !form.passthrough) return `${label} takes no command after --.`;
   const arity = form.arity ?? 0;
@@ -144,6 +162,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return `${label} needs ${min === 1 ? "an argument" : min + " arguments"}.`;
   }
   if (spec.scope === "daemon") {
+    if (spec.server) return readSocketProblem(seen);
     // Setup handlers take the subcommand or code first and read separate flag values.
     if ((sub || name === "join") && (index !== 0 || first !== rest[0]))
       return `Put the ${name} argument before its flags.`;
@@ -196,11 +215,18 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
       return error instanceof Error ? error.message : "Invalid --ttl.";
     }
   }
+  let hasIntent = has("intent");
   if ((name === "op" || label === "tool call") && operands[1] !== undefined) {
     try {
       const data: unknown = JSON.parse(operands[1]);
-      if (name === "tool" && (!data || typeof data !== "object" || Array.isArray(data)))
-        return "The tool input is a JSON object.";
+      if (name === "tool") {
+        if (!data || typeof data !== "object" || Array.isArray(data))
+          return "The tool input is a JSON object.";
+        if (Object.hasOwn(data, INTENT_ARG)) {
+          if (hasIntent) return INTENT_CONFLICT;
+          hasIntent = true;
+        }
+      }
     } catch {
       return "The input is not JSON.";
     }
@@ -263,6 +289,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
             : "--env takes KEY=VALUE.";
       const key = pair.slice(0, equals);
       if (name === "do" && !ACTION_NAME.test(key)) return "Use a valid Action parameter name.";
+      if (name === "tool" && hasIntent && key === INTENT_ARG) return INTENT_CONFLICT;
       if (keys.has(key)) return "Each input key may be given only once.";
       keys.add(key);
     }

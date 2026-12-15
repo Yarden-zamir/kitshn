@@ -1,7 +1,7 @@
 // The daemon binary starts here (`node scripts/build.ts`). K-629: the update gate runs before the daemon
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
-import { commandFirst, commandIndex, isAppRun } from "kitshn/commands";
+import { commandFirst, commandIndex, isAppRun, readSocketProblem } from "kitshn/commands";
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
@@ -36,7 +36,9 @@ export interface DaemonConfig {
   readonly server: string | null;
   /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows. */
   readonly pluginSocket: string;
-  /** `--socket` or `KITSHN_PLUGINS_SOCKET` named `pluginSocket`, so the CLI never looks for another socket. */
+  /** An explicit selector on a read must never result in a direct call. */
+  readonly requireDaemon?: boolean;
+  /** A flag or KITSHN_PLUGINS_SOCKET selected the socket, so never try another. */
   readonly pluginSocketNamed: boolean;
 }
 
@@ -221,11 +223,16 @@ export function parseCommand(
     return usage(`${name} takes no --as-machine`);
   if (!isPlatform(os)) return usage(`kitshn has no daemon for ${os}`);
 
+  const readData = isReadCommand(name) && values.data !== undefined;
+  if (isReadCommand(name)) {
+    const problem = readSocketProblem(seen);
+    if (problem) return usage(problem);
+    if (readData && os === "win32") return usage("Use --socket to select a daemon on Windows.");
+  }
   const server = values.server ?? (env["KITSHN_SERVER"] || null);
   if (server !== null) {
     const protocol = URL.canParse(server) ? new URL(server).protocol : null;
-    if (protocol !== "https:" && protocol !== "http:")
-      return usage(`the server ${server} is no http or https address`);
+    if (protocol !== "https:" && protocol !== "http:") return usage("--server takes an HTTP or HTTPS URL.");
   }
   const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
   const path = os === "win32" ? win32 : posix;
@@ -238,8 +245,9 @@ export function parseCommand(
     keyFile: path.join(path.dirname(machineFile), "machine.key"),
     server,
     // `KITSHN_LOCAL_SOCKET` names the kitshn 2 socket (`kitshn.sock`), never the plugin socket.
-    pluginSocket: values.socket ?? pluginSocketOf(os, env, data),
-    pluginSocketNamed: values.socket !== undefined || Boolean(env["KITSHN_PLUGINS_SOCKET"]),
+    pluginSocket: values.socket ?? (readData ? defaultPluginSocket(os, data) : pluginSocketOf(os, env, data)),
+    pluginSocketNamed: readData || values.socket !== undefined || Boolean(env["KITSHN_PLUGINS_SOCKET"]),
+    ...(isReadCommand(name) && (readData || values.socket !== undefined) ? { requireDaemon: true } : {}),
   };
   if (name === "run") return { kind: "run", config };
   if (name === "status" || name === "mesh") return { kind: name, config, json: values.json ?? false };

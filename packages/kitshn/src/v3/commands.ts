@@ -135,9 +135,18 @@ const SOCKET: FlagSpec = {
   about: "the plugin socket (default: KITSHN_PLUGINS_SOCKET)",
   completes: "file",
 };
+/** On server reads both flags select the same daemon socket. */
+export function readSocketProblem(seen: ReadonlySet<string>) {
+  if (!seen.has("socket") && !seen.has("data")) return null;
+  if (seen.has("as-machine")) return "--as-machine reads machine.json directly. Omit --socket and --data.";
+  if (seen.has("socket") && seen.has("data")) return "Select the daemon with either --socket or --data.";
+  return null;
+}
+
 /** The identity of a read command of the daemon binary. */
 const IDENTITY_NOTES = [
   "It acts as you after kitshn login, or as this machine with --as-machine.",
+  "Use --socket or --data only for an attested call through the daemon when machine.json is unreadable. On Windows use --socket.",
   "Scripts: KITSHN_TOKEN=<id>:<secret>, or KITSHN_ATTEST / KITSHN_ATTEST_FILE (through the daemon on KITSHN_PLUGINS_SOCKET for a user that cannot read machine.json).",
 ];
 const DAEMON_SERVER: FlagSpec = {
@@ -709,7 +718,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       {
         ...SERVER_FLAGS.find((flag) => flag.name === "intent")!,
         only: ["call"],
-        about: "with call: tell the approver why",
+        about: "with call: tell the approver why. Omit this flag when the input includes _intent",
       },
       {
         name: "input",
@@ -1057,13 +1066,11 @@ export function flagsFor(spec: CommandSpec, scope: Scope, sub?: string): readonl
 }
 
 // Both entry points must agree on which word names the command, even when a flag value is itself a command.
-const valueFlags = new Set(
-  COMMAND_SPECS.flatMap((spec) =>
-    flagsOf(spec)
-      .filter((flag) => flag.value !== undefined)
-      .map((flag) => "--" + flag.name),
-  ),
-);
+export const prefixValueFlags = (scope: Scope) =>
+  specsOf(scope)
+    .flatMap(flagsOf)
+    .filter((flag) => flag.value !== undefined);
+const valueFlags = new Set(prefixValueFlags("daemon").map((flag) => "--" + flag.name));
 export function commandIndex(words: readonly string[]): number | undefined {
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;

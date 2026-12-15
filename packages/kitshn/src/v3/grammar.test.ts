@@ -23,6 +23,14 @@ describe("local argument checks", () => {
   );
   it("plans prefix value flags like dispatch", () => {
     for (const scope of ["app", "daemon"] as const) {
+      expect(planCompletion(["--dir", ""], scope)).toMatchObject({
+        command: null,
+        files: "dirs",
+        dynamic: null,
+      });
+      const pending = planCompletion(["--dir", "deploy", ""], scope);
+      expect(pending.command).toBeNull();
+      expect(pending.candidates.map((c) => c.value)).toContain("check");
       expect(planCompletion(["--dir", "deploy", "check", "--"], scope)).toEqual(
         planCompletion(["check", "--dir", "deploy", "--"], scope),
       );
@@ -85,6 +93,7 @@ describe("local argument checks", () => {
     "vault list -- echo",
     "tool list --input -",
     "tool list --arg value=1",
+    'tool call state.read {"_intent":"old"} --arg _intent=new',
     "tool list --intent reason",
     "tool call op {} --input -",
     "mcp --intent reason",
@@ -142,6 +151,9 @@ describe("local argument checks", () => {
     "mesh --config other",
     "inspect a b",
     "state --as-machine --as-machine",
+    "ops --as-machine --data /other",
+    "inspect --socket /s --as-machine",
+    "plugins --socket /s --data /other",
     "--as-machine deploy --as-machine",
     "run --config a --config b",
     "join code --server x --server y",

@@ -6,7 +6,7 @@
 // machine.json, such as an agent user in the group of the plugin socket, sends its calls through the daemon instead
 // (`forward` of socket.ts), with its attestation, and opens Sessions through the link proxy (`linkSocket`).
 import type { CliIo, Fetch } from "kitshn/v3";
-import { CliError, errorText } from "kitshn/cli-error";
+import { CliError, UsageError, errorText } from "kitshn/cli-error";
 import { shellLine, wantsColor } from "kitshn/help";
 import { processInput } from "kitshn/process-io";
 import { existsSync, readFileSync } from "node:fs";
@@ -406,6 +406,7 @@ export const GROUP_PLUGIN_SOCKET = "/run/kitshn-plugins/plugins.sock";
 
 /** The files of a command that calls kitshn (`DaemonConfig`, or the app command of main.ts). */
 interface MachineFiles {
+  readonly requireDaemon?: boolean;
   readonly machineFile: string;
   readonly pluginSocket: string;
   readonly pluginSocketNamed: boolean;
@@ -482,6 +483,16 @@ async function routeOf(
   rerun: readonly string[] | null = null,
 ): Promise<Route> {
   const read = readMachine(files.machineFile);
+  if (
+    files.requireDaemon &&
+    (read.ok ||
+      acts === AS_MACHINE ||
+      hasOwnCredential(io.env) ||
+      (!io.env["KITSHN_ATTEST"] && !io.env["KITSHN_ATTEST_FILE"]))
+  )
+    throw new UsageError(
+      "--socket and --data require an attested call through the daemon. Omit them for a direct call.",
+    );
   if (read.ok) {
     // The keychain is read only when nothing else names an identity (the order of `machineEnv`).
     const bare = acts === null && attestOf(io.env) === null && !hasOwnCredential(io.env);
@@ -802,6 +813,6 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
   } catch (error) {
     if (!(error instanceof CliError) && !(error instanceof SyntaxError)) throw error;
     io.err(`kitshn: ${error.message}`);
-    return 1;
+    return error instanceof UsageError ? 2 : 1;
   }
 }
