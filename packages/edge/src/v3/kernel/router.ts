@@ -315,9 +315,14 @@ function authStart(request: Request, url: URL, popupHtml: string): Response {
       },
     });
   }
+  const client = url.searchParams.get("client");
+  const path =
+    url.pathname === PASSKEY_START_PATH && client && /^[a-f0-9-]{36}$/.test(client)
+      ? "/ask/client-" + client
+      : "/";
   return new Response(null, {
     status: 302,
-    headers: { location: new URL("/", url.origin).toString(), "cache-control": "no-store" },
+    headers: { location: new URL(path, url.origin).toString(), "cache-control": "no-store" },
   });
 }
 

@@ -18,6 +18,18 @@ const fromPath = window.location.pathname.split("/")[2];
 const DeployAsk = lazy(() => import("./ask/DeployAsk.tsx"));
 
 const start = async () => {
+  if (fromPath?.startsWith("client-")) {
+    const id = /^\/ask\/client-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.exec(location.pathname)?.[1];
+    const ClientConsent = lazy(() => import("./ask/ClientConsent.tsx"));
+    createRoot(root).render(
+      <StrictMode>
+        <Suspense fallback={<p className="ask-note">Loading app access…</p>}>
+          {id ? <ClientConsent connectionId={id} /> : <p className="ask-note">Invalid app access link.</p>}
+        </Suspense>
+      </StrictMode>,
+    );
+    return;
+  }
   const source: AskSource = demo ? (await import("./ask/demo.ts")).demoSource() : httpSource;
   const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
   createRoot(root).render(

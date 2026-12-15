@@ -194,7 +194,106 @@ const AskStatus = Schema.Struct({
   next: Schema.String,
 });
 
+const ConnectionId = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+);
+const ClientRef = { cardId: CardId, connectionId: ConnectionId };
+const ClientText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^[^\p{Cc}\p{Cf}]+$/u),
+);
+const ClientModes = Schema.Array(
+  Schema.Struct({ op: OpPattern, level: Level, label: ClientText, description: ClientText }),
+).check(Schema.isMinLength(1), Schema.isMaxLength(12));
+const ClientStates = ["pending", "approved", "denied", "expired", "revoked"] as const;
+const ClientSelection = {
+  op: Schema.NullOr(Schema.String),
+  cardIds: Schema.Array(CardId),
+  endsAt: Schema.NullOr(Time),
+};
+const ClientChoice = {
+  connectionId: ConnectionId,
+  cardIds: Schema.Array(CardId).check(Schema.isMinLength(1), Schema.isMaxLength(24), Schema.isUnique()),
+  op: OpPattern,
+  duration: Schema.Literals(["1d", "7d", "30d", "forever"]),
+};
+const ClientDecision = Schema.Struct({
+  review: Schema.NullOr(Schema.String),
+  decision: Schema.Literals(["run", "ask", "refuse"]),
+  needsPasskey: Schema.Boolean,
+  reason: Schema.String,
+  approver: Schema.NullOr(Schema.String),
+});
+const Disconnected = Schema.Struct({ ok: Schema.Literal(true) });
 export const kernelOps = {
+  "client.propose": defineOp({
+    input: Schema.Struct({
+      ...ClientRef,
+      initiatorId: MemberId,
+      clientName: ClientText,
+      redirectHost: ClientText,
+      returnHost: ClientText,
+      returnPath: ClientText,
+      modes: ClientModes,
+    }),
+    output: Schema.Struct({ url: Schema.String }),
+    description:
+      "A registered plugin prepares a short-lived consent page for a signed-in visitor of its own Card.",
+  }),
+  "client.status": defineOp({
+    input: Schema.Struct(ClientRef),
+    output: Schema.Struct({
+      ...ClientSelection,
+      state: Schema.Literals(ClientStates),
+      memberId: Schema.NullOr(MemberId),
+      url: Schema.String,
+    }),
+    read: "caller",
+    description: "Read the current grants of one connection created by this plugin.",
+  }),
+  "client.disconnect": defineOp({
+    input: Schema.Struct(ClientRef),
+    output: Disconnected,
+    description: "A plugin withdraws its own connection and its remaining grants.",
+  }),
+  "client.review": defineOp({
+    input: Schema.Struct({ connectionId: ConnectionId }),
+    read: "caller",
+    description: "Read your external app request, eligible Cards and current access.",
+    output: Schema.Struct({
+      ...ClientSelection,
+      connectionId: ConnectionId,
+      clientName: ClientText,
+      redirectHost: ClientText,
+      entryName: Schema.String,
+      modes: ClientModes,
+      targets: Schema.Array(Schema.Struct({ cardId: CardId, name: Schema.String, local: Schema.Boolean })),
+      state: Schema.Literals([...ClientStates, "waiting"]),
+      expiresAt: Time,
+      returnUrl: Schema.NullOr(Schema.String),
+      askId: Schema.NullOr(AskId),
+      paused: Schema.Boolean,
+    }),
+  }),
+  "client.preview": defineOp({
+    input: Schema.Struct(ClientChoice),
+    output: ClientDecision,
+    read: "caller",
+    description: "Check the approval route for a proposed app connection without granting access.",
+  }),
+  "client.grant": defineOp({
+    input: Schema.Struct({ ...ClientChoice, review: Schema.String }),
+    output: ClientDecision,
+    description:
+      "Confirm the exact selection from client.preview. A routed Ask commits the grant on approval.",
+    ask: { text: "grant {op} on {cardIds} for {duration}" },
+  }),
+  "client.revoke": defineOp({
+    input: Schema.Struct({ connectionId: ConnectionId, cardId: Schema.NullOr(CardId) }),
+    output: Disconnected,
+    description: "Cancel your pending request or withdraw one or all of its grants.",
+  }),
   "organize.createRoomAndMove": defineOp({
     input: Schema.Struct({
       requestId: Id,

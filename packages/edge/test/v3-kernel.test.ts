@@ -1,3 +1,4 @@
+import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
@@ -7546,5 +7547,297 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       ["r1", null, 0, "succeeded"],
       ["r2", "d-site", 4, "dead"],
     ]);
+  });
+});
+
+describe("external app consent", () => {
+  const choice = {
+    op: "studio.mcp.full_access",
+    cardIds: ["studio-a", "studio-b"],
+    duration: "7d",
+    preview: false,
+  };
+  const approve = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  async function setup(initiatorId = "ana") {
+    const object = await seed();
+    const connectionId = crypto.randomUUID();
+    const ref = { connectionId, cardId: "studio-a" };
+    const proposal = {
+      ...ref,
+      initiatorId,
+      clientName: "Orbit",
+      redirectHost: "orbit.example.com",
+      returnHost: "studio.example.com",
+      returnPath: "/oauth/mcp/kitshn-continue",
+      modes: [{ op: choice.op, label: "Full access", description: "Can run commands", level: "control" }],
+    };
+    await inDb(object, (sql) => {
+      for (const id of ["a", "b", "c"]) {
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: { name: id } }));
+        putCard(
+          sql,
+          fixture("studio-" + id, { placeId: id, roomId: "team", capabilities: { "external:studio": {} } }),
+        );
+        putMember(sql, {
+          id: "place-" + id,
+          kind: "leaf",
+          verifier: "place",
+          externalId: id,
+          body: { name: id },
+        });
+      }
+      putWire(sql, wire("link", { who: "place-a", targetKind: "card", targetId: "studio-b" }));
+      putWire(sql, wire("entry", { who: "bob", targetKind: "card", targetId: "studio-a", level: "view" }));
+      putWire(sql, wire("delegate", { who: "bob", ops: ["client.grant"], asks: "ana" }));
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "a/studio",
+        new TextEncoder().encode(
+          JSON.stringify([
+            { cardId: ref.cardId, hostname: proposal.returnHost, service: { kind: "port", port: 80 } },
+          ]),
+        ).buffer as ArrayBuffer,
+      );
+    });
+    const plugin = (name: string, input: unknown, place = "a", now = Date.now()) =>
+      runInDurableObject(
+        stub(object),
+        async (_, state) =>
+          (
+            await runOp(
+              state.storage,
+              {
+                memberId: ("place-" + place) as MemberId,
+                passkey: false,
+                preview: false,
+                ask: NO_ASK_HINT,
+                plugin: { name: "studio", placeId: place as CardId },
+              },
+              name,
+              input,
+              now,
+              {
+                host: "kit.example.com",
+                askKey: new Uint8Array(32),
+                registry: createRegistry([]),
+                body: null,
+                publish: () => {},
+              },
+            )
+          ).result,
+      );
+    const propose = async () => {
+      expect(await plugin("client.propose", proposal)).toEqual({
+        ok: true,
+        data: { url: "https://kit.example.com/ask/client-" + connectionId },
+      });
+    };
+    const table = (id: string, at = Date.now()) =>
+      inDb(object, (sql) => clientGrants(sql, loadGraph(sql), id as CardId, at).get("studio-" + id) ?? []);
+    const grant = async (patch: Record<string, unknown> = {}, passkey = false) => {
+      const { preview, ...input } = { ...choice, connectionId, ...patch };
+      const check = () => op(object, initiatorId as Who, "client.preview", input);
+      if (preview) return check();
+      const review = "review" in patch ? patch.review : ((await check()).body.data?.review ?? "");
+      return op(
+        object,
+        initiatorId as Who,
+        "client.grant",
+        { ...input, review },
+        { passkeyRoute: passkey, passkeyApp: passkey },
+      );
+    };
+    const review = async () =>
+      (await op(object, initiatorId as Who, "client.review", { connectionId })).body.data;
+    return { object, ref, connectionId, plugin, proposal, propose, grant, review, table };
+  }
+  it("binds the visitor and return host, grants only selected destinations, and withdraws one or all during Pause", async () => {
+    const { object, ref, connectionId, plugin, proposal, propose, grant, review, table } = await setup();
+    expect((await plugin("client.propose", { ...proposal, returnHost: "other.example.com" })).ok).toBe(false);
+    expect((await plugin("client.propose", { ...proposal, returnPath: "//invalid.example" })).ok).toBe(false);
+    expect(
+      (await plugin("client.propose", { ...proposal, modes: [{ ...proposal.modes[0], op: "wire.set" }] })).ok,
+    ).toBe(false);
+    expect((await op(object, "ana", "client.propose", proposal)).body.ok).toBe(false);
+    await propose();
+    await propose();
+    expect((await plugin("client.status", ref, "b")).ok).toBe(false);
+    expect((await op(object, "bob", "client.review", { connectionId })).body.ok).toBe(false);
+    expect((await review())?.targets).toEqual([
+      expect.objectContaining({ cardId: "studio-a" }),
+      expect.objectContaining({ cardId: "studio-b" }),
+    ]);
+    expect((await grant({ cardIds: ["studio-c"] })).body.ok).toBe(false);
+    expect((await grant({ preview: true })).body.data?.decision).toBe("run");
+    expect(await table("a")).toEqual([]);
+    expect((await grant()).body).toMatchObject({ ok: true, data: { decision: "run" } });
+    expect((await grant()).body.ok).toBe(false);
+    const local = await table("a");
+    expect(local).toHaveLength(2);
+    expect(await table("b")).toEqual([local[1]]);
+    expect(local[1]).toMatchObject({
+      entryPlaceId: "a",
+      connectionId,
+      cardId: "studio-b",
+      placeId: "b",
+      level: "control",
+      op: choice.op,
+    });
+    expect(await table("b", Date.now() + 8 * 24 * HOUR)).toEqual([]);
+    expect(await table("c")).toEqual([]);
+    expect(await plugin("client.status", ref)).toMatchObject({
+      ok: true,
+      data: { state: "approved", memberId: local[0]!.memberId, cardIds: choice.cardIds },
+    });
+    expect(await review()).toMatchObject({
+      state: "approved",
+      returnUrl: "https://studio.example.com/oauth/mcp/kitshn-continue?connectionId=" + connectionId,
+    });
+    await op(object, "ana", "pause.set", { paused: true });
+    expect((await op(object, "ana", "client.revoke", { connectionId, cardId: "studio-b" })).body.ok).toBe(
+      true,
+    );
+    expect(await table("b")).toEqual([]);
+    expect(await table("a")).toEqual([local[0]]);
+    expect((await plugin("client.disconnect", ref)).ok).toBe(true);
+    expect(await table("a")).toEqual([]);
+    expect(await review()).toMatchObject({ state: "revoked" });
+  });
+  it("requires the reviewed Cards, duration and approval route on confirmation", async () => {
+    const { object, propose, grant, table } = await setup("bob");
+    await propose();
+    const review = (await grant({ preview: true })).body.data?.review;
+    expect(review).toEqual(expect.any(String));
+    for (const patch of [{ review: "" }, { review, duration: "forever" }, { review, cardIds: ["studio-b"] }])
+      expect((await grant(patch)).body.error?.code).toBe("refused");
+    await inDb(object, (sql) => putWire(sql, wire("new-owner", { who: "bob" })));
+    expect((await grant({ review })).body.error?.code).toBe("refused");
+    expect(await table("b")).toEqual([]);
+    expect((await grant()).body.data?.decision).toBe("run");
+  });
+  it("routes one Ask and commits an independent connection without a retry", async () => {
+    const { object, propose, grant, review, table } = await setup("bob");
+    await propose();
+    expect((await grant()).body).toMatchObject({ ok: true, data: { decision: "ask", approver: "ana" } });
+    const askId = (await review())?.askId;
+    expect(await table("a")).toEqual([]);
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body).toMatchObject({
+      ok: true,
+      data: { grants: { active: expect.any(Array) } },
+    });
+    expect(await table("a")).toHaveLength(2);
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
+    expect(await table("b")).toEqual([]);
+    expect(await review()).toMatchObject({ state: "revoked" });
+  });
+  it("requires proof only when the operative grant requires it", async () => {
+    const { object, propose, grant, table } = await setup();
+    await inDb(object, (sql) => {
+      deleteWire(sql, "w-team");
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true }));
+    });
+    await propose();
+    expect((await grant({ preview: true })).body.data).toMatchObject({ needsPasskey: true });
+    expect((await grant()).body.error?.code).toBe("passkey");
+    expect((await grant({ cardIds: ["studio-b"] }, true)).body.ok).toBe(true);
+    expect(await table("a")).toEqual([expect.objectContaining({ cardId: "studio-b" })]);
+  });
+  it("does not borrow authority from a second Card with an Ask", async () => {
+    const { object, propose, grant, table } = await setup("bob");
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("direct", { who: "bob", targetKind: "card", targetId: "studio-a", ops: ["client.grant"] }),
+      ),
+    );
+    await propose();
+    expect((await grant({ preview: true })).body.data?.decision).toBe("refuse");
+    expect((await grant()).body.ok).toBe(false);
+    expect(await table("a")).toEqual([]);
+    expect((await grant({ cardIds: ["studio-b"] })).body.data?.decision).toBe("ask");
+  });
+  it("retains the original limit and expires the delegated Wire locally", async () => {
+    const { object, propose, grant, table } = await setup("bob");
+    await inDb(object, (sql) =>
+      putWire(sql, wire("temporary", { who: "bob", endsAt: Date.now() + 48 * HOUR })),
+    );
+    await propose();
+    expect((await grant({ duration: "forever", preview: true })).body.data?.decision).toBe("refuse");
+    expect((await grant({ duration: "1d" })).body.ok).toBe(true);
+    const [row] = await table("b");
+    expect(row?.endsAt).toBeTypeOf("number");
+    await inDb(object, (sql) => deleteWire(sql, "temporary"));
+    expect(await table("b", row!.endsAt! - 1)).toHaveLength(1);
+    expect(await table("b", row!.endsAt!)).toEqual([]);
+  });
+  it("withdraws the pending Ask during Pause and cannot revive it on Resume", async () => {
+    const { object, propose, grant, review, connectionId, table } = await setup("bob");
+    await propose();
+    await grant();
+    const askId = (await review())?.askId;
+    await op(object, "ana", "pause.set", { paused: true });
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.error?.code).toBe("paused");
+    expect((await op(object, "bob", "client.revoke", { connectionId, cardId: null })).body.ok).toBe(true);
+    await op(object, "ana", "pause.set", { paused: false });
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
+    expect(await review()).toMatchObject({ state: "denied" });
+    expect(await table("b")).toEqual([]);
+  });
+  it("keeps connections to the same client independent across retry, direct edits and removal", async () => {
+    const { object, propose, grant, proposal, table, ref, plugin } = await setup();
+    await propose();
+    await grant();
+    const next = crypto.randomUUID();
+    expect((await plugin("client.propose", { ...proposal, connectionId: next })).ok).toBe(true);
+    expect((await grant({ connectionId: next })).body.ok).toBe(true);
+    const before = await table("b");
+    expect(new Set(before.map((row) => row.memberId)).size).toBe(2);
+    const first = before.find((r) => r.connectionId === ref.connectionId)!;
+    const second = before.find((r) => r.connectionId === next)!;
+    const wireId = await inDb(object, (sql) => {
+      const original = [...loadGraph(sql).wires.values()].find(
+        (w) => w.who === first.memberId && w.targetId === "studio-b",
+      )!;
+      putWire(sql, { ...original, ops: ["studio.mcp.read_only"], level: "view" });
+      return original.id;
+    });
+    expect(await table("b")).toEqual([second]);
+    expect((await plugin("client.disconnect", ref)).ok).toBe(true);
+    expect(await inDb(object, (sql) => getWire(sql, wireId))).toMatchObject({ level: "view" });
+    expect(await table("b")).toEqual([second]);
+    expect((await op(object, "ana", "member.delete", { memberId: second.memberId })).body.ok).toBe(true);
+    expect(await table("b")).toEqual([]);
+  });
+  it("returns to the consent page only after proof on the passkey route", async () => {
+    const { object, connectionId } = await setup();
+    const path = "/op/passkey/start?client=" + connectionId;
+    expect((await request(object, "ana", path)).status).toBe(403);
+    expect((await request(object, "ana", path, {}, true)).headers.get("location")).toBe(
+      "https://kit.example.com/ask/client-" + connectionId,
+    );
+    expect(
+      (await request(object, "ana", "/op/passkey/start?client=//elsewhere.example", {}, true)).headers.get(
+        "location",
+      ),
+    ).toBe("https://kit.example.com/");
+  });
+  it("rejects stale requests, lost links and denied consent without creating a Member", async () => {
+    const { object, propose, grant, review, table, ref, plugin } = await setup("bob");
+    await propose();
+    expect(await plugin("client.status", ref, "a", Date.now() + HOUR)).toMatchObject({
+      data: { state: "expired" },
+    });
+    await grant();
+    const askId = (await review())?.askId;
+    await inDb(object, (sql) => deleteWire(sql, "link"));
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
+    expect((await review())?.state).toBe("denied");
+    expect(await table("a")).toEqual([]);
+    expect(
+      await inDb(object, (sql) => findLeaf(loadGraph(sql), "place", "a/studio:client/" + ref.connectionId)),
+    ).toBeNull();
   });
 });

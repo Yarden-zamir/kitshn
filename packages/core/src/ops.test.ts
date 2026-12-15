@@ -6,7 +6,35 @@ import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
 import { decodeOpInput, isOpName, kernelOps, opNames, type OpInput, type OpName } from "./ops.ts";
 
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
+const connectionId = "53ee1365-e893-4908-97b0-3bfa4a9135be";
+const app = { connectionId, cardId: "entry" };
 const samples = {
+  "client.propose": {
+    ...app,
+    initiatorId: "alice",
+    clientName: "Orbit",
+    redirectHost: "orbit.example.com",
+    returnHost: "editor.example.com",
+    returnPath: "/continue",
+    modes: [{ op: "editor.external.read", label: "Read", level: "view", description: "View documents" }],
+  },
+  "client.status": app,
+  "client.disconnect": app,
+  "client.review": { connectionId },
+  "client.preview": {
+    connectionId,
+    cardIds: ["entry"],
+    op: "editor.external.read",
+    duration: "1d",
+  },
+  "client.grant": {
+    connectionId,
+    cardIds: ["entry"],
+    op: "editor.external.read",
+    duration: "1d",
+    review: "review",
+  },
+  "client.revoke": { connectionId, cardId: null },
   "organize.createRoomAndMove": {
     requestId: "first",
     name: "Games",

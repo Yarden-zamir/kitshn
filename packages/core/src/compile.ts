@@ -1,6 +1,6 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
-// the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons, tokens and machines,
-// and of attested place sub-identities in the grant tables only. The `/op` middleware alone enforces `ops` and `asks`.
+// the game-port doors (K-2005). Only full-level, no-ask grants reach those checks. A leased plugin also receives
+// separate client permissions for specific operations. These never count as visitor grants.
 import {
   capabilityConfig,
   capabilityKeys,
@@ -146,6 +146,24 @@ export interface GrantRow {
   readonly needsPasskey: boolean;
 }
 
+/** One operation on one destination. The entry plugin can also see selected destinations on other machines. */
+export interface ClientGrant {
+  readonly memberId: string;
+  readonly entryPlaceId: string;
+  readonly connectionId: string;
+  readonly cardId: string;
+  readonly placeId: string;
+  readonly level: Level;
+  readonly op: string;
+  /** Exclusive end in epoch milliseconds. Even a permanent grant requires a current machine lease. */
+  readonly endsAt: number | null;
+}
+
+export interface ClientGrants {
+  readonly paused: boolean;
+  readonly grants: readonly ClientGrant[];
+}
+
 /** One projection at one instant. Each effective change in the lease gets its own projection. */
 export interface DaemonGrants {
   readonly cardId: CardId;
@@ -167,6 +185,8 @@ export interface DaemonGrants {
   readonly lanPort?: number;
   /** One row per leaf and passkey need, with the highest level. */
   readonly rows: readonly GrantRow[];
+  /** Only the Worker adds this projection, on external cards in a leased policy. */
+  readonly clientGrants?: ClientGrants;
   /**
    * The Active Site of a `site` card that holds `data`, which its daemon serves at `/_kitshn/*` (`MachineSiteBackend`).
    * Missing: the site serves static files only and opens no database.

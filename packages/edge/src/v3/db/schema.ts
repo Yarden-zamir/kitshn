@@ -103,6 +103,11 @@ const actionSchedulesTable = (name: string) => `CREATE TABLE IF NOT EXISTS ${nam
 
 /** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
 export const TABLES = {
+  client_connections: `CREATE TABLE client_connections (
+    id TEXT PRIMARY KEY, entry TEXT NOT NULL, initiator TEXT NOT NULL,
+    expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending','waiting','approved','denied','revoked')),
+    body TEXT NOT NULL CHECK(json_valid(body))
+  )`,
   // The same shape as the v2 `meta`, so both schemas can share it during the in-place import.
   meta: "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   // Schema 4 dropped the `public` column of `rooms` and `cards`: an `everyone` Wire took its place.
@@ -438,6 +443,7 @@ const INDEXES = [
 /** The tables that a later version than 1 makes (`meta` comes before every version). */
 const LATER_TABLES: ReadonlySet<string> = new Set([
   "meta",
+  "client_connections",
   "card_icons",
   "passes",
   "secrets",
@@ -816,6 +822,11 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
         AND CASE WHEN d.type = 'object' THEN json_extract(d.value, '$.iconMode') IN ('type','favicon') ELSE 0 END`,
     TABLES.card_icons,
     "CREATE INDEX card_icons_card ON card_icons (card_id)",
+  ],
+  [
+    TABLES.client_connections,
+    "CREATE INDEX clients_state ON client_connections(state,expires_at)",
+    "CREATE INDEX clients_initiator ON client_connections(initiator,entry,state)",
   ],
 ];
 

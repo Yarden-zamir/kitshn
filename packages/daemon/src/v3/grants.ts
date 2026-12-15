@@ -1,12 +1,15 @@
 // K-706: the grant table of this machine. The Worker pushes `placeGrantTable` from `@kitshn/core`; the daemon answers
 // `check` for its plugins from it, so no plugin parses an Access token or evaluates a Wire. Only full-level, no-ask
-// grants of persons, tokens and places reach this table; the `/op` middleware alone enforces `ops` and `asks` Wires.
+// grants of persons, tokens and places reach `check`. Client permissions stay separate from visitor access.
 import {
   accessPathOrder,
   atLeast,
+  externalCapability,
   type CardId,
+  type ClientGrants,
   type DaemonGrants,
   type DaemonVerifier,
+  type GrantRow,
   type Level,
   type ReachVerifier,
 } from "@kitshn/core/client";
@@ -42,10 +45,12 @@ export class GrantTable {
   policyTime = () => Date.now();
   validUntil = Infinity;
   #tables = new Map<CardId, PlacedGrants>();
+  #clients = new Map<CardId, ClientGrants>();
   /** The place of each machine's Access service token client id, as the Worker pushed it. */
   #places = new Map<string, CardId>();
   #hash: string | null = null;
   readonly #listeners = new Set<GrantsListener>();
+  readonly #plugins = new Set<GrantsListener>();
 
   get hash() {
     return this.#hash;
@@ -58,22 +63,48 @@ export class GrantTable {
     places: readonly PlaceClient[] = [],
     validUntil = Infinity,
   ): readonly CardId[] {
-    const next = new Map(tables.map((table) => [table.cardId, table]));
+    const next = new Map<CardId, PlacedGrants>();
+    const clients = new Map<CardId, ClientGrants>();
+    for (const { clientGrants, ...table } of tables) {
+      next.set(table.cardId, table);
+      if (clientGrants && Number.isFinite(validUntil)) clients.set(table.cardId, clientGrants);
+    }
     if (next.size !== tables.length) throw new Error("the grant table names a card twice");
     this.validUntil = validUntil;
     const before = JSON.stringify([...this.#places]);
     this.#places = new Map(places.map((place) => [place.clientId, place.placeId]));
     const remapped = before !== JSON.stringify([...this.#places]);
     const changed = changedCards(this.#tables, next, remapped);
+    // A client revocation must reach the plugin without closing unrelated visitor tunnels on this card.
+    const pluginChanges = [...new Set([...changed, ...changedCards(this.#clients, clients, false)])];
     this.#tables = next;
+    this.#clients = clients;
     this.#hash = hash;
     if (changed.length > 0) for (const listener of this.#listeners) listener(changed);
+    if (pluginChanges.length > 0) for (const listener of this.#plugins) listener(pluginChanges);
     return changed;
   }
 
   onChange(listener: GrantsListener): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  onPluginChange(listener: GrantsListener): () => void {
+    this.#plugins.add(listener);
+    return () => this.#plugins.delete(listener);
+  }
+
+  clientGrants(plugin: string, cardId: CardId): ClientGrants | null {
+    if (
+      this.policyTime() >= this.validUntil ||
+      !this.get(cardId)?.capabilities?.includes(externalCapability(plugin))
+    )
+      return null;
+    const clients = this.#clients.get(cardId);
+    if (!clients) return null;
+    // A card can hold more than one external capability.
+    return { paused: clients.paused, grants: clients.grants.filter(({ op }) => op.startsWith(plugin + ".")) };
   }
 
   /** The number of cards that the table names. */
@@ -109,21 +140,25 @@ export class GrantTable {
    * Whether the visitor reaches the card at `level`, and why not. A card that the table does not name gets nothing:
    * the Worker has not placed it on this machine.
    */
-  check(cardId: CardId, visitor: Visitor | null, level: Level): Pick<Checked, "allowed" | "reason"> {
+  check(
+    cardId: CardId,
+    visitor: Visitor | null,
+    level: Level,
+  ): Pick<Checked, "allowed" | "reason"> & { grant?: GrantRow } {
     const refuse = (reason: string) => ({ allowed: false, reason });
     const table = this.get(cardId);
     if (table === null) return refuse("the card is not placed on this machine");
+    const rows = visitor
+      ? table.rows.filter((row) => row.verifier === visitor.verifier && row.externalId === visitor.externalId)
+      : [];
+    const enough = rows.filter((row) => atLeast(row.level, level));
+    const grant = enough.find((row) => !row.needsPasskey || visitor?.passkey);
+    if (grant) return { allowed: true, reason: null, grant };
     if (table.public && level === "view") return { allowed: true, reason: null };
     if (visitor === null) return refuse("no valid visitor token");
-    const rows = table.rows.filter(
-      (row) => row.verifier === visitor.verifier && row.externalId === visitor.externalId,
-    );
     if (rows.length === 0) return refuse("the visitor holds no grant on this card");
-    const enough = rows.filter((row) => atLeast(row.level, level));
     if (enough.length === 0) return refuse(`the visitor holds less than ${level}`);
-    if (!enough.some((row) => !row.needsPasskey || visitor.passkey))
-      return refuse("this grant needs a passkey login");
-    return { allowed: true, reason: null };
+    return refuse("this grant needs a passkey login");
   }
 }
 

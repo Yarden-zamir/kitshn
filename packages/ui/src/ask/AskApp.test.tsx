@@ -50,6 +50,31 @@ const status = () =>
   screen.getByText(/^(PENDING|APPROVED|DENIED|EXPIRED)$/, { selector: ".tag" }).textContent;
 
 describe("AskApp", () => {
+  it("binds a lasting app grant to its review without describing access as one use", async () => {
+    const effect = "Orbit gains read access on Desk for 7 days.";
+    const { source } = await mount([
+      makeAsk({ op: "client.grant", oneUse: true, review: "grant-review", effects: [effect] }),
+    ]);
+    expect(screen.getByText(effect)).toBeTruthy();
+    expect(screen.queryByLabelText("Duration")).toBeNull();
+    await press("Approve access");
+    expect(screen.getByText("App access approval queued")).toBeTruthy();
+    await wait(UNDO_MS);
+    expect(source.answer).toHaveBeenCalledExactlyOnceWith(
+      {
+        askId: "ask-1",
+        answer: "approve",
+        review: "grant-review",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      },
+      { passkey: false, keepalive: false },
+    );
+    expect(screen.getByText("App access approved")).toBeTruthy();
+    expect(screen.queryByText(/once/i)).toBeNull();
+  });
+
   it("queues approval with Undo, sends after 5 s, then shows the countdown and revokes the Wire", async () => {
     const { source } = await mount([makeAsk({ requested: "1h" })]);
     expect(status()).toBe("PENDING");

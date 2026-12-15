@@ -179,7 +179,11 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
     // Outside the transition: an update inside an async action waits for the action to end.
     setUndoToast({
       text:
-        input.answer === "deny" ? "Denial queued" : `Approval queued · ${DURATIONS[input.duration].label}`,
+        input.answer === "deny"
+          ? "Denial queued"
+          : ask.op === "client.grant"
+            ? "App access approval queued"
+            : `Approval queued · ${DURATIONS[input.duration].label}`,
       askId: input.askId,
     });
     void (async () => {

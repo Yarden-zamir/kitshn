@@ -71,11 +71,27 @@ For `organize.createRoomAndMove`, the [planner](../../packages/core/src/organize
 
 The [compiler](../../packages/core/src/compile.ts) projects eligible grants into Access and machine policy. The kernel enforces operation scopes and approval conditions. [Pause](../internals/history-and-pause.md#the-pause) blocks new work while it permits reads and specific access reductions. Lockdown also restricts public exposure.
 
+#### External app connections
+
+A registered plugin can submit a [proposal](../../packages/edge/src/v3/kernel/client-grants.ts) for a visitor of its own Card. The plugin keeps OAuth credentials, client registration and the browser continuation. The Worker validates the return host against that plugin's accepted tunnel and returns only the connection ID. The plugin rechecks the original browser and reads the decision before it completes OAuth.
+
+The person confirms a mode, a lifetime and explicit target Cards. The kernel checks `client.grant` on each target. Confirmation must match the previewed Cards, mode, duration and approval route. An Ask routes to a common approver. Direct consent or the final answer creates one connection Member and all scoped Wires in a single transaction. A connection Member has a separate identity under the entry machine. It cannot sign in through Access or a normal plugin attestation.
+
+The entry receives the selected destinations through its policy lease. Each destination receives its own grant. Each application checks that grant, the authenticated source machine and the existing link limits. A client operation cannot grant machine access. Token renewal never extends a Wire. Changes to the grantor's own Wires leave prior grants intact.
+
+| State | Confirm or answer | Cancel or withdraw | Retry or interruption |
+| --- | --- | --- | --- |
+| Proposed | Check every Card and grant directly or queue one Ask | Deny without a Member | Resume the same proposal before expiry |
+| Waiting | Recheck the request and all grants at approval | Close the Ask | Read the existing decision |
+| Approved | Reject duplicate consent | Remove one or all original grants | Resume OAuth within its own window |
+| Denied, expired or revoked | Require a new request | Leave access closed | Never create a second grant |
+| Paused | Refuse new work | Allow reductions | Recheck after Resume |
+
 ### 2.3 Requests & Approvals (`Asks`)
 
 The [kernel](../../packages/edge/src/v3/kernel/asks.ts) computes redacted effects. It binds the decision to the caller, input, requirements, material state and approver choices. A caller's intent provides context only. The kernel checks both parties again before it spends consent. A material change requires fresh review.
 
-An Ask expires after 24 hours. The [store](../../packages/edge/src/v3/db/store.ts) reuses a matching pending Ask before it applies the limit of ten per caller. Anonymous visitors share that limit. Each new anonymous request gets a private `continuation`. Repeat the same call with `_continuation` to claim its answer. The Ask ID alone grants nothing.
+A connection Ask expires with the ten-minute proposal. Other Asks expire after 24 hours. The [store](../../packages/edge/src/v3/db/store.ts) reuses a matching pending Ask before it applies the limit of ten per caller. Anonymous visitors share that limit. Each new anonymous request gets a private `continuation`. Repeat the same call with `_continuation` to claim its answer. The Ask ID alone grants nothing.
 
 Anonymous requests, Room organization, Site releases and [new Wires that require the approver’s authority](../internals/agent-rights.md#consent-and-revocation) allow one use only. Other approvals can create timed or permanent Wires. A one-time answer can still authorize a lasting change, such as a first deploy that grants the repo control. The original approver can [revoke unchanged grants together](../internals/agent-rights.md#consent-and-revocation).
 

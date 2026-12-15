@@ -214,6 +214,13 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     case "ask.answer":
     case "ask.cancel":
     case "organize.createRoomAndMove":
+    case "client.propose":
+    case "client.status":
+    case "client.disconnect":
+    case "client.preview":
+    case "client.review":
+    case "client.grant":
+    case "client.revoke":
     case "command.status":
     case "ask.read":
     case "change.undo":

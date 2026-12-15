@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { machinePolicy, compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
 import { buildGraph } from "./build.ts";
+import { isActive } from "./audience.ts";
 import { capabilityConfigProblem, capabilitySpec } from "./capabilities.ts";
 import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
 import { C, card, leaf, onCard, onRoom, room, wire, world, type WireOptions } from "./testkit.ts";
@@ -264,6 +265,26 @@ it("retains independent authority and only schedules effective level changes", (
       { at: 20, value: ["view", true] },
       { at: 30, value: ["view", false] },
     ],
+  });
+});
+
+it("reprojects an entry machine when only a scoped Wire on another machine expires", () => {
+  const scoped = wire("remote", onCard("away"), "alice", { ops: ["t3.mcp.read"], endsAt: 10 });
+  const graph = buildGraph(
+    world([scoped], {
+      cards: [card("other", "home", { place: true }), card("away", "home", { placeId: "other" })],
+    }),
+  );
+  const entry = C("box");
+  expect([...placeGrantTable(graph, entry, 1).values()]).toEqual([
+    ...placeGrantTable(graph, entry, 10).values(),
+  ]);
+  expect(compileAccess(graph, C("away"), 1).allow).toEqual([]);
+  expect(daemonGrants(graph, C("away"), 1).rows).toEqual([]);
+  expect(machinePolicy(graph, 1, 50, (at) => (isActive(scoped, at) ? [scoped.targetId] : []))).toEqual({
+    current: ["away"],
+    transitions: [{ at: 10, value: [] }],
+    expiresAt: 50,
   });
 });
 

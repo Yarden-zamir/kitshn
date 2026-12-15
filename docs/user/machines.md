@@ -69,6 +69,20 @@ The second host needs one separate Access path application with an unconditional
 - Discovery uses `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource/mcp`.
 - Kitshn also forwards POST to `/oauth/mcp/register`, `/oauth/mcp/token` and `/mcp`. It forwards DELETE only to `/mcp` so a client can close its session. T3 checks OAuth requests and MCP credentials.
 
+### Connect an external app
+
+Use the MCP OAuth address in a compatible app. Sign in to T3. Kitshn shows the client name, the domain that receives the OAuth response and the entry Card. The app supplies its name. Check the domain before you continue.
+
+1. Select the destination Cards. Select the entry Card only if you want to share its own threads too.
+2. Pick the mode and duration. Full access lets an agent run commands and edit files without routine prompts. It grants no general Kitshn administration rights.
+3. Confirm the grant or send the Ask. If a Wire requires fresh proof, use your passkey. Kitshn returns you to the original app.
+
+Each target requires control for `client.grant`, either directly or through an Ask. The grantor must hold the selected rights for the whole duration. A common eligible approver must cover all selected Cards in one Ask. The link to each destination still limits access. A standard link cannot change an existing thread that someone else started.
+
+If the phone closes, reopen the request while it remains valid. The consent window lasts ten minutes. **Approved** means Kitshn saved the Wires. The app still needs to finish OAuth. If the request expires after approval, check the saved grants before you reconnect.
+
+Open the connection page to remove one destination or withdraw the whole connection. The original approver can also withdraw the grants from the Ask. A separate connection to the same app keeps its own access. Pause stops new work and forwarding. Lockdown also closes external access. Disconnected machines stop accepting delegated access when their local policy expires. Revocation does not undo completed work.
+
 ## If setup stops
 
 - **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.

@@ -1251,6 +1251,7 @@ export const putSecretIfAbsent = (sql: SqlStorage, name: string, value: string):
 
 /** Tables that never leave the Durable Object in the R2 state export. */
 export const EXPORT_EXCLUDED = [
+  "client_connections",
   "values",
   "passes",
   "secrets",
