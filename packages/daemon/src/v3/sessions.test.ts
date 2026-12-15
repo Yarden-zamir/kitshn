@@ -606,7 +606,7 @@ describe("the session endpoint", () => {
   });
 
   it("drops the .part file of a beam whose Session closes before the end of the file", async () => {
-    const inbox = join(tempFolder(), "inbox");
+    const inbox = tempFolder();
     const host = new PluginHost([beamPlugin({ inbox, notify: () => {}, log: () => {} })]);
     const input = { cardId: C("m1"), filename: "big.bin", size: 1000 };
     const { port } = endpoint(
