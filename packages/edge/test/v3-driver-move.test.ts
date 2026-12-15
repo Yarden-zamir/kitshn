@@ -127,7 +127,7 @@ const plantScript = (object: string, script: string) =>
  * and `api` (a Compose app on the machine `box`), and controls the Room Deployments only once ana approves. `web`
  * holds the secret TOKEN. The repo acme/other controls both cards and the Room outright, but deployed neither.
  */
-async function seed() {
+async function seed(offlineZones = false) {
   const object = crypto.randomUUID();
   await inDb(object, (sql) => {
     putRoom(sql, { id: "deployments", parentRoomId: null, name: "Deployments" });
@@ -198,6 +198,10 @@ async function seed() {
     putRoom(sql, { id: "elsewhere", parentRoomId: null, name: "Elsewhere" });
     sqlCfKv(sql).put("web" as never, "CACHE", "ns-cache");
   });
+  if (offlineZones)
+    await runInDurableObject(stub(object), (instance) => {
+      instance.offlineZones = true;
+    });
   const set = await op(object, ana, "secrets.set", {
     cardId: "web",
     key: "TOKEN",
@@ -270,6 +274,29 @@ async function routed(object: string, id: string) {
 }
 
 describe("moving a card to a site (release.deploy)", () => {
+  it("retains only the existing Site apex when releasing without reconciliation", async () => {
+    const object = await seed(true);
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        card("legacy", {
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: { driver: "site", hostnames: ["example.com"] } },
+        }),
+      );
+    });
+    for (const hostname of ["kit.example.com", "kitshn-s-box.example.com", "outside.test"]) {
+      const refused = await op(object, ana, "release.deploy", toSite("legacy", [hostname]));
+      expect(refused.body.error?.code, hostname + JSON.stringify(refused.body)).toBe("refused");
+    }
+    const ref = await publish(object, ana, toSite("legacy", ["example.com"]));
+    expect(await inDb(object, (sql) => activeSiteRevision(sql, "legacy"))).toBe(ref.revision);
+    const other = await seed(true);
+    expect((await op(other, ana, "release.deploy", toSite("web", ["example.com"]))).body.error?.code).toBe(
+      "refused",
+    );
+  });
   it("skips a pull request run with a note, refuses a caller with no login, and leaves the card as it is", async () => {
     const object = await seed();
     const preview = await op(

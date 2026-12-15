@@ -119,7 +119,7 @@ import {
   type BucketLister,
 } from "./backup.ts";
 import { deployPlugin, type DeployPluginConfig } from "./deploy.ts";
-import { claimedHostnames } from "./hosts.ts";
+import { claimedHostnames, retainedSiteHosts } from "./hosts.ts";
 import {
   syncZoneCards,
   zoneClaimRefusal,
@@ -1570,13 +1570,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     cardId: CardId,
     hostnames: readonly string[],
     claimant?: HostClaimant,
+    siteRelease = false,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
     const claimed = claimedHostnames(sql, graph);
+    const retained = siteRelease ? retainedSiteHosts(graph, cardId) : [];
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, true);
+      this.validateCardHostname(host, true, retained.includes(host));
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
@@ -2002,6 +2004,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = releasePlugin({
       ...deployConfig,
+      validateHostnames: (cardId, hostnames, claimant) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),

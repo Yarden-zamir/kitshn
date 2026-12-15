@@ -147,8 +147,7 @@ import { executionContext, type ExecutionCause, jobAudience, type Broadcast } fr
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
-import { FilesData, siteHostnames } from "../plugins/files.ts";
-import { claimedHostnames, configHostnames } from "./hosts.ts";
+import { claimedHostnames, configHostnames, retainedSiteHosts } from "./hosts.ts";
 import {
   CapabilityError,
   checkNewCard,
@@ -738,14 +737,7 @@ async function run(
         ? call.input.config
         : undefined;
   const siteHosts = workload?.driver === "site" ? configHostnames(workload) : [];
-  const previous =
-    siteHosts.length && claim?.cardId
-      ? graph.cards.get(claim.cardId)?.capabilities.workload?.config
-      : undefined;
-  const retained =
-    previous?.driver === "site" && Schema.is(FilesData)(previous)
-      ? siteHostnames(previous).map((host) => host.toLowerCase())
-      : [];
+  const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
   for (const host of claim?.hostnames ?? [])
     plugins.validateCardHostname?.(host, siteHosts.includes(host), retained.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
