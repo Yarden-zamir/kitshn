@@ -13,7 +13,8 @@ import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
-import { type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
+import { MachinePolicy } from "./policy.ts";
+import { decodeWorkerMessage, type LocalStatus, V3_PROTOCOL } from "./protocol.ts";
 import { OWNER_ONLY, type SocketAccess, exposureProblem, servePlugins, socketAccess } from "./socket.ts";
 import { C, owner, tempFolder, until } from "./testkit.ts";
 
@@ -222,6 +223,110 @@ describe("local plugin socket", () => {
     expect(await client.reply("check")).toMatchObject({ ok: true, data: { allowed: false, visitor: null } });
   });
 
+  it("isolates leased client permissions by local card and plugin, including remote destinations", async () => {
+    const { path, calls, grants, access, reach } = await setup();
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    const read = (id: string, cardId = "entry") => {
+      client.send({ type: "client-grants", id, cardId });
+      return client.reply(id);
+    };
+    const local = {
+      memberId: "client-1",
+      entryPlaceId: "m1",
+      connectionId: "connection",
+      cardId: "entry",
+      placeId: "m1",
+      level: "use" as const,
+      op: "t3code.mcp.read",
+      endsAt: null,
+    };
+    const remote = { ...local, cardId: "remote", placeId: "m2", endsAt: 45_000 };
+    const other = { ...local, op: "t3.mcp.read", memberId: "different" };
+    const entry = {
+      cardId: C("entry"),
+      capabilities: ["external:t3code", "external:t3"],
+      public: false,
+      rows: [],
+    };
+    const active = { paused: false, grants: [local, remote, other] };
+    grants.replace([{ ...entry, clientGrants: active }], "legacy");
+    expect(await read("unleased")).toMatchObject({ ok: false });
+    let now = 1_000;
+    const policy = new MachinePolicy(
+      { grants, access, reach, sync: async () => {}, log: () => {}, close: () => {} },
+      () => now,
+      () => 0,
+    );
+    onTestFinished(() => policy.clear());
+    const push = async (revision: number, clientGrants?: typeof active) => {
+      const message = decodeWorkerMessage({
+        type: "grants",
+        hash: String(revision),
+        places: [],
+        policy: {
+          revision,
+          issuedAt: 1_000,
+          expiresAt: 90_000,
+          teamDomain: null,
+          cards: [],
+          peers: [],
+          revoked: [],
+          transitions: [],
+        },
+        tables: [
+          { ...entry, ...(clientGrants ? { clientGrants } : {}) },
+          { ...entry, cardId: "other", capabilities: ["external:t3"], clientGrants: active },
+        ],
+      });
+      if (message.type !== "grants" || !message.policy) throw new Error("missing policy");
+      return policy.apply(message.policy, { tables: message.tables, places: [], peers: [], revoked: [] });
+    };
+    expect(await push(1)).toBe(true);
+    expect(await read("old-worker")).toMatchObject({ ok: false });
+    client.received.length = 0;
+    const changed = async (id: string) => {
+      const reply = await read(id);
+      expect(client.received.splice(0).filter((message) => message["type"] === "grants-changed")).toEqual([
+        { type: "grants-changed", cardIds: ["entry"] },
+      ]);
+      return reply;
+    };
+    const visitors: unknown[] = [];
+    grants.onChange((ids) => visitors.push(ids));
+    expect(await push(2, active)).toBe(true);
+    expect(await changed("active")).toEqual({
+      type: "reply",
+      id: "active",
+      ok: true,
+      data: { paused: false, grants: [local, remote] },
+    });
+    for (const id of ["other", "remote", "missing"])
+      expect(await read(id, id)).toMatchObject({
+        ok: false,
+        error: "no current client policy for this integration and card",
+      });
+    expect(grants.check(entry.cardId, null, "view").allowed).toBe(false);
+    expect(await push(3, { ...active, paused: true })).toBe(true);
+    expect((await changed("pause"))["data"]).toEqual({ paused: true, grants: [local, remote] });
+    expect(await push(4, { paused: true, grants: [] })).toBe(true);
+    expect((await changed("lockdown"))["data"]).toEqual({ paused: true, grants: [] });
+    expect(await push(5, active)).toBe(true);
+    expect((await changed("resume"))["data"]).toEqual({ paused: false, grants: [local, remote] });
+    now = 45_000;
+    expect((await changed("wake"))["data"]).toEqual({ paused: false, grants: [local] });
+    expect(await push(6, { paused: false, grants: [] })).toBe(true);
+    expect(await push(5, active)).toBe(false);
+    expect((await changed("revoked"))["data"]).toEqual({ paused: false, grants: [] });
+    expect(visitors).toEqual([]);
+    expect(await push(7, active)).toBe(true);
+    expect((await changed("replaced"))["data"]).toEqual({ paused: false, grants: [local] });
+    now = 90_000;
+    expect(await changed("expired")).toMatchObject({ ok: false });
+    expect(calls).toEqual([]);
+  });
+
   it("tells a plugin to recheck its own visitors when only the Access cutoff changes", async () => {
     const { path, grants, access } = await setup();
     const cardId = C("app");
@@ -276,9 +381,10 @@ describe("local plugin socket", () => {
     client.send({ type: "check", id: "c3", cardId: "app", level: "view", headers: {} });
     expect((await client.reply("c1"))["data"]).toMatchObject({
       allowed: true,
-      visitor: { externalId: "ann@x.io" },
+      visitor: { externalId: "ann@x.io", leafId: "ann" },
     });
     expect((await client.reply("c2"))["data"]).toMatchObject({ allowed: false });
+    expect((await client.reply("c2"))["data"]).not.toHaveProperty("visitor.leafId");
     expect((await client.reply("c2"))["data"]).toMatchObject({
       reason: "the visitor holds less than control",
     });
@@ -413,8 +519,16 @@ describe("local plugin socket", () => {
     const denied = (await client.reply("c3"))["data"];
     expect(denied).toMatchObject({ reason: "this grant needs a passkey login" });
     expect(denied).not.toHaveProperty("visitor.displayName");
+    expect(denied).not.toHaveProperty("visitor.leafId");
     expect((await client.reply("c4"))["data"]).toMatchObject({
       reason: "the card is outside this integration's scope",
+    });
+    grants.replace([{ ...grants.get(C("app"))!, public: true }], "public");
+    client.send({ type: "check", id: "public", cardId: "app", level: "view", headers: passkey });
+    expect((await client.reply("public"))["data"]).toEqual({
+      allowed: true,
+      visitor: { verifier: "person", externalId: "pk@x.io", passkey: false },
+      reason: null,
     });
   });
 
@@ -509,7 +623,7 @@ describe("local plugin socket", () => {
     expect(await client.reply("o1")).toMatchObject({ ok: false, askId: "ask-1" });
   });
 
-  it("lets a bare call-op reach only the plugin's own card lifecycle", async () => {
+  it("limits bare card operations to the plugin's own capability", async () => {
     const { path, calls, key } = await setup();
     const client = pluginClient(path);
     client.send(t3);

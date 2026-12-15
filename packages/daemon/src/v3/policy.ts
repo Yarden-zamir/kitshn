@@ -20,6 +20,7 @@ export class MachinePolicy {
   #clockOffset = 0;
   #revoked: readonly JobId[] | null = null;
   #policy: Policy | null = null;
+  #view: PolicyView | null = null;
   #timer?: ReturnType<typeof setTimeout>;
   #index = 0;
   #application: Promise<void> = Promise.resolve();
@@ -105,19 +106,37 @@ export class MachinePolicy {
     let view = initial;
     while (this.#index < policy.transitions.length && policy.transitions[this.#index]!.at <= now)
       view = policy.transitions[this.#index++]!.value;
-    this.#next = policy.transitions[this.#index]?.at ?? policy.expiresAt;
-    this.#timer = setTimeout(() => this.#advance(), this.#next - now);
+    const deadline = policy.transitions[this.#index]?.at ?? policy.expiresAt;
+    this.#next = deadline;
+    const current = view ?? this.#view;
+    if (!current) return this.clear();
+    // The Worker projects Wire transitions across machines. Enforce each client's own end too, even if
+    // the link drops and no transition names that time. Leave unrelated ports on their original deadline.
+    const tables = current.tables.map((table) => {
+      if (!table.clientGrants) return table;
+      const grants = table.clientGrants.grants.filter(({ endsAt }) => {
+        if (endsAt === null) return true;
+        if (endsAt <= now) return false;
+        this.#next = Math.min(this.#next, endsAt);
+        return true;
+      });
+      return { ...table, clientGrants: { ...table.clientGrants, grants } };
+    });
+    this.#view = { ...current, tables };
+    this.#timer = setTimeout(() => this.#advance(), Math.ceil(this.#next - now));
     this.#timer.unref?.();
-    if (!view) return;
     const { grants, access, reach, close } = this.targets;
-    if (new Set(view.tables.map((table) => table.cardId)).size !== view.tables.length) {
-      this.clear();
-      this.targets.log("Duplicate card in machine policy. Protected access stays closed.");
-      return;
+    if (view) {
+      if (new Set(tables.map((table) => table.cardId)).size !== tables.length) {
+        this.clear();
+        this.targets.log("Duplicate card in machine policy. Protected access stays closed.");
+        return;
+      }
+      access.replace(policy.teamDomain, policy.cards);
+      reach.replace(view.peers);
     }
-    access.replace(policy.teamDomain, policy.cards);
-    reach.replace(view.peers);
-    grants.replace(view.tables, String(policy.revision), view.places, this.#next);
+    grants.replace(tables, String(policy.revision), current.places, deadline);
+    if (!view) return;
     this.#revoked = view.revoked;
     if (view.revoked === null || view.revoked.length > 0) close(view.revoked, false);
     this.#sync();
@@ -126,6 +145,7 @@ export class MachinePolicy {
   clear() {
     clearTimeout(this.#timer);
     this.#policy = null;
+    this.#view = null;
     const { grants, access, reach, close } = this.targets;
     access.replace(null, []);
     reach.replace([]);

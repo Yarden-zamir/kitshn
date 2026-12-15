@@ -1,0 +1,125 @@
+.client-page {
+  min-height: 100dvh;
+  padding: clamp(10px, 3vw, 32px) 12px;
+  display: grid;
+  place-items: center;
+}
+.client-panel {
+  display: grid;
+  width: min(100%, 32rem);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: clamp(14px, 4vw, 24px);
+  overflow-wrap: anywhere;
+  font-size: 0.87rem;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  box-shadow: var(--shadow);
+}
+.client-panel p {
+  margin: 0;
+}
+.client-head,
+.client-cards,
+.client-target,
+.client-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.client-head {
+  font-size: 1.15rem;
+  letter-spacing: -0.04em;
+}
+.client-head .tag,
+.client-target .btn {
+  margin-left: auto;
+}
+.client-intro,
+.client-section,
+.client-problem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.client-intro {
+  gap: 4px;
+  padding-bottom: 14px;
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.client-intro h1 {
+  font-size: 1.45rem;
+  line-height: 1.15;
+  margin-bottom: 5px;
+}
+.client-intro .muted {
+  margin-right: 4px;
+}
+.client-intro .mono {
+  font-weight: 600;
+  font-size: 0.9em;
+}
+.client-cards,
+.client-panel .seg,
+.client-actions {
+  flex-wrap: wrap;
+}
+.client-cards .toggle {
+  padding: 6px 10px;
+  min-height: 44px;
+  border-radius: var(--r-ctl);
+  border: var(--bw) solid var(--border);
+}
+.client-cards .toggle:has(:checked) {
+  background: var(--tint);
+}
+.client-panel .seg button {
+  flex: 1 1 auto;
+  white-space: normal;
+  min-height: 40px;
+}
+.client-panel .seg button[aria-pressed="true"]:hover {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+@media (min-width: 560px) {
+  .client-panel .seg button {
+    flex-basis: 5rem;
+    padding-inline: 4px;
+  }
+}
+.client-target {
+  padding-top: 8px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.client-target .btn {
+  min-height: 44px;
+}
+.client-actions {
+  padding: 10px 0 max(6px, env(safe-area-inset-bottom));
+  border-top: var(--bw) solid var(--hairline);
+  background: var(--surface);
+}
+.client-actions .btn {
+  flex: 1 1 auto;
+  min-height: 48px;
+  white-space: normal;
+  font-size: 0.9rem;
+}
+.client-actions .primary {
+  flex-grow: 3;
+}
+.client-problem {
+  padding: 10px;
+  background: var(--raised);
+  border-left: 4px solid var(--coral);
+}
+@media (max-width: 420px) {
+  .client-panel {
+    gap: 12px;
+  }
+  .client-panel .seg button {
+    padding-inline: 6px;
+  }
+}

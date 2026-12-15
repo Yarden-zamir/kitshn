@@ -218,6 +218,12 @@ export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number
 
 /** Kernel ops that the kernel gates with records outside the graph (an Ask, a change). */
 export const RECORD_GATED_OPS = [
+  "client.propose",
+  "client.status",
+  "client.disconnect",
+  "client.review",
+  "client.preview",
+  "client.revoke",
   "ask.answer",
   "ask.cancel",
   "ask.read",
@@ -239,6 +245,8 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
   const admin = () => control(roomTarget(KITSHN_ROOM_ID));
   const room = (roomId: RoomId) => control(roomTarget(roomId));
   switch (call.op) {
+    case "client.grant":
+      return call.input.cardIds.map((id) => control(cardTarget(id)));
     case "organize.createRoomAndMove":
       return organizeRequirements(graph, call.input);
     case "card.create":

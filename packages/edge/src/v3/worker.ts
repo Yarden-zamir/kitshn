@@ -765,7 +765,7 @@ export async function serveAssets(request: Request, assets: Fetcher | undefined)
   const framed = new Response(asset.body, asset);
   framed.headers.set("x-frame-options", "DENY");
   framed.headers.append("content-security-policy", "frame-ancestors 'none'");
-  if (joinPage) {
+  if (joinPage || url.pathname.startsWith("/ask/client-")) {
     // The invite code is in the fragment, which no request carries; these keep the page out of caches and referrers.
     framed.headers.set("cache-control", "no-store");
     framed.headers.set("referrer-policy", "no-referrer");

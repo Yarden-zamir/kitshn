@@ -90,12 +90,14 @@ export function attestTtl(ttlMs: number | undefined): number {
   return Math.min(ttlMs, ATTEST_MAX_TTL_MS);
 }
 
-/** The ops that a plugin may call with the machine's own identity, with no attested subject (bare `call-op`). */
 /**
  * The ops that a plugin may call with the machine's own identity, with no attested subject (bare `call-op`). They reach
  * only cards that hold the plugin's own `external:<plugin>` capability.
  */
 export const BARE_PLUGIN_OPS = [
+  "client.propose",
+  "client.status",
+  "client.disconnect",
   "card.create",
   "card.set_data",
   "card.set_capability",

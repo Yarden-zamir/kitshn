@@ -1,5 +1,5 @@
-import { describe, expect, it, onTestFinished } from "vitest";
-import { LEASE_MS, type JobId } from "@kitshn/core/client";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { LEASE_MS, type ClientGrant, type JobId } from "@kitshn/core/client";
 import { MachinePolicy } from "./policy.ts";
 import { GrantTable, AccessTable } from "./grants.ts";
 import { ReachTable, linkTarget } from "./link.ts";
@@ -55,6 +55,49 @@ function setup(sync = async () => {}) {
   return { grants, access, reach, policy, initial, snapshot, closed, clock };
 }
 describe("machine policy", () => {
+  it("notifies idle plugins at client and Wire boundaries without a Worker connection", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const { policy, grants, initial, snapshot, clock } = setup();
+    const remote = {
+      memberId: "client",
+      entryPlaceId: "home",
+      connectionId: "connection",
+      cardId: "remote",
+      placeId: "away",
+      level: "control" as const,
+      op: "t3.mcp.full",
+      endsAt: null,
+    };
+    const timed = { ...remote, cardId, placeId: "home", endsAt: clock.now + 10_000 };
+    const leased = (rows: readonly ClientGrant[]): PolicyView => ({
+      ...initial,
+      tables: [
+        {
+          ...initial.tables[0]!,
+          capabilities: ["external:t3"],
+          clientGrants: { paused: false, grants: rows },
+        },
+      ],
+    });
+    const transitions = [{ at: clock.now + 20_000, value: leased([]) }];
+    expect(await policy.apply({ ...snapshot, transitions }, leased([remote, timed]))).toBe(true);
+    const updates: unknown[] = [];
+    grants.onPluginChange((ids) => updates.push([ids, grants.clientGrants("t3", cardId)]));
+    clock.elapsed += 10_000;
+    vi.advanceTimersByTime(10_000);
+    expect(updates).toEqual([[[cardId], { paused: false, grants: [remote] }]]);
+    clock.elapsed = 19_999.5;
+    expect(grants.clientGrants("t3", cardId)).toEqual({ paused: false, grants: [remote] });
+    clock.elapsed = 20_000;
+    vi.advanceTimersByTime(10_000);
+    expect(updates.at(1)).toEqual([[cardId], { paused: false, grants: [] }]);
+    clock.elapsed = LEASE_MS;
+    vi.advanceTimersByTime(LEASE_MS - 20_000);
+    expect(updates.at(2)).toEqual([[cardId], null]);
+    expect(updates).toHaveLength(3);
+  });
+
   it("applies the strongest surviving grant on wake, then closes every protected path at the deadline", async () => {
     const { grants, access, reach, policy, initial, snapshot, closed, clock } = setup();
     const link = () => linkTarget(reach, new URL("https://host/mac/session?pass=x"), "https", "example.com");

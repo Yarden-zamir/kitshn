@@ -14,6 +14,7 @@ import {
   cardTarget,
   daemonGrants,
   evaluateRule,
+  externalPluginOf,
   getLeaf,
   higherLevel,
   isOpName,
@@ -81,6 +82,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 import * as store from "../db/store.ts";
 import { signedOutAt } from "./content.ts";
 import { MachineAccess } from "./machine-access.ts";
+import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
@@ -1372,11 +1374,15 @@ export class ConnectBridge {
       }
     const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
+      const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at);
       const tables = withMeshProxies(
         graph,
         placeId,
         [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
           ...table,
+          ...(table.capabilities?.some((key) => externalPluginOf(key) !== null)
+            ? { clientGrants: { paused: mode !== "off", grants: clients?.get(table.cardId) ?? [] } }
+            : {}),
           ...(table.capabilities?.includes("external:t3")
             ? {
                 rows: table.rows.map((row) => {

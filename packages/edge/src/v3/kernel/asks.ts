@@ -94,12 +94,27 @@ const TransitionSchema = Schema.Struct({
 export const PlaceCriteriaSchema = Schema.Struct({ runsOn: Schema.optionalKey(RunOnTargetSchema) });
 export type PlaceCriteria = typeof PlaceCriteriaSchema.Type;
 
+const ClientWire = Schema.Struct({
+  id: Schema.String.pipe(Schema.brand("WireId")),
+  targetKind: Schema.Literal("card"),
+  targetId: Schema.String.pipe(Schema.brand("CardId")),
+  who: Schema.String.pipe(Schema.brand("MemberId")),
+  level: Schema.Literals(LEVELS),
+  ops: Schema.Array(Schema.String),
+  needsPasskey: Schema.Literal(false),
+  asks: Schema.Null,
+  endsAt: Schema.NullOr(Schema.Number),
+});
+
 /**
  * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees, rendered from the
  * Ask template of the op with its secret fields hidden (`renderAsk`), and `args_hash` is the keyed `askBinding` of that
  * text and the whole input, so "Approve once" covers that exact call and nothing else.
  */
 const AskSpec = Schema.Struct({
+  client: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, expiresAt: Schema.Number, wires: Schema.Array(ClientWire) }),
+  ),
   /** A kernel op, or a `<plugin>.<op>` that the registry knew when the Ask was made. */
   op: Schema.String,
   text: Schema.String,
@@ -404,7 +419,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             requestedWire: spec.requestedWire,
           },
         },
-        [],
+        spec.client?.wires ?? [],
         now,
       );
     } catch (error) {

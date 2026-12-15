@@ -33,6 +33,7 @@ const guides: Record<string, string[]> = {
     "Join and verify",
     "Network requirements",
     "Choose what to allow",
+    "Connect an external app",
     "If setup stops",
     "Retire a machine",
   ],

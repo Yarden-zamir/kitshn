@@ -4,10 +4,11 @@
 // - The first message is `register`, for a plugin name of the allowlist. The daemon then routes the plugin's ops from
 //   the Worker to it, and pushes `reach-changed` with each new peer list.
 // - `check` verifies a visitor's Access token and answers from the grant table; `grants-changed` says when to ask again.
+// - `client-grants` reads the plugin's scoped client permissions. Recheck them on `grants-changed` too.
 // - `link` names the link proxy for a peer card (K-1609). `state-set` and `state` carry the opaque desired state, of
 //   this machine or shared by the plugin on every machine.
 // - `attest` signs a token for one subject of the plugin; `call-op` calls `/op` as that subject, or, with no subject,
-//   only the plugin's own card lifecycle ops as the machine. `ask-status` reads an Ask that a `call-op` of a subject made.
+//   only the plugin's allowed operations as the machine. `ask-status` reads an Ask that a `call-op` of a subject made.
 // - `expose` names loopback ports of cards of the plugin's own kinds, as the grant table names them.
 // - `session-open` hands the plugin a Session of its `session` op; `session-frame` carries each whole Session frame
 //   both ways (base64), until either side sends `session-close`.
@@ -122,7 +123,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Why a `call-op` with no subject may not run, or null. Such a call acts as the whole machine, so it reaches only the
- * plugin's own card lifecycle: a new card holds exactly its `external:<plugin>` capability, and `card.set_capability`
+ * allowed card and client operations. A new card holds exactly its `external:<plugin>` capability, and `card.set_capability`
  * names only that capability. The Worker checks an existing card again (`PLUGIN_HEADER`).
  */
 export function bareCallProblem(plugin: string, op: string, input: unknown): string | null {
@@ -296,6 +297,11 @@ class PluginSession {
     if (name === null) return this.#drop(`sent ${message.type} before register`);
     try {
       switch (message.type) {
+        case "client-grants": {
+          const data = this.deps.grants.clientGrants(name, message.cardId);
+          if (!data) throw new Error("no current client policy for this integration and card");
+          return this.#reply(message.id, { ok: true, data });
+        }
         case "check":
           return this.#reply(message.id, { ok: true, data: await this.#check(name, message) });
         case "link":
@@ -411,7 +417,7 @@ class PluginSession {
         const cardIds = changed.filter((id) => own.has(id));
         if (cardIds.length > 0) this.#send({ type: "grants-changed", cardIds });
       }),
-      this.deps.grants.onChange((changed) => {
+      this.deps.grants.onPluginChange((changed) => {
         // Include removals once, so the integration can terminate access after revocation.
         const cardIds = changed.filter((id) => {
           if (this.deps.grants.get(id)?.capabilities?.includes(scope)) {
@@ -462,17 +468,16 @@ class PluginSession {
     );
     if (!ownsCard()) return refused;
     const visitor = this.deps.grants.resolve(verified);
-    const result = this.deps.grants.check(message.cardId, visitor, message.level);
-    if (plugin !== "t3" || !result.allowed || !visitor) return { ...result, visitor };
-    const label = this.deps.grants
-      .get(message.cardId)
-      ?.rows.find(
-        (row) =>
-          row.verifier === visitor.verifier &&
-          row.externalId === visitor.externalId &&
-          (!row.needsPasskey || visitor.passkey),
-      )?.displayName;
-    return { ...result, visitor: label ? { ...visitor, displayName: label } : visitor };
+    const { grant, ...result } = this.deps.grants.check(message.cardId, visitor, message.level);
+    if (!grant || !visitor) return { ...result, visitor };
+    return {
+      ...result,
+      visitor: {
+        ...visitor,
+        ...(visitor.verifier === "person" ? { leafId: grant.leafId } : {}),
+        ...(plugin === "t3" && grant.displayName ? { displayName: grant.displayName } : {}),
+      },
+    };
   }
 
   async #attest(

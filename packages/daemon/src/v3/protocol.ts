@@ -166,6 +166,23 @@ export const CardGrants = Schema.Struct({
       needsPasskey: Schema.Boolean,
     }),
   ),
+  clientGrants: Schema.optionalKey(
+    Schema.Struct({
+      paused: Schema.Boolean,
+      grants: Schema.Array(
+        Schema.Struct({
+          memberId: StoredId,
+          entryPlaceId: StoredId,
+          connectionId: StoredId,
+          cardId: StoredId,
+          placeId: StoredId,
+          level: Level,
+          op: Text,
+          endsAt: Schema.NullOr(Schema.Int),
+        }),
+      ),
+    }),
+  ),
   /**
    * A `compose` card only: the `proxy` cards that its own mesh socket (`$KITSHN_MESH_SOCKET`, `CardMeshSockets` of
    * mesh.ts) reaches. Absent: the card gets no socket. A daemon before this field ignores it.
@@ -1015,6 +1032,8 @@ export const PluginMessage = Schema.Union([
     level: Level,
     headers: Schema.Record(Schema.String, Schema.String),
   }),
+  /** Read the current leased client permissions of one local card that this plugin serves. */
+  Schema.Struct({ type: Schema.Literal("client-grants"), id: Text, cardId: CardId }),
   /** K-1609: where the link proxy reaches a peer card. The plugin holds no credential. */
   Schema.Struct({ type: Schema.Literal("link"), id: Text, cardId: CardId }),
   /** Capability 5: store the plugin's opaque desired state. `expectedRev` and `scope` as in the `/connect` message. */
@@ -1040,8 +1059,7 @@ export const PluginMessage = Schema.Union([
   }),
   /**
    * `POST /op/<op>` with the machine's Access service token. With `subject`, the call carries an attestation of that
-   * subject. Without it, only `card.create`, `card.set_data`, `card.set_capability` and `card.delete` of cards with the
-   * plugin's own `external:<plugin>` capability pass.
+   * subject. Without it, the machine signs the plugin name and only operations in `BARE_PLUGIN_OPS` pass.
    */
   Schema.Struct({
     type: Schema.Literal("call-op"),
@@ -1167,6 +1185,8 @@ export interface Registered {
 export interface Checked {
   readonly allowed: boolean;
   readonly visitor: {
+    /** The signed-in person for a client proposal. A public view alone supplies no Member. */
+    readonly leafId?: string;
     readonly verifier: (typeof DAEMON_VERIFIERS)[number];
     readonly externalId: string;
     readonly displayName?: string;

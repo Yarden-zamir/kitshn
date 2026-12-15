@@ -182,7 +182,11 @@ export function ApprovalCard({
   const open = status === "pending" && !busy;
   const once = choice.duration === "once";
   const state = ask.state;
-  const approvable = open && canApproveChoice(ask, choice);
+  const clientGrant = ask.op === "client.grant";
+  const approvable =
+    open &&
+    canApproveChoice(ask, choice) &&
+    (!clientGrant || (ask.oneUse && once && ask.review && ask.effects?.length));
 
   const header = (
     <header className="ask-head">
@@ -236,7 +240,11 @@ export function ApprovalCard({
         <div className="stamp approved" role="status">
           <strong>✓ APPROVED</strong>
           {!state.byYou && <span>Answered by {state.by}</span>}
-          <span>{wireText(state.choice.duration, state.wire, now)}</span>
+          <span>
+            {clientGrant && state.wire.kind !== "grants"
+              ? "App access approved"
+              : wireText(state.choice.duration, state.wire, now)}
+          </span>
           {state.job && <span>{state.job}</span>}
           {grants?.details.map((line, index) => (
             <span key={index}>{line}</span>
@@ -331,7 +339,11 @@ export function ApprovalCard({
       </main>
     );
 
-  const grant = ask.oneUse && ask.op === "wire.set" ? ask.effects?.[0] : undefined;
+  const grant = clientGrant
+    ? "This approval grants app access for the duration shown above."
+    : ask.oneUse && ask.op === "wire.set"
+      ? ask.effects?.[0]
+      : undefined;
   const preview = grant ?? wirePreview(ask, choice);
   return (
     <main className="ask">
@@ -404,7 +416,11 @@ export function ApprovalCard({
               disabled={!approvable}
               onClick={() => onAnswer(approveInput(ask, choice))}
             >
-              {busy ? "Pending…" : `Approve · ${DURATIONS[choice.duration].label}`}
+              {busy
+                ? "Pending…"
+                : clientGrant
+                  ? "Approve access"
+                  : `Approve · ${DURATIONS[choice.duration].label}`}
               {ask.needsPasskey && <Tag tone="plain">🔑 Passkey</Tag>}
             </Button>
           </>

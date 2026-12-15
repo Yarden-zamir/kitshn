@@ -34,7 +34,8 @@ export function fakeSource(asks: readonly AskView[]) {
     answer: vi.fn<AskSource["answer"]>(async (input) => ({
       ok: true,
       data:
-        input.answer === "approve" && input.duration !== "once"
+        input.answer === "approve" &&
+        (input.duration !== "once" || asks.some((ask) => ask.id === input.askId && ask.op === "client.grant"))
           ? {
               grants: {
                 wireIds: ["wire-1" as WireId],

@@ -131,6 +131,18 @@ function rawDaemonTunnels(
   );
 }
 
+export function pluginOwnsTunnel(
+  sql: SqlStorage,
+  graph: Graph,
+  hostname: string,
+  cardId: CardId,
+  placeId: CardId,
+  plugin: string,
+) {
+  const tunnel = rawDaemonTunnels(sql, graph).find((row) => row.hostname === hostname);
+  return tunnel?.cardId === cardId && tunnel.placeId === placeId && tunnel.plugin === plugin;
+}
+
 /**
  * The tunnel exposures that daemons reported, of the cards that still run on the place that reported them. A card
  * that went away or moved to another place loses its exposure at once, before its daemon reports again. Per-plugin

@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
   CONTINUATION_ARG,
@@ -319,6 +320,9 @@ export function pluginCardRefusal(
       if (call.input.roomId !== PRIVATE_ROOM_ID) return refuse(`creates cards only in ${PRIVATE_ROOM_ID}.`);
       return hosts(null, Object.values(call.input.capabilities));
     }
+    case "client.propose":
+    case "client.status":
+    case "client.disconnect":
     case "card.set_data":
     case "card.delete": {
       const card = ownCard(call.input.cardId);
@@ -461,6 +465,8 @@ const PAUSED_ASK_MESSAGE = `kitshn is paused, so it takes no new Asks. ${RESUME_
  */
 const allowedWhilePaused = (call: AnyCall) =>
   kernelOps[call.op].read !== undefined ||
+  call.op === "client.disconnect" ||
+  call.op === "client.revoke" ||
   call.op === "pause.set" ||
   call.op === "wire.delete" ||
   call.op === "member.delete" ||
@@ -644,6 +650,22 @@ async function run(
     // Checked on the graph that the write uses, with no await in between.
     const refused = pluginCardRefusal(graph, caller.plugin, call, claimed, now);
     if (refused !== null) throw refused;
+  }
+  if (
+    call.op === "client.propose" ||
+    call.op === "client.status" ||
+    call.op === "client.disconnect" ||
+    call.op === "client.preview" ||
+    call.op === "client.review" ||
+    call.op === "client.grant" ||
+    call.op === "client.revoke"
+  ) {
+    return storage.transactionSync(() => {
+      const outcome = clientOperation(storage, graph, caller, call, plugins, now, paused, hash);
+      if (outcome.result.ok && kernelOps[call.op].read === undefined)
+        plugins.command?.confirm(outcome.result.data);
+      return outcome;
+    });
   }
   if (call.op === "ask.answer" || call.op === "ask.cancel" || call.op === "ask.read") {
     // These check the caller themselves and name no requirement, so a site button never reaches them.
@@ -1282,12 +1304,10 @@ function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now:
 }
 
 /** The approvers of an Ask: one Member that every pending requirement names. */
-function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]): MemberId {
+export function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]) {
   const [first, ...rest] = pending;
   if (first === undefined) throw new Error("An Ask needs a pending requirement");
-  const common = first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id)));
-  if (common === undefined) throw new OpFailure("refused", "No common approver covers every requirement.");
-  return common;
+  return first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id))) ?? null;
 }
 
 /** A granted Wire needs a passkey when every `asks` Wire that covers the caller does, so no grant lowers that bar. */
@@ -1307,11 +1327,12 @@ function needsPasskey(
   return asking.length > 0 && asking.every((grant) => grant.needsPasskey);
 }
 
-function createAsk(
+export function createAsk(
   storage: Storage,
   graph: Graph,
   caller: Caller,
   ask: {
+    client?: AskSpec["client"];
     op: string;
     text: string;
     hash: string;
@@ -1333,11 +1354,13 @@ function createAsk(
   now: number,
 ): OpOutcome {
   const approver = pickApprover(ask.pending);
+  if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
   const op = ask.op;
   const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
   const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
   const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
   const base: AskSpec = {
+    ...(ask.client ? { client: ask.client } : {}),
     callerPasskey: caller.passkey,
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
@@ -1418,7 +1441,7 @@ function createAsk(
         spec: encodeSpec(spec),
         argsHash,
         approver,
-        expiresAt: now + ASK_TTL_MS,
+        expiresAt: ask.client?.expiresAt ?? now + ASK_TTL_MS,
       },
       now,
     );
@@ -1769,6 +1792,7 @@ function revokeApproval(
   const changeId = storage.transactionSync(() => {
     const writer = new Writer(sql);
     for (const id of owned) writer.wire(id, null);
+    if (spec.client) closeClientAsk(sql, ask, "revoked");
     sql.exec("UPDATE asks SET spec=json_set(spec, '$.revoked', json('true')) WHERE id=?", askId);
     return owned.length
       ? commit(
@@ -1823,6 +1847,7 @@ async function answer(
     storage.transactionSync(() => {
       if (store.decideAsk(sql, askId, "denied") === null)
         throw new OpFailure("invalid", "The Ask is no longer pending.");
+      closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
       plugins.command?.confirm({});
     });
@@ -1979,7 +2004,7 @@ async function answer(
           requestedWire: spec.requestedWire,
         },
       },
-      grants.map((grant) => grant.shape),
+      spec.client?.wires ?? grants.map((grant) => grant.shape),
       now,
     );
   const verdict = check(caller.passkey);
@@ -2024,20 +2049,22 @@ async function answer(
   const { recorded, data } = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null)
       throw new OpFailure("invalid", "The Ask is no longer pending.");
-    if (run !== undefined) markUsed(sql, askId, now);
+    if (run !== undefined || spec.client) markUsed(sql, askId, now);
     const writer = new Writer(sql);
     const existing = new Set<string>();
     for (const need of spec.pending) {
       for (const grant of effectiveAudience(graph, need.requirement, now).grants)
         if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
     }
-    const origins = grants.map(({ shape }) => {
-      for (const grant of effectiveAudience(graph, shape, now).grants)
-        if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
-      const wire = { id: crypto.randomUUID(), ...shape, who: askCaller, asks: null };
-      writer.wire(wire.id, wire);
-      return grantOrigin(wire);
-    });
+    const origins = spec.client
+      ? approveClient(sql, graph, writer, askId, spec.client, now)
+      : grants.map(({ shape }) => {
+          for (const grant of effectiveAudience(graph, shape, now).grants)
+            if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
+          const wire = { id: crypto.randomUUID(), ...shape, who: askCaller, asks: null };
+          writer.wire(wire.id, wire);
+          return grantOrigin(wire);
+        });
     const answer = {
       by: caller.memberId,
       passkey: caller.passkey,
@@ -2053,7 +2080,15 @@ async function answer(
     };
     recordAnswer(sql, askId, { ...answer, review: reviewKey(graph, ask, spec, now, answer) });
     if (origins.length)
-      commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
+      commit(
+        sql,
+        writer,
+        caller.memberId,
+        `ask.answer ${askId} ${input.duration}`,
+        now,
+        null,
+        spec.client ? "Withdraw this connection from its approval or access page." : null,
+      );
     const status = origins.length ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
     const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
@@ -2129,6 +2164,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
     throw new OpFailure("refused", "Only the caller cancels an Ask.");
   if (ask.expiresAt <= now || store.decideAsk(sql, askId, "denied") === null)
     throw new OpFailure("invalid", "The Ask is no longer pending.");
+  closeClientAsk(sql, ask, "denied");
   const to = askAudience(graph, ask, now);
   return {
     result: { ok: true, data: {} },
@@ -2144,6 +2180,7 @@ function nextStep(ask: store.Ask, spec: AskSpec, now: number): string {
     case "approved":
       if (spec.superseded) return "The effects changed. Review the new request.";
       if (spec.revoked) return "The approval was withdrawn. Check remaining access before retrying.";
+      if (spec.client) return "Access was granted. Return to the original app to finish connecting.";
       if (spec.run) return spec.job ?? UNCONFIRMED_JOB;
       if (spec.usedAt !== null) return "The approval was consumed. Check the outcome before retrying.";
       if (spec.answer?.duration !== "once") return "Check the current grants before retrying the call.";
@@ -2368,8 +2405,10 @@ export function commit(
   undoes: number | null,
   undoBlocked: string | null = null,
 ): ChangeId {
-  const k105 = checkK105(loadGraph(sql), now);
+  const graph = loadGraph(sql);
+  const k105 = checkK105(graph, now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
+  if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
   const id = store.addChange(sql, {
     at: now,
     member: caller,
@@ -2735,6 +2774,13 @@ function execute(
     }
     case "change.undo":
       return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor);
+    case "client.propose":
+    case "client.status":
+    case "client.disconnect":
+    case "client.preview":
+    case "client.review":
+    case "client.grant":
+    case "client.revoke":
     case "ask.answer":
     case "ask.cancel":
     case "command.status":

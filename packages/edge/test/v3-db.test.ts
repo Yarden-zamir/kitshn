@@ -1504,6 +1504,7 @@ describe("state export", () => {
                 "job_causes",
                 "value_expiry_state",
                 "command_receipts",
+                "client_connections",
                 "site_releases",
                 "site_heads",
               ].includes(name),
