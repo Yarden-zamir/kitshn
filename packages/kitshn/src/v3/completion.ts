@@ -346,7 +346,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   const index = positionals.length;
   if ((command === "ls" || command === "show") && (kind === "room" || kind === "member" || kind === "action"))
     return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "target", type: kind } : null };
-  if (command === "do" && index >= 2) {
+  if ((command === "do" || command === "draft") && index >= 2) {
     const eq = current.indexOf("=");
     return {
       ...NONE,

@@ -1786,6 +1786,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "ls":
       case "show":
       case "whoami":
+      case "draft":
         return await discover(command, client, mcp, io, rest, values);
       case "deploy": {
         const wait = values["wait-for-approval"];

@@ -38,6 +38,8 @@ Add `--cursor <number>` to repeat a list from the next page. A fresh list can ch
 
 GitHub Actions can use these commands with an existing repository Member. The CLI checks support through `/deploy/version` before requesting any state. If discovery is unavailable, keep the workflow on explicit IDs.
 
+To review a detached Action on the map, run `kitshn draft groceries search area=dairy --detach`. Open the printed card link, then paste the generated command into the map palette with Cmd+K or Ctrl+K. The link contains only the card ID. Review the server, Member and inputs before submitting. The map uses the submitting Member’s access. For an existing approval request, share its Ask link instead. Keep free text, secrets and foreground work in the original client.
+
 Discovery never runs the app. Running `kitshn do groceries search area=dairy` is a separate request that can have effects or need approval. If you know the exact ID and inputs, you can use `do` directly. Older servers that lack passive reads still accept direct calls. Use `kitshn inspect` on a joined machine for diagnostics.
 
 ## Call ops and handle approvals

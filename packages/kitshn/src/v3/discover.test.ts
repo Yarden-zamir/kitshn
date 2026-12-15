@@ -76,6 +76,23 @@ async function cli(...argv: string[]) {
 }
 const tab = (...words: string[]) => cli("__complete", "--shell", "bash", "--", ...words);
 describe("scoped Action discovery", () => {
+  it("keeps free text and unsupported servers out of map drafts", async () => {
+    const refused = await cli(
+      "draft",
+      "groceries",
+      "search",
+      "query=private",
+      "area=dairy",
+      "count=2",
+      "--detach",
+    );
+    expect(refused.code).toBe(EXIT.usage);
+    expect(refused.out).toEqual([]);
+    expect(refused.err.join(" ")).not.toContain("query=private");
+    advertised = false;
+    expect((await cli("draft", "groceries", "search", "--detach")).code).toBe(EXIT.failed);
+    expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.read", "/mcp"]);
+  });
   it.each([false, true])(
     "uses only deploy paths for GitHub OIDC with passive support %s",
     async (supported) => {

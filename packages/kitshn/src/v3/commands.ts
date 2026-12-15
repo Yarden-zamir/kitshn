@@ -461,6 +461,22 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     notes: ["It exits with the remote exit code, and 255 when kitshn itself fails."],
   },
   {
+    name: "draft",
+    scope: "app",
+    group: "Find & use",
+    summary: "prepare a detached Action for review on the map without running it",
+    server: true,
+    serverFlags: ["server"],
+    arity: [2, Infinity],
+    usage: ["draft <card-id> <action> [<param>=<value>]... --detach [--json]"],
+    args: ["action-card", "action"],
+    flags: [{ ...DETACH, about: "required to preserve the map's detached execution mode" }, JSON_FLAG],
+    examples: ["kitshn draft groceries search area=dairy --detach"],
+    notes: [
+      "Only transferable integers and declared choices are supported. Paste the generated command into the map palette. The person submitting the form uses their own access.",
+    ],
+  },
+  {
     name: "do",
     scope: "app",
     group: "Find & use",
@@ -1118,6 +1134,7 @@ export function flagsFor(spec: CommandSpec, scope: Scope, sub?: string): readonl
     spec.scope === "app" &&
     spec.server &&
     spec.name !== "login" &&
+    spec.name !== "draft" &&
     !(spec.name === "ssh-agent" && sub === "init")
       ? [...flags.slice(0, -1), AS_MACHINE_FLAG, HELP_FLAG]
       : flags;

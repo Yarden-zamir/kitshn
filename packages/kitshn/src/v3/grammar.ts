@@ -198,7 +198,10 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   if (has("port") && !validPort(Number(v.port))) return "--port takes a number from 1 to 65535.";
   if (typeof v.plugin === "string" && !PLUGIN_KIND.test(v.plugin)) return "--plugin takes a plugin kind.";
-  if (name === "do" && !ACTION_NAME.test(operands[1]!)) return "Use a valid Action name.";
+  const actionInput = name === "do" || name === "draft";
+  if (name === "draft" && !has("detach"))
+    return "A map draft requires --detach. Keep foreground Actions in the CLI.";
+  if (actionInput && !ACTION_NAME.test(operands[1]!)) return "Use a valid Action name.";
   if (name === "cp" && !operands.some(remoteEndpoint))
     return "kitshn cp copies to or from a machine: name one side as <machine>:<path>.";
   if (name === "forward") {
@@ -280,20 +283,20 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   if (has("input") && operands.length > 1)
     return `${label} takes its input as an argument or with --input, not both.`;
   if (v.input === "-" && v.body === "-") return "--body - cannot read stdin. Give --body a file path.";
-  const pairs = name === "do" ? operands.slice(2) : name === "tool" ? v.arg : v.env;
+  const pairs = actionInput ? operands.slice(2) : name === "tool" ? v.arg : v.env;
   if (Array.isArray(pairs)) {
     const keys = new Set<string>();
     for (const pair of pairs) {
       if (typeof pair !== "string") return "Expected a key=value pair.";
       const equals = pair.indexOf("=");
       if (equals < 1)
-        return name === "do"
+        return actionInput
           ? "An Action param is name=value."
           : name === "tool"
             ? "--arg takes key=value."
             : "--env takes KEY=VALUE.";
       const key = pair.slice(0, equals);
-      if (name === "do" && !ACTION_NAME.test(key)) return "Use a valid Action parameter name.";
+      if (actionInput && !ACTION_NAME.test(key)) return "Use a valid Action parameter name.";
       if (name === "tool" && hasIntent && key === INTENT_ARG) return INTENT_CONFLICT;
       if (keys.has(key)) return "Each input key may be given only once.";
       keys.add(key);

@@ -23,6 +23,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`stats`](#stats-npm-and-daemon) | npm and daemon | Reads recorded resource usage. | Check the card, sample times and window. | Only machine and Compose metrics. |
 | [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a port or publishes a file. A public port share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | File uploads require an existing single-file card. No exact approval replay for file bytes. |
 | [`run`](#run-npm-and-daemon) | npm and daemon | Runs a process as the daemon user. Sync can transfer workspace files both ways. | Check the exit status or follow the returned Job ID and inspect outputs. | A client-owned Session can stop on disconnect. |
+| [`draft`](#draft-npm-and-daemon) | npm and daemon | Prepares a detached Action for review using passive discovery. | Check the exact card, Action and inputs in the map palette before submitting. | No dispatch or authority transfer. Excludes free text, secrets and foreground work. |
 | [`do`](#do-npm-and-daemon) | npm and daemon | Runs the selected card Action. Its code determines external effects. | Check the result or Job, then verify the intended change in the app. | An approved Ask alone cannot prove execution. |
 | [`ssh`](#ssh-npm-and-daemon) | npm and daemon | Opens an SSH session or runs a remote command. | Check the remote account and command exit status. | No root or alternate OS account. |
 | [`forward`](#forward-npm-and-daemon) | npm and daemon | Forwards a machine TCP port to loopback. | Connect to the reported local port and check the service. | No public address or persistent listener. |
@@ -318,6 +319,20 @@ kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] --
 kitshn run my-box -- df -h
 kitshn run my-box --secrets personal -- ./deploy.sh
 kitshn run my-box --sync --out dist -- npm run build
+~~~
+
+### `draft` (npm and daemon)
+
+~~~text
+kitshn draft <card-id> <action> [<param>=<value>]... --detach [--json]
+~~~
+
+**Flags**  `--detach`, `--json`, `--server <url>`, `-h, --help`
+
+**Examples**
+
+~~~text
+kitshn draft groceries search area=dairy --detach
 ~~~
 
 ### `do` (npm and daemon)

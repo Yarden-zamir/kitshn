@@ -1,3 +1,4 @@
+import { importDoDraft } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,6 +122,8 @@ describe.each([
   });
 
   it.each([
+    ["draft groceries search area=dairy --detach", "kitshn do groceries search area=dairy --detach --server"],
+    ["__complete --shell bash -- draft groceries search area=d", "area=dairy"],
     ["ls Shop", "groceries"],
     ["show groceries search", "produce | dairy"],
     ["whoami", "Alex (alex)"],
@@ -136,6 +139,50 @@ describe.each([
     expect(result.evaluated).toBe(false);
   });
 
+  it("round-trips a detached JSON draft into the map without dispatch", async () => {
+    const result = await invoke(executable, "draft groceries search area=dairy --detach --json");
+    expect(result.code, result.stderr).toBe(0);
+    const { map, draft, command } = JSON.parse(result.stdout);
+    expect(map).toBe(draft.server + "/#card/groceries");
+    expect(draft).toEqual({
+      server: expect.stringMatching(/^http:\/\/127[.]0[.]0[.]1:/),
+      cardId: "groceries",
+      action: "search",
+      detach: true,
+      params: { area: "dairy" },
+    });
+    const visible = {
+      cards: [
+        {
+          id: "groceries",
+          title: "Shopping",
+          roomId: "home",
+          placeId: null,
+          look: "compose",
+          configs: {
+            actions: {
+              search: {
+                title: "Find food",
+                level: "use",
+                params: { area: { type: "enum", values: ["produce", "dairy"] } },
+              },
+            },
+          },
+        },
+      ],
+      rooms: [],
+    };
+    expect(importDoDraft(command, draft.server, visible)).toMatchObject({ ok: true, draft });
+    expect(importDoDraft(command, "https://other.example", visible)).toMatchObject({
+      ok: false,
+      code: "server",
+    });
+    expect(result.calls).toMatchObject([
+      { path: "/mcp", input: { method: "tools/list" } },
+      { path: "/op/state.read", input: { _passive: true } },
+    ]);
+  });
+
   it("checks grammar before resolving the caller's identity", async () => {
     const result = await invoke(executable, "deploy web", "invalid");
     expect(result.code, result.stderr).toBe(2);
@@ -146,6 +193,9 @@ describe.each([
   it.each([
     "--",
     "-- deploy",
+    "draft groceries search",
+    "draft groceries search --detach --stdin",
+    "draft groceries search --detach --secrets vault",
     "- restart",
     "- inspect",
     "run box echo --detach",
