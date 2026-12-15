@@ -2,7 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
-import { clientOperation, approveClient } from "./client-grants.ts";
+import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
   CONTINUATION_ARG,
@@ -1304,12 +1304,10 @@ function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now:
 }
 
 /** The approvers of an Ask: one Member that every pending requirement names. */
-export function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]): MemberId {
+export function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]) {
   const [first, ...rest] = pending;
   if (first === undefined) throw new Error("An Ask needs a pending requirement");
-  const common = first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id)));
-  if (common === undefined) throw new OpFailure("refused", "No common approver covers every requirement.");
-  return common;
+  return first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id))) ?? null;
 }
 
 /** A granted Wire needs a passkey when every `asks` Wire that covers the caller does, so no grant lowers that bar. */
@@ -1356,6 +1354,7 @@ export function createAsk(
   now: number,
 ): OpOutcome {
   const approver = pickApprover(ask.pending);
+  if (approver === null) throw new OpFailure("refused", "No common approver covers every requirement.");
   const op = ask.op;
   const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
   const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
@@ -1793,6 +1792,7 @@ function revokeApproval(
   const changeId = storage.transactionSync(() => {
     const writer = new Writer(sql);
     for (const id of owned) writer.wire(id, null);
+    if (spec.client) closeClientAsk(sql, ask, "revoked");
     sql.exec("UPDATE asks SET spec=json_set(spec, '$.revoked', json('true')) WHERE id=?", askId);
     return owned.length
       ? commit(
@@ -1847,6 +1847,7 @@ async function answer(
     storage.transactionSync(() => {
       if (store.decideAsk(sql, askId, "denied") === null)
         throw new OpFailure("invalid", "The Ask is no longer pending.");
+      closeClientAsk(sql, ask, "denied");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
       plugins.command?.confirm({});
     });
@@ -2079,7 +2080,15 @@ async function answer(
     };
     recordAnswer(sql, askId, { ...answer, review: reviewKey(graph, ask, spec, now, answer) });
     if (origins.length)
-      commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
+      commit(
+        sql,
+        writer,
+        caller.memberId,
+        `ask.answer ${askId} ${input.duration}`,
+        now,
+        null,
+        spec.client ? "Withdraw this connection from its approval or access page." : null,
+      );
     const status = origins.length ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
     const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};
     plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
@@ -2155,6 +2164,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
     throw new OpFailure("refused", "Only the caller cancels an Ask.");
   if (ask.expiresAt <= now || store.decideAsk(sql, askId, "denied") === null)
     throw new OpFailure("invalid", "The Ask is no longer pending.");
+  closeClientAsk(sql, ask, "denied");
   const to = askAudience(graph, ask, now);
   return {
     result: { ok: true, data: {} },
@@ -2395,8 +2405,10 @@ export function commit(
   undoes: number | null,
   undoBlocked: string | null = null,
 ): ChangeId {
-  const k105 = checkK105(loadGraph(sql), now);
+  const graph = loadGraph(sql);
+  const k105 = checkK105(graph, now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
+  if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
   const id = store.addChange(sql, {
     at: now,
     member: caller,

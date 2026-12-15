@@ -87,7 +87,9 @@ describe("machine policy", () => {
     clock.elapsed += 10_000;
     vi.advanceTimersByTime(10_000);
     expect(updates).toEqual([[[cardId], { paused: false, grants: [remote] }]]);
-    clock.elapsed += 10_000;
+    clock.elapsed = 19_999.5;
+    expect(grants.clientGrants("t3", cardId)).toEqual({ paused: false, grants: [remote] });
+    clock.elapsed = 20_000;
     vi.advanceTimersByTime(10_000);
     expect(updates.at(1)).toEqual([[cardId], { paused: false, grants: [] }]);
     clock.elapsed = LEASE_MS;

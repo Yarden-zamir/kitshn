@@ -217,6 +217,14 @@ it.each(["pending", "waiting"] as const)("allows cancellation while paused and %
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+it("checks for Resume when the consent page opens during Pause", async () => {
+  await mount({ ...pending, paused: true });
+  fetch.mockResolvedValueOnce(ok(pending));
+  await tick(3000);
+  expect(requests()).toEqual([["/op/client.review", { connectionId }]]);
+  expect(screen.queryByText(/Kitshn is paused/)).toBeNull();
+});
+
 it.each(["denied", "expired", "revoked"] as const)(
   "stops at %s even with a return address",
   async (state) => {

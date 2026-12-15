@@ -99,7 +99,7 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
     const controller = new AbortController();
     const { signal } = controller;
     const delay =
-      review.state === "waiting"
+      review.state === "waiting" || review.paused
         ? 3000
         : Math.min(2_147_483_647, Math.max(3000, review.expiresAt - Date.now()));
     const timer = setTimeout(async () => {
@@ -142,8 +142,7 @@ export default function ClientConsent({ connectionId }: { connectionId: string }
                 </strong>
               </p>
               <p>
-                <span className="muted">Validated redirect domain</span>{" "}
-                <bdi className="mono">{review.redirectHost}</bdi>
+                <span className="muted">Return domain</span> <bdi className="mono">{review.redirectHost}</bdi>
               </p>
               <p>
                 <span className="muted">Entry Card</span> <strong>{review.entryName}</strong>
@@ -231,8 +230,8 @@ function Request({
       <section className="client-section">
         <h2 className="label">App Cards</h2>
         <p className="muted">
-          The entry routes the request. Only selected Cards grant access. Each link can restrict what the app
-          can do.
+          Select the Cards this app can use. The entry Card can route requests without sharing its own data.
+          Machine links can further limit access.
         </p>
         <div role="group" aria-label="App Cards" className="client-cards">
           {review.targets.map(({ cardId, local }) => (
@@ -242,7 +241,7 @@ function Request({
               disabled={disabled}
               label={
                 <>
-                  {cardName(review, cardId)} {local && <Tag>Local</Tag>}
+                  {cardName(review, cardId)} {local && <Tag>Entry</Tag>}
                 </>
               }
               onChange={(event) =>
@@ -306,7 +305,7 @@ function Request({
           ) : preview ? (
             <p>
               {preview.decision === "ask" && <strong>Ask {preview.approver ?? "an approver"}. </strong>}
-              {preview.reason}
+              {(preview.decision !== "ask" || preview.needsPasskey) && preview.reason}
             </p>
           ) : (
             ready && <p>Checking permissions…</p>

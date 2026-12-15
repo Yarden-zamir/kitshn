@@ -71,8 +71,11 @@ describe("AskApp", () => {
       },
       { passkey: false, keepalive: false },
     );
-    expect(screen.getByText("App access approved")).toBeTruthy();
+    expect(screen.getByText(/1 active · ends in/)).toBeTruthy();
     expect(screen.queryByText(/once/i)).toBeNull();
+    await press("Revoke now");
+    expect(screen.getByText("Approval grants revoked")).toBeTruthy();
+    expect(screen.queryByText("App access approved")).toBeNull();
   });
 
   it("queues approval with Undo, sends after 5 s, then shows the countdown and revokes the Wire", async () => {

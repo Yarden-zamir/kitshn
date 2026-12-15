@@ -241,7 +241,9 @@ export function ApprovalCard({
           <strong>✓ APPROVED</strong>
           {!state.byYou && <span>Answered by {state.by}</span>}
           <span>
-            {clientGrant ? "App access approved" : wireText(state.choice.duration, state.wire, now)}
+            {clientGrant && state.wire.kind !== "grants"
+              ? "App access approved"
+              : wireText(state.choice.duration, state.wire, now)}
           </span>
           {state.job && <span>{state.job}</span>}
           {grants?.details.map((line, index) => (

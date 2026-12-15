@@ -123,7 +123,7 @@ export class MachinePolicy {
       return { ...table, clientGrants: { ...table.clientGrants, grants } };
     });
     this.#view = { ...current, tables };
-    this.#timer = setTimeout(() => this.#advance(), this.#next - now);
+    this.#timer = setTimeout(() => this.#advance(), Math.ceil(this.#next - now));
     this.#timer.unref?.();
     const { grants, access, reach, close } = this.targets;
     if (view) {

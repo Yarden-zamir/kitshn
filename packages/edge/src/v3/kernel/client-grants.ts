@@ -22,7 +22,7 @@ import {
   type WireId,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { askAudience, askState, askUrl, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
+import { askAudience, askState, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
 import { Writer } from "./changes.ts";
 import { findLeaf, nameOf, reviewMember } from "./graph.ts";
 import { pluginOwnsTunnel } from "./hosts.ts";
@@ -50,6 +50,7 @@ type Connection = {
   askId: AskId | null;
   selection: null | {
     memberId: MemberId;
+    labels: string;
     op: string;
     endsAt: number | null;
     targets: { cardId: CardId; placeId: CardId; wireId: WireId }[];
@@ -70,7 +71,14 @@ function read(sql: SqlStorage, id: string): Connection | null {
 }
 
 function save(sql: SqlStorage, c: Connection) {
-  sql.exec("UPDATE client_connections SET state=?, body=? WHERE id=?", c.state, JSON.stringify(c), idOf(c));
+  const expiry = c.state === "approved" ? (c.selection?.endsAt ?? Number.MAX_SAFE_INTEGER) : c.expiresAt;
+  sql.exec(
+    "UPDATE client_connections SET state=?, expires_at=?, body=? WHERE id=?",
+    c.state,
+    expiry,
+    JSON.stringify(c),
+    idOf(c),
+  );
 }
 
 function owns(graph: Graph, c: Connection, cardId: CardId, placeId: CardId) {
@@ -144,7 +152,7 @@ function proposal(sql: SqlStorage, graph: Graph, caller: Caller, request: Reques
       throw refused("This connection id is already taken.");
     return;
   }
-  sql.exec("DELETE FROM client_connections WHERE state <> 'approved' AND expires_at < ?", now - 86400000);
+  sql.exec("DELETE FROM client_connections WHERE expires_at < ?", now - 86400000);
   const count = sql
     .exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM client_connections WHERE initiator=? AND entry=? AND state IN ('pending','waiting') AND expires_at>?",
@@ -163,6 +171,21 @@ function proposal(sql: SqlStorage, graph: Graph, caller: Caller, request: Reques
     c.expiresAt,
     c.state,
     JSON.stringify(c),
+  );
+}
+
+function cardLabel(graph: Graph, cardId: CardId, placeId: CardId) {
+  return (graph.cards.get(cardId)?.name ?? cardId) + " · " + (graph.cards.get(placeId)?.name ?? placeId);
+}
+
+function consentLabels(graph: Graph, c: Connection, ids: readonly CardId[]) {
+  return fingerprint(
+    idOf(c),
+    [c.request.cardId, ...ids].map((id) => {
+      const card = graph.cards.get(id);
+      const place = card && machinePlace(card);
+      return [id, card?.name, place, place && graph.cards.get(place)?.name];
+    }),
   );
 }
 
@@ -187,7 +210,7 @@ function eligible(graph: Graph, c: Connection, now: number) {
       "refuse"
     )
       continue;
-    result.push({ cardId: card.id, name: card.name + " · " + graph.cards.get(placeId)?.name, local });
+    result.push({ cardId: card.id, name: cardLabel(graph, card.id, placeId), local });
   }
   return result;
 }
@@ -335,6 +358,50 @@ function apply(sql: SqlStorage, graph: Graph, c: Connection, writer: Writer, now
   return created.map(grantOrigin);
 }
 
+// A map edit can remove a consent Wire or its Member independently of client.revoke.
+// Only inspect the connections touched by this patch. Restoring a row must never restore consent.
+export function retireChangedGrants(sql: SqlStorage, graph: Graph, writer: Writer) {
+  const affected = new Set<string>();
+  for (const row of writer.patch) {
+    const member =
+      row.table === "members"
+        ? row.before?.member
+        : row.table === "wires" && row.before
+          ? graph.members.get(row.before.who as MemberId)
+          : null;
+    if (member?.kind !== "leaf" || member.verifier !== "place") continue;
+    const id = member.externalId.split(":client/")[1];
+    if (id) affected.add(id);
+  }
+  let retired = false;
+  for (const id of affected) {
+    const c = read(sql, id);
+    if (c?.state !== "approved" || !c.selection) continue;
+    const present = findLeaf(graph, "place", identity(c)) === c.selection.memberId;
+    const keep = new Set(
+      wires(c)
+        .filter((w) => present && canonicalJson(graph.wires.get(w.id) ?? null) === canonicalJson(w))
+        .map((w) => w.id),
+    );
+    if (keep.size === c.selection.targets.length) continue;
+    c.selection.targets = c.selection.targets.filter((t) => keep.has(t.wireId));
+    if (!keep.size) c.state = "revoked";
+    save(sql, c);
+    approvedByGraph.delete(graph);
+    retired = true;
+  }
+  return retired;
+}
+
+export function closeClientAsk(sql: SqlStorage, ask: store.Ask, state: "denied" | "revoked") {
+  const spec = decodeSpec(ask.spec);
+  if (!spec.client) return;
+  const c = read(sql, spec.client.id);
+  if (c?.askId !== ask.id) return;
+  c.state = state;
+  save(sql, c);
+}
+
 export function approveClient(
   sql: SqlStorage,
   graph: Graph,
@@ -348,6 +415,13 @@ export function approveClient(
     !c ||
     c.askId !== askId ||
     c.state !== "waiting" ||
+    !c.selection ||
+    c.selection.labels !==
+      consentLabels(
+        graph,
+        c,
+        c.selection.targets.map((t) => t.cardId),
+      ) ||
     canonicalJson(wires(c)) !== canonicalJson(bound.wires)
   )
     throw refused("This connection no longer matches the request.");
@@ -380,6 +454,7 @@ function decide(
   c.selection = {
     op: mode.op,
     memberId: crypto.randomUUID() as MemberId,
+    labels: consentLabels(graph, c, input.cardIds),
     endsAt,
     targets: input.cardIds.map((cardId) => ({
       cardId,
@@ -390,6 +465,8 @@ function decide(
   const proposed = wires(c);
   const check = (passkey: boolean) => {
     const verdict = evaluateRule(graph, { caller: caller.memberId, passkey, requirements }, now);
+    if (verdict.verdict === "ask" && !pickApprover(verdict.pending))
+      return { verdict: "refuse", reason: "no-common-approver" } as const;
     if (
       verdict.verdict !== "refuse" &&
       proposed.some((w) => {
@@ -409,7 +486,9 @@ function decide(
   const answerer = verdict.verdict === "ask" ? pickApprover(verdict.pending) : null;
   const reason =
     verdict.verdict === "refuse"
-      ? "Your Wires do not cover this mode and duration."
+      ? "reason" in verdict && verdict.reason === "no-common-approver"
+        ? "No common approver covers these Cards. Select fewer Cards."
+        : "Your Wires do not cover this mode and duration."
       : needsPasskey
         ? "Your Wire requires a passkey."
         : answerer
@@ -422,7 +501,7 @@ function decide(
       ? null
       : fingerprint(idOf(c), {
           request: c.request,
-          entry: graph.cards.get(c.request.cardId)?.name,
+          labels: c.selection.labels,
           initiator: reviewMember(graph.members.get(c.request.initiatorId)),
           targets: c.selection.targets.map(({ cardId, placeId }) => [
             cardId,
@@ -459,9 +538,9 @@ function decide(
       " (" +
       c.request.redirectHost +
       ") via " +
-      showValue(graph.cards.get(c.request.cardId)!.name) +
+      showValue(cardLabel(graph, c.request.cardId, c.entryPlaceId)) +
       " until " +
-      (endsAt === null ? "revoked" : new Date(endsAt).toISOString()) +
+      (endsAt === null ? "revoked" : new Date(endsAt).toISOString().slice(0, 16).replace("T", " ") + " UTC") +
       ".";
     const effects = [
       mode.label + " · " + mode.level + " limited to " + mode.op + ". " + mode.description,
@@ -472,7 +551,7 @@ function decide(
     const outcome = createAsk(
       storage,
       graph,
-      caller,
+      { ...caller, passkey: needsPasskey },
       {
         op: "client.grant",
         text,
@@ -617,7 +696,7 @@ export function clientOperation(
   };
   if (call.op === "client.status") {
     const data: OpOutput<"client.status"> = {
-      ...selection,
+      ...(state === "approved" ? selection : { op: null, endsAt: null, cardIds: [] }),
       url,
       state: state === "waiting" ? "pending" : state,
       memberId: state === "approved" ? c.selection!.memberId : null,
@@ -629,7 +708,7 @@ export function clientOperation(
     connectionId: id,
     clientName: r.clientName,
     redirectHost: r.redirectHost,
-    entryName: graph.cards.get(r.cardId)?.name ?? r.cardId,
+    entryName: cardLabel(graph, r.cardId, c.entryPlaceId),
     modes: r.modes,
     targets: eligible(graph, c, now),
     state,

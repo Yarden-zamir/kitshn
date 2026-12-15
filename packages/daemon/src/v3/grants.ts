@@ -96,11 +96,7 @@ export class GrantTable {
   }
 
   clientGrants(plugin: string, cardId: CardId): ClientGrants | null {
-    if (
-      this.policyTime() >= this.validUntil ||
-      !this.get(cardId)?.capabilities?.includes(externalCapability(plugin))
-    )
-      return null;
+    if (!this.get(cardId)?.capabilities?.includes(externalCapability(plugin))) return null;
     const clients = this.#clients.get(cardId);
     if (!clients) return null;
     // A card can hold more than one external capability.

@@ -7716,6 +7716,81 @@ describe("external app consent", () => {
     expect(await table("b")).toEqual([]);
     expect((await grant()).body.data?.decision).toBe("run");
   });
+  it("preserves the Ask that a person reviewed even when stronger proof is available", async () => {
+    const { object, propose, grant, review, table } = await setup("bob");
+    await inDb(object, (sql) => putWire(sql, wire("strong", { who: "bob", needsPasskey: true })));
+    await propose();
+    expect((await grant({}, true)).body.data?.decision).toBe("ask");
+    const askId = (await review())?.askId;
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(true);
+    const changeId = await inDb(object, (sql) =>
+      String(
+        sql
+          .exec<{ id: number }>("SELECT id FROM changes WHERE summary=?", "ask.answer " + askId + " once")
+          .one().id,
+      ),
+    );
+    expect((await op(object, "ana", "change.undo", { changeId })).body.error?.code).toBe("refused");
+    expect(await table("b")).toHaveLength(1);
+  });
+  it("binds the entry label when the request selects only a remote Card", async () => {
+    const { object, propose, grant, review, table } = await setup("bob");
+    await propose();
+    await grant({ cardIds: ["studio-b"] });
+    const askId = (await review())?.askId;
+    expect(askId).toBeTruthy();
+    await inDb(object, (sql) => putCard(sql, { ...getCard(sql, "studio-a")!, name: "Different entry" }));
+    expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
+    expect(await table("b")).toEqual([]);
+  });
+  it("offers a passkey when plain Wires have no common approver", async () => {
+    const { object, propose, grant, review } = await setup("bob");
+    await inDb(object, (sql) => {
+      deleteWire(sql, "delegate");
+      putWire(sql, wire("local-ask", { targetKind: "card", targetId: "studio-a", who: "bob", asks: "ci" }));
+      putWire(sql, wire("remote-ask", { targetKind: "card", targetId: "studio-b", who: "bob", asks: "ana" }));
+    });
+    await propose();
+    expect((await grant({ preview: true })).body.data).toMatchObject({
+      decision: "refuse",
+      reason: expect.stringContaining("No common approver"),
+    });
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("strong-local", { targetKind: "card", targetId: "studio-a", who: "bob", needsPasskey: true }),
+      ),
+    );
+    expect((await grant({ preview: true })).body.data).toMatchObject({
+      decision: "ask",
+      needsPasskey: true,
+      approver: "ana",
+    });
+    expect((await grant({}, true)).body.ok).toBe(true);
+    expect(
+      (await op(object, "ana", "ask.answer", { askId: (await review())?.askId, ...approve })).body.ok,
+    ).toBe(true);
+  });
+  it("keeps pending and denied choices private and releases the pending slot", async () => {
+    const { object, propose, grant, review, ref, plugin } = await setup("bob");
+    await propose();
+    await grant();
+    const hidden = { memberId: null, op: null, endsAt: null, cardIds: [] };
+    expect(await plugin("client.status", ref)).toMatchObject({ data: { state: "pending", ...hidden } });
+    expect(
+      (await op(object, "ana", "ask.answer", { askId: (await review())?.askId, answer: "deny" })).body.ok,
+    ).toBe(true);
+    expect(await plugin("client.status", ref)).toMatchObject({ data: { state: "denied", ...hidden } });
+    expect(
+      await inDb(
+        object,
+        (sql) =>
+          sql
+            .exec<{ state: string }>("SELECT state FROM client_connections WHERE id=?", ref.connectionId)
+            .one().state,
+      ),
+    ).toBe("denied");
+  });
   it("routes one Ask and commits an independent connection without a retry", async () => {
     const { object, propose, grant, review, table } = await setup("bob");
     await propose();
@@ -7784,6 +7859,31 @@ describe("external app consent", () => {
     expect((await op(object, "ana", "ask.answer", { askId, ...approve })).body.ok).toBe(false);
     expect(await review()).toMatchObject({ state: "denied" });
     expect(await table("b")).toEqual([]);
+  });
+  it("does not restore withdrawn destinations or client identities via map Undo", async () => {
+    const { object, propose, grant, table, review } = await setup();
+    await propose();
+    await grant();
+    const [row] = await table("b");
+    const wireId = await inDb(
+      object,
+      (sql) =>
+        [...loadGraph(sql).wires.values()].find((w) => w.who === row!.memberId && w.targetId === "studio-b")!
+          .id,
+    );
+    const removed = await op(object, "ana", "wire.delete", { wireId });
+    expect(removed.body.ok).toBe(true);
+    expect(
+      (await op(object, "ana", "change.undo", { changeId: removed.body.data?.changeId })).body.error?.code,
+    ).toBe("refused");
+    expect(await table("b")).toEqual([]);
+    expect(await review()).toMatchObject({ state: "approved", cardIds: ["studio-a"] });
+    const deleted = await op(object, "ana", "member.delete", { memberId: row!.memberId });
+    expect(deleted.body.ok).toBe(true);
+    expect(
+      (await op(object, "ana", "change.undo", { changeId: deleted.body.data?.changeId })).body.error?.code,
+    ).toBe("refused");
+    expect(await review()).toMatchObject({ state: "revoked" });
   });
   it("keeps connections to the same client independent across retry, direct edits and removal", async () => {
     const { object, propose, grant, proposal, table, ref, plugin } = await setup();
