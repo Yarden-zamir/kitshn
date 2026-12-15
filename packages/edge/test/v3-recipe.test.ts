@@ -766,6 +766,7 @@ describe("the suggest of a first deploy (K-819)", () => {
 
   it("asks with a missing Room as the default to create, and makes the approved Room, Members, card and Wires together", async () => {
     const object = await seed();
+    await inDb(object, (sql) => putRoom(sql, { id: "nested", name: "Nested", parentRoomId: "team" }));
     const asked = await op(object, shop, "deploy.ensure_card", input);
     expect(asked.status).toBe(202);
     const askId = asked.body.askId!;
@@ -785,7 +786,9 @@ describe("the suggest of a first deploy (K-819)", () => {
         { label: "Nobody", memberId: null, skipped: "no Member named Nobody" },
       ],
     });
-    expect((view.deploy!["rooms"] as unknown[]).length).toBeGreaterThan(0);
+    expect(view.deploy!["rooms"]).toContainEqual(
+      expect.objectContaining({ id: "nested", parentRoomId: "team" }),
+    );
     // The repo that asks learns no names of the map.
     expect((await askView(object, shop, askId)).deploy).toMatchObject({ rooms: [], members: [] });
 
