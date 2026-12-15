@@ -82,9 +82,10 @@ describe("AskApp", () => {
     const ask = makeAsk({
       op: "cf-app.deploy",
       level: "control",
-      command: "cf-app.deploy control on card:riffle",
+      command: "cf-app.deploy control on card:riffle · Module SHA-256 " + "a".repeat(64),
     });
     const { source, push } = await mount([ask]);
+    expect(screen.getByText(/Module SHA-256/).textContent).toContain("a".repeat(64));
     source.answer.mockRejectedValueOnce(new TypeError("disconnected"));
     await press(/^Approve/);
     expect(source.answer).not.toHaveBeenCalled();

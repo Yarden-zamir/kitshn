@@ -8,6 +8,7 @@ import {
   type BuiltinOperations,
   CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
+  everyoneViews,
   GraphError,
   KITSHN_ROOM_ID,
   MissingError,
@@ -148,8 +149,10 @@ import { executionContext, type ExecutionCause, jobAudience, type Broadcast } fr
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
-import { claimedHostnames, configHostnames } from "./hosts.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
+import { libraryAliases, libraryUpload } from "./library.ts";
+import { sha256Hex } from "./parity.ts";
+import { cardHostnames, claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
   checkNewCard,
@@ -1011,7 +1014,7 @@ const uploadBindings = {
   "files.drop_offline": "verified-digest",
   "release.upload": "release-manifest",
 } as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
-function unboundUpload(op: string, verifiedFile?: true) {
+function unboundUpload(op: string, verifiedFile?: string) {
   if (op === "files.publish" && verifiedFile) return false;
   return Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
 }
@@ -1031,7 +1034,7 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
-    verifiedFile?: true;
+    verifiedFile?: string;
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
@@ -1193,6 +1196,35 @@ function capWire(
 
 // ── Plugin ops ──────────────────────────────────────────────────────────────
 
+/** Library slots and aliases live outside the graph checked by reviewKey. */
+function reviewedFile(
+  sql: SqlStorage,
+  graph: Graph,
+  requirements: readonly Requirement[],
+  now: number,
+  hash: string,
+) {
+  const target = requirements[0];
+  if (target?.targetKind !== "card") return null;
+  const id = target.targetId;
+  const file = libraryUpload(sql, id, null);
+  const card = graph.cards.get(id);
+  if (!file || !card) return null;
+  return fingerprint(hash, {
+    revision: file.revision,
+    key: file.key,
+    aliases: libraryAliases(sql, id),
+    hosts: cardHostnames(card),
+    grants: effectiveAudience(graph, target, now).grants,
+  });
+}
+function changedFile(sql: SqlStorage, graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
+  return (
+    spec.verifiedFile !== undefined &&
+    reviewedFile(sql, graph, spec.requirements, now, ask.argsHash) !== spec.verifiedFile
+  );
+}
+
 async function runPlugin(
   storage: Storage,
   caller: Caller,
@@ -1203,8 +1235,14 @@ async function runPlugin(
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
   const text = pluginAskText(loadGraph(storage.sql), call, rawInput);
+  // The existing request binding includes the module. Keep its lookup stable across upgrades.
+  const reviewText =
+    name === "cf-app.deploy" && isRecord(call.input) && typeof call.input["module"] === "string"
+      ? text + " · Module SHA-256 " + (await sha256Hex(call.input["module"]))
+      : text;
   // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
-  let verifiedFile: true | undefined;
+  const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
+  let verifiedFile: string | undefined;
   let uploadEffects: string[] | undefined;
   if (name === "files.publish" && isRecord(rawInput) && Object.hasOwn(rawInput, "replacement")) {
     if (
@@ -1218,6 +1256,7 @@ async function runPlugin(
     )
       throw invalid("Invalid file replacement.");
     const replacement = call.input["replacement"];
+    const initial = reviewedFile(storage.sql, loadGraph(storage.sql), call.requirements, now, hash);
     const check = plugins.registry.prepare("state.file_destination", {
       cardId: call.input["cardId"],
       _passive: true,
@@ -1234,14 +1273,25 @@ async function runPlugin(
       view["revision"] !== replacement["expectedRevision"]
     )
       throw invalid("File destination or access changed. Review the file again.");
-    verifiedFile = true;
+    const target = call.requirements[0];
+    if (target?.targetKind !== "card") throw invalid("Missing replacement target.");
+    const snapshot = loadGraph(storage.sql);
+    const card = snapshot.cards.get(target.targetId);
+    if (!card) throw invalid("The file is unavailable.");
+    const hosts = cardHostnames(card);
+    if (!initial || reviewedFile(storage.sql, snapshot, call.requirements, Date.now(), hash) !== initial)
+      throw invalid("File destination changed during review.");
+    verifiedFile = initial;
     uploadEffects = [
+      "Served content type: " + showValue(call.input["contentType"]),
+      everyoneViews(effectiveAudience(snapshot, target, now))
+        ? "Everyone can view this file."
+        : "The file keeps its existing access.",
+      "All library links keep serving this file." +
+        (hosts.length ? " Hostnames: " + hosts.map(showValue).join(", ") : ""),
       `Replace revision ${view["revision"]} at ${view["address"]} with ${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`,
     ];
   }
-  // The rule and the use of an approval below run with no await between them, as in `run`. The binding covers the raw
-  // input: a machine op gets every field of it, not only the target that the registry decodes.
-  const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
   const replay = plugins.command?.replay();
   if (replay) return replay;
   const sql = storage.sql;
@@ -1272,7 +1322,7 @@ async function runPlugin(
         caller,
         {
           op: name,
-          text,
+          text: reviewText,
           hash,
           requirements: call.requirements,
           ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
@@ -1522,7 +1572,7 @@ export function createAsk(
   caller: Caller,
   ask: {
     client?: AskSpec["client"];
-    verifiedFile?: true;
+    verifiedFile?: string;
     op: string;
     text: string;
     hash: string;
@@ -1552,7 +1602,7 @@ export function createAsk(
   const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
   const base: AskSpec = {
     ...(ask.client ? { client: ask.client } : {}),
-    ...(ask.verifiedFile ? { verifiedFile: true as const } : {}),
+    ...(ask.verifiedFile ? { verifiedFile: ask.verifiedFile } : {}),
     callerPasskey: caller.passkey,
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
@@ -2239,6 +2289,7 @@ async function answer(
       "The caller no longer holds the same request authority. Submit the call again.",
     );
   if (
+    changedFile(sql, graph, ask, spec, now) ||
     (input.review !== undefined && input.review !== displayReview(graph, ask, spec, now)) ||
     (spec.review === undefined
       ? input.review === undefined
@@ -2389,7 +2440,16 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
     next,
     nextAction,
   });
-  switch (askState(ask, now)) {
+  const state = askState(ask, now);
+  if (
+    (state === "pending" || (state === "approved" && spec.usedAt === null)) &&
+    changedFile(sql, graph, ask, spec, now)
+  )
+    return step("The file or its audience changed. Review the current destination.", {
+      kind: "stop",
+      reason: "changed",
+    });
+  switch (state) {
     case "pending":
       if (unboundUpload(spec.op, spec.verifiedFile))
         return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });

@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, hkdfSync } from "node:crypto";
 import {
   EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
@@ -12,13 +12,22 @@ import {
 } from "@kitshn/core";
 import { PluginError, type PluginCaller } from "../plugins/contract.ts";
 import { loadGraph } from "./graph.ts";
-import { hasLibrary, libraryUpload } from "./library.ts";
+import { hasLibrary, libraryAliases, libraryUpload } from "./library.ts";
 
 /** A caller-scoped read. Only the opaque binding leaves the authority, never the audience or its identities. */
 export function fileDestination(sql: SqlStorage, host: string | null, secret: string | null) {
+  const key = secret ? new Uint8Array(hkdfSync("sha256", secret, "", "kitshn file destination", 32)) : null;
   return (cardId: CardId, caller: PluginCaller, now: number) => {
     const graph = loadGraph(sql);
     const card = graph.cards.get(cardId);
+    const denied = () => new PluginError("refused", "File destination unavailable for this caller.");
+    if (
+      !card ||
+      caller.memberId === EVERYONE_MEMBER_ID ||
+      caller.preview ||
+      graph.members.get(caller.memberId)?.kind !== "leaf"
+    )
+      throw denied();
     const target = cardTarget(cardId);
     const decision = evaluateRule(
       graph,
@@ -29,9 +38,22 @@ export function fileDestination(sql: SqlStorage, host: string | null, secret: st
       },
       now,
     );
-    if (!card || caller.memberId === EVERYONE_MEMBER_ID || caller.preview || decision.verdict === "refuse")
-      throw new PluginError("refused", "File destination unavailable for this caller.");
+    if (decision.verdict === "refuse" && (decision.reason !== "missing" || !decision.passkeyHelps))
+      throw denied();
     const upload = libraryUpload(sql, cardId, host);
+    if (decision.verdict === "refuse") {
+      const proved = evaluateRule(
+        graph,
+        {
+          caller: caller.memberId,
+          passkey: true,
+          requirements: [{ ...target, op: "files.publish", level: "control" }],
+        },
+        now,
+      );
+      if (proved.verdict === "ask" && (!upload?.address || !key)) throw denied();
+      throw new PluginError("passkey", "Sign in with a passkey before reviewing this file destination.");
+    }
     const unsupported = (reason: string) => ({ kind: "unsupported" as const, cardId, reason });
     if (!upload) {
       if (
@@ -51,13 +73,10 @@ export function fileDestination(sql: SqlStorage, host: string | null, secret: st
       siteFile(card) !== upload.fileName
     )
       return unsupported("The imported file no longer matches the Site.");
-    if (!secret || !upload.address)
+    if (!key || !upload.address)
       return unsupported("This installation cannot verify the imported file address.");
-    const aliases = sql
-      .exec("SELECT name FROM library_addresses WHERE kind='file' AND item_id=? ORDER BY rowid", cardId)
-      .toArray()
-      .map((row) => row["name"]);
-    const binding = createHmac("sha256", secret)
+    const aliases = libraryAliases(sql, cardId);
+    const binding = createHmac("sha256", key)
       .update("kitshn:file-destination:v1\n")
       .update(
         canonicalJson({

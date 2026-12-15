@@ -127,7 +127,7 @@ const AskSpec = Schema.Struct({
   usedAt: Schema.NullOr(Schema.Number),
   /** Number of scoped command references reserved while this Ask was pending. */
   requestReferences: Schema.optionalKey(Schema.Number),
-  verifiedFile: Schema.optionalKey(Schema.Literal(true)),
+  verifiedFile: Schema.optionalKey(Schema.String),
   oneUse: Schema.optionalKey(Schema.Boolean),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),

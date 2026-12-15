@@ -1311,6 +1311,9 @@ describe("Worker deployment through a phone decision", () => {
     expect(changed.body.askId).not.toBe(askId);
     const nextView = await askView(object, ana, changed.body.askId!);
     expect(nextView).toMatchObject({ op: "cf-app.deploy", cardId, state: "pending" });
+    expect(view.text).toMatch(/Module SHA-256 [a-f0-9]{64}/);
+    expect(nextView.text).not.toEqual(view.text);
+    expect(JSON.stringify(nextView)).not.toContain("new Response");
     expect(await read()).toMatchObject({ used: false, nextAction: { kind: "retryExact" } });
     expect(await uploads()).toEqual([]);
 

@@ -2806,6 +2806,67 @@ describe("plugin ops", () => {
     });
     return current;
   }
+  it("keeps hidden and missing file destinations indistinguishable", async () => {
+    const object = await seed();
+    for (const who of ["bob", { ...people.ana, preview: true }] as const) {
+      const read = (cardId: string) => op(object, who, "state.file_destination", { cardId, _passive: true });
+      const hidden = await read("app");
+      expect(hidden.body.ok).toBe(false);
+      expect(await read("absent")).toEqual(hidden);
+    }
+  });
+  it.each([true, false])(
+    "keeps file destination passkey guidance actionable (imported %s)",
+    async (imported) => {
+      const object = imported ? await migratedFile() : await seed();
+      const set = (asks: string | null) =>
+        inDb(object, (sql) =>
+          putWire(sql, wire("key", { who: "bob", needsPasskey: true, asks, ops: ["files.publish"] })),
+        );
+      const read = () => op(object, "bob", "state.file_destination", { cardId: "app", _passive: true });
+      await set(null);
+      expect((await read()).body.error?.code).toBe("passkey");
+      await set("ana");
+      expect((await read()).body.error?.code).toBe(imported ? "passkey" : "refused");
+    },
+  );
+  it.each([false, true])(
+    "stops verified library replacement after an alias changes (approved %s)",
+    async (approved) => {
+      const current = await migratedFile();
+      const before = (await op(current, "agent", "state.file_destination", { _passive: true, cardId: "app" }))
+        .body.data!;
+      const replacement = { expectedRevision: 0, binding: before.binding, size: 6, sha256: "0".repeat(64) };
+      const { askId } = await (
+        await request(current, "agent", "/op/files.publish", {
+          method: "POST",
+          headers: {
+            [INPUT_HEADER]: JSON.stringify({ cardId: "app", contentType: "text/plain", replacement }),
+          },
+          body: "report",
+        })
+      ).json<OpAnswer>();
+      expect(askId).toBeTruthy();
+      const approve = (duration: string) =>
+        op(current, "ana", "ask.answer", {
+          askId,
+          answer: "approve",
+          duration,
+          targetScope: "card",
+          opScope: "op",
+        });
+      expect((await approve("1h")).body.ok).toBe(false);
+      if (approved) expect((await approve("once")).body.ok).toBe(true);
+      await inDb(current, (sql) => {
+        sql.exec("DELETE FROM library_addresses WHERE name='earlier'");
+      });
+      expect((await op(current, "agent", "ask.read", { askId })).body.data?.nextAction).toMatchObject({
+        kind: "stop",
+        reason: "changed",
+      });
+      if (!approved) expect((await approve("once")).body.ok).toBe(false);
+    },
+  );
   it.each(["ana", "agent"] as const)(
     "verified library replacement for %s binds bytes, address and revision",
     async (who) => {
@@ -2835,6 +2896,15 @@ describe("plugin ops", () => {
       const approve = async () => {
         const ask = await send("report");
         expect(ask.askId, JSON.stringify(ask)).toBeTruthy();
+        const view = (await op(current, "ana", "ask.read", { askId: ask.askId })).body.data;
+        expect(view?.effects).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("text/plain"),
+            expect.stringContaining("Everyone"),
+            expect.stringContaining("app.example.com"),
+          ]),
+        );
+        expect(view?.requestedDuration).toBe("once");
         const answer = await op(current, "ana", "ask.answer", {
           askId: ask.askId,
           answer: "approve",

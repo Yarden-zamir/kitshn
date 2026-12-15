@@ -42,6 +42,16 @@ export function singleFileKey(sql: SqlStorage, id: string, fileName: string) {
   return slotKey({ id, kind: "file", fileName }, item?.fileName === fileName ? item.slot : 0);
 }
 
+export function libraryAliases(sql: SqlStorage, id: string) {
+  return sql
+    .exec<{ name: string }>(
+      "SELECT name FROM library_addresses WHERE kind='file' AND item_id=? ORDER BY rowid",
+      id,
+    )
+    .toArray()
+    .map((row) => row.name);
+}
+
 /** K-1117. Reserve the inactive slot in the caller until the stream finishes, then switch in one write. */
 export function libraryUpload(sql: SqlStorage, id: string, host: string | null) {
   const item = libraryFile(sql, id);

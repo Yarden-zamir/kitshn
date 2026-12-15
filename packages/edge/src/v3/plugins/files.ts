@@ -31,8 +31,8 @@ export interface Bucket {
   put(
     key: string,
     body: ReadableStream<Uint8Array>,
-    options: { readonly httpMetadata: { readonly contentType: string } },
-  ): Promise<{ readonly size: number } | null>;
+    options: { readonly sha256?: string; readonly httpMetadata: { readonly contentType: string } },
+  ): Promise<{ readonly size: number; readonly checksums?: Pick<R2Checksums, "sha256"> } | null>;
   delete(keys: string | string[]): Promise<void>;
   list(options: { readonly prefix: string; readonly cursor?: string }): Promise<{
     readonly objects: readonly { readonly key: string }[];
