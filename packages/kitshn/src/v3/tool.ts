@@ -74,11 +74,18 @@ interface ToolInfo {
 const isTool = (value: unknown): value is ToolInfo & Record<string, unknown> =>
   isRecord(value) && typeof value["name"] === "string";
 
-/** `kitshn tool list`: one `<name>\t<description>` line per tool, or the whole tool list as JSON. */
-export async function toolList(target: McpTarget, io: CliIo, json: boolean): Promise<number> {
-  const tools = (await request(target, "tools/list"))["tools"];
+export async function toolDescriptors(target: McpTarget) {
+  const result = await request(target, "tools/list");
+  const tools = result["tools"];
   if (!Array.isArray(tools) || !tools.every(isTool))
     return fail("/mcp answered tools/list with no tool list.");
+  const meta = result["_meta"];
+  const scope = isRecord(meta) ? meta["kitshn.com/discovery-scope"] : null;
+  return { tools, scope: typeof scope === "string" && scope ? scope : null };
+}
+
+export async function toolList(target: McpTarget, io: CliIo, json: boolean): Promise<number> {
+  const { tools } = await toolDescriptors(target);
   if (json) io.out(JSON.stringify(tools, null, 2));
   else
     for (const tool of tools)

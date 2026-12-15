@@ -1,4 +1,5 @@
-import { eventOpNames, eventOps, kernelOps, opNames, type AskId } from "@kitshn/core";
+import { world, wire, T0 } from "../reconcile/testkit.ts";
+import { type MemberId, eventOpNames, eventOps, kernelOps, opNames, type AskId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { INTENT_MAX_CHARS } from "@kitshn/core";
 import {
@@ -9,6 +10,7 @@ import {
   handleMcp,
   kernelTools,
   mcpTools,
+  discoveryScope,
   type McpAskHint,
   type McpRun,
 } from "./mcp.ts";
@@ -34,6 +36,16 @@ const callTool = (run: McpRun, name: string, args: unknown) =>
     run,
   );
 
+it("partitions completion by caller, map snapshot and Wire expiry", () => {
+  const input = [wire("temporary", { card: "site" }, "alice", { endsAt: T0 + 100 })];
+  const graph = world(input);
+  const alice = "alice" as MemberId;
+  const scope = discoveryScope(graph, alice, T0);
+  expect(discoveryScope(graph, alice, T0 + 99)).toBe(scope);
+  expect(discoveryScope(graph, "bob" as MemberId, T0)).not.toBe(scope);
+  expect(discoveryScope(world(input), alice, T0)).not.toBe(scope);
+  expect(discoveryScope(graph, alice, T0 + 100)).not.toBe(scope);
+});
 describe("kernel tools", () => {
   it("describe every kernel op and mark reads and writes from the op definition", () => {
     expect(kernelTools.map((tool) => tool.name)).toEqual(opNames);

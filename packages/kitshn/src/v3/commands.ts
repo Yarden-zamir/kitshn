@@ -8,8 +8,10 @@
 export type Scope = "app" | "daemon";
 
 export const GROUPS = [
-  "Apps & recipes",
+  "Find & use",
+  "Publish & access",
   "Machines & remote",
+  "Apps & recipes",
   "Secrets & devices",
   "Tools & API",
   "Daemon & setup",
@@ -168,7 +170,56 @@ const DAEMON_SERVER: FlagSpec = {
   about: "the HTTP or HTTPS URL of the kitshn server (default: machine.json)",
 };
 
+const TARGET_KIND: FlagSpec = {
+  name: "kind",
+  value: "kind",
+  completes: { values: ["card", "action", "room", "member"] },
+  about: "limit to card, action, room or member",
+};
 export const COMMAND_SPECS: readonly CommandSpec[] = [
+  {
+    name: "ls",
+    scope: "app",
+    group: "Find & use",
+    summary: "find visible cards, Actions, Rooms and Members",
+    server: true,
+    serverFlags: ["server"],
+    arity: [0, 1],
+    usage: ["ls [query] [--kind <kind>] [--cursor <number>] [--json]"],
+    args: ["card"],
+    flags: [
+      TARGET_KIND,
+      { name: "cursor", value: "number", about: "continue from the previous list" },
+      JSON_FLAG,
+    ],
+    examples: ["kitshn ls groceries", "kitshn ls --kind action --json"],
+    notes: ["Search reads your visible map. A match does not grant access."],
+  },
+  {
+    name: "show",
+    scope: "app",
+    group: "Find & use",
+    summary: "describe a visible target or one of its Actions",
+    server: true,
+    serverFlags: ["server"],
+    arity: [1, 2],
+    usage: ["show <target> [--kind <kind>] [--json]", "show <card> <action> [--json]"],
+    args: ["card", "action"],
+    flags: [TARGET_KIND, JSON_FLAG],
+    examples: ["kitshn show groceries", "kitshn show groceries search"],
+    notes: ["Use an exact ID, unique name or host. Choose the card and Action to see the required inputs."],
+  },
+  {
+    name: "whoami",
+    scope: "app",
+    group: "Find & use",
+    summary: "show the server and current Member",
+    server: true,
+    serverFlags: ["server"],
+    usage: ["whoami [--json]"],
+    flags: [JSON_FLAG],
+    examples: ["kitshn whoami"],
+  },
   // ── Apps & recipes ──
   {
     name: "check",
@@ -351,7 +402,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
   {
     name: "share",
     scope: "app",
-    group: "Apps & recipes",
+    group: "Publish & access",
     summary: "publish a file, or share a local port for a while",
     server: true,
     arity: 1,
@@ -412,7 +463,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
   {
     name: "do",
     scope: "app",
-    group: "Machines & remote",
+    group: "Find & use",
     summary: "run an Action of a card",
     server: true,
     arity: [2, Infinity],
@@ -529,7 +580,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
   {
     name: "vault",
     scope: "app",
-    group: "Secrets & devices",
+    group: "Publish & access",
     summary: "read and set the keys of your stores",
     server: true,
     usage: [
@@ -771,7 +822,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
   {
     name: "asks",
     scope: "app",
-    group: "Tools & API",
+    group: "Publish & access",
     summary: "your pending Asks, or wait for one",
     server: true,
     arity: 0,
@@ -788,7 +839,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
   {
     name: "state",
     scope: "daemon",
-    group: "Tools & API",
+    group: "Find & use",
     summary: "the Rooms, cards, places, Wires and Asks you reach",
     server: true,
     usage: ["state [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
@@ -799,7 +850,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
   {
     name: "inspect",
     scope: "daemon",
-    group: "Tools & API",
+    group: "Find & use",
     summary: "the diagnostics of a card, or of the whole kitshn",
     server: true,
     arity: [0, 1],

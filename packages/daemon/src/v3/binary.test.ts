@@ -120,6 +120,22 @@ describe.each([
     expect(result.calls).toEqual([]);
   });
 
+  it.each([
+    ["ls Shop", "groceries"],
+    ["show groceries search", "produce | dairy"],
+    ["whoami", "Alex (alex)"],
+    ["__complete --shell bash -- do groceries search area=d", "area=dairy"],
+  ])("discovers via passive reads for %s", async (command, expected) => {
+    const result = await invoke(executable, command);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain(expected);
+    expect(result.calls).toMatchObject([
+      { path: "/mcp", input: { method: "tools/list" } },
+      { path: "/op/state.read", input: { _passive: true } },
+    ]);
+    expect(result.evaluated).toBe(false);
+  });
+
   it("checks grammar before resolving the caller's identity", async () => {
     const result = await invoke(executable, "deploy web", "invalid");
     expect(result.code, result.stderr).toBe(2);

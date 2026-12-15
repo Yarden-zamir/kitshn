@@ -176,6 +176,10 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
       return "--lines takes a positive whole number.";
     return null;
   }
+  if (typeof v.cursor === "string" && (!/^\d+$/.test(v.cursor) || !Number.isSafeInteger(Number(v.cursor))))
+    return "--cursor takes a nonnegative whole number.";
+  if (name === "show" && operands.length === 2 && has("kind"))
+    return "Omit --kind when naming a card and Action.";
   if (has("timeout") && name !== "asks" && (!has("json") || has("detach")))
     return "--timeout goes with --json, and not with --detach.";
   if (

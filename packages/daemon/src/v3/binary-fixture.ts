@@ -30,11 +30,13 @@ export function buildCli(folder: string, cli: string) {
     "package.json",
     "tsconfig.json",
     "tsconfig.build.json",
+    "tsconfig.discovery.json",
     "../../tsconfig.base.json",
   ])
     copyFileSync(join(root, file), join(cwd, file));
   for (const dir of ["node_modules", "src", "skill"])
     symlinkSync(join(root, dir), join(cwd, dir), "junction");
+  symlinkSync(join(root, "../core"), join(cwd, "../core"), "junction");
   execFileSync("node", ["scripts/build.ts"], { cwd, env: isolatedEnv(folder), timeout: 45_000 });
   copyFileSync(join(cwd, "dist", "kitshn.mjs"), cli);
 }
@@ -59,7 +61,7 @@ export async function invoke(
     });
   `,
   );
-  const server = await fakeKitshn(({ path }) => {
+  const server = await fakeKitshn(({ path, input }) => {
     if (path === "/op/deploy.context")
       return run({
         zone: "example.com",
@@ -69,6 +71,48 @@ export async function invoke(
         stores: {},
         plugins: {},
         trustedOwners: ["7"],
+      });
+    if (
+      path === "/mcp" &&
+      typeof input === "object" &&
+      input &&
+      "method" in input &&
+      input.method === "tools/list"
+    )
+      return {
+        json: {
+          jsonrpc: "2.0",
+          id: 1,
+          result: { tools: [{ name: "state.read", _meta: { "kitshn.com/passive": 1 } }] },
+        },
+      };
+    if (
+      path === "/op/state.read" &&
+      typeof input === "object" &&
+      input &&
+      "_passive" in input &&
+      input._passive === true
+    )
+      return run({
+        viewer: { memberId: "alex", name: "Alex" },
+        cards: [
+          {
+            id: "groceries",
+            name: "Shopping",
+            look: "compose",
+            capabilities: {
+              actions: {
+                config: {
+                  search: {
+                    title: "Find food",
+                    level: "use",
+                    params: { area: { type: "enum", values: ["produce", "dairy"] } },
+                  },
+                },
+              },
+            },
+          },
+        ],
       });
     if (path === "/op/state.read") return run({ places: [{ placeId: "place-1", name: "box" }] });
     if (path === "/mcp")

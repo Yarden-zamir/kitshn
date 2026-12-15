@@ -21,6 +21,23 @@ kitshn login
 
 `kitshn login` runs `cloudflared` for the browser sign-in. It finds it on `PATH`, in the data folder of a joined machine (the daemon downloads its own copy there), or in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. To use another copy, set `KITSHN_CLOUDFLARED=/path/to/cloudflared`.
 
+## Find a card or Action
+
+Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. The results include visible context for duplicate names. Use the ID to choose the right card. A partial match is only a suggestion.
+
+For a card called Groceries with a search Action, you could run these reads.
+
+~~~sh
+kitshn ls groceries
+kitshn ls --kind action --json
+kitshn show groceries
+kitshn show groceries search
+~~~
+
+Add `--cursor <number>` to repeat a list from the next page. A fresh list can change when the map changes. In the map, open the command palette and select the Action to review its inputs. In the terminal, press Tab after the Action name to see parameters and after `area=` to see any fixed choices.
+
+Discovery never runs the app. Running `kitshn do groceries search area=dairy` is a separate request that can have effects or need approval. If you know the exact ID and inputs, you can use `do` directly. Older servers that lack passive reads still accept direct calls. Use `kitshn inspect` on a joined machine for diagnostics.
+
 ## Call ops and handle approvals
 
 Use the identity that the caller supplied. On a joined machine, `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` identifies an agent. Use `--as-machine` only with explicit authority to act as the whole machine.
@@ -69,7 +86,7 @@ eval "$(kitshn completion bash)"
 kitshn completion fish | source
 ```
 
-Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits at most 1.5 s, prints no error, never makes an Ask or uses one that waits for your real command on a current Worker, and keeps the names for 15 s in your cache folder (names only, never a value or an Ask).
+Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits up to 1.5 seconds. It checks for passive read support, then reuses eligible names for up to 15 seconds while the server confirms the same caller and map. It never reads store values or creates or consumes an Ask. If support is unavailable, enter the exact ID.
 
 ## Keep secrets off your disk: `kitshn vault`
 

@@ -221,7 +221,7 @@ import {
 import { cardTitle, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
-import { handleMcp, mcpCall, mcpTools } from "./mcp.ts";
+import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
   commit,
@@ -2974,6 +2974,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (plugin !== null) return error(403, "refused", "A plugin call without a subject goes to /op.");
       const tools = mcpTools(this.registry());
       const reply = await handleMcp(mcpBody, tools, {
+        discoveryScope: () =>
+          pauseModeOf(sql) === "off" ? discoveryScope(graph, memberId, Date.now()) : null,
         call: (name, input, hint) =>
           this.op({ ...caller, ask: { ...hint, labels, noAsk: passive } }, name, input, null, hint.requestId),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),

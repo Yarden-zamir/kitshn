@@ -8,6 +8,9 @@ The table describes possible effects. Access depends on the caller and target. S
 
 | Command, inputs and examples | Binary | Effect | Verification | Exclusions and limits |
 | --- | --- | --- | --- | --- |
+| [`ls`](#ls-npm-and-daemon) | npm and daemon | Searches visible targets without running an Action. | Check each match and its visible context. Follow the cursor for more. | Needs advertised passive discovery. No authority follows from a match. |
+| [`show`](#show-npm-and-daemon) | npm and daemon | Describes one visible selection. | Check the target ID and available Action inputs. | No diagnostics or command execution. Ambiguous matches require a selection. |
+| [`whoami`](#whoami-npm-and-daemon) | npm and daemon | Reads the current caller and server. | Check the returned server and Member ID. | Needs an existing identity. No automatic machine fallback. |
 | [`check`](#check-npm-and-daemon) | npm and daemon | Runs the local recipe and checks its configuration. | Read the diagnostics and check the exit code. | A local check alone cannot verify server configuration. |
 | [`types`](#types-npm-and-daemon) | npm and daemon | Writes editor declarations for the app. | Inspect the generated `kitshn-env.d.ts` in the app folder. | Local generation omits live server names. |
 | [`try`](#try-npm-and-daemon) | npm and daemon | Builds or runs one app on loopback. | Check the reported local route or the route check result. | A local run cannot prove production access or persistence. |
@@ -60,6 +63,57 @@ The table describes possible effects. Access depends on the caller and target. S
 
 Replace placeholders such as `<code>` before running an example. An ellipsis marks repeatable input.
 The checks validate Kitshn arguments for each listed binary. They do not execute shell commands, check external configuration or contact a server.
+
+### `ls` (npm and daemon)
+
+~~~text
+kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
+~~~
+
+**Flags**  `--kind <kind>`, `--cursor <number>`, `--json`, `--server <url>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn ls groceries
+kitshn ls --kind action --json
+~~~
+
+### `show` (npm and daemon)
+
+~~~text
+kitshn show <target> [--kind <kind>] [--json]
+kitshn show <card> <action> [--json]
+~~~
+
+**Flags**  `--kind <kind>`, `--json`, `--server <url>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn show groceries
+kitshn show groceries search
+~~~
+
+### `whoami` (npm and daemon)
+
+~~~text
+kitshn whoami [--json]
+~~~
+
+**Flags**  `--json`, `--server <url>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn whoami
+~~~
 
 ### `check` (npm and daemon)
 

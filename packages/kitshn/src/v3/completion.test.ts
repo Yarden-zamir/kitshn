@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
+import { readState } from "./remote.ts";
 import { opClient } from "./client.ts";
 import { AskedError, type CliIo } from "./common.ts";
 import {
@@ -258,7 +259,9 @@ const STATE = {
       look: "vault",
       name: "Flags",
       roomId: "r-home",
-      capabilities: { values_meta: { version: 1, config: {}, grantedBy: null } },
+      capabilities: {
+        values_meta: { version: 1, config: { keys: { MODE: { value: "value-secret" } } }, grantedBy: null },
+      },
     },
     {
       id: "s-my",
@@ -290,10 +293,12 @@ const source = (calls: string[] = []): NameSource => ({
   state: async () => (
     calls.push("state"),
     stateNames(
-      opClient(
-        "https://kit.example",
-        async () => ({}),
-        async () => Response.json({ ok: true, data: STATE }),
+      await readState(
+        opClient(
+          "https://kit.example",
+          async () => ({}),
+          async () => Response.json({ ok: true, data: STATE }),
+        ),
       ),
     )
   ),
@@ -490,7 +495,10 @@ describe("kitshn __complete", () => {
         json: {
           jsonrpc: "2.0",
           id: 1,
-          result: { tools: [{ name: "state.read", description: "Read\nmore" }] },
+          result: {
+            _meta: { "kitshn.com/discovery-scope": "scope1" },
+            tools: [{ name: "state.read", description: "Read\nmore", _meta: { "kitshn.com/passive": 1 } }],
+          },
         },
       };
     });
@@ -518,10 +526,12 @@ describe("kitshn __complete", () => {
     expect(saved).toContain("MODE");
     expect(saved).not.toContain("value-secret");
     expect(saved).not.toContain('secret"');
-    // The next Tab reads the cache.
+    expect(server.calls.map((call) => call.path)).toEqual(["/mcp", "/op/state.read", "/mcp"]);
+    expect(server.calls[1]?.input).toEqual({ _passive: true });
+    // The next Tab checks the scope again, then reads the local labels.
     const before = server.calls.length;
     await runCli(["__complete", "--shell", "zsh", "--", "vault", "get", "flags", ""], io([], err, env));
-    expect(server.calls.length).toBe(before);
+    expect(server.calls.slice(before).map((c) => c.path)).toEqual(["/mcp"]);
   });
 
   it("prints no error and exits 0 offline or signed out", async () => {

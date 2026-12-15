@@ -11,6 +11,7 @@ license: MIT
 
 Identify the caller, target Card, environment, intended audience and result the user needs. Keep the supplied identity. Check inherited Wires and shared settings before making a change. A switch for all Compose backups affects every app.
 
+- **Find a target.** Check `kitshn whoami`, then `kitshn ls <query>` and `kitshn show <card> <action>` when needed. Use an exact ID for a change. A visible Action still needs authorization. With MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on `state.read` before requesting `{"_passive":true}`. If support is absent, use known IDs or ask for a selection.
 - **Unexpected manual step.** Trace the workflow from the affected person’s starting point. Check whether Kitshn can send the request or resume the operation. Preserve the person’s consent. If a product you maintain forces routine users through an avoidable workaround, fix the cause within scope. Otherwise record the failing step, intended experience, owner and decision needed.
 - **Missing access.** Check the effective Wires and the actual response. A refusal without an Ask leaves no pending approval. For a new grant to another Member, check for duplicates and specify the recipient, Card, rights and lifetime. If your Wire requires approval for `wire.set`, you can [propose the grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals) with `wireId: null` even beyond your own access. The approver must hold those rights. Replacing an existing Wire requires you to hold them yourself.
 - **Pending Ask.** Share the actual review link. After approval, follow `ask.read`. Repeat the exact call only when directed. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
@@ -163,6 +164,23 @@ kitshn login
 ```
 
 `kitshn skill show` prints the bundled guide offline. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
+
+### Find a card or Action
+
+Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. The results include visible context for duplicate names. Use the ID to choose the right card. A partial match is only a suggestion.
+
+For a card called Groceries with a search Action, you could run these reads.
+
+~~~sh
+kitshn ls groceries
+kitshn ls --kind action --json
+kitshn show groceries
+kitshn show groceries search
+~~~
+
+Add `--cursor <number>` to repeat a list from the next page. A fresh list can change when the map changes. In the map, open the command palette and select the Action to review its inputs. In the terminal, press Tab after the Action name to see parameters and after `area=` to see any fixed choices.
+
+Discovery never runs the app. Running `kitshn do groceries search area=dairy` is a separate request that can have effects or need approval. If you know the exact ID and inputs, you can use `do` directly. Older servers that lack passive reads still accept direct calls. Use `kitshn inspect` on a joined machine for diagnostics.
 
 ### Call ops and handle approvals
 

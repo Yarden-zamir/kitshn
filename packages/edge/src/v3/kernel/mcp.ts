@@ -14,6 +14,8 @@ import {
   eventOps,
   statsOps,
   type AskDuration,
+  type Graph,
+  type MemberId,
   execOpNames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -172,7 +174,27 @@ export interface McpAskHint {
   readonly requestedDuration: AskDuration;
 }
 
+// A fresh tools/list authenticates each Tab. This opaque value only partitions short-lived local labels.
+// Graph replacement, a Wire expiring or a restart invalidates all previous keys without persistent writes.
+const scopes = new WeakMap<Graph, { until: number; members: Map<MemberId, string> }>();
+export function discoveryScope(graph: Graph, memberId: MemberId, now: number): string {
+  let entry = scopes.get(graph);
+  if (!entry || entry.until <= now) {
+    let until = Infinity;
+    for (const { endsAt } of graph.wires.values())
+      if (endsAt !== null && endsAt > now) until = Math.min(until, endsAt);
+    entry = { until, members: new Map() };
+    scopes.set(graph, entry);
+  }
+  let key = entry.members.get(memberId);
+  if (!key) {
+    key = crypto.randomUUID();
+    entry.members.set(memberId, key);
+  }
+  return key;
+}
 export interface McpRun {
+  readonly discoveryScope?: () => string | null;
   /** Runs an op for the verified caller of the request. */
   call(name: string, input: unknown, hint: McpAskHint): Promise<OpOutcome>;
   /** The Approval page of an Ask. */
@@ -239,8 +261,10 @@ export async function handleMcp(
       });
     case "ping":
       return success(id, {});
-    case "tools/list":
-      return success(id, { tools });
+    case "tools/list": {
+      const scope = run.discoveryScope?.();
+      return success(id, { tools, ...(scope ? { _meta: { "kitshn.com/discovery-scope": scope } } : {}) });
+    }
     case "tools/call": {
       const decoded = Schema.decodeUnknownOption(CallParams)(params);
       if (Option.isNone(decoded)) return failure(id, -32602, "tools/call needs a tool name.");

@@ -18,6 +18,7 @@ const guides: Record<string, string[]> = {
   "deploy-app": [],
   "local-cli": [
     "Before you start",
+    "Find a card or Action",
     "Call ops and handle approvals",
     "On a joined machine",
     "Keep secrets off your disk: `kitshn vault`",
