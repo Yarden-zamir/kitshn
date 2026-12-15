@@ -184,6 +184,8 @@ interface OpBase<I extends Schema.Top> {
    * as `GET /api/state` does. A `caller` op never makes an Ask.
    */
   readonly read?: "rule" | "caller";
+  /** Opt in with _passive: true. Only caller-scoped metadata reads can run without the command or Ask runtime. */
+  readonly passive?: true;
   /**
    * `handler`: the op writes, but its handler runs the one rule and the Pause check itself (`gateDeployEnsure`), because
    * what it needs depends on the graph. The kernel then checks neither, like for a `caller` read.

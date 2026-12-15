@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "rootDir": "../core/src",
+    "outDir": "dist/discovery",
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["../core/src/discovery.ts"]
+}

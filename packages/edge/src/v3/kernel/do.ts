@@ -221,12 +221,13 @@ import {
 import { cardTitle, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
-import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
+import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
   commit,
   pauseModeOf,
   retainedSiteHosts,
+  requestsPassive,
   runOp,
   type AnyOpResult,
   type AskHint,
@@ -1378,6 +1379,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private admit(
     sql: SqlStorage,
     caller: typeof ForwardedCaller.Type,
+    discovery = false,
   ):
     | { readonly ok: true; readonly caller: typeof ForwardedCaller.Type }
     | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
@@ -1388,7 +1390,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         message: "This login is older than the last sign-out everywhere. Sign in again.",
       };
     if (caller.verifier !== "repo") return { ok: true, caller };
-    const moved = this.repoIdRefusal(sql, caller);
+    const moved = this.repoIdRefusal(sql, caller, discovery);
     if (moved !== null) return { ok: false, status: 403, message: moved };
     const policy = this.repoPolicy(sql, caller);
     const admitted =
@@ -1411,7 +1413,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * under the same name (another id) gets none of the old leaf's Wires. A leaf from before this rule takes the id of
    * its first verified run. Returns refusal text or null.
    */
-  private repoIdRefusal(sql: SqlStorage, caller: typeof ForwardedCaller.Type): string | null {
+  private repoIdRefusal(
+    sql: SqlStorage,
+    caller: typeof ForwardedCaller.Type,
+    discovery: boolean,
+  ): string | null {
     const repoId = caller.oidcRepoId ?? "";
     if (repoId === "") return null;
     const leafId = store.leafIdOf(sql, "repo", caller.externalId);
@@ -1423,6 +1429,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return bound === repoId
         ? null
         : `The repo ${caller.externalId} has another GitHub id (${repoId}) than the repo Member ${leaf.id} (${bound}): it was made again. An owner deletes the old Member first.`;
+    if (discovery)
+      return "Passive discovery requires an existing repository identity with a verified GitHub id.";
     if (pauseModeOf(sql) !== "off") return null;
     const changeId = this.ctx.storage.transactionSync(() => {
       const writer = new Writer(sql);
@@ -2803,17 +2811,52 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
+  /** Only ordinary requests may bootstrap a fresh installation. */
+  protected bootstrap(_request: Request): Promise<void> | undefined {
+    return undefined;
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const forwarded = Schema.decodeUnknownOption(Schema.fromJsonString(ForwardedCaller))(
       request.headers.get(CALLER_HEADER) ?? "",
     );
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
-    const admission = this.admit(sql, forwarded.value);
+    const url = new URL(request.url);
+    const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
+    const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
+      ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
+      : url.pathname.startsWith(DEPLOY_OP_PREFIX)
+        ? "/op/" + url.pathname.slice(DEPLOY_OP_PREFIX.length)
+        : publicOp
+          ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
+          : url.pathname;
+    // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
+    const machineRoute = machineAdminRoute(path);
+    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
+    const opName = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
+    const postOp = request.method === "POST" && (opCall || machineRoute?.kind === "join");
+    const bytes = postOp && this.registry().ops.get(opName)?.op.body === "bytes";
+    const input = !postOp
+      ? Option.none()
+      : bytes
+        ? parseJson(request.headers.get(INPUT_HEADER))
+        : await readJson(request);
+    const mcpBody =
+      path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
+    const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
+    const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input));
+    // A truncated request may have lost its marker. Machine reset routes take no JSON input.
+    const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
+    const keepIdentity = passive || incomplete || (path === "/mcp" && tool === null);
+    if (!keepIdentity) {
+      const seed = this.bootstrap(request);
+      if (seed) await seed;
+    }
+    const admission = this.admit(sql, forwarded.value, keepIdentity);
     if (!admission.ok) return error(admission.status, "refused", admission.message);
     const forwardedCaller = admission.caller;
     const graph = loadGraph(sql);
-    const url = new URL(request.url);
     if (url.pathname === CONNECT_PATH) {
       const bridge = this.bridge();
       if (bridge === null) return error(404, "not-found", "This kitshn takes no daemon connections.");
@@ -2823,7 +2866,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return bridge.open(request, graph, forwardedCaller.externalId);
     }
     // `everyone` calls only on `/public/op`, and nobody else does: the Worker sets the caller of each path so.
-    const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
     if (publicOp !== (forwardedCaller.verifier === "everyone"))
       return publicOp
         ? error(403, "refused", "Only a visitor with no login calls /public/op.")
@@ -2831,28 +2873,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // K-1504: Lockdown closes `/public/op` here too, before the reconciler drops its Access Bypass.
     if (publicOp && pauseModeOf(sql) === "lockdown")
       return error(423, "paused", "kitshn is in lockdown, so it takes no call from a visitor with no login.");
-    // `@kitshn/ui` reads an Ask at `/asks/<askId>`, GitHub OIDC calls ops at `/deploy/op/<name>`, and a visitor with no
-    // login at `/public/op/<name>`.
-    const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
-      ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
-      : url.pathname.startsWith(DEPLOY_OP_PREFIX)
-        ? "/op/" + url.pathname.slice(DEPLOY_OP_PREFIX.length)
-        : publicOp
-          ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
-          : url.pathname;
-    // The page of the CLI passkey login sits below `/op/passkey/` but runs no op.
-    const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
     const opPath = opCall || path === "/mcp";
     // A machine, or a plugin subject of it, reads the Asks that its calls made (`ask-status` of the plugin socket).
     const askRead = request.method === "GET" && path.startsWith(ASKS_PREFIX) && path !== "/api/asks/pending";
-    const mcpBody =
-      path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
-    // Only a call that can run an op makes the leaf of a new attested subject.
-    const makesLeaf = (request.method === "POST" && opCall) || (path === "/mcp" && isToolCall(mcpBody));
+    const makesLeaf = !keepIdentity && (postOp || tool !== null);
     const resolved = await this.callerOf(request, graph, forwardedCaller, { opPath, askRead, makesLeaf });
     if (resolved instanceof Response) return resolved;
     const { labels, plugin } = resolved;
     if (resolved.memberId === null) {
+      if (incomplete) return error(400, "invalid", "The op needs JSON input.");
+      if (passive) return error(403, "refused", "Passive discovery requires an existing Member.");
       // An attested subject with no leaf never called an op: it made no Ask, and it runs no MCP tool.
       if (path !== "/mcp") return error(404, "not-found", "No such Ask.");
       if (request.method !== "POST") return error(405, "invalid", "Send MCP messages with POST.");
@@ -2886,20 +2916,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(forwardedCaller.oidcEvent === undefined ? {} : { oidcEvent: forwardedCaller.oidcEvent }),
       ...(forwardedCaller.oidcRepoId === undefined ? {} : { oidcRepoId: forwardedCaller.oidcRepoId }),
       ...(forwardedCaller.oidcRunId === undefined ? {} : { oidcRunId: forwardedCaller.oidcRunId }),
-      ask: { ...hint, labels },
+      ask: { ...hint, labels, noAsk: passive || hint.noAsk },
       plugin,
     };
     const now = Date.now();
 
     // Before the op dispatch: `/op/passkey/machines/*` is the passkey path of these routes (K-1723), not an op.
-    const machineRoute = machineAdminRoute(path);
     if (machineRoute !== null) {
+      if (passive) return error(403, "refused", "Machine administration does not support passive discovery.");
       if (request.method !== "POST") return error(405, "invalid", "Send this route with POST.");
       if (machineRoute.kind === "join") {
         // The route of the map and the CLI for the op `machine.join`: the same rule, Asks and Pause.
-        const body = await readJson(request);
-        if (Option.isNone(body)) return error(400, "invalid", "Send { name?, roomId? } as JSON.");
-        const outcome = await this.op(caller, "machine.join", body.value);
+        if (Option.isNone(input)) return error(400, "invalid", "Send { name?, roomId? } as JSON.");
+        const outcome = await this.op(caller, "machine.join", input.value);
         return outcome.result.ok ? Response.json(outcome.result, { status: 201 }) : answer(outcome);
       }
       // A new key raises access, so it needs what an owner op needs: a passkey where the Wire asks one.
@@ -2922,30 +2951,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path.startsWith("/op/")) {
       if (request.method !== "POST") return error(405, "invalid", "Call an op with POST.");
-      const name = path.slice(path.startsWith(PASSKEY_PREFIX) ? PASSKEY_PREFIX.length : "/op/".length);
-      if (this.registry().ops.get(name)?.op.body === "bytes") {
-        const input = parseJson(request.headers.get(INPUT_HEADER));
+      if (bytes) {
         if (Option.isNone(input))
           return error(400, "invalid", `Send the op input as JSON in the ${INPUT_HEADER} header.`);
         // R2 needs the length of a streamed upload.
         if (request.body === null || request.headers.get("content-length") === null)
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
-        const outcome = await this.op(
-          caller,
-          name,
-          input.value,
-          request.body,
-          request.headers.get(REQUEST_HEADER) ?? undefined,
-        );
-        return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
       }
-      const body = await readJson(request);
-      if (Option.isNone(body)) return error(400, "invalid", "The body is not JSON.");
+      if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
       const outcome = await this.op(
         caller,
-        name,
-        body.value,
-        null,
+        opName,
+        input.value,
+        bytes ? request.body : null,
         request.headers.get(REQUEST_HEADER) ?? undefined,
       );
       return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
@@ -2955,8 +2973,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (plugin !== null) return error(403, "refused", "A plugin call without a subject goes to /op.");
       const tools = mcpTools(this.registry());
       const reply = await handleMcp(mcpBody, tools, {
+        discoveryScope: () =>
+          pauseModeOf(sql) === "off" ? discoveryScope(graph, memberId, Date.now()) : null,
         call: (name, input, hint) =>
-          this.op({ ...caller, ask: { ...hint, labels, noAsk: false } }, name, input, null, hint.requestId),
+          this.op({ ...caller, ask: { ...hint, labels, noAsk: passive } }, name, input, null, hint.requestId),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),
       });
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
@@ -3397,6 +3417,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     body: ReadableStream<Uint8Array> | null = null,
     requestId?: string,
   ): Promise<OpOutcome> {
+    if (requestsPassive(input))
+      return runOp(this.ctx.storage, caller, name, input, Date.now(), {
+        passive: true,
+        registry: this.registry(),
+        body,
+      });
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();

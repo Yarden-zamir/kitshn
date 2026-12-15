@@ -503,10 +503,11 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
         read: callOp({
           description:
             "Read the part of the map that you reach: Rooms, cards, Wires, Members, machines, and the Asks that you made or can answer.",
-          input: Schema.Struct({}),
+          input: Schema.Struct({ _passive: Schema.optionalKey(Schema.Literal(true)) }),
           output: StateSummary,
           level: "view",
           read: "caller",
+          passive: true,
           requires: () => [],
           run: async (context) =>
             sampleSql(sql, "state.read", (measured) =>

@@ -16,6 +16,7 @@ import {
   getCard,
   getJob,
   getMember,
+  holdsMembers,
   getPluginKv,
   membersOf,
   putCard,
@@ -1579,6 +1580,31 @@ describe("host move (K-1209)", () => {
 });
 
 describe("first-owner bootstrap", () => {
+  it("does not seed owners or the demo during passive discovery or tools/list", async () => {
+    const object = v3Env.KITSHN.getByName(crypto.randomUUID());
+    for (const who of ["owner", "dev"] as const) {
+      for (const [path, body] of [
+        ["/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }],
+        ["/op/state.read", { _passive: true }],
+        ["/op/secrets.names", { cardId: "vault", _passive: true }],
+      ] as const) {
+        const reply = await routeKernel(
+          await request(who, path, { method: "POST", body: JSON.stringify(body) }),
+          object,
+          v3Verifier(who === "dev" ? DEV_ENV : v3Env),
+        );
+        expect(reply?.status).toBe(403);
+      }
+    }
+    await runInDurableObject(object, (_, state) => {
+      expect(holdsMembers(state.storage.sql)).toBe(false);
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM asks").one().n).toBe(0);
+    });
+    expect((await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env)))?.status).toBe(
+      200,
+    );
+  });
+
   it("seeds OWNER_EMAILS as the owners of the top Room into an empty store, once", async () => {
     // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.
     const object = v3Env.KITSHN.getByName(crypto.randomUUID());
@@ -2381,6 +2407,7 @@ describe("hosts of the production Worker", () => {
       workerEnv,
     );
     expect(deployVersion.status).toBe(200);
+    expect(deployVersion.headers.get("x-kitshn-passive-state")).toBe("1");
     expect(await deployVersion.text()).toBe("abc123def456\n");
 
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
@@ -2579,6 +2606,61 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await inDurable((sql) => putMeta(sql, PAUSE_MODE_KEY, "off"));
     await call("machine", "room.rename", { roomId: "dev", name: "x" }, headers);
     expect(await subLeaf("reader")).not.toBeNull();
+  });
+
+  it("keeps passive discovery from enrolling an attested subject, joining its group or refreshing its label", async () => {
+    const key = await seedWithMachine();
+    const subject = "thread-passive";
+    const group = "passive-group";
+    const groupId = await attestedGroupId("vps-1", "t3", group);
+    const now = Date.now();
+    const { token } = await signAttestation(
+      key,
+      {
+        placeId: "vps-1",
+        plugin: "t3",
+        subject,
+        group,
+        labels: { displayName: "New title", displayNameAt: String(now) },
+      },
+      now,
+    );
+    const headers = { "x-kitshn-attest": token };
+    const discover = async (status: number) => {
+      const args = { _passive: true };
+      const before = await inDurable((sql) => getMeta(sql, "graph_revision"));
+      expect((await call("machine", "state.read", args, headers)).status).toBe(status);
+      const mcp = await send("machine", "/mcp", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "state.read", arguments: args },
+        }),
+      });
+      expect(mcp.status).toBe(status);
+      if (status === 200)
+        expect(await mcp.json()).toMatchObject({
+          result: { structuredContent: { ok: true, data: { viewer: { memberId: await subLeaf(subject) } } } },
+        });
+      expect(await inDurable((sql) => getMeta(sql, "graph_revision"))).toBe(before);
+      expect(await inDurable((sql) => getMember(sql, groupId))).toBeNull();
+    };
+    await discover(403);
+    const interrupted = await send("machine", "/op/state.read", {
+      method: "POST",
+      headers,
+      body: '{"_passive":',
+    });
+    expect(interrupted.status).toBe(400);
+    expect(await subLeaf(subject)).toBeNull();
+    expect(
+      (await call("machine", "state.read", {}, { "x-kitshn-attest": await attest(key, subject) })).status,
+    ).toBe(200);
+    expect(await subLeaf(subject)).not.toBeNull();
+    await discover(200);
   });
 
   it("refuses a forged, expired or foreign attestation, and an attestation of a person", async () => {

@@ -27,7 +27,11 @@ export interface Recorded {
 }
 
 /** What the fake answers: a JSON op result with its status. */
-export type Reply = { readonly json: unknown; readonly status?: number };
+export type Reply = {
+  readonly json: unknown;
+  readonly status?: number;
+  readonly headers?: Record<string, string>;
+};
 
 export interface FakeKitshn {
   readonly url: string;
@@ -36,7 +40,7 @@ export interface FakeKitshn {
 }
 
 const send = (response: ServerResponse, reply: Reply) => {
-  response.writeHead(reply.status ?? 200, { "content-type": "application/json" });
+  response.writeHead(reply.status ?? 200, { "content-type": "application/json", ...reply.headers });
   response.end(JSON.stringify(reply.json));
 };
 

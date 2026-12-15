@@ -22,10 +22,12 @@ export function CardMark({
   card,
   meta,
   fallback,
+  localOnly,
 }: {
   readonly card: Card;
   readonly meta?: SiteMeta | null;
   readonly fallback?: CardIcon;
+  readonly localOnly?: boolean;
 }) {
   const [broken, setBroken] = useState<string | null>(null);
   const prefs = useUiPrefs();
@@ -42,6 +44,7 @@ export function CardMark({
     const text = suppliedIcon(card, choice.key);
     return text ? <span className="glyph-text">{text}</span> : glyph(basic);
   }
+  if (localOnly) return glyph(basic);
   const auto = choice?.kind === "auto" && prefs.favicons;
   const website = choice?.kind === "favicon" && meta?.faviconSource === "site";
   const src = choice?.kind === "image" ? iconUrl(card) : website || auto ? faviconUrl(meta) : null;
@@ -59,7 +62,7 @@ export function CardMark({
   );
 }
 
-/** Use the existing metadata cache when the panel or palette opens away from the tile. */
+/** Use the existing metadata cache when the panel opens away from the tile. */
 export function SiteCardMark({ card, siteMeta }: { readonly card: Card; readonly siteMeta: SiteMetaStore }) {
   const face = cardFace(card);
   const read = card.icon === null || card.icon === "favicon";

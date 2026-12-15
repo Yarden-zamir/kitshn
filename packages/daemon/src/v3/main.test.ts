@@ -1714,13 +1714,25 @@ describe("help and completion of the daemon binary", () => {
       rooms: [],
       cards: [],
     };
-    const m = joined({ XDG_CACHE_HOME: tempFolder() }, { "/op/state.read": { ok: true, data: state } });
+    const m = joined(
+      { XDG_CACHE_HOME: tempFolder() },
+      {
+        "/mcp": {
+          jsonrpc: "2.0",
+          id: 1,
+          result: { tools: [{ name: "state.read", _meta: { "kitshn.com/passive": 1 } }] },
+        },
+        "/op/state.read": { ok: true, data: state },
+      },
+    );
     const complete = (...words: string[]) => m.app(["__complete", "--shell", "bash", "--", ...words]);
     expect(await runMachineCommand(complete("run", ""), m.io)).toBe(0);
     expect(m.out).toEqual([":"]);
     expect(m.calls).toEqual([]);
     expect(await runMachineCommand(complete("--as-machine", "run", ""), m.io)).toBe(0);
     expect(m.out.slice(1)).toEqual([":", "box"]);
+    expect(m.calls.map((c) => new URL(c.url).pathname)).toEqual(["/mcp", "/op/state.read"]);
+    expect(JSON.parse(String(m.calls[1]?.body))).toEqual({ _passive: true });
     expect(m.calls[0]?.headers).toMatchObject({ "cf-access-client-id": "cid", "x-kitshn-no-ask": "1" });
     expect(await runMachineCommand(complete("sta"), m.io)).toBe(0);
     expect(m.out.slice(3)).toEqual([":", "stats", "state", "status"]);

@@ -3,8 +3,8 @@
 // a row that says so, with the next and last scheduled run from `actions.schedules`. A Job row shows its state (`lost`
 // too) and exit code, its output in the Session viewer, and Attach and Stop where the viewer may use them.
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
-import { useState, type ReactNode } from "react";
-import type { PluginOpResult } from "../lib/op.ts";
+import { useId, useRef, useState } from "react";
+import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
@@ -17,9 +17,9 @@ import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { ActionGate, AskWhyDialog } from "./ActionGate.tsx";
 import { activityTone } from "./activity.ts";
 import {
-  actionGate,
+  actionFields,
   actionsOf,
-  firstDrafts,
+  manualActions,
   notifyText,
   outcomeText,
   paramsOf,
@@ -29,7 +29,7 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
-import { cardTitle, memberName } from "./face.ts";
+import { cardFace, cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
   LOST_TEXT,
@@ -97,14 +97,12 @@ const hasDetails = (action: CardAction) =>
  */
 export function CardActions(props: CardActionsProps) {
   const { card, graph, viewer, now, gateOptions, run, schedules, refreshKey, onStarted } = props;
-  const [open, setOpen] = useState<CardAction | null>(null);
+  const [open, setOpen] = useState<ActionSelection | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const all = actionsOf(card);
-  const shown = all
-    .filter((action) => !action.hidden)
-    .map((action) => ({ action, gate: actionGate(graph, viewer, card, action, now, gateOptions) }))
-    .filter(({ gate }) => gate.kind !== "deny");
+  const shown = manualActions(all, graph, viewer, card, now, gateOptions);
+  const selected = open && selectedAction(open, card, viewer, shown);
   const hiddenAuto = all.filter(
     (action) => action.hidden && (action.schedule !== null || action.trigger !== null),
   );
@@ -113,7 +111,8 @@ export function CardActions(props: CardActionsProps) {
     async () => (scheduled ? schedules(card.id) : null),
     `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
   );
-  if (shown.length === 0 && hiddenAuto.length === 0) return null;
+  if (!busy && !outcome && shown.length === 0 && hiddenAuto.length === 0)
+    return open && <UnavailableAction onClose={() => setOpen(null)} />;
 
   const send = async (
     action: CardAction,
@@ -124,13 +123,10 @@ export function CardActions(props: CardActionsProps) {
     setBusy(action.name);
     setOutcome(null);
     try {
-      let result: PluginOpResult = await run(card.id, action, params, { passkey, intent });
-      // The Worker may want a passkey that the preview did not see (a partial map): retry once through it (K-1723).
-      if (!passkey && !result.ok && "error" in result && result.error.code === "passkey")
-        result = await run(card.id, action, params, { passkey: true, intent });
+      const result = await submitAction(run, card.id, action, params, { passkey, intent });
       setOutcome(runOutcome(action, result, onStarted));
     } catch (error) {
-      setOutcome({ text: `Could not reach kitshn: ${messageOf(error)}`, askId: null });
+      setOutcome(runInterruption(error));
     }
     setBusy(null);
   };
@@ -145,7 +141,11 @@ export function CardActions(props: CardActionsProps) {
         // The params dialog holds the "Why?" field of an Action with params.
         askStep={!hasParams}
         disabled={busy !== null}
-        onRun={(passkey, intent) => (hasParams ? setOpen(action) : void send(action, {}, passkey, intent))}
+        onRun={(passkey, intent) =>
+          hasParams
+            ? setOpen(selectAction(card, viewer, action.name))
+            : void send(action, {}, passkey, intent)
+        }
       >
         {busy === action.name ? "Starting…" : action.title}
       </ActionGate>
@@ -186,18 +186,20 @@ export function CardActions(props: CardActionsProps) {
         <p className="muted card-ops-hint">Next runs are hidden: {rows.state.message}</p>
       )}
       {outcome !== null && <OutcomeNote outcome={outcome} />}
-      {open !== null && (
-        <ParamsDialog
-          action={open}
-          gate={shown.find((each) => each.action === open)?.gate ?? null}
-          onClose={() => setOpen(null)}
-          onRun={(params, intent) => {
-            const gate = shown.find((each) => each.action === open)?.gate;
-            setOpen(null);
-            void send(open, params, gate?.kind === "passkey", intent);
-          }}
-        />
-      )}
+      {open &&
+        (selected ? (
+          <ParamsDialog
+            card={card}
+            {...selected}
+            onClose={() => setOpen(null)}
+            onRun={(params, intent) => {
+              setOpen(null);
+              void send(selected.action, params, selected.gate.kind === "passkey", intent);
+            }}
+          />
+        ) : (
+          <UnavailableAction onClose={() => setOpen(null)} />
+        ))}
     </section>
   );
 }
@@ -257,7 +259,15 @@ function ActionDetails({
   );
 }
 
-function runOutcome(action: CardAction, result: PluginOpResult, onStarted: (jobId: JobId) => void): Outcome {
+/** A partial map can miss a passkey requirement. Only a definite refusal permits this second call. */
+async function submitAction(run: RunAction, ...[cardId, action, params, opts]: Parameters<RunAction>) {
+  const result = await run(cardId, action, params, opts);
+  if (!opts.passkey && !result.ok && "error" in result && result.error.code === "passkey")
+    return run(cardId, action, params, { ...opts, passkey: true });
+  return result;
+}
+
+function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (jobId: JobId) => void): Outcome {
   if (!result.ok)
     return {
       text:
@@ -266,6 +276,7 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted: (jobI
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,
     };
+  if (!result.data) return UNCONFIRMED;
   const data = result.data as {
     readonly kind?: unknown;
     readonly jobId?: unknown;
@@ -281,56 +292,218 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted: (jobI
     return { text: `${action.title} ${passed ? "passed" : "failed"}.${reason}`, askId: null };
   }
   if (data.kind === "started" && typeof data.jobId === "string") {
+    if (!onStarted) return { text: `Job ${data.jobId} started.`, askId: null };
     onStarted(data.jobId as JobId);
     return { text: `${action.title} started. Its output shows under Jobs.`, askId: null };
   }
   if (grantOf(data) !== null) return { text: `${action.title} started.`, askId: null };
-  return { text: `kitshn ran ${action.title}, but sent an answer that the map cannot read.`, askId: null };
+  return UNCONFIRMED;
+}
+
+const UNCONFIRMED = {
+  text: "Run unconfirmed. Check Activity and your Asks before starting another run.",
+  askId: null,
+};
+
+function runInterruption(error: unknown): Outcome {
+  if (error instanceof OpTransportError && error.status === 401) return { text: error.message, askId: null };
+  return UNCONFIRMED;
+}
+
+export function selectAction(card: Card, viewer: MemberId, name: string) {
+  return { cardId: card.id, version: card.capabilities.actions?.version, viewer, name };
+}
+export type ActionSelection = ReturnType<typeof selectAction>;
+
+function selectedAction(
+  selection: ActionSelection,
+  card: Card,
+  viewer: MemberId,
+  shown: ReturnType<typeof manualActions>,
+) {
+  if (
+    selection.viewer !== viewer ||
+    selection.cardId !== card.id ||
+    selection.version !== card.capabilities.actions?.version
+  )
+    return null;
+  return shown.find(({ action }) => action.name === selection.name);
+}
+
+function UnavailableAction({ onClose }: { readonly onClose: () => void }) {
+  return (
+    <Dialog
+      open
+      heading="Action unavailable"
+      onClose={onClose}
+      footer={<Button onClick={onClose}>Close</Button>}
+    >
+      The Action changed or is no longer available. Search again to see current choices.
+    </Dialog>
+  );
+}
+
+/** Open only the local form. Mounting a card panel here would also read Jobs, schedules and diagnostics. */
+export function PaletteAction({
+  selection,
+  graph,
+  viewer,
+  now,
+  gateOptions,
+  run,
+  onClose,
+  onActivity,
+}: Pick<CardActionsProps, "now" | "gateOptions" | "run"> & {
+  readonly graph: Graph | null;
+  readonly viewer: MemberId | undefined;
+  readonly selection: ActionSelection;
+  readonly onClose: () => void;
+  readonly onActivity: () => void;
+}) {
+  const [submission, setSubmission] = useState<{ title: string; result: Outcome | "sending" } | null>(null);
+  const card = graph?.cards.get(selection.cardId);
+  if (!graph && submission)
+    return (
+      <Dialog open heading="Request sent" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+        Map data is unavailable. Check the outcome when the map reconnects before submitting again.
+      </Dialog>
+    );
+  if (!graph || viewer !== selection.viewer) return <UnavailableAction onClose={onClose} />;
+  if (submission) {
+    const { title, result } = submission;
+    return (
+      <Dialog
+        open
+        heading={title}
+        onClose={onClose}
+        footer={
+          <>
+            <Button onClick={onClose}>Close</Button>
+            {card && (
+              <Button variant="primary" onClick={onActivity}>
+                Open Activity
+              </Button>
+            )}
+          </>
+        }
+      >
+        {result === "sending" ? <p role="status">Sending request…</p> : <OutcomeNote outcome={result} />}
+      </Dialog>
+    );
+  }
+  if (!card) return <UnavailableAction onClose={onClose} />;
+  const selected = selectedAction(
+    selection,
+    card,
+    viewer,
+    manualActions(actionsOf(card), graph, viewer, card, now, gateOptions),
+  );
+  if (!selected) return <UnavailableAction onClose={onClose} />;
+  const { action, gate } = selected;
+  return (
+    <ParamsDialog
+      card={card}
+      action={action}
+      gate={gate}
+      onClose={onClose}
+      onRun={async (params, intent) => {
+        const setResult = (result: Outcome | "sending") => setSubmission({ title: action.title, result });
+        setResult("sending");
+        try {
+          const reply = await submitAction(run, card.id, action, params, {
+            passkey: gate.kind === "passkey",
+            intent,
+          });
+          setResult(runOutcome(action, reply));
+        } catch (error) {
+          setResult(runInterruption(error));
+        }
+      }}
+    />
+  );
 }
 
 interface ParamsDialogProps {
+  readonly card: Card;
   readonly action: CardAction;
-  readonly gate: ReturnType<typeof actionGate> | null;
+  readonly gate: Gate;
   readonly onClose: () => void;
   readonly onRun: (params: Readonly<Record<string, string | number>>, intent: string | undefined) => void;
 }
 
 /** The params of an Action, checked as the Worker checks them; the "Why?" step when the run makes an Ask. */
-function ParamsDialog({ action, gate, onClose, onRun }: ParamsDialogProps) {
-  const [drafts, setDrafts] = useState<ParamDrafts>(() => firstDrafts(action));
-  const [touched, setTouched] = useState(false);
-  const checked = paramsOf(action, drafts);
-  const errors = touched && !checked.ok ? checked.errors : {};
-  const fields: ReactNode = Object.entries(action.params).map(([name, param]) =>
-    param.type === "enum" ? (
-      <div key={name} className="field-wrap">
-        <span className="label">{name}</span>
-        <Segmented
-          label={name}
-          className="action-enum"
-          options={param.values.map((value) => ({ value, label: value }))}
-          value={drafts[name] ?? ""}
-          onChange={(value) => setDrafts({ ...drafts, [name]: value })}
-        />
+function ParamsDialog({ card, action, gate, onClose, onRun }: ParamsDialogProps) {
+  const formId = useId();
+  const sent = useRef(false);
+  const inputs = actionFields(action);
+  const [drafts, setDrafts] = useState<ParamDrafts>(() =>
+    Object.fromEntries(inputs.map(({ name }) => [name, ""])),
+  );
+  const [touched, setTouched] = useState<ReadonlySet<string> | "all">(new Set());
+  const checked = paramsOf(inputs, drafts);
+  const errors = !checked.ok ? checked.errors : null;
+  const fields = (
+    <>
+      <div className="action-target">
+        <strong>{cardFace(card).title}</strong>
+        <span className="mono muted">
+          {card.id} · {action.name}
+        </span>
       </div>
-    ) : (
-      <Field
-        key={name}
-        label={param.type === "int" ? `${name} · ${param.min} to ${param.max}` : name}
-        inputMode={param.type === "int" ? "numeric" : undefined}
-        className="mono"
-        value={drafts[name] ?? ""}
-        error={errors[name] ?? null}
-        onChange={(event) => setDrafts({ ...drafts, [name]: event.target.value })}
-        onBlur={() => setTouched(true)}
-      />
-    ),
+      {inputs.map(({ name, choices }) => {
+        const change = (value: string) => setDrafts({ ...drafts, [name]: value });
+        const value = drafts[name] ?? "";
+        const error = touched === "all" || touched.has(name) ? errors?.[name] : undefined;
+        if (choices.kind === "enum")
+          return (
+            <div key={name} className="field-wrap">
+              <span className="label">{name} · choose one</span>
+              <Segmented
+                label={name}
+                className="action-enum"
+                options={choices.values.map((value) => ({ value, label: value }))}
+                value={value}
+                onChange={change}
+              />
+              {error && (
+                <span className="field-error" role="alert">
+                  {error}
+                </span>
+              )}
+            </div>
+          );
+        if (choices.kind !== "int" && choices.kind !== "string")
+          return (
+            <p key={name} role="alert">
+              {name} is unavailable.
+            </p>
+          );
+        return (
+          <Field
+            key={name}
+            label={
+              choices.kind === "int"
+                ? `${name} · ${choices.min} to ${choices.max}`
+                : `${name} · up to ${choices.maxLength} characters`
+            }
+            inputMode={choices.kind === "int" ? "numeric" : undefined}
+            className="mono"
+            value={value}
+            error={error ?? null}
+            onChange={(event) => change(event.target.value)}
+            onBlur={() => setTouched((seen) => (seen === "all" ? seen : new Set(seen).add(name)))}
+          />
+        );
+      })}
+    </>
   );
   const submit = (intent?: string) => {
-    setTouched(true);
-    if (checked.ok) onRun(checked.params, intent);
+    setTouched("all");
+    if (!checked.ok || sent.current || gate.kind === "deny") return;
+    sent.current = true;
+    onRun(checked.params, intent);
   };
-  if (gate?.kind === "ask")
+  if (gate.kind === "ask")
     return (
       <AskWhyDialog
         open
@@ -351,14 +524,14 @@ function ParamsDialog({ action, gate, onClose, onRun }: ParamsDialogProps) {
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" form={`action-${action.name}`}>
-            Run{gate?.kind === "passkey" ? " 🔑" : ""}
+          <Button variant="primary" type="submit" form={formId}>
+            Run{gate.kind === "passkey" ? " 🔑" : ""}
           </Button>
         </>
       }
     >
       <form
-        id={`action-${action.name}`}
+        id={formId}
         className="ask-why"
         onSubmit={(event) => {
           event.preventDefault();

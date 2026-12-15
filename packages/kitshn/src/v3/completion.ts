@@ -1,6 +1,6 @@
 // Shell completion: `kitshn completion <shell>` prints a script, and the script runs the hidden
 // `kitshn __complete --shell <shell> -- <words...>` on each Tab. The static part comes from the command registry
-// (commands.ts). Names from kitshn (machines, cards, Actions, stores, keys, ops, tools, Rooms, Asks) come with the
+// (commands.ts). Names from kitshn (machines, cards, Actions, stores, ops, tools, Rooms, Asks) come with the
 // identity the command line would use, within `REMOTE_TIMEOUT_MS`, and stay in a short cache, so rapid Tabs answer at
 // once. A Tab never prints an error, never waits on an Ask and never asks to log in: any failure completes nothing.
 import { createHash, randomBytes } from "node:crypto";
@@ -32,11 +32,13 @@ import {
   type FlagSpec,
   type Scope,
 } from "./commands.ts";
+import { choicesFor, describeTarget, type DiscoveryParam } from "@kitshn/core/discovery";
+import { discoverySupport, paramHint, passiveState, supportsPassive } from "./discover.ts";
 import { AskedError, callData, isRecord } from "./common.ts";
-import { postMcp, type McpTarget } from "./tool.ts";
-import { configOf, readState } from "./remote.ts";
+import type { McpTarget } from "./tool.ts";
+import { readState } from "./remote.ts";
 import type { OpClient } from "./client.ts";
-import { isVault, slugOf } from "./vault.ts";
+import { isVault, matchingStores, slugOf } from "./vault.ts";
 
 export type Shell = "zsh" | "bash" | "fish";
 export const isShell = (value: string | undefined): value is Shell =>
@@ -154,6 +156,14 @@ export type Dynamic =
   | {
       readonly kind: "machine" | "card" | "action-card" | "store" | "stores" | "op" | "tool" | "room" | "ask";
     }
+  | {
+      readonly kind: "param";
+      readonly card: string;
+      readonly action: string;
+      readonly used: readonly string[];
+      readonly key: string | null;
+    }
+  | { readonly kind: "target"; readonly type: "room" | "member" | "action" }
   | { readonly kind: "machine-path" }
   | { readonly kind: "action"; readonly card: string }
   | { readonly kind: "store-key"; readonly store: string };
@@ -273,6 +283,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   let server: string | null = null;
   let asMachine = false;
   const positionals: string[] = [];
+  let kind: string | undefined;
   let pending: FlagSpec | null = null;
   const specs = () => {
     if (command === null) return [];
@@ -297,6 +308,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   const parsed = () => ({ command, server, asMachine });
   for (const [index, word] of before.entries()) {
     if (pending !== null) {
+      if (pending.name === "kind") kind = word;
       if (pending.name === "server") server = word;
       pending = null;
       continue;
@@ -309,6 +321,7 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
         command === null
           ? prefixValueFlag(word, before[index + 1] ?? current, scope)
           : flagOf(word, [SERVER_FLAG, ...flags()]);
+      if (word.startsWith("--kind=")) kind = word.slice(7);
       if (word.startsWith("--server=")) server = word.slice("--server=".length);
       else if (flag?.value !== undefined && !word.includes("=")) pending = flag;
       continue;
@@ -331,6 +344,26 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   }
   if (command === null) return { ...NONE, candidates: commandCandidates(scope), ...parsed() };
   const index = positionals.length;
+  if ((command === "ls" || command === "show") && (kind === "room" || kind === "member" || kind === "action"))
+    return { ...NONE, ...parsed(), dynamic: index === 0 ? { kind: "target", type: kind } : null };
+  if (command === "do" && index >= 2) {
+    const eq = current.indexOf("=");
+    return {
+      ...NONE,
+      ...parsed(),
+      dynamic: {
+        kind: "param",
+        card: positionals[0]!,
+        action: positionals[1]!,
+        used: positionals.slice(2).flatMap((p, i, words) => {
+          const at = p.indexOf("=");
+          if (at > 0) return [p.slice(0, at)];
+          return words[i + 1] === "=" ? [p] : [];
+        }),
+        key: eq < 0 ? null : current.slice(0, eq),
+      },
+    };
+  }
   const plans = specs().map((spec): Plan => {
     const subs = spec.subcommands ?? [];
     const sub = subs.find((each) => each.name === positionals[0]);
@@ -379,6 +412,9 @@ export interface AskName {
 /** Where the names come from: kitshn, through a cache. */
 export interface NameSource {
   readonly state: () => Promise<StateNames>;
+  /** Member names stay out of the on-disk label cache. */
+  readonly members?: () => Promise<readonly { id: string; name: string }[]>;
+  readonly params?: (cardId: string, action: string) => Promise<Readonly<Record<string, DiscoveryParam>>>;
   /** The key names of a store card: never its values. */
   readonly keys: (cardId: string) => Promise<readonly string[]>;
   /** The MCP tools, which are the ops that a call reaches. */
@@ -387,16 +423,8 @@ export interface NameSource {
   readonly asks: () => Promise<readonly AskName[]>;
 }
 
-/** The Actions of a card: the entries of its `actions` capability. */
-const actionsOf = (actions: Record<string, unknown>) =>
-  Object.entries(actions).map(([name, action]) => ({
-    name,
-    title: isRecord(action) && typeof action["title"] === "string" ? action["title"] : "",
-  }));
-
-/** The names of `state.read`, with every config and value left out. */
-export async function stateNames(client: OpClient): Promise<StateNames> {
-  const state = await readState(client);
+/** Only public labels, ids and names from the scoped state can enter the label cache. */
+export function stateNames(state: Awaited<ReturnType<typeof readState>>): StateNames {
   return {
     machines: state.places.map((place) => ({
       id: place.placeId,
@@ -408,33 +436,44 @@ export async function stateNames(client: OpClient): Promise<StateNames> {
       title: card.title,
       look: card.look,
       vault: isVault(card),
-      actions: actionsOf(configOf(card, "actions")),
+      actions:
+        describeTarget({ cards: [card], rooms: [] }, card.id)?.actions.map(({ id, label }) => ({
+          name: id,
+          title: label,
+        })) ?? [],
     })),
     rooms: state.rooms,
   };
 }
 
-/** The names from kitshn: `state.read`, the key names of `secrets.list` and the tools of `/mcp`. */
-export function remoteSource(client: OpClient, mcp: McpTarget): NameSource {
-  return {
-    state: () => stateNames(client),
+/** One metadata check per Tab, one passive snapshot at most. Key names require their own advertised passive read. */
+export async function remoteSource(
+  client: OpClient,
+  mcp: McpTarget,
+  cache: { dir: string; key: string },
+): Promise<NameSource> {
+  const catalog = await discoverySupport(mcp);
+  let snapshot: ReturnType<typeof readState> | undefined;
+  const read = () => (snapshot ??= passiveState(client, catalog));
+  const source: NameSource = {
+    state: async () => stateNames(await read()),
+    members: async () => (await read()).members,
+    params: async (cardId, id) => {
+      const action = describeTarget(await read(), { kind: "action", cardId, id });
+      return action && !action.hidden ? action.params : {};
+    },
     asks: async () => {
-      const state = await readState(client);
+      const state = await read();
       return [...state.myAsks, ...state.asksToAnswer].map((ask) => ({ id: ask.id, op: ask.op }));
     },
     keys: async (cardId) => {
-      // Key names only: `secrets.list` also answers the plain values that the caller reads, which never reach the cache.
-      const data = await callData(client, "secrets.list", { cardId });
-      const keys = isRecord(data) && Array.isArray(data["keys"]) ? data["keys"] : [];
-      return keys.flatMap((entry) =>
-        isRecord(entry) && typeof entry["key"] === "string" ? [entry["key"]] : [],
-      );
+      if (!supportsPassive(catalog, "secrets.names")) return [];
+      const data = await callData(client, "secrets.names", { cardId, _passive: true });
+      const keys = isRecord(data) && data["keys"];
+      return Array.isArray(keys) && keys.every((key) => typeof key === "string") ? keys : [];
     },
     tools: async () => {
-      const answer = await postMcp(mcp, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-      const result = isRecord(answer) ? answer["result"] : undefined;
-      const tools = isRecord(result) && Array.isArray(result["tools"]) ? result["tools"] : [];
-      return tools.flatMap((tool) => {
+      return catalog.tools.flatMap((tool) => {
         if (!isRecord(tool) || typeof tool["name"] !== "string") return [];
         const about =
           typeof tool["description"] === "string" ? (tool["description"].split("\n")[0] ?? "") : "";
@@ -442,6 +481,12 @@ export function remoteSource(client: OpClient, mcp: McpTarget): NameSource {
       });
     },
   };
+  if (!catalog.scope || !catalog.passive) return source;
+  const key = createHash("sha256")
+    .update(JSON.stringify([cache.key, catalog.scope]))
+    .digest("hex")
+    .slice(0, 32);
+  return cachedSource(source, cache.dir, key);
 }
 
 /** A name that is unique among `names`, else the id, so the command finds the one meant. */
@@ -457,27 +502,37 @@ function storeCandidates(state: StateNames): Candidate[] {
   }));
 }
 
-/** The card id that a store word names, as `findStore` of vault.ts reads it, or the word itself. */
-function storeIdOf(state: StateNames, word: string): string {
-  const stores = state.cards.filter((card) => card.vault);
-  const named = stores.filter(
-    (store) =>
-      store.id === word ||
-      store.title.toLowerCase() === word.toLowerCase() ||
-      slugOf(store.title) === slugOf(word),
-  );
-  return named.length === 1 ? named[0]!.id : word;
-}
-
 /** The candidates of one dynamic kind. */
 export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): Promise<Candidate[]> {
   switch (dynamic.kind) {
     case "op":
     case "tool":
       return [...(await source.tools())];
+
+    case "target": {
+      if (dynamic.type === "action")
+        return (await source.state()).cards.flatMap((card) =>
+          card.actions.map((a) => ({ value: a.name, about: card.title })),
+        );
+      const rows = dynamic.type === "room" ? (await source.state()).rooms : await source.members?.();
+      return (rows ?? []).map(({ id, name }) => ({ value: id, about: name }));
+    }
+    case "param": {
+      const params = (await source.params?.(dynamic.card, dynamic.action)) ?? {};
+      return Object.entries(params).flatMap(([name, param]): Candidate[] => {
+        if (dynamic.used.includes(name)) return [];
+        if (dynamic.key === null) return [{ value: name + "=", about: paramHint(param) }];
+        if (dynamic.key !== name) return [];
+        const choice = choicesFor(param, {}, null);
+        if (choice.kind !== "enum") return [];
+        return choice.values.map((value) => ({ value: name + "=" + value }));
+      });
+    }
     case "store-key": {
       const state = await source.state();
-      return (await source.keys(storeIdOf(state, dynamic.store))).map((value) => ({ value }));
+      const matches = matchingStores(state.cards, dynamic.store, (card) => card.vault);
+      if (matches.length > 1) return [];
+      return (await source.keys(matches[0]?.id ?? dynamic.store)).map((value) => ({ value }));
     }
     case "ask":
       return (await source.asks()).map((ask) => ({ value: ask.id, about: ask.op }));
@@ -636,7 +691,7 @@ function readEntry(file: string): unknown {
 
 /**
  * A source whose answers stay `CACHE_TTL_MS` in `<dir>/<key>-<entry>.json`, mode 0600 in a 0700 folder of this user.
- * The Asks of `asks wait` pass through uncached.
+ * Asks and vault key names pass through uncached.
  */
 export function cachedSource(
   source: NameSource,
@@ -676,10 +731,14 @@ export function cachedSource(
     }
   };
   return {
+    ...source,
     state: () => cached("state", source.state),
-    keys: (cardId) => cached(`keys\n${cardId}`, () => source.keys(cardId)),
-    tools: () => cached("tools", source.tools),
-    asks: source.asks,
+    ...(source.params
+      ? {
+          params: (card: string, action: string) =>
+            cached(JSON.stringify(["params", card, action]), () => source.params!(card, action)),
+        }
+      : {}),
   };
 }
 
@@ -702,16 +761,35 @@ export async function completeLines(
   words: readonly string[],
   shell: Shell,
   scope: Scope,
-  source: ((parsed: Parsed) => NameSource | null) | null,
+  source: ((parsed: Parsed) => NameSource | Promise<NameSource> | null) | null,
   timeoutMs = REMOTE_TIMEOUT_MS,
 ): Promise<string[]> {
-  const plan = planCompletion(words, scope);
+  // Bash normally splits a param=value word at "=". Complete only the part readline will replace.
+  const original = planCompletion(words, scope);
+  const split =
+    shell === "bash" && original.dynamic?.kind === "param" && (words.at(-1) === "=" || words.at(-2) === "=");
+  const index = words.length - (words.at(-1) === "=" ? 2 : 3);
+  const prefix = split ? words[index] + "=" : "";
+  const input = split
+    ? [...words.slice(0, index), prefix + (words.at(-1) === "=" ? "" : words.at(-1))]
+    : words;
+  const plan = split ? planCompletion(input, scope) : original;
+  if (
+    split &&
+    (plan.dynamic?.kind !== "param" || plan.dynamic.key !== words[index] || words[index]?.startsWith("-"))
+  )
+    return [":"];
   const candidates = [...plan.candidates];
   if (plan.dynamic !== null && source !== null) {
     try {
       const names = source(plan);
       if (names !== null)
-        candidates.push(...(await within(dynamicCandidates(plan.dynamic, names), timeoutMs)));
+        candidates.push(
+          ...(await within(
+            Promise.resolve(names).then((s) => dynamicCandidates(plan.dynamic!, s)),
+            timeoutMs,
+          )),
+        );
     } catch {
       // Offline, signed out or slow: complete what the CLI knows by itself.
     }
@@ -722,17 +800,23 @@ export async function completeLines(
       about: printable(candidate.about ?? ""),
     }))
     .filter((candidate) => candidate.value !== "");
-  const current = shellUnquote(words.at(-1) ?? "");
+  const current = shellUnquote(input.at(-1) ?? "");
   const unique = [...new Map(clean.map((candidate) => [candidate.value, candidate])).values()];
   const lines =
     shell === "bash"
-      ? unique.filter((candidate) => candidate.value.startsWith(current)).map((candidate) => candidate.value)
+      ? unique
+          .filter((candidate) => candidate.value.startsWith(current))
+          .map((candidate) => candidate.value.slice(prefix.length))
       : unique.map((candidate) =>
           candidate.about === "" ? candidate.value : `${candidate.value}\t${candidate.about}`,
         );
   const directives = [
     ...(plan.files === null ? [] : [plan.files]),
-    ...(plan.prefix !== "" || plan.dynamic?.kind === "machine-path" ? ["nospace"] : []),
+    ...(plan.prefix !== "" ||
+    plan.dynamic?.kind === "machine-path" ||
+    (plan.dynamic?.kind === "param" && plan.dynamic.key === null && lines.length > 0)
+      ? ["nospace"]
+      : []),
   ];
   return [`:${directives.join(" ")}`, ...lines];
 }

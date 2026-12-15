@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./discovery": "./src/discovery.ts",
     "./recipe": "./src/recipe.ts",
     "./icon": "./src/icon.ts",
     "./skill": "./src/skill.ts",
@@ -36,10 +37,15 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./discovery": {
+        "types": "./dist/discovery/discovery.d.ts",
+        "default": "./dist/discovery/discovery.js"
       }
     }
   },
   "files": [
+    "dist/discovery/",
     "dist/*.js",
     "dist/*.mjs",
     "dist/*.d.ts",

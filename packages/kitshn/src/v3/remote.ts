@@ -174,8 +174,8 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const list = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
 
 /** The parts of `state.read` that the CLI reads. The Worker owns its schema, so this reads loosely. */
-export async function readState(client: OpClient) {
-  const state = await callData(client, "state.read", {});
+export async function readState(client: OpClient, input: { readonly _passive?: true } = {}) {
+  const state = await callData(client, "state.read", input);
   if (!isRecord(state)) return fail("state.read answered with no state.");
   const asks = (value: unknown): AskRef[] =>
     list(value).map((ask) => ({
@@ -191,6 +191,7 @@ export async function readState(client: OpClient) {
     /** The Member id of the caller, or empty when the answer names none. */
     viewerId: text(viewer["memberId"]),
     viewerName: text(viewer["name"]),
+    members: list(state["members"]).map((member) => ({ id: text(member["id"]), name: text(member["name"]) })),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
       name: text(place["name"]),

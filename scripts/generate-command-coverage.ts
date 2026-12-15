@@ -178,6 +178,21 @@ const coverage: Record<string, Coverage> = {
     "Check the candidates returned to the shell.",
     "Internal shell interface. No standalone user example.",
   ],
+  "app:ls": [
+    "Searches visible targets without running an Action.",
+    "Check each match and its visible context. Follow the cursor for more.",
+    "Needs advertised passive discovery. No authority follows from a match.",
+  ],
+  "app:show": [
+    "Describes one visible selection.",
+    "Check the target ID and available Action inputs.",
+    "No diagnostics or command execution. Ambiguous matches require a selection.",
+  ],
+  "app:whoami": [
+    "Reads the current caller and server.",
+    "Check the returned server and Member ID.",
+    "Needs an existing identity. No automatic machine fallback.",
+  ],
   "daemon:state": [
     "Reads the caller's view of the graph.",
     "Check the viewer and exact resource IDs in the result.",

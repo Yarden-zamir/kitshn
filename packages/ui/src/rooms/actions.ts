@@ -8,6 +8,10 @@ import {
   SECRETS_READ_ALL,
   capabilityConfig,
   cardTarget,
+  choicesFor,
+  actionMetadata,
+  type DiscoveryParam,
+  type InputChoices,
   httpActionKeyRefs,
   secretReadOp,
   valueReadOp,
@@ -16,12 +20,6 @@ import { isRecord } from "../lib/kernel.ts";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { gateOf, type Gate, type GateOptions } from "./impact.ts";
-
-/** A param of an Action: `ActionParam` of packages/kitshn/src/v3/recipe.ts, which imports `effect`. */
-export type ActionParam =
-  | { readonly type: "int"; readonly min: number; readonly max: number }
-  | { readonly type: "enum"; readonly values: readonly string[] }
-  | { readonly type: "string"; readonly pattern: string; readonly maxLength?: number };
 
 /** When a run pushes its caller: `ACTION_NOTIFY` of packages/kitshn/src/v3/recipe.ts. */
 export const ACTION_NOTIFY = ["on-fail", "always", "never"] as const;
@@ -47,7 +45,7 @@ export interface CardAction {
   } | null;
   /** The Compose service that runs it; null: it runs on the host of the card. */
   readonly service: string | null;
-  readonly params: Readonly<Record<string, ActionParam>>;
+  readonly params: Readonly<Record<string, DiscoveryParam>>;
   /** A 5-field UTC cron on which kitshn runs it too; null: it runs only when someone runs it. */
   readonly schedule: string | null;
   /** What else starts it on its own (`login`, `wake`, `webhook`); null for none. */
@@ -80,14 +78,6 @@ const httpOf = (value: Record<string, unknown>): CardAction["http"] =>
       }
     : null;
 
-const isParam = (value: unknown): value is ActionParam => {
-  if (!isRecord(value)) return false;
-  if (value.type === "int") return Number.isInteger(value.min) && Number.isInteger(value.max);
-  if (value.type === "enum")
-    return Array.isArray(value.values) && value.values.every((each) => typeof each === "string");
-  return value.type === "string" && typeof value.pattern === "string";
-};
-
 /**
  * The Actions in the body of a card, in body order. An entry that does not have the shape of a deploy drops out: the
  * Worker checks every run again, so the map shows only what it can read.
@@ -96,23 +86,18 @@ export function actionsOf(card: Card): readonly CardAction[] {
   const actions = capabilityConfig(card, "actions") ?? undefined;
   if (!isRecord(actions)) return [];
   return Object.entries(actions).flatMap(([name, value]): CardAction[] => {
-    if (!isRecord(value) || typeof value.title !== "string") return [];
-    if (value.level !== "use" && value.level !== "control") return [];
+    if (!isRecord(value)) return [];
+    const description = actionMetadata(name, value);
+    if (!description) return [];
     const http = httpOf(value);
     if (http === null && (value.kind === "http" || !isStringList(value.run))) return [];
-    const params = isRecord(value.params) ? value.params : {};
-    if (!Object.values(params).every(isParam)) return [];
     return [
       {
         name,
-        kind: http === null ? "command" : "http",
-        title: value.title,
-        level: value.level,
-        hidden: value.hidden === true,
+        ...description,
         run: isStringList(value.run) ? value.run : [],
         http,
         service: typeof value.service === "string" ? value.service : null,
-        params: params as Record<string, ActionParam>,
         schedule: typeof value.schedule === "string" ? value.schedule : null,
         trigger: typeof value.trigger === "string" ? value.trigger : null,
         notify: isNotify(value.notify) ? value.notify : null,
@@ -170,19 +155,35 @@ export function actionGate(
   return gateOf(graph, viewer, actionRequirements(card, action), now, options);
 }
 
+/** The inspector and palette use the same scoped preview. The Worker decides at submission. */
+export function manualActions(
+  actions: readonly CardAction[],
+  graph: Graph,
+  viewer: MemberId,
+  card: Card,
+  now: number,
+  options: GateOptions,
+) {
+  return actions
+    .filter((action) => !action.hidden)
+    .map((action) => ({ action, gate: actionGate(graph, viewer, card, action, now, options) }))
+    .filter(({ gate }) => gate.kind !== "deny");
+}
+
 /** A value of a param as the dialog holds it: the text of its field, or the picked word. */
 export type ParamDrafts = Readonly<Record<string, string>>;
 
 const DECIMAL = /^-?[0-9]{1,15}$/;
-/** The longest text param unless the Action sets `maxLength` (`ACTION_TEXT_MAX` of the recipe). */
-const TEXT_MAX = 256;
+/** These recipe types have static choices even when the server predates discovery. */
+export const actionFields = (action: CardAction) =>
+  Object.entries(action.params).map(([name, param]) => ({ name, choices: choicesFor(param, {}, null) }));
 
 /**
  * The value of one param, or why it does not fit. The same rules as `buildActionArgv` of the recipe, so the dialog
  * says what the Worker would refuse before it sends.
  */
-export function paramValue(param: ActionParam, draft: string): string | number | { readonly error: string } {
-  switch (param.type) {
+function paramValue(param: InputChoices, draft: string): string | number | { readonly error: string } {
+  switch (param.kind) {
     case "int": {
       const number = DECIMAL.test(draft.trim()) ? Number(draft.trim()) : Number.NaN;
       return Number.isSafeInteger(number) && number >= param.min && number <= param.max
@@ -192,7 +193,7 @@ export function paramValue(param: ActionParam, draft: string): string | number |
     case "enum":
       return param.values.includes(draft) ? draft : { error: `One of ${param.values.join(", ")}.` };
     case "string": {
-      const max = param.maxLength ?? TEXT_MAX;
+      const max = param.maxLength;
       if (draft.length > max) return { error: `At most ${max} characters.` };
       if (draft.startsWith("-") || draft.includes("\0")) return { error: "It cannot start with -." };
       let pattern: RegExp;
@@ -203,29 +204,22 @@ export function paramValue(param: ActionParam, draft: string): string | number |
       }
       return pattern.test(draft) ? draft : { error: `It must match ${param.pattern}.` };
     }
+    default:
+      return { error: "Input choices are unavailable." };
   }
 }
 
-/** The first draft of each param: the first word of an enum, else empty. */
-export const firstDrafts = (action: CardAction): ParamDrafts =>
-  Object.fromEntries(
-    Object.entries(action.params).map(([name, param]) => [
-      name,
-      param.type === "enum" ? (param.values[0] ?? "") : "",
-    ]),
-  );
-
 /** The params to send, or the error of each param that does not fit. */
 export function paramsOf(
-  action: CardAction,
+  fields: ReturnType<typeof actionFields>,
   drafts: ParamDrafts,
 ):
   | { readonly ok: true; readonly params: Readonly<Record<string, string | number>> }
   | { readonly ok: false; readonly errors: Readonly<Record<string, string>> } {
   const params: Record<string, string | number> = {};
-  const errors: Record<string, string> = {};
-  for (const [name, param] of Object.entries(action.params)) {
-    const value = paramValue(param, drafts[name] ?? "");
+  const errors: Record<string, string> = Object.create(null);
+  for (const { name, choices } of fields) {
+    const value = paramValue(choices, drafts[name] ?? "");
     if (typeof value === "object") errors[name] = value.error;
     else params[name] = value;
   }

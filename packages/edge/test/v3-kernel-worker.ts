@@ -185,6 +185,17 @@ export class TestKitshnV3 extends KitshnV3 {
     return TEST_MASTER_KEY;
   }
 
+  valueReads = 0;
+  protected override storesConfig(sql: SqlStorage) {
+    const stores = super.storesConfig(sql)!;
+    const get = stores.rows.get;
+    stores.rows.get = (cardId, key) => {
+      this.valueReads++;
+      return get(cardId, key);
+    };
+    return stores;
+  }
+
   protected override machineStatus(placeId: CardId): PlaceRuntimeInfo {
     return { online: this.online.has(placeId), version: null, os: null };
   }

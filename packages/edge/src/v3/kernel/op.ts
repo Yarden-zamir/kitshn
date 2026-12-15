@@ -496,6 +496,11 @@ function toOpError(error: unknown): OpError {
   return { code: "internal", message: "The op failed inside kitshn." };
 }
 
+/** Treat malformed markers as passive too. Never let them fall through to an ordinary call. */
+export const requestsPassive = (input: unknown) => isRecord(input) && Object.hasOwn(input, "_passive");
+
+type PassiveRun = Pick<PluginRun, "registry" | "body"> & { readonly passive: true };
+
 /** Runs one op for one caller. Never throws: every failure is an `{ ok: false, error }` result. */
 export async function runOp(
   storage: Storage,
@@ -503,9 +508,23 @@ export async function runOp(
   name: string,
   rawInput: unknown,
   now: number,
-  plugins: PluginRun,
+  plugins: PluginRun | PassiveRun,
 ): Promise<OpOutcome> {
   try {
+    // Before receipts, gates, Jobs and even dynamic machine resolution. A readOnlyHint alone promises none of this.
+    if ("passive" in plugins || requestsPassive(rawInput)) {
+      if (!isRecord(rawInput) || rawInput["_passive"] !== true) throw invalid("_passive must be true.");
+      if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
+        throw new OpFailure("refused", "This call does not support passive discovery.");
+      const call = plugins.registry.prepare(name, rawInput);
+      const { memberId, preview, passkey } = caller;
+      const output = await plugins.registry.run(call, {
+        caller: { memberId, preview, passkey, noAsk: true },
+        now,
+        body: plugins.body,
+      });
+      return pluginResult(call, output);
+    }
     const command = await prepareCommand(
       storage.sql,
       caller,
@@ -1170,6 +1189,10 @@ async function runPlugin(
   const output = await withJob(storage, graph, caller, call, now, plugins, () =>
     plugins.registry.run(call, context),
   );
+  return pluginResult(call, output);
+}
+
+function pluginResult(call: PreparedCall, output: unknown): OpOutcome {
   // Encoding drops every field that the output schema does not name, so a handler cannot leak more than it declares.
   const data = Schema.encodeUnknownSync(call.op.output as Schema.Codec<unknown, unknown>)(output);
   return { result: { ok: true, data }, events: [] };

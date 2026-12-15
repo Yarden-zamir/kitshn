@@ -354,6 +354,40 @@ describe("CardOps", () => {
     );
   });
 
+  it("keeps a typed Action behind the current approval gate after a rerender", async () => {
+    const valheim = card(
+      "valheim",
+      { ...COMPOSE, actions: { migrate: RIFFLE_ACTIONS.migrate } },
+      { roomId: "games" },
+    );
+    const { rerender, ...props } = renderOps({ card: valheim });
+    fireEvent.click(await screen.findByRole("button", { name: "Run migration Approval" }));
+    const ask = within(await screen.findByRole("dialog", { name: "Ask dana" }));
+    fireEvent.change(ask.getByLabelText(/step/), { target: { value: "4" } });
+    fireEvent.change(ask.getByLabelText(/Why/), { target: { value: "New level" } });
+    rerender(<CardOps {...props} now={props.now + 1} />);
+    expect(props.runAction).not.toHaveBeenCalled();
+    fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
+    expect(props.runAction).toHaveBeenCalledExactlyOnceWith(
+      "valheim",
+      expect.objectContaining({ name: "migrate" }),
+      { step: 4 },
+      { passkey: false, intent: "New level" },
+    );
+  });
+
+  it("drops the draft when the selected Action is reconfigured", async () => {
+    const riffle = card("riffle", { ...COMPOSE, actions: RIFFLE_ACTIONS }, { roomId: "home-lab" });
+    const { rerender, ...props } = renderOps({ card: riffle });
+    fireEvent.click(await screen.findByRole("button", { name: "Run migration" }));
+    fireEvent.change(screen.getByLabelText(/step/), { target: { value: "4" } });
+    const capabilities = { ...riffle.capabilities, actions: { ...riffle.capabilities.actions!, version: 2 } };
+    rerender(<CardOps {...props} card={{ ...riffle, capabilities }} />);
+    expect(await screen.findByRole("dialog", { name: "Action unavailable" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    expect(props.runAction).not.toHaveBeenCalled();
+  });
+
   it("asks Why before an Action that makes an Ask, sends it as the intent, and links the Ask", async () => {
     const valheim = card(
       "valheim",
@@ -361,7 +395,7 @@ describe("CardOps", () => {
       { roomId: "games", placeId: "studio" },
     );
     const runAction = vi.fn<RunAction>(async () => ({ ok: false, askId: "ask-9" as AskId }));
-    renderOps({ card: valheim, runAction });
+    const { rerender, ...props } = renderOps({ card: valheim, runAction });
     await userEvent.click(await screen.findByRole("button", { name: "Save world Approval" }));
     const why = await screen.findByRole("dialog", { name: "Ask dana" });
     await userEvent.type(
@@ -381,6 +415,13 @@ describe("CardOps", () => {
     expect((await screen.findByRole("link", { name: "Open the Ask ↗" })).getAttribute("href")).toBe(
       "/ask/ask-9",
     );
+    rerender(
+      <CardOps
+        {...props}
+        card={{ ...valheim, capabilities: { workload: valheim.capabilities.workload! } }}
+      />,
+    );
+    expect(screen.getByRole("link", { name: "Open the Ask ↗" }).getAttribute("href")).toBe("/ask/ask-9");
   });
 
   it("removes a Compose app with its volumes only after the confirm", async () => {

@@ -47,17 +47,25 @@ type Store = CardRef & { readonly room: string };
  * The card that `name` names among `stores`: its card id, else its title or the slug of its title in any case, a vault
  * (`values_meta`) before any other card of the same title.
  */
-export function findStore(stores: readonly Store[], name: string): Store | null {
+export function matchingStores<T extends Pick<CardRef, "id" | "title">>(
+  stores: readonly T[],
+  name: string,
+  vault: (store: T) => boolean,
+): readonly T[] {
   const byId = stores.find((store) => store.id === name);
-  if (byId !== undefined) return byId;
+  if (byId !== undefined) return [byId];
   const wanted = name.toLowerCase();
   const wantedSlug = slugOf(name);
   const titled = stores.filter(
     (store) =>
       store.title.toLowerCase() === wanted || (wantedSlug !== "" && slugOf(store.title) === wantedSlug),
   );
-  const vaults = titled.filter(isVault);
-  const named = vaults.length > 0 ? vaults : titled;
+  const vaults = titled.filter(vault);
+  return vaults.length > 0 ? vaults : titled;
+}
+
+export function findStore(stores: readonly Store[], name: string): Store | null {
+  const named = matchingStores(stores, name, isVault);
   if (named.length > 1)
     return usage(
       `${named.length} stores match ${name}: name one by card id (${named.map((store) => `${store.id} in ${store.room}`).join(", ")}).`,

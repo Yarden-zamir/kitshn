@@ -59,6 +59,7 @@ export interface ValueRows {
   put(value: StoreValue): void;
   delete(cardId: string, key: string): void;
   keys(cardId: string): readonly string[];
+  keyKinds(cardId: string): readonly Pick<StoreValue, "key" | "encrypted">[];
 }
 
 // ── AES-256-GCM ──────────────────────────────────────────────────────────────
@@ -495,10 +496,47 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       },
     });
 
+  // Keep the list and completion under the same policy without loading any value to classify a key.
+  function visibleKeys(context: OpContext, cardId: CardId) {
+    if (context.caller.memberId === EVERYONE_MEMBER_ID)
+      throw new PluginError("refused", "Sign in to list the keys of a card.");
+    const runs = runsFor(
+      config.graph(),
+      { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
+      context.now,
+    );
+    const target = cardTarget(cardId);
+    const exists = config.cards.get(cardId) !== null;
+    const all = exists && runs(target, "control", "secrets.list");
+    const reads = (key: string, secret: boolean) => exists && runs(target, "control", readOp(secret, key));
+    const shown = exists
+      ? rows
+          .keyKinds(cardId)
+          .filter(({ key, encrypted }) => !key.startsWith(PREVIEW_PREFIX) && (all || reads(key, encrypted)))
+      : [];
+    // The same answer for a card that does not exist, so a caller cannot probe card ids.
+    if (!all && shown.length === 0)
+      throw new PluginError("refused", `You may not list the keys of ${cardId}.`);
+    return { shown, reads };
+  }
+
   const secrets: Plugin = {
     kind: "secrets",
     cards: [{ look: "vault", title: "Vault", icon: "lock" }],
     ops: {
+      names: callOp({
+        description:
+          "List current secret and plain key names visible to you on one card, without reading values.",
+        input: Schema.Struct({ cardId: CardIdSchema, _passive: Schema.Literal(true) }),
+        output: Schema.Struct({ keys: Schema.Array(Key) }),
+        level: "control",
+        read: "caller",
+        passive: true,
+        requires: () => [],
+        async run(context, input) {
+          return { keys: visibleKeys(context, input.cardId).shown.map(({ key }) => key) };
+        },
+      }),
       /**
        * The keys of a card that the caller may see: all of them with `secrets.list`, else only the keys that it may
        * read one by one, so a Wire of one key never shows the names of its siblings. A secret value never shows.
@@ -512,23 +550,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         read: "caller",
         requires: () => [],
         async run(context, input) {
-          if (context.caller.memberId === EVERYONE_MEMBER_ID)
-            throw new PluginError("refused", "Sign in to list the keys of a card.");
-          const runs = runsFor(
-            config.graph(),
-            { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-            context.now,
-          );
-          const target = cardTarget(input.cardId);
-          const exists = config.cards.get(input.cardId) !== null;
-          const all = exists && runs(target, "control", "secrets.list");
-          const reads = (key: string, secret: boolean) =>
-            exists && runs(target, "control", readOp(secret, key));
-          const keys = exists ? keysOf(input.cardId) : [];
-          const shown = keys.filter((key) => all || reads(key, secretOf(input.cardId, key) === true));
-          // The same answer for a card that does not exist, so a caller cannot probe card ids.
-          if (!all && shown.length === 0)
-            throw new PluginError("refused", `You may not list the keys of ${input.cardId}.`);
+          const { shown, reads } = visibleKeys(context, input.cardId);
           const meta = metaOf(input.cardId);
           const { preview } = context.caller;
           // A preview sees a plain value as a preview reads it (`valueFor`): its preview value, the value of a key that
@@ -543,8 +565,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
             }
           };
           const entries = [];
-          for (const key of shown) {
-            const secret = secretOf(input.cardId, key) === true;
+          for (const { key, encrypted: secret } of shown) {
             const previewOverride = rows.get(input.cardId, overrideKey(key)) !== null;
             const readable = !secret && reads(key, false);
             const value = readable ? await shownValue(key) : null;

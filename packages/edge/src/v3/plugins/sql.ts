@@ -45,6 +45,7 @@ export const sqlValues = (sql: SqlStorage): ValueRows => ({
   get: (cardId, key) => store.getValue(sql, cardId, key),
   put: (value) => store.putValue(sql, value),
   delete: (cardId, key) => store.deleteValue(sql, cardId, key),
+  keyKinds: (cardId) => store.valueKeyKinds(sql, cardId),
   keys: (cardId) => store.valueKeys(sql, cardId),
 });
 

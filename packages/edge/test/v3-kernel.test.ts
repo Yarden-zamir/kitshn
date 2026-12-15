@@ -1863,6 +1863,20 @@ describe("/mcp", () => {
     expect(byName.get("secrets.set")?.annotations.readOnlyHint).toBe(false);
   });
 
+  it("advertises passive support only on scoped reads, without running a tool", async () => {
+    const object = await seed();
+    const { result } = await rpc(object, "agent", { id: 1, method: "tools/list" });
+    const tools = result?.tools as { name: string; _meta?: Record<string, unknown> }[];
+    expect(
+      tools
+        .filter((tool) => tool._meta?.["kitshn.com/passive"] === 1)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    ).toMatchObject([
+      { name: "secrets.names", inputSchema: { properties: { _passive: { enum: [true] } } } },
+      { name: "state.read", inputSchema: { properties: { _passive: { enum: [true] } } } },
+    ]);
+  });
+
   it("recovers a tool command through HTTP and rejects a changed intention", async () => {
     const object = await seed();
     const create = (name: string) =>
@@ -4741,6 +4755,125 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       })
     ).json()) as { result: { isError: boolean; structuredContent: OpAnswer } };
 
+  it.each(["HTTP", "MCP"])(
+    "keeps %s discovery passive across retries and pending and approved Asks",
+    async (transport) => {
+      const object = await seed();
+      const read = async (who: Who, name: string, args: object = {}) => {
+        const input = { _passive: true, ...args };
+        return transport === "HTTP"
+          ? (await op(object, who, name, input)).body
+          : (await rpc(object, who, name, input)).result.structuredContent;
+      };
+      const key = { cardId: "vault", key: "TOKEN" };
+      const value = "synthetic-secret-value";
+      expect(
+        (
+          await op(object, "ana", "values.set", {
+            cardId: "vault",
+            key: "REGION",
+            value: "eu",
+            preview: false,
+          })
+        ).body.ok,
+      ).toBe(true);
+      expect((await op(object, "ana", "secrets.set", { ...key, value, preview: false })).body.ok).toBe(true);
+      await inDb(object, (sql) =>
+        putCard(
+          sql,
+          fixture("groceries", {
+            name: "Groceries",
+            roomId: "team",
+            capabilities: {
+              actions: {
+                search: {
+                  kind: "http",
+                  title: "Search",
+                  level: "use",
+                  url: "https://groceries.invalid/search",
+                },
+              },
+            },
+          }),
+        ),
+      );
+      const effects = () =>
+        runInDurableObject(stub(object), (instance, { storage: { sql } }) => ({
+          valueReads: instance.valueReads,
+          machineCalls: instance.machineCalls.length,
+          asks: sql.exec("SELECT * FROM asks ORDER BY id").toArray(),
+          jobs: sql.exec("SELECT count(*) AS n FROM jobs").one().n,
+          receipts: sql.exec("SELECT count(*) AS n FROM command_receipts").one().n,
+          revision: getMeta(sql, "graph_revision"),
+        }));
+      const discover = async () => {
+        const before = await effects();
+        const result = await read("agent", "state.read");
+        expect(result.ok).toBe(true);
+        const state = result.data as unknown as StateSummary;
+        expect(state.viewer.memberId).toBe("agent");
+        expect(state.cards.map((card) => card.id).sort()).toEqual(["app", "groceries", "vault", "worker"]);
+        expect(
+          state.cards.find((card) => card.id === "groceries")?.capabilities.actions?.config,
+        ).toMatchObject({ search: { title: "Search" } });
+        expect(JSON.stringify(state)).not.toContain(value);
+        expect(await read("agent", "state.read")).toEqual(result);
+        expect(await read("ana", "secrets.names", { cardId: "vault" })).toMatchObject({
+          ok: true,
+          data: { keys: ["REGION", "TOKEN"] },
+        });
+        expect(await read("agent", "secrets.names", { cardId: "vault" })).toMatchObject({
+          ok: false,
+          error: { code: "refused" },
+        });
+
+        for (const who of ["ana", "agent"] as const) {
+          for (const [name, args] of [
+            ["secrets.read", key],
+            ["secrets.list", { cardId: "vault" }],
+            ["action.run", { cardId: "groceries", action: "search" }],
+            ["diagnostics.read", { cardId: "app" }],
+            ["room.create", { name: "Groceries", parentRoomId: "team" }],
+          ] as const) {
+            expect(await read(who, name, args), name).toMatchObject({
+              ok: false,
+              error: { code: "refused" },
+            });
+          }
+        }
+        expect(await read("ana", "state.read", { _passive: "true" })).toMatchObject({
+          ok: false,
+          error: { code: "invalid" },
+        });
+        expect(await effects()).toEqual(before);
+      };
+      await discover();
+      const ask = await op(object, "agent", "secrets.read", key);
+      expect(ask.status).toBe(202);
+      await discover();
+      const answer = {
+        askId: ask.body.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      };
+      expect(await read("ana", "ask.answer", answer)).toMatchObject({
+        ok: false,
+        error: { code: "refused" },
+      });
+      expect((await op(object, "ana", "ask.answer", answer)).body.ok).toBe(true);
+      await discover();
+      const beforeRead = (await effects()).valueReads;
+      expect((await op(object, "agent", "secrets.read", key)).body).toMatchObject({
+        ok: true,
+        data: { value },
+      });
+      expect((await effects()).valueReads).toBeGreaterThan(beforeRead);
+      expect((await effects()).asks).toHaveLength(1);
+    },
+  );
+
   it("lists the edge plugins with their ops and levels, the machines and the runtime flags", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
@@ -5387,6 +5520,34 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const edge = await op(object, "ana", "place.set_ingress", { placeId: "place-edge", ingress: "lan" });
     expect(edge.body.error?.code).toBe("invalid");
     expect(await ingressOf("place-edge")).toBe("tunnel");
+  });
+
+  it("does not create or bind a repository identity for passive discovery", async () => {
+    const object = await seed();
+    const unbound = { ...people.ci, oidcRepoId: "123" };
+    const missing = { verifier: "repo", externalId: "example/new", oidcRepoId: "456" };
+    const args = { _passive: true };
+    const revision = () => inDb(object, (sql) => getMeta(sql, "graph_revision"));
+    const before = await revision();
+    for (const who of [unbound, missing]) {
+      for (const [path, body] of [
+        ["/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }],
+        [
+          "/mcp",
+          { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "state.read", arguments: args } },
+        ],
+        ["/deploy/op/state.read", args],
+        ["/api/machines/join-token", args],
+      ] as const) {
+        expect(
+          (await request(object, who, path, { method: "POST", body: JSON.stringify(body) })).status,
+        ).toBe(403);
+      }
+    }
+    expect(await revision()).toBe(before);
+    expect((await op(object, unbound, "state.read", {})).status).toBe(200);
+    expect((await op(object, unbound, "state.read", args)).status).toBe(200);
+    expect((await op(object, { ...unbound, oidcRepoId: "789" }, "state.read", args)).status).toBe(403);
   });
 
   it("makes the leaf repo:<owner/name> with its repo id on the first op call of a repo, in no set (H4)", async () => {

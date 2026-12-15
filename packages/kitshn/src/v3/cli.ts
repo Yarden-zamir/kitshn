@@ -101,6 +101,7 @@ import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
+import { discover } from "./discover.ts";
 import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
@@ -109,7 +110,6 @@ import {
   COMPLETION_INTENT,
   REMOTE_TIMEOUT_MS,
   cacheDir,
-  cachedSource,
   completeLines,
   completionScript,
   identityKey,
@@ -1525,6 +1525,7 @@ export const OPTIONS = {
   follow: { type: "boolean" },
   window: { type: "string" },
   kind: { type: "string" },
+  cursor: { type: "string" },
   service: { type: "string" },
   release: { type: "string" },
   rebuild: { type: "boolean" },
@@ -1640,10 +1641,13 @@ async function complete(own: readonly string[], words: readonly string[], io: Cl
       });
     const auth = io.credentials ?? credentials(server, env, fetcher, io.login ?? systemStore(env));
     const client = opClient(server, auth, fetcher, { intent: COMPLETION_INTENT });
-    return cachedSource(
-      remoteSource(client, { server, credentials: auth, fetch: fetcher }),
-      join(cacheDir(io.env), "complete"),
-      identityKey(server, env, parsed.asMachine),
+    return remoteSource(
+      client,
+      { server, credentials: auth, fetch: fetcher },
+      {
+        dir: join(cacheDir(io.env), "complete"),
+        key: identityKey(server, env, parsed.asMachine),
+      },
     );
   });
   for (const line of lines) io.out(line);
@@ -1779,6 +1783,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       timeoutMs: timeoutOf(values.timeout),
     };
     switch (command) {
+      case "ls":
+      case "show":
+      case "whoami":
+        return await discover(command, client, mcp, io, rest, values);
       case "deploy": {
         const wait = values["wait-for-approval"];
         const approvalMs = wait === undefined ? null : Math.round(Number(wait) * 1000);
