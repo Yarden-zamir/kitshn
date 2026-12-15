@@ -49,6 +49,14 @@ jq -nc --arg method "$method" --arg path "$path" --arg body "$body" '{$method, $
 ok() { jq -c '{success: true, errors: [], result: .}'; }
 id='gsub("[^a-z0-9]"; "-")'
 answer=$(jq -c --arg full "$method $full" --arg key "$method $path" '.[$full] // .[$key] // empty' "$FAKE_DIR/routes.json")
+case "$answer" in
+  *'"onRefresh"'*)
+    if [ -f "$FAKE_DIR/read-again" ]; then
+      answer=$(printf '%s' "$answer" | jq -c '.onRefresh')
+    else
+      touch "$FAKE_DIR/read-again"
+    fi ;;
+esac
 if [ -z "$answer" ]; then
   case "$method $path" in
   "POST /accounts/acc/access/apps" | "PUT /accounts/acc/access/apps/"*)
@@ -243,6 +251,144 @@ const DEAD_V2_BINDINGS = [
 describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
   const guidedHost = "kitshn.example.com";
   const answers = "Example.com\nme+site@example.com\nsynthetic-token\n";
+  const owners = "First@example.com, Me+Site@example.com";
+  const policy = {
+    name: "kitshn fresh passkey",
+    id: "fresh",
+    decision: "allow",
+    include: [{ email: { email: "me+site@example.com" } }],
+    require: [],
+    exclude: [],
+  };
+  const apps = "GET /accounts/acc/access/apps";
+  const policies = "GET /accounts/acc/access/policies";
+  const second = "?per_page=50&page=2";
+  const firstPage = { ...ok([]), result_info: { total_pages: 2 } };
+  const rerun = {
+    ...migratedRoutes,
+    "GET /accounts/acc/workers/scripts/kitshn/settings": ok({
+      bindings: [
+        { type: "durable_object_namespace", class_name: "Kitshn" },
+        { name: "KITSHN_HOST", text: HOST },
+        { name: "OWNER_EMAILS", text: owners },
+      ],
+    }),
+    [apps]: firstPage,
+    [apps + second]: migratedRoutes[apps],
+    [policies]: firstPage,
+    [policies + second]: ok([
+      ...["kitshn circle Owner", "kitshn fresh passkey"].map((name) => ({
+        ...policy,
+        name,
+        id: policyId(name),
+        include: [...policy.include, { email: { email: "first@example.com" } }],
+      })),
+      ...["kitshn machines", "kitshn public paths"].map((name) => ({ name, id: policyId(name) })),
+    ]),
+  };
+  it("confirms the saved host and owners and reuses later pages", () => {
+    const { run, plain, calls } = bootstrap(rerun, {}, answers + "y\n");
+    expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_HOST")).toBe(HOST);
+    expect(plain.get("OWNER_EMAILS")).toBe(owners);
+    for (const resource of [apps, policies]) {
+      expect(calls.filter((c) => "GET " + c.path === resource).map((c) => c.method)).toEqual([
+        "GET",
+        "GET",
+        "GET",
+        "GET",
+      ]);
+    }
+  });
+  it.each(["no", "wrong owner"])("leaves the saved map untouched on %s", (reason) => {
+    const { run, calls } = bootstrap(
+      rerun,
+      {},
+      reason === "no" ? answers + "n\n" : answers.replace("me+site", "site") + "y\n",
+    );
+    expect(run.status).not.toBe(0);
+    if (reason === "no") {
+      expect(run.stdout).toContain(owners);
+      expect(run.stdout).toContain("https://" + HOST);
+      expect(run.stderr).toContain("setup cancelled");
+    } else {
+      expect(run.stderr).toContain("owner email");
+      expect(run.stdout).not.toContain(owners);
+      expect(run.stderr).not.toContain("Continue with this account?");
+    }
+    expect(calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/telemetry/query"))).toEqual([]);
+  });
+  it.each([
+    { decision: "bypass" },
+    { require: [{ everyone: {} }] },
+    { exclude: policy.include },
+    { include: [{ ...policy.include[0], everyone: {} }] },
+    { include: [] },
+  ])("refuses changed rules on the last policy page %#", (change) => {
+    const { run } = bootstrap(
+      { ...freshRoutes, [policies]: firstPage, [policies + second]: ok([{ ...policy, ...change }]) },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("different owner rules");
+    expect(run.stderr).not.toContain("Continue with this account?");
+  });
+  it.each([
+    [apps, existingApp("*.example.com", "Other", []), "another Access application"],
+    [policies, { ...policy, name: "kitshn circle Owner", decision: "deny" }, "different owner rules"],
+  ] as const)("rechecks %s after confirmation before writing", (route, conflict, reason) => {
+    const { run, calls } = bootstrap(
+      { ...freshRoutes, [route]: firstPage, [route + second]: { ...ok([]), onRefresh: ok([conflict]) } },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("Continue with this account?");
+    expect(run.stderr).toContain(reason);
+    expect(calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/telemetry/query"))).toEqual([]);
+  });
+  it("refuses a conflicting app on the last page", () => {
+    const { run } = bootstrap(
+      { ...rerun, [apps + second]: ok([existingApp(HOST, "Other", [])]) },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("another Access application");
+    expect(run.stderr).not.toContain("Continue with this account?");
+  });
+  it.each([true, false])("checks wildcard DNS with exact name present = %s", (exact) => {
+    const { run } = bootstrap(
+      {
+        ...freshRoutes,
+        "GET /zones/zone/dns_records?name=*.example.com&per_page=50&page=1": ok([{ type: "A" }]),
+        ["GET /zones/zone/dns_records?name=" + guidedHost + "&per_page=50&page=1"]: ok(
+          exact ? [{ type: "TXT" }] : [],
+        ),
+      },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain((exact ? "pages.example.com" : guidedHost) + " already has a DNS record");
+    expect(run.stderr).not.toContain("Continue with this account?");
+  });
+  it.each(["A", "AAAA", "CNAME"])("checks the closest wildcard for a nested custom host (%s)", (type) => {
+    const { run } = bootstrap(
+      {
+        ...rerun,
+        "GET /accounts/acc/workers/scripts/kitshn/settings": ok({
+          bindings: [
+            { type: "durable_object_namespace", class_name: "Kitshn" },
+            { name: "KITSHN_HOST", text: "map.home.example.com" },
+            { name: "OWNER_EMAILS", text: owners },
+          ],
+        }),
+        "GET /zones/zone/dns_records?name=*.home.example.com&per_page=50&page=1": ok([{ type }]),
+      },
+      {},
+      answers + "y\n",
+    );
+    expect(run.stderr).toContain("map.home.example.com already has a DNS record");
+    expect(run.stderr).not.toContain("Continue with this account?");
+  });
   it("uses the reviewed address and owner, hides the token and restores the terminal", () => {
     const { run, plain, modes, secretPuts } = bootstrap(
       {
@@ -251,11 +397,14 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
           {
             name: "kitshn circle Owner",
             id: "owner",
+            decision: "allow",
+            require: [],
+            exclude: [],
             include: [{ email: { email: "Me+site@Example.com" } }],
           },
         ]),
         "GET /accounts/acc/workers/domains": ok([{ hostname: guidedHost, service: "kitshn" }]),
-        [`GET /zones/zone/dns_records?name=${guidedHost}`]: ok([{ type: "AAAA" }]),
+        [`GET /zones/zone/dns_records?name=${guidedHost}&per_page=50&page=1`]: ok([{ type: "AAAA" }]),
       },
       {},
       "Example.com\nMe+Site@Example.com\n  synthetic-token  \ny\n",
@@ -303,7 +452,11 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     );
   });
   it.each([
-    ["DNS record", "GET /zones/zone/dns_records?name=pages.example.com", [{ type: "CNAME" }]],
+    [
+      "DNS record",
+      "GET /zones/zone/dns_records?name=pages.example.com&per_page=50&page=1",
+      [{ type: "CNAME" }],
+    ],
     [
       "Workers Route",
       "GET /zones/zone/workers/routes",

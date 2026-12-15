@@ -155,7 +155,23 @@ try() {
     [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" = "true" ]
 }
 
-say "kitshn bootstrap for $KITSHN_HOST"
+# Read all pages before deciding whether a resource is missing.
+list_all() {
+  : >"$WORK/list"
+  page_number=1
+  separator='?'
+  case "$1" in *\?*) separator='&' ;; esac
+  while :; do
+    batch=$(api GET "$1${separator}per_page=50&page=$page_number") || exit 1
+    printf '%s\n' "$batch" >>"$WORK/list"
+    pages=$(jq -r '.result_info | .total_pages // (((.total_count // 0) / (.per_page // 50)) | ceil)' "$WORK/out")
+    [ "$page_number" -lt "$pages" ] || break
+    page_number=$((page_number + 1))
+  done
+  jq -cs 'if all(.[]; type == "array") then add else error("expected a list") end' "$WORK/list"
+}
+
+say "kitshn bootstrap"
 
 say "1. API token and account"
 NEED="a valid API token"
@@ -189,16 +205,11 @@ fi
 [ "$TOKEN_STATUS" = active ] || die "the API token is $TOKEN_STATUS, not active."
 NEED='"Zone > Zone > Read"'
 # Every zone of the account, page by page: Cloudflare gives at most 50 a page.
-zones='[]'
-zone_page=1
-while :; do
-  zone_batch=$(api GET "/zones?account.id=$ACCOUNT&per_page=50&page=$zone_page")
-  zones=$(printf '%s\n%s' "$zones" "$zone_batch" | jq -cs 'add')
-  [ "$zone_page" -lt "$(jq -r '.result_info.total_pages // 1' "$WORK/out")" ] || break
-  zone_page=$((zone_page + 1))
-done
-ZONE=$(printf '%s' "$zones" | jq -r --arg host "$KITSHN_HOST" \
-  '[.[] | . as $z | select($z.name == $host or ($host | endswith("." + $z.name)))] | sort_by(.name | length) | last | .id // empty')
+zones=$(list_all "/zones?account.id=$ACCOUNT")
+zone_for() {
+  printf '%s' "$zones" | jq -r --arg host "$1" '[.[] | . as $z | select($z.name == $host or ($host | endswith("." + $z.name)))] | sort_by(.name | length) | last | .id // empty'
+}
+ZONE=$(zone_for "$KITSHN_HOST")
 [ -n "$ZONE" ] || die "no zone of this account contains $KITSHN_HOST. Add the domain to Cloudflare first (K-1111)."
 ZONE_NAME=$(printf '%s' "$zones" | jq -r --arg id "$ZONE" '.[] | select(.id == $id) | .name')
 kept "account $ACCOUNT, zone $ZONE_NAME, $TOKEN_KIND token"
@@ -248,33 +259,70 @@ if [ -n "${KITSHN_DEPLOY_OWNERS:-}" ]; then
   kept "deploys from GitHub owners $KITSHN_DEPLOY_OWNERS ($DEPLOY_OWNER_IDS)"
 fi
 
-if [ "${1:-}" = --interactive ]; then
-  [ "$ZONE_NAME" = "$domain" ] || die "enter the Cloudflare zone $ZONE_NAME, then run setup again."
-  existing_host=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "KITSHN_HOST") | .text][0] // ""')
-  existing_owners=$(printf '%s' "$settings" | jq -r '[.bindings[]? | select(.name == "OWNER_EMAILS") | .text][0] // "" | ascii_downcase')
-  [ -z "$existing_host" ] || [ "$existing_host" = "$KITSHN_HOST" ] || die "this account already runs kitshn at $existing_host. Use that map."
-  [ -z "$existing_owners" ] || [ "$existing_owners" = "$KITSHN_OWNER_EMAILS" ] || die "use the original owner email. Manage owners on the existing map."
+owner_rules() {
+  printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0) | {email: {email: .}})'
+}
+
+# Access destinations and Workers Routes may cover an entire domain, or only a path on a host.
+# shellcheck disable=SC2016 # $h and $pattern are jq variables.
+host_match='def covers($h): strings | ascii_downcase | sub("^https?://"; "") | split("/")[0] |
+. as $pattern | . == $h or (startswith("*") and ($h | endswith($pattern[1:])));'
+
+read_access() {
   NEED='"Account > Access: Apps and Policies > Edit"'
-  existing_apps=$(api GET "/accounts/$ACCOUNT/access/apps?per_page=1000")
-  # A stopped first install may already have created the sign-in policies. Never silently reuse a different owner.
-  if [ -z "$existing_owners" ]; then
-    existing_policies=$(api GET "/accounts/$ACCOUNT/access/policies?per_page=1000")
-    printf '%s' "$existing_policies" | jq -e --arg owner "$KITSHN_OWNER_EMAILS" '
-      all(.[] | select(.name == "kitshn circle Owner" or .name == "kitshn fresh passkey");
-        [.include[]? | .email.email // "" | ascii_downcase] == [$owner])' >/dev/null ||
-      die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
-  fi
-  NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'
-  routes=$(api GET "/zones/$ZONE/workers/routes")
-  # Access destinations and Workers Routes may cover an entire domain, or only a path on a host.
-  # shellcheck disable=SC2016 # $h and $pattern are jq variables.
-  host_match='def covers($h): strings | ascii_downcase | sub("^https?://"; "") | split("/")[0] |
-    . as $pattern | . == $h or (startswith("*") and ($h | endswith($pattern[1:])));'
+  APPS=$(list_all "/accounts/$ACCOUNT/access/apps")
+  POLICIES=$(list_all "/accounts/$ACCOUNT/access/policies")
+  [ "$1" = --interactive ] || return 0
   for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
-    printf '%s' "$existing_apps" | jq -e --arg h "$host" "$host_match"'
+    printf '%s' "$APPS" | jq -e --arg h "$host" "$host_match"'
       any(.[] | select(((.name // "") | startswith("kitshn ")) | not);
         any((.domain, .self_hosted_domains[]?, .destinations[]?.uri) | strings; covers($h)))' >/dev/null &&
       die "another Access application covers $host or one of its paths. Choose another domain."
+  done
+  printf '%s' "$POLICIES" | jq -e --argjson owners "$(owner_rules)" '
+    def normalized: map(.email.email |= ascii_downcase) | sort;
+    all(.[] | select(.name == "kitshn circle Owner" or .name == "kitshn fresh passkey");
+      .decision == "allow" and .require == [] and .exclude == [] and
+      (.include | normalized) == ($owners | normalized))' >/dev/null ||
+    die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
+}
+
+# An exact name, even one with only TXT records, suppresses DNS wildcard synthesis.
+# For a nested host only the wildcard at the closest existing ancestor applies.
+check_dns() {
+  node=$1
+  records=$(list_all "/zones/$ZONE/dns_records?name=$node")
+  while [ "$node" != "$ZONE_NAME" ] && [ "$records" = '[]' ]; do
+    descendants=$(api GET "/zones/$ZONE/dns_records?name.endswith=.$node&per_page=1")
+    [ "$descendants" = '[]' ] || return 0
+    node=${node#*.}
+    records=$(list_all "/zones/$ZONE/dns_records?name=*.$node")
+    [ "$records" = '[]' ] && [ "$node" != "$ZONE_NAME" ] || break
+    parent=$(api GET "/zones/$ZONE/dns_records?name=$node")
+    [ "$parent" = '[]' ] || return 0
+  done
+  if printf '%s' "$records" | jq -e 'any(.[]; .type == "A" or .type == "AAAA" or .type == "CNAME")' >/dev/null; then
+    die "$1 already has a DNS record. Choose another domain."
+  fi
+}
+
+if [ "${1:-}" = --interactive ]; then
+  [ "$ZONE_NAME" = "$domain" ] || die "enter the Cloudflare zone $ZONE_NAME, then run setup again."
+  if [ "$settings" != "{}" ]; then
+    existing_host=$(printf '%s' "$settings" | jq -r '.bindings[] | select(.name == "KITSHN_HOST") | .text // empty')
+    existing_owners=$(printf '%s' "$settings" | jq -r '.bindings[] | select(.name == "OWNER_EMAILS") | .text // empty')
+    printf '%s' "$existing_host" | jq -Rse 'test("^([a-zA-Z0-9-]+[.])+[a-zA-Z0-9-]+$")' >/dev/null &&
+      [ "$(zone_for "$existing_host")" = "$ZONE" ] || die "this account already runs kitshn at $existing_host. Use its Cloudflare zone."
+    printf '%s' "$existing_owners" | jq -Rse --arg owner "$KITSHN_OWNER_EMAILS" '
+      split(",") | any(.[]; (gsub("^\\s+|\\s+$"; "") | ascii_downcase) == $owner)' >/dev/null ||
+      die "use an original owner email. Manage owners on the existing map."
+    KITSHN_HOST=$existing_host
+    KITSHN_OWNER_EMAILS=$existing_owners
+  fi
+  read_access "$1"
+  NEED='"Zone > Workers Routes > Edit" and "Zone > DNS > Edit"'
+  routes=$(api GET "/zones/$ZONE/workers/routes")
+  for host in "$KITSHN_HOST" "pages.$ZONE_NAME" "files.$ZONE_NAME"; do
     printf '%s' "$routes" | jq -e --arg h "$host" --arg script "$SCRIPT" "$host_match"'
       any(.[] | select(.script and .script != $script); .pattern | covers($h))' >/dev/null &&
       die "a Workers Route covers $host or one of its paths. Choose another domain."
@@ -282,12 +330,10 @@ if [ "${1:-}" = --interactive ]; then
     printf '%s' "$domains" | jq -e --arg h "$host" --arg script "$SCRIPT" 'any(.[]; .hostname == $h and .service != $script)' >/dev/null &&
       die "$host already serves another Worker. Choose another domain."
     if ! printf '%s' "$domains" | jq -e --arg h "$host" 'any(.[]; .hostname == $h)' >/dev/null; then
-      records=$(api GET "/zones/$ZONE/dns_records?name=$host")
-      printf '%s' "$records" | jq -e 'any(.[]; .type == "A" or .type == "AAAA" or .type == "CNAME")' >/dev/null &&
-        die "$host already has a DNS record. Choose another domain."
+      check_dns "$host"
     fi
   done
-  say "Map: https://$KITSHN_HOST    Owner: $KITSHN_OWNER_EMAILS"
+  say "Map: https://$KITSHN_HOST    Owners: $KITSHN_OWNER_EMAILS"
   say "This installs or updates the kitshn Worker, keeps its existing token or stores the first one, and uses pages.$ZONE_NAME and files.$ZONE_NAME."
   say "It creates or reuses the kitshn bucket if R2 is enabled."
   say "It updates Access for the whole team $TEAM, including passkeys and a one-month inactive seat limit."
@@ -305,6 +351,9 @@ mkdir "$WORK/bundle"
 tar -xzf "$WORK/bundle.tar.gz" -C "$WORK/bundle"
 say "  bundle version $(cat "$WORK/bundle/version")"
 manifest=$(jq -c 'map_values({hash, size})' "$WORK/bundle/assets.json")
+
+# Refresh after confirmation, before the first write.
+read_access "${1:-}"
 
 say "3. One-time PIN login (K-102) and GitHub login"
 NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
@@ -349,8 +398,6 @@ fi
 
 say "5. Access applications (K-104, K-1204)"
 NEED='"Account > Access: Apps and Policies > Edit"'
-APPS=$(api GET "/accounts/$ACCOUNT/access/apps?per_page=1000")
-POLICIES=$(api GET "/accounts/$ACCOUNT/access/policies?per_page=1000")
 # policy NAME JSON: prints the id of the reusable policy NAME, and creates it when it is missing.
 policy() {
   id=$(printf '%s' "$POLICIES" | jq -r --arg name "$1" 'map(select(.name == $name)) | .[0].id // empty')
@@ -417,8 +464,7 @@ app() {
 # the policy with the circle. So the script makes the Owner policy only with a new admin application.
 owner_policy=""
 if ! printf '%s' "$APPS" | jq -e --arg d "$KITSHN_HOST" 'any(.[]; .domain == $d)' >/dev/null; then
-  owner_rules=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0) | {email: {email: .}})')
-  owner_policy=$(policy "kitshn circle Owner" "$(jq -nc --argjson include "$owner_rules" --argjson mfa "$MFA" \
+  owner_policy=$(policy "kitshn circle Owner" "$(jq -nc --argjson include "$(owner_rules)" --argjson mfa "$MFA" \
     '{name:"kitshn circle Owner",decision:"allow",include:$include,require:[],exclude:[],mfa_config:$mfa}')")
 fi
 public_policy=$(policy "kitshn public paths" '{"name":"kitshn public paths","decision":"bypass","include":[{"everyone":{}}],"require":[],"exclude":[]}')
@@ -585,8 +631,7 @@ DEVICE_AUD=$(with_old "$tag" /device)
 # The v2 application on /api/fresh of an older run stays as it is; the Worker reads only ACCESS_PASSKEY_AUD.
 # After the first run the Worker owns the people of the policy (packages/edge/src/v3/reconcile/fresh-passkey.ts): it
 # writes each person of a passkey Wire and each owner of the Room kitshn. So the script makes the policy and never changes it.
-fresh_rules=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0) | {email: {email: .}})')
-fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson include "$fresh_rules" \
+fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson include "$(owner_rules)" \
   '{name:"kitshn fresh passkey",decision:"allow",include:$include,require:[],exclude:[],mfa_config:{allowed_authenticators:["biometrics","security_key"],session_duration:"10m"}}')")
 tag=$(app "$KITSHN_HOST/op/passkey" "kitshn passkey" 10m "$fresh_policy" "$(page chef)" '{"path_cookie_attribute":true}')
 PASSKEY_AUD=$(with_old "$tag" /op/passkey)
