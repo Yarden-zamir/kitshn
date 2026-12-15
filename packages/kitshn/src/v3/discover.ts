@@ -6,15 +6,34 @@ import {
   type DiscoveryParam,
 } from "@kitshn/core/discovery";
 import { fail } from "../cli-error.ts";
-import type { OpClient } from "./client.ts";
+import { isOidc, type OpClient } from "./client.ts";
 import { EXIT, isRecord, nameWithId, safeText, type CliIo } from "./common.ts";
 import { readState } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
 /** Older Workers can discard unknown input fields. Never test support by calling the operation. */
-export function passiveState(client: OpClient, catalog: Awaited<ReturnType<typeof toolDescriptors>>) {
+export async function discoverySupport(mcp: McpTarget) {
+  const auth = await mcp.credentials();
+  if (isOidc(auth)) {
+    // GitHub Actions reaches only /deploy/* behind Access. Do not send credentials to the public version read.
+    const version = await mcp.fetch(new URL("/deploy/version", mcp.server), {
+      method: "GET",
+      redirect: "error",
+      cache: "no-store",
+    });
+    await version.body?.cancel();
+    return {
+      tools: [],
+      scope: null,
+      passive: version.status === 200 && version.headers.get("x-kitshn-passive-state") === "1",
+    };
+  }
+  const catalog = await toolDescriptors({ ...mcp, credentials: async () => auth });
   const metadata = catalog.tools.find((tool) => tool.name === "state.read")?.["_meta"];
-  if (!isRecord(metadata) || metadata["kitshn.com/passive"] !== 1)
+  return { ...catalog, passive: isRecord(metadata) && metadata["kitshn.com/passive"] === 1 };
+}
+export function passiveState(client: OpClient, catalog: Awaited<ReturnType<typeof discoverySupport>>) {
+  if (!catalog.passive)
     return fail(
       "This server does not advertise passive discovery. Use an exact card and Action if you already know them.",
     );
@@ -53,7 +72,7 @@ export async function discover(
   args: readonly string[],
   flags: { json?: boolean | undefined; kind?: string | undefined; cursor?: string | undefined },
 ) {
-  const state = await passiveState(client, await toolDescriptors(mcp));
+  const state = await passiveState(client, await discoverySupport(mcp));
   const json = (value: unknown) => io.out(JSON.stringify(value, null, 2));
   if (command === "whoami") {
     if (!state.viewerId) return fail("The server did not identify the caller.");

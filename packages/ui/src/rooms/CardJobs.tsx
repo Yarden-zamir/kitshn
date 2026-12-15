@@ -123,10 +123,7 @@ export function CardActions(props: CardActionsProps) {
     setBusy(action.name);
     setOutcome(null);
     try {
-      let result: PluginOpResult = await run(card.id, action, params, { passkey, intent });
-      // The Worker may want a passkey that the preview did not see (a partial map): retry once through it (K-1723).
-      if (!passkey && !result.ok && "error" in result && result.error.code === "passkey")
-        result = await run(card.id, action, params, { passkey: true, intent });
+      const result = await submitAction(run, card.id, action, params, { passkey, intent });
       setOutcome(runOutcome(action, result, onStarted));
     } catch (error) {
       setOutcome(runInterruption(error));
@@ -262,6 +259,14 @@ function ActionDetails({
   );
 }
 
+/** A partial map can miss a passkey requirement. Only a definite refusal permits this second call. */
+async function submitAction(run: RunAction, ...[cardId, action, params, opts]: Parameters<RunAction>) {
+  const result = await run(cardId, action, params, opts);
+  if (!opts.passkey && !result.ok && "error" in result && result.error.code === "passkey")
+    return run(cardId, action, params, { ...opts, passkey: true });
+  return result;
+}
+
 function runOutcome(action: CardAction, result: PluginOpResult, onStarted?: (jobId: JobId) => void): Outcome {
   if (!result.ok)
     return {
@@ -348,28 +353,28 @@ export function PaletteAction({
   run,
   onClose,
   onActivity,
-}: Pick<CardActionsProps, "graph" | "viewer" | "now" | "gateOptions" | "run"> & {
+}: Pick<CardActionsProps, "now" | "gateOptions" | "run"> & {
+  readonly graph: Graph | null;
+  readonly viewer: MemberId | undefined;
   readonly selection: ActionSelection;
   readonly onClose: () => void;
   readonly onActivity: () => void;
 }) {
-  const [result, setResult] = useState<Outcome | "sending" | null>(null);
-  const card = graph.cards.get(selection.cardId);
-  const selected =
-    card &&
-    selectedAction(
-      selection,
-      card,
-      viewer,
-      manualActions(actionsOf(card), graph, viewer, card, now, gateOptions),
+  const [submission, setSubmission] = useState<{ title: string; result: Outcome | "sending" } | null>(null);
+  const card = graph?.cards.get(selection.cardId);
+  if (!graph && submission)
+    return (
+      <Dialog open heading="Request sent" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+        Map data is unavailable. Check the outcome when the map reconnects before submitting again.
+      </Dialog>
     );
-  if (!card || !selected) return <UnavailableAction onClose={onClose} />;
-  const { action, gate } = selected;
-  if (result !== null) {
+  if (!graph || !card || viewer !== selection.viewer) return <UnavailableAction onClose={onClose} />;
+  if (submission) {
+    const { title, result } = submission;
     return (
       <Dialog
         open
-        heading={action.title}
+        heading={title}
         onClose={onClose}
         footer={
           <>
@@ -384,6 +389,14 @@ export function PaletteAction({
       </Dialog>
     );
   }
+  const selected = selectedAction(
+    selection,
+    card,
+    viewer,
+    manualActions(actionsOf(card), graph, viewer, card, now, gateOptions),
+  );
+  if (!selected) return <UnavailableAction onClose={onClose} />;
+  const { action, gate } = selected;
   return (
     <ParamsDialog
       card={card}
@@ -391,9 +404,13 @@ export function PaletteAction({
       gate={gate}
       onClose={onClose}
       onRun={async (params, intent) => {
+        const setResult = (result: Outcome | "sending") => setSubmission({ title: action.title, result });
         setResult("sending");
         try {
-          const reply = await run(card.id, action, params, { passkey: gate.kind === "passkey", intent });
+          const reply = await submitAction(run, card.id, action, params, {
+            passkey: gate.kind === "passkey",
+            intent,
+          });
           setResult(runOutcome(action, reply));
         } catch (error) {
           setResult(runInterruption(error));

@@ -192,7 +192,7 @@ describe("Action discovery from the loaded map", () => {
   });
 
   it("never retries a lost reply or runs a no-input Action on selection", async () => {
-    const { runAction, checkPassive } = await fixture();
+    const { runAction, checkPassive, reload, load } = await fixture();
     runAction.mockRejectedValueOnce(new Error("lost reply"));
     const { palette } = await search("list search");
     fireEvent.click(palette.getByRole("option"));
@@ -200,8 +200,43 @@ describe("Action discovery from the loaded map", () => {
     checkPassive();
     fireEvent.click(form.getByRole("button", { name: "Run" }));
     expect(await screen.findByText(/Run unconfirmed/)).toBeTruthy();
+    await reload({ pauseMode: "pause" });
+    expect(await screen.findByText(/Run unconfirmed/)).toBeTruthy();
+    load.mockRejectedValueOnce(new Error("offline"));
+    await reload({});
+    await reload({ pauseMode: "off" });
+    expect(await screen.findByText(/Run unconfirmed/)).toBeTruthy();
     expect(runAction).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  });
+
+  it("keeps the Ask link across reloads and hides it when the viewer changes", async () => {
+    const { runAction, load, reload } = await fixture();
+    const pending = Promise.withResolvers<Awaited<ReturnType<RunAction>>>();
+    runAction.mockReturnValueOnce(pending.promise);
+    const { input } = await search("shared search");
+    fireEvent.keyDown(input, { key: "Enter" });
+    const ask = await dialog("Ask dana");
+    fireEvent.click(ask.getByRole("button", { name: "Send Ask" }));
+    load.mockRejectedValueOnce(new Error("offline"));
+    await reload({});
+    await act(async () => pending.resolve({ ok: false, askId: "request-1" as AskId }));
+    await reload({});
+    expect(await screen.findByRole("link", { name: "Open the Ask ↗" })).toBeTruthy();
+    expect(runAction).toHaveBeenCalledTimes(1);
+    await reload({ viewer: "claude-laptop" as MemberId });
+    expect(screen.queryByRole("link", { name: "Open the Ask ↗" })).toBeNull();
+    await dialog("Action unavailable");
+  });
+  it("retries only an explicit passkey refusal once when the local preview missed it", async () => {
+    const { runAction } = await fixture();
+    runAction.mockResolvedValueOnce({ ok: false, error: { code: "passkey", message: "Confirm" } });
+    const { palette } = await search("list search");
+    fireEvent.click(palette.getByRole("option"));
+    const form = await dialog("Search <products>");
+    fireEvent.click(form.getByRole("button", { name: "Run" }));
+    expect(await screen.findByText("Job job-1 started.")).toBeTruthy();
+    expect(runAction.mock.calls.map((args) => args[3].passkey)).toEqual([false, true]);
   });
 
   it("discards an open form on viewer change and hides denied Actions", async () => {

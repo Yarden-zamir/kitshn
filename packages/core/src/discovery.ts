@@ -147,6 +147,18 @@ function paramOf(value: unknown): DiscoveryParam | null {
   return null;
 }
 
+function paramsOf(action: Readonly<Record<string, unknown>>) {
+  const raw = action["params"] === undefined ? {} : action["params"];
+  if (!isJsonObject(raw)) return null;
+  const params: Record<string, DiscoveryParam> = {};
+  for (const [name, value] of Object.entries(raw)) {
+    const param = paramOf(value);
+    if (!ACTION_NAME.test(name) || !param) return null;
+    params[name] = param;
+  }
+  return params;
+}
+
 function* actionsOf(card: VisibleCard, target: CardMatch, directId?: string) {
   const config = "configs" in card ? card.configs.actions : card.capabilities.actions?.config;
   if (!isJsonObject(config)) return;
@@ -157,6 +169,8 @@ function* actionsOf(card: VisibleCard, target: CardMatch, directId?: string) {
     if (directId === undefined ? hidden : id !== directId) continue;
     if (typeof title !== "string" || !title || (level !== "use" && level !== "control")) continue;
     if (kind !== undefined && kind !== "command" && kind !== "http") continue;
+    const params = paramsOf(action);
+    if (!params) continue;
     const match: ActionMatch = {
       kind: "action",
       id,
@@ -166,7 +180,7 @@ function* actionsOf(card: VisibleCard, target: CardMatch, directId?: string) {
       room: target.room,
       place: target.place,
     };
-    yield { match, action, level, actionKind: kind ?? "command", hidden: hidden === true } as const;
+    yield { match, params, level, actionKind: kind ?? "command", hidden: hidden === true } as const;
   }
 }
 
@@ -262,15 +276,7 @@ export function describeTarget(visible: VisibleState, id: string | DiscoveryRef)
       actions: Array.from(actionsOf(card, target), ({ match }) => match),
     };
   if (ref.kind !== "action") return null;
-  for (const { match, action, level, actionKind, hidden } of actionsOf(card, target, ref.id)) {
-    const raw = action.params === undefined ? {} : action.params;
-    if (!isJsonObject(raw)) return null;
-    const params: Record<string, DiscoveryParam> = {};
-    for (const [name, value] of Object.entries(raw)) {
-      const param = paramOf(value);
-      if (!ACTION_NAME.test(name) || !param) return null;
-      params[name] = param;
-    }
+  for (const { match, params, level, actionKind, hidden } of actionsOf(card, target, ref.id)) {
     return { ...match, level, actionKind, hidden, params };
   }
   return null;

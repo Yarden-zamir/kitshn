@@ -188,7 +188,17 @@ describe("caller-scoped discovery", () => {
       rooms: [],
     });
     const ref = { kind: "action", id: "set", cardId: "list" } as const;
-    expect(describeTarget(withParam({ type: "unknown" }), ref)).toBeNull();
+    const malformed = withParam({ type: "unknown" });
+    expect(describeTarget(malformed, ref)).toBeNull();
+    expect(describeTarget(malformed, "list")?.actions).toEqual([]);
+    expect(findTargets(malformed, { kind: "action", text: "set" })).toMatchObject({
+      matches: [],
+      exact: null,
+    });
+    expect(
+      findTargets({ ...malformed, cards: [...malformed.cards, shared] }, { kind: "action", text: "set" })
+        .exact,
+    ).toMatchObject({ cardId: "shared" });
     expect(describeTarget(withParam({ ...params.count, secret: "private" }), ref)).toMatchObject({
       params: { count: params.count },
     });

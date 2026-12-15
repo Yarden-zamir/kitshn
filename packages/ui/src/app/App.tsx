@@ -1465,14 +1465,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             onClose={() => setPaletteOpen(false)}
           />
         )}
-        {actionSelection && ready && snapshot && store.load.status === "ready" && (
+        {actionSelection && (
           <PaletteAction
             key={JSON.stringify(actionSelection)}
             selection={actionSelection}
-            graph={ready}
-            viewer={snapshot.viewer}
+            graph={store.load.status === "ready" ? ready : null}
+            viewer={snapshot?.viewer}
             now={now}
-            gateOptions={{ complete: snapshot.admin, pauseMode }}
+            gateOptions={{ complete: snapshot?.admin === true, pauseMode }}
             run={source.runAction}
             onClose={() => setActionSelection(null)}
             onActivity={() => {

@@ -1028,7 +1028,11 @@ export default {
       request.method === "GET"
     ) {
       return new Response(`${env.KITSHN_VERSION}\n`, {
-        headers: { "content-type": "text/plain", "cache-control": "no-store" },
+        headers: {
+          "content-type": "text/plain",
+          "cache-control": "no-store",
+          ...(url.pathname === "/deploy/version" ? { "x-kitshn-passive-state": "1" } : {}),
+        },
       });
     }
     if (url.pathname.startsWith(BACKUPS_ROUTE))

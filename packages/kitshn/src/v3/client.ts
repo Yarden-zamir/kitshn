@@ -64,6 +64,9 @@ function asciiJson(json: string): string {
   return ascii;
 }
 
+export const isOidc = (hdrs: Readonly<Record<string, string>>) =>
+  Object.entries(hdrs).some(([k, v]) => k.toLowerCase() === "authorization" && v.startsWith("Bearer "));
+
 export const opPath = (name: string, passkey = false, oidc = false) =>
   oidc ? `/deploy/op/${name}` : passkey ? `/op/passkey/${name}` : `/op/${name}`;
 
@@ -115,9 +118,6 @@ export function opClient(
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
 ): OpClient {
-  const isOidc = (hdrs: Readonly<Record<string, string>>) =>
-    Object.entries(hdrs).some(([k, v]) => k.toLowerCase() === "authorization" && v.startsWith("Bearer "));
-
   async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
     const authHeaders = await callHeaders(headers, options.passkey ?? false, options.signal);

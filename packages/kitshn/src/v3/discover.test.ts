@@ -31,6 +31,9 @@ beforeEach(async () => {
   scope = "viewer-a";
   advertised = allowed = true;
   server = await fakeKitshn(({ path }) => {
+    if (path === "/token") return { json: { value: "synthetic" } };
+    if (path === "/deploy/version")
+      return { json: "test", headers: advertised ? { "x-kitshn-passive-state": "1" } : {} };
     if (path === "/mcp")
       return {
         json: {
@@ -42,7 +45,7 @@ beforeEach(async () => {
           },
         },
       };
-    if (path === "/op/state.read")
+    if (path === "/op/state.read" || path === "/deploy/op/state.read")
       return run({
         viewer: { name: "Alex", memberId: "alex" },
         rooms: [
@@ -73,6 +76,35 @@ async function cli(...argv: string[]) {
 }
 const tab = (...words: string[]) => cli("__complete", "--shell", "bash", "--", ...words);
 describe("scoped Action discovery", () => {
+  it.each([false, true])(
+    "uses only deploy paths for GitHub OIDC with passive support %s",
+    async (supported) => {
+      advertised = supported;
+      const code = await runCli(["whoami"], {
+        cwd: root,
+        env: {
+          KITSHN_SERVER: server.url,
+          ACTIONS_ID_TOKEN_REQUEST_URL: server.url + "/token",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture",
+        },
+        out: () => {},
+        err: () => {},
+        write: () => {},
+      });
+      expect(code).toBe(supported ? EXIT.ok : EXIT.failed);
+      expect(server.calls.map((c) => c.path)).toEqual([
+        "/token",
+        "/deploy/version",
+        ...(supported ? ["/deploy/op/state.read"] : []),
+      ]);
+      expect(server.calls[1]?.headers.authorization).toBeUndefined();
+      if (supported)
+        expect(server.calls[2]).toMatchObject({
+          headers: { authorization: "Bearer synthetic" },
+          input: { _passive: true },
+        });
+    },
+  );
   it("finds duplicate labels with context and describes only the explicit selection", async () => {
     const list = await cli("ls", "Shopping", "--json");
     expect(JSON.parse(list.out[0]!)).toMatchObject({
@@ -97,6 +129,11 @@ describe("scoped Action discovery", () => {
   it("completes typed choices without executing a search or suggesting hidden Actions", async () => {
     expect((await tab("do", "groceries", "")).out).toEqual([":", "search"]);
     expect((await tab("do", "groceries", "search", "query=milk", "")).out).toEqual([
+      ":nospace",
+      "area=",
+      "count=",
+    ]);
+    expect((await tab("do", "groceries", "search", "query", "=", "area", "")).out).toEqual([
       ":nospace",
       "area=",
       "count=",

@@ -33,9 +33,9 @@ import {
   type Scope,
 } from "./commands.ts";
 import { choicesFor, describeTarget, findTargets, type DiscoveryParam } from "@kitshn/core/discovery";
-import { paramHint, passiveState } from "./discover.ts";
+import { discoverySupport, paramHint, passiveState } from "./discover.ts";
 import { AskedError, isRecord } from "./common.ts";
-import { toolDescriptors, type McpTarget } from "./tool.ts";
+import type { McpTarget } from "./tool.ts";
 import { configOf, readState } from "./remote.ts";
 import type { OpClient } from "./client.ts";
 import { isVault, slugOf } from "./vault.ts";
@@ -349,7 +349,11 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
         kind: "param",
         card: positionals[0]!,
         action: positionals[1]!,
-        used: positionals.slice(2).map((p) => p.split("=")[0]!),
+        used: positionals.slice(2).flatMap((p, i, words) => {
+          const at = p.indexOf("=");
+          if (at > 0) return [p.slice(0, at)];
+          return words[i + 1] === "=" ? [p] : [];
+        }),
         key: eq < 0 ? null : current.slice(0, eq),
       },
     };
@@ -448,7 +452,7 @@ export async function remoteSource(
   mcp: McpTarget,
   cache: { dir: string; key: string },
 ): Promise<NameSource> {
-  const catalog = await toolDescriptors(mcp);
+  const catalog = await discoverySupport(mcp);
   let snapshot: ReturnType<typeof readState> | undefined;
   const read = () => (snapshot ??= passiveState(client, catalog));
   const source: NameSource = {
@@ -475,8 +479,7 @@ export async function remoteSource(
       });
     },
   };
-  const meta = catalog.tools.find((tool) => tool.name === "state.read")?.["_meta"];
-  if (!catalog.scope || !isRecord(meta) || meta["kitshn.com/passive"] !== 1) return source;
+  if (!catalog.scope || !catalog.passive) return source;
   const key = createHash("sha256")
     .update(JSON.stringify([cache.key, catalog.scope]))
     .digest("hex")
