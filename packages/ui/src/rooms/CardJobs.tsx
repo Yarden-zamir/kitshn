@@ -468,8 +468,7 @@ function ParamsDialog({ card, graph, viewer, imported, action, gate, onClose, on
       },
       { cards: [card], rooms: [] },
     );
-    if (!result.ok)
-      return result.code === "input" ? null : <p className="muted ask-why-hint">{result.error}</p>;
+    if (!result.ok) return null;
     return (
       <div className="action-transfer">
         <CopyButton text={result.command} label="Copy CLI" idle="Copy CLI" />

@@ -56,6 +56,13 @@ const draft: DoDraft = {
 const paste = (text: string) => importDoDraft(text, server, visible);
 
 describe("detached do drafts", () => {
+  it("round-trips a loopback IPv6 origin without accepting a path", () => {
+    const server = "http://[::1]:8787";
+    const result = formatDoDraft({ ...draft, server }, visible);
+    if (!result.ok) throw new Error(result.error);
+    expect(importDoDraft(result.command, server, visible)).toEqual(result);
+    expect(formatDoDraft({ ...draft, server: server + "/." }, visible).ok).toBe(false);
+  });
   it("round trips quotes, Unicode, false and zero through argv and a literal command", () => {
     const result = formatDoDraft(draft, visible);
     expect(result.ok).toBe(true);

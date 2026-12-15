@@ -160,7 +160,8 @@ export class Command {
   // Called inside createAsk's transaction, including when the gate reuses a pending Ask.
   associate(id: string): "stored" | "unavailable" | undefined {
     this.requireExactAsk(id);
-    if (!this.recoverAsk || this.linkedAsk !== undefined) return;
+    if (this.linkedAsk !== undefined) return;
+    if (!this.recoverAsk) return "unavailable";
     // Reserve by Ask primary key. Reusing the same request never spends another slot.
     const reserved = this.sql.exec(
       `UPDATE asks SET spec=json_set(spec, '$.requestReferences', coalesce(json_extract(spec,'$.requestReferences'),0)+1)

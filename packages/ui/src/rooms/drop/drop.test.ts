@@ -678,7 +678,11 @@ describe("urls", () => {
         },
       },
       // Only github.link_repo writes the repo capability, with the id that GitHub gives it.
-      { name: "github.link_repo", input: { cardId: "card1", repo: "ann/site" }, bytes: null },
+      {
+        name: "github.link_repo",
+        input: { cardId: "card1", repo: "ann/site", expectedRepoId: "42" },
+        bytes: null,
+      },
     ]);
     expect(
       await ids(

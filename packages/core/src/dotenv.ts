@@ -23,7 +23,7 @@ export function parseEnv(text: string): EnvParse {
     const line = (lines[i] ?? "").trimStart();
     if (!line || line.startsWith("#")) continue;
     const equals = line.indexOf("=");
-    if (equals < 0 || line.slice(0, equals).includes("#")) {
+    if (equals < 0) {
       invalid += 1;
       continue;
     }

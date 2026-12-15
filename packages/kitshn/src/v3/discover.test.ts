@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { discoverySupport, supportsPassive } from "./discover.ts";
 import { EXIT, runCli } from "./cli.ts";
 import { ask, fakeKitshn, run, type FakeKitshn } from "./testkit.ts";
 
@@ -94,6 +95,19 @@ describe("scoped Action discovery", () => {
     expect((await cli("draft", "groceries", "search", "--detach")).code).toBe(EXIT.failed);
     expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.read", "/mcp"]);
   });
+  it.each(["state.access", "state.file_destination", ""])(
+    "only enables advertised deploy operations (%s)",
+    async (name) => {
+      const catalog = await discoverySupport({
+        server: server.url,
+        credentials: async () => ({ authorization: "Bearer synthetic" }),
+        fetch: async () =>
+          new Response(null, { headers: { "x-kitshn-passive-state": "1", "x-kitshn-passive-ops": name } }),
+      });
+      for (const op of ["state.access", "state.file_destination"])
+        expect(supportsPassive(catalog, op)).toBe(op === name);
+    },
+  );
   it.each([false, true])(
     "uses only deploy paths for GitHub OIDC with passive support %s",
     async (supported) => {

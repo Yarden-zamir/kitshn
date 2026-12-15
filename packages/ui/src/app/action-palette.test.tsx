@@ -247,6 +247,7 @@ describe("Action discovery from the loaded map", () => {
     fireEvent.change(count, { target: { value: "0" } });
     fireEvent.click(form.getByRole("button", { name: "pears" }));
     expect(form.queryByRole("button", { name: "Copy CLI" })).toBeNull();
+    expect(form.queryByText(/original client/)).toBeNull();
     checkPassive();
     await userEvent.dblClick(run);
     expect(runAction).toHaveBeenCalledExactlyOnceWith(

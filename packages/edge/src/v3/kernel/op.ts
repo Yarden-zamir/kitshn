@@ -1694,7 +1694,7 @@ export function createAsk(
       },
       now,
     );
-    const recovery = result.kind === "capped" ? undefined : command?.associate(result.ask.id);
+    const recovery = result.kind === "capped" || continuation ? undefined : command?.associate(result.ask.id);
     return { created: result, recovery };
   });
   if (created.kind === "capped")

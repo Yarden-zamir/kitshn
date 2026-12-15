@@ -850,6 +850,7 @@ export type AdapterOperations = {
     readonly input: {
       readonly cardId: string;
       readonly repo: string | null;
+      readonly expectedRepoId?: string;
       readonly previewTrust?: "same-repo" | "strict";
       readonly trustedActors?: globalThis.ReadonlyArray<string>;
       readonly blockedActors?: globalThis.ReadonlyArray<string>;

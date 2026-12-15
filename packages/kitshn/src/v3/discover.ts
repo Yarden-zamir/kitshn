@@ -13,9 +13,10 @@ import { readState } from "./remote.ts";
 import { toolDescriptors, type McpTarget } from "./tool.ts";
 
 export function supportsPassive(
-  catalog: Pick<Awaited<ReturnType<typeof toolDescriptors>>, "tools">,
+  catalog: Pick<Awaited<ReturnType<typeof toolDescriptors>>, "tools"> & { deployOps?: string[] },
   name: string,
 ) {
+  if (catalog.deployOps) return catalog.deployOps.includes(name);
   const meta = catalog.tools.find((tool) => tool.name === name)?.["_meta"];
   return isRecord(meta) && meta["kitshn.com/passive"] === 1;
 }
@@ -33,6 +34,8 @@ export async function discoverySupport(mcp: McpTarget) {
     await version.body?.cancel();
     return {
       tools: [],
+      deployOps:
+        version.status === 200 ? (version.headers.get("x-kitshn-passive-ops")?.split(",") ?? []) : [],
       scope: null,
       passive: version.status === 200 && version.headers.get("x-kitshn-passive-state") === "1",
     };

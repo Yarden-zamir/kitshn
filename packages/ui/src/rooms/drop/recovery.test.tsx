@@ -35,7 +35,7 @@ function fixture() {
   });
   const plugin = vi.fn<DropOps["plugin"]>(async (name) => {
     calls.push(name);
-    return ok({});
+    return ok(name === "github.resolve_repo" ? { repoId: "42" } : {});
   });
   const ops: DropOps = { kernel: kernel as unknown as DropOps["kernel"], plugin, deployBundle: vi.fn() };
   return { ops, kernel, plugin, calls };
@@ -138,7 +138,7 @@ describe("permanent map drops", () => {
     expect(calls).toEqual(["github.resolve_repo", "card.create", "github.link_repo"]);
     expect(plugin.mock.calls).toEqual([
       ["github.resolve_repo", { repo }, null],
-      ["github.link_repo", { cardId, repo }, null],
+      ["github.link_repo", { cardId, repo, expectedRepoId: "42" }, null],
     ]);
   });
   it("does not create a card on lookup refusal", async () => {
@@ -152,7 +152,7 @@ describe("permanent map drops", () => {
       op === "localhost.share" ? deployLocalhost(input, ops) : deployRepo(repo, input, ops);
     const setup = () => {
       const f = fixture();
-      if (op === "github.link_repo") f.plugin.mockResolvedValueOnce(ok({}));
+      if (op === "github.link_repo") f.plugin.mockResolvedValueOnce(ok({ repoId: "42" }));
       return f;
     };
     it(`${op} retries only the approved step once`, async () => {
@@ -222,7 +222,7 @@ it("continues from a card.create Ask without repeating repository lookup", async
   expect(kernel.mock.calls[0]).toEqual(kernel.mock.calls[2]);
   expect(plugin.mock.calls).toEqual([
     ["github.resolve_repo", { repo }, null],
-    ["github.link_repo", { cardId, repo }, null],
+    ["github.link_repo", { cardId, repo, expectedRepoId: "42" }, null],
   ]);
 });
 

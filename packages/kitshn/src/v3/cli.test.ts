@@ -918,26 +918,40 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(err.join("\n")).toContain("--wait-for-approval");
       expect(op("cf-app.deploy")).toBeUndefined();
     });
-    it.each(["socket", "gateway"])("retries a failed %s read and stops on refusal", async (kind) => {
-      const fetcher = globalThis.fetch;
-      let reads = 0;
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-        if (url instanceof URL && url.pathname === "/op/ask.read" && ++reads === 1) {
-          if (kind === "socket") throw new TypeError("fetch failed");
-          return new Response("Unavailable", { status: 503 });
-        }
-        return fetcher(url, init);
-      });
-      const code = await cli(wait, (call) => {
-        if (call.path === "/op/ask.read") return refuse("access changed");
-        return call.path === "/op/" + session ? ask(session) : answer(call);
-      });
-      expect(code).toBe(EXIT.failed);
-      expect(err.join("\n")).toContain("access changed");
-      expect(reads).toBe(2);
-      expect(calls(session)).toHaveLength(1);
-      expect(op("cf-app.deploy")).toBeUndefined();
-    });
+    it.each(["socket", "gateway", "body", "malformed"])(
+      "handles a %s read without repeating a write",
+      async (kind) => {
+        const fetcher = globalThis.fetch;
+        let reads = 0;
+        vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+          if (url instanceof URL && url.pathname === "/op/ask.read" && ++reads === 1) {
+            if (kind === "socket") throw new TypeError("fetch failed");
+            if (kind === "malformed")
+              return new Response("{", { headers: { "content-type": "application/json" } });
+            if (kind === "body")
+              return new Response(
+                new ReadableStream({
+                  start(controller) {
+                    controller.error(new TypeError("terminated"));
+                  },
+                }),
+                { headers: { "content-type": "application/json" } },
+              );
+            return new Response("Unavailable", { status: 503 });
+          }
+          return fetcher(url, init);
+        });
+        const code = await cli(wait, (call) => {
+          if (call.path === "/op/ask.read") return refuse("access changed");
+          return call.path === "/op/" + session ? ask(session) : answer(call);
+        });
+        expect(code).toBe(EXIT.failed);
+        expect(err.join("\n")).toContain(kind === "malformed" ? "not an op result" : "access changed");
+        expect(reads).toBe(kind === "malformed" ? 1 : 2);
+        expect(calls(session)).toHaveLength(1);
+        expect(op("cf-app.deploy")).toBeUndefined();
+      },
+    );
     it.each([
       { state: "denied" },
       { state: "expired" },

@@ -25,6 +25,7 @@ export const dotenvValues = {
 
 export const invalidAssignments = [
   "private-text",
+  'BAD#KEY="private-text\nINNER=private-text\nend"',
   'BAD-NAME="private-text\nINNER=private-text\nend"',
   'BAD="private-text" unexpected',
   'BAD="private-text\nINNER=private-text',

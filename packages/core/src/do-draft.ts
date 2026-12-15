@@ -58,7 +58,7 @@ const MAX_CHARS = 8192;
 const MAX_PARAMS = 20;
 
 function origin(server: string) {
-  if (!/^https?:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?\/?$/.test(server) || !URL.canParse(server)) return null;
+  if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(server) || !URL.canParse(server)) return null;
   return new URL(server).origin;
 }
 

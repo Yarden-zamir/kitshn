@@ -150,11 +150,12 @@ export function opClient(
     };
     options.signal?.throwIfAborted();
     try {
-      const response = await fetcher(url, init).catch((error: unknown) => {
+      const transportFailure = (error: unknown): never => {
         if (name === "ask.read" && options.signal && !options.signal.aborted)
           throw new TransientHttpError("Could not read the Ask.", { cause: error });
         throw error;
-      });
+      };
+      const response = await fetcher(url, init).catch(transportFailure);
       const AnswerError =
         response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
       const type = response.headers.get("content-type") ?? "";
@@ -164,7 +165,12 @@ export function opClient(
           `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
         );
       }
-      const answer = toAnswer(await response.json().catch(() => null));
+      const answer = toAnswer(
+        await response.json().catch((error: unknown) => {
+          if (name === "ask.read" && response.ok && error instanceof TypeError) transportFailure(error);
+          return null;
+        }),
+      );
       if (answer === null)
         throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
       return answer;

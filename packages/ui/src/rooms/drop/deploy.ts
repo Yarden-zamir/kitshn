@@ -422,9 +422,18 @@ export async function deployRepo(repo: string, input: DropInput, ops: DropOps): 
       made,
       "github.resolve_repo",
       () => ops.plugin("github.resolve_repo", lookup, null),
-      () =>
-        deployCard(ops, made, input, null, {}, (cardId) => {
-          const request = { cardId, repo };
+      (data) => {
+        if (
+          !data ||
+          typeof data !== "object" ||
+          !("repoId" in data) ||
+          typeof data.repoId !== "string" ||
+          !data.repoId
+        )
+          throw new PluginOpRefused("GitHub did not confirm the repository ID.");
+        const expectedRepoId = data.repoId;
+        return deployCard(ops, made, input, null, {}, (cardId) => {
+          const request = { cardId, repo, expectedRepoId };
           return step(
             ops,
             made,
@@ -432,7 +441,8 @@ export async function deployRepo(repo: string, input: DropInput, ops: DropOps): 
             () => ops.plugin("github.link_repo", request, null),
             async () => ({ cardIds: [cardId] }),
           );
-        }),
+        });
+      },
     ),
   );
 }

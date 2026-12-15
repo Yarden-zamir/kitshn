@@ -599,7 +599,10 @@ describe("recovering a command", () => {
   });
   it("does not associate private reads or join codes", async () => {
     const object = await seed();
-    expect((await send(object, "agent", "machine.join", { roomId: "team" })).askId).toBeTruthy();
+    expect(await send(object, "agent", "machine.join", { roomId: "team" })).toMatchObject({
+      askId: expect.any(String),
+      requestRecovery: "unavailable",
+    });
     expect(
       (await send(object, "agent", "secrets.read", { cardId: "vault", key: "TOKEN" })).askId,
     ).toBeTruthy();
