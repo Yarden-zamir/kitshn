@@ -2,6 +2,7 @@
 // that a move, a hoist or a new Room gains or loses. Pure and synchronous: it runs `evaluateRule` and `effectiveAudience` of the core,
 // so the preview and the kernel cannot disagree (docs/v3/architecture.md section 2.2).
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   LEVELS,
   PRIVATE_ROOM_ID,
@@ -165,7 +166,7 @@ export function gateOf(
       const wire = graph.wires.get(id);
       if (!wire) return false;
       const kind = graph.members.get(wire.who)?.kind;
-      return wire.who === viewer || kind === "set" || kind === "identity";
+      return wire.who === viewer || wire.who === EVERYONE_MEMBER_ID || kind === "set" || kind === "identity";
     };
     if (verdict.missing.some(({ conferredBy }) => !conferredBy.some(possible))) return denial;
   }

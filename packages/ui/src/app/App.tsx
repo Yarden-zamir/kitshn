@@ -648,7 +648,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (plan === null) return;
     if (plan.kind === "none") {
       report(
-        taken.looseFiles.length && context.edgePlugins?.has("files") === false
+        (taken.looseFiles.length || taken.entries.length) && context.edgePlugins?.has("files") === false
           ? "File storage is off. Ask the owner to enable R2 in Cloudflare and run setup again."
           : picker
             ? "No plugin on this map can use that file. Choose another file."
@@ -1281,6 +1281,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               roomId={dropChoice.roomId}
               rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}
               publicRooms={publicRoomIds(ready, now)}
+              audienceComplete={snapshot?.admin === true}
               ops={dropChoice.ops}
               onDone={dropDone}
               onClose={() => setDropChoice(null)}

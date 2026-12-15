@@ -175,7 +175,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onPick, on
             }}
           />
           {pickError && (
-            <p role="alert" className="everyone-danger">
+            <p role="alert" className="matrix-alert">
               {pickError}
             </p>
           )}

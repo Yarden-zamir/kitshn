@@ -2898,6 +2898,13 @@ export function RoomsMap(props: RoomsMapProps) {
         blocked: true,
         at,
       };
+    if (target === null && !snapshot.admin)
+      return {
+        roomId: null,
+        text: "Cannot verify who can see Private. Drop directly on the Room you want",
+        blocked: true,
+        at,
+      };
     return { roomId, text: `Drop into ${roomName(roomId)}`, blocked: false, at };
   };
   const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>

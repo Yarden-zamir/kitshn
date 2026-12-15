@@ -100,6 +100,7 @@ describe("drops from outside the page", () => {
     expect(within(dialog).getByText("Reading file…")).toBeTruthy();
     expect(fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }))).toBe(false);
     pending.resolve({ ...plugins, edgePlugins: [] });
+    expect((await within(dialog).findByRole("alert")).classList.contains("matrix-alert")).toBe(true);
     expect((await within(dialog).findByRole("alert")).textContent).toContain("enable R2");
     await retry();
     await screen.findByRole("button", { name: "Deploy File" });
@@ -218,6 +219,53 @@ describe("drops from outside the page", () => {
       expect(fetch).toHaveBeenCalledWith(expect.stringContaining("files.publish"), expect.anything());
     },
   );
+
+  it("requires a Room choice when the map cannot establish who can see Private", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    vi.spyOn(source, "load").mockResolvedValue({ ...snapshot, admin: false });
+    const { call } = renderApp({ source, demo: false });
+    const target = await room("Private");
+    const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
+    pointAt();
+    dragOver(map(), dt);
+    expect(pill()).toMatch(/cannot verify/i);
+    fireEvent.drop(map(), { dataTransfer: dt });
+    expect(await screen.findByText(/cannot verify/i)).toBeTruthy();
+    expect(call).not.toHaveBeenCalled();
+    pointAt(target);
+    dragOver(target, dt);
+    expect(pill()).toBe("Drop into Private");
+  });
+
+  it("explains disabled storage for a browser file entry", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    vi.spyOn(source.panels, "plugins").mockResolvedValue({
+      ...(await source.panels.plugins()),
+      edgePlugins: [],
+    });
+    const { call } = renderApp({ source, demo: false });
+    const target = await room("Private");
+    const file = new File(["x"], "notes.txt");
+    const { dt } = transfer({ files: [file] });
+    Object.defineProperty(dt, "items", {
+      value: [
+        {
+          kind: "file",
+          webkitGetAsEntry: () => ({
+            isFile: true,
+            isDirectory: false,
+            name: file.name,
+            file: (done: (f: File) => void) => done(file),
+          }),
+        },
+      ],
+    });
+    pointAt(target);
+    fireEvent.drop(target, { dataTransfer: dt });
+    expect(await screen.findByText(/enable R2/)).toBeTruthy();
+    expect(call).not.toHaveBeenCalled();
+  });
 
   it("does not silently drop into Private when it inherits Everyone from kitshn", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });

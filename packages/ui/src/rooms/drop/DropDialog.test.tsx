@@ -41,6 +41,23 @@ function setup(candidates: readonly DropCandidate[]) {
 }
 
 describe("DropDialog", () => {
+  it("omits missing address help on an unavailable Site", () => {
+    setup([choice({ id: "files:site", optionalInput: ["hostname"], unavailable: "Too many files." })]);
+    expect(screen.getByPlaceholderText("app.example.com").hasAttribute("aria-describedby")).toBe(false);
+  });
+  it("does not infer a private audience from missing Room visibility", () => {
+    render(
+      <DropDialog
+        candidates={[choice({ id: "files:site" })]}
+        roomId={ROOM}
+        rooms={[{ id: ROOM, name: "Team" }]}
+        ops={ops}
+        onDone={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/cannot verify/i)).toBeTruthy();
+  });
   it("picks the first available choice, and a switch takes the defaults of the new one", async () => {
     const site = choice({
       plugin: "files",

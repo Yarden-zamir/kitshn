@@ -24,6 +24,7 @@ export interface DropDialogProps {
   readonly roomId: RoomId;
   /** The Rooms the person may pick instead; none hides the picker. */
   readonly rooms?: readonly { readonly id: RoomId; readonly name: string }[];
+  readonly audienceComplete?: boolean;
   readonly publicRooms?: ReadonlySet<RoomId>;
   readonly ops: DropOps;
   readonly onDone: (result: DropResult, choice: DropCandidate) => void;
@@ -72,6 +73,7 @@ export function DropDialog({
   fromPicker,
   rooms,
   publicRooms,
+  audienceComplete,
   ops,
   onDone,
   onClose,
@@ -242,7 +244,9 @@ export function DropDialog({
             className="mono"
             placeholder="app.example.com"
             disabled={sending}
-            {...(site && shown("hostname") === null ? { "aria-describedby": "drop-site-address" } : {})}
+            {...(site && !choice.unavailable && shown("hostname") === null
+              ? { "aria-describedby": "drop-site-address" }
+              : {})}
             onChange={(event) => setDraft({ ...draft, hostname: event.target.value.toLowerCase() })}
             error={shown("hostname")}
           />
@@ -303,7 +307,9 @@ export function DropDialog({
           <p role="status" className="drop-description">
             {publicRooms?.has(roomId)
               ? "Public · Everyone can view sites in this Room."
-              : `In ${rooms.find((room) => room.id === roomId)?.name ?? "this Room"}, the site inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
+              : !audienceComplete
+                ? "This map cannot verify who can view the Site. It may be public. Check Room access before deploying."
+                : `In ${rooms.find((room) => room.id === roomId)?.name ?? "this Room"}, the site inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
           </p>
         )}
         {progress !== null && (
