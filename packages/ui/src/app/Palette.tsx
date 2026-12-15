@@ -1,18 +1,20 @@
 // The `⌘K` / `Ctrl+K` command palette: one list of actions, panels, Rooms, cards and Members, filtered by every word of
-// the query and shown under a heading per group. Arrow keys move, Enter runs, Escape closes.
+// the query and shown under a heading per group. Arrow keys move, Enter selects, Escape closes.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 
 /** The groups in the order the palette shows them. */
-export const PALETTE_GROUPS = ["Action", "View", "Panel", "Room", "Card", "Member"] as const;
+export const PALETTE_GROUPS = ["Action", "View", "Panel", "Room", "Card", "Use", "Member"] as const;
 export type PaletteGroup = (typeof PALETTE_GROUPS)[number];
 
 const GROUP_HEADING: Record<PaletteGroup, string> = {
-  Action: "Quick actions",
+  Action: "Manage",
+  Use: "Use · Actions",
   View: "Views",
   Panel: "Panels",
   Room: "Rooms",
-  Card: "Cards",
+  Card: "Open · Cards",
   Member: "Members",
 };
 
@@ -25,12 +27,14 @@ export interface PaletteEntry {
   readonly icon: ReactNode;
   /** A short muted note after the label, such as the card kind. */
   readonly hint?: string;
+  /** Context and exact identifiers must fit even when two labels are the same. */
+  readonly detail?: string;
   /** More words to match, such as a card kind or address. */
   readonly keywords?: string;
   readonly run: () => void;
 }
 
-const MAX_SHOWN = 50;
+const PAGE_SIZE = 50;
 const STEP: Partial<Record<string, number>> = { ArrowDown: 1, ArrowUp: -1 };
 
 /**
@@ -44,7 +48,7 @@ function rank(entry: PaletteEntry, query: string, words: readonly string[]): 0 |
 }
 
 /**
- * The entries whose label, group, hint or keywords hold every word of the query, at most `MAX_SHOWN`. Each group stays
+ * The entries whose label, group, hint or keywords hold every word of the query. Each group stays
  * together: the group of the best match comes first, and in a group the better matches come first, so a name match
  * beats a keyword match.
  */
@@ -54,7 +58,7 @@ export function matching(entries: readonly PaletteEntry[], query: string): Palet
   const ranked = entries
     .filter((entry) => {
       const haystack =
-        `${entry.label} ${entry.group} ${entry.hint ?? ""} ${entry.keywords ?? ""}`.toLowerCase();
+        `${entry.label} ${entry.group} ${entry.detail ?? ""} ${entry.hint ?? ""} ${entry.keywords ?? ""}`.toLowerCase();
       return words.every((word) => haystack.includes(word));
     })
     .map((entry) => ({ entry, rank: rank(entry, text, words) }));
@@ -64,12 +68,11 @@ export function matching(entries: readonly PaletteEntry[], query: string): Palet
     (best.get(group) ?? 2) * PALETTE_GROUPS.length + PALETTE_GROUPS.indexOf(group);
   return ranked
     .toSorted((a, b) => groupOrder(a.entry.group) - groupOrder(b.entry.group) || a.rank - b.rank)
-    .map(({ entry }) => entry)
-    .slice(0, MAX_SHOWN);
+    .map(({ entry }) => entry);
 }
 
 export interface PaletteProps {
-  readonly entries: readonly PaletteEntry[];
+  readonly entries: readonly PaletteEntry[] | null;
   readonly onClose: () => void;
 }
 
@@ -78,7 +81,9 @@ export function Palette({ entries, onClose }: PaletteProps) {
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const shown = matching(entries, query);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const matches = matching(entries ?? [], query);
+  const shown = matches.slice(0, limit);
   const current = Math.min(active, shown.length - 1);
   // The groups in the order of `shown`, so the arrow keys move down the list as it reads.
   const groups = [...new Set(shown.map((entry) => entry.group))].map((group) => ({
@@ -113,6 +118,7 @@ export function Palette({ entries, onClose }: PaletteProps) {
           onChange={(event) => {
             setQuery(event.target.value);
             setActive(0);
+            setLimit(PAGE_SIZE);
           }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
@@ -122,14 +128,14 @@ export function Palette({ entries, onClose }: PaletteProps) {
               setActive((current + step + shown.length) % shown.length);
             } else if (event.key === "Enter") {
               event.preventDefault();
-              run(shown[current]);
+              if (!event.repeat) run(shown[current]);
             }
           }}
         />
         <ul id={listId} role="listbox" aria-label="Results" className="palette-list">
           {shown.length === 0 && (
             <li role="presentation" className="muted palette-none">
-              Nothing matches.
+              {entries ? "Nothing matches." : "Map data is unavailable."}
             </li>
           )}
           {groups.map(({ group, items }) => (
@@ -151,15 +157,39 @@ export function Palette({ entries, onClose }: PaletteProps) {
                     <span className="palette-icon" aria-hidden="true">
                       {entry.icon}
                     </span>
-                    <span className="clip">{entry.label}</span>
-                    {entry.hint !== undefined && <span className="palette-hint-text clip">{entry.hint}</span>}
+                    {entry.detail ? (
+                      <span className="palette-target">
+                        <bdi>{entry.label}</bdi>
+                        <span>{entry.detail}</span>
+                        <span className="palette-hint-text">{entry.hint}</span>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="clip">{entry.label}</span>
+                        {entry.hint !== undefined && (
+                          <span className="palette-hint-text clip">{entry.hint}</span>
+                        )}
+                      </>
+                    )}
                   </li>
                 ))}
               </ul>
             </li>
           ))}
         </ul>
-        <p className="palette-hint muted">↑ ↓ to move · Enter to run · Esc to close</p>
+        {matches.length > shown.length && (
+          <Button
+            size="sm"
+            onClick={() => {
+              setActive(shown.length);
+              setLimit(limit + PAGE_SIZE);
+              input.current?.focus();
+            }}
+          >
+            Show more results
+          </Button>
+        )}
+        <p className="palette-hint muted">↑ ↓ to move · Enter to select · Esc to close</p>
       </div>
     </Dialog>
   );

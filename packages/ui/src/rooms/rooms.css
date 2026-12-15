@@ -2176,8 +2176,23 @@ body:has(.pick-bar) {
 .ask-why-hint {
   font-size: 0.78rem;
 }
+.action-target {
+  display: grid;
+  gap: 2px;
+  font-size: 0.85rem;
+}
+.action-target .mono {
+  font-size: 0.75rem;
+}
+.dialog:has(.action-target) {
+  overflow-wrap: anywhere;
+}
 .action-enum {
   flex-wrap: wrap;
+}
+.action-enum button {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .card-ops-hint {
   margin: 0;

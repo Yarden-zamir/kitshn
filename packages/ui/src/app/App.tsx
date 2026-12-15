@@ -16,7 +16,8 @@ import {
   type MemberId,
   type RoomId,
   type Target,
-  cardLook,
+  describeTarget,
+  findTargets,
   PLACE_EDGE_ID,
   daemonGrants,
   hasCapability,
@@ -73,6 +74,8 @@ import {
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import { CardAbout } from "../rooms/CardAbout.tsx";
 import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
+import { actionsOf, manualActions } from "../rooms/actions.ts";
+import { PaletteAction, selectAction, type ActionSelection } from "../rooms/CardJobs.tsx";
 import { CardOps } from "../rooms/AppOps.tsx";
 import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
@@ -91,7 +94,7 @@ import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
-import { SiteCardMark } from "../rooms/CardMark.tsx";
+import { SiteCardMark, glyph } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
@@ -246,6 +249,45 @@ function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
   }
 }
 
+function actionEntries(
+  graph: Graph,
+  snapshot: RoomsSnapshot,
+  now: number,
+  onSelect: (selection: ActionSelection) => void,
+): PaletteEntry[] {
+  const entries: PaletteEntry[] = [];
+  const options = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  const byCard = new Map<CardId, ReturnType<typeof manualActions>>();
+  let cursor: number | null = null;
+  do {
+    const page = findTargets(snapshot.graph, { kind: "action", cursor, limit: 100 });
+    for (const target of page.matches) {
+      if (target.kind !== "action") continue;
+      const card = graph.cards.get(target.cardId as CardId);
+      if (!card) continue;
+      let shown = byCard.get(card.id);
+      if (!shown) {
+        shown = manualActions(actionsOf(card), graph, snapshot.viewer, card, now, options);
+        byCard.set(card.id, shown);
+      }
+      if (!shown.some(({ action }) => action.name === target.id)) continue;
+      const context = [target.cardLabel, target.room?.label, target.place?.label].filter(Boolean);
+      entries.push({
+        id: `action:${card.id}:${target.id}`,
+        group: "Use",
+        label: target.label,
+        icon: <Icon name="bolt" />,
+        detail: context.join(" · "),
+        hint: `${card.id} · ${target.id}`,
+        keywords: "Action",
+        run: () => onSelect(selectAction(card, snapshot.viewer, target.id)),
+      });
+    }
+    cursor = page.cursor;
+  } while (cursor !== null);
+  return entries;
+}
+
 export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
@@ -278,6 +320,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** The Member that the map highlights, mirrored from the map for the Who panel lens. */
   const [mapWho, setMapWho] = useState<MemberId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [actionSelection, setActionSelection] = useState<ActionSelection | null>(null);
   const [panel, setPanel] = useState<PanelName | null>(null);
   /** Where a deep link opened the History (a card, Room or Member); null from the Panels menu. */
   const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(null);
@@ -431,48 +474,60 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setPanel(name);
   };
   /** Opens the History on one card, Room or Member. */
-  const openHistory = useCallback((init: HistoryFilterInit) => {
-    toMap();
-    setOpenCard(null);
-    setSelection(NO_CARDS);
-    setSpotlight(null);
-    setHistoryInit(init);
-    setPanel("history");
-  }, []);
+  const openHistory = useCallback(
+    (init: HistoryFilterInit) => {
+      toMap();
+      setOpenCard(null);
+      setSelection(NO_CARDS);
+      setSpotlight(null);
+      setHistoryInit(init);
+      setPanel("history");
+    },
+    [toMap],
+  );
   const closePanel = useCallback(() => {
     setPanel(null);
     setSpotlight(null);
   }, []);
   /** Selects one card and opens its panel. */
-  const openCardPanel = useCallback((cardId: CardId) => {
-    toMap();
-    setPanel(null);
-    setSpotlight(null);
-    setSelection(new Set([cardId]));
-    setOpenCard(cardId);
-  }, []);
+  const openCardPanel = useCallback(
+    (cardId: CardId) => {
+      toMap();
+      setPanel(null);
+      setSpotlight(null);
+      setSelection(new Set([cardId]));
+      setOpenCard(cardId);
+    },
+    [toMap],
+  );
   const closeCardPanel = useCallback(() => {
     setOpenCard(null);
     setSelection(NO_CARDS);
   }, []);
   /** A selection from the map. One card shows its ring only; 2 or more open the Group Detail panel. */
-  const selectCards = useCallback((next: ReadonlySet<CardId>) => {
-    setSelection(next);
-    setOpenCard(null);
-    if (next.size < 2) return;
-    toMap();
-    setPanel(null);
-    setSpotlight(null);
-  }, []);
+  const selectCards = useCallback(
+    (next: ReadonlySet<CardId>) => {
+      setSelection(next);
+      setOpenCard(null);
+      if (next.size < 2) return;
+      toMap();
+      setPanel(null);
+      setSpotlight(null);
+    },
+    [toMap],
+  );
   /** Opens the Who panel on a Member, or on the first one. */
-  const inspectMember = useCallback((memberId: MemberId | null) => {
-    toMap();
-    setOpenCard(null);
-    setSelection(NO_CARDS);
-    setSpotlight(null);
-    setWhoInit((before) => ({ memberId, nonce: before.nonce + 1 }));
-    setPanel("who");
-  }, []);
+  const inspectMember = useCallback(
+    (memberId: MemberId | null) => {
+      toMap();
+      setOpenCard(null);
+      setSelection(NO_CARDS);
+      setSpotlight(null);
+      setWhoInit((before) => ({ memberId, nonce: before.nonce + 1 }));
+      setPanel("who");
+    },
+    [toMap],
+  );
   /** `+ New Member…` of a Wire editor: the wizard starts with that target and level. */
   const newMemberFor = useCallback(
     (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
@@ -749,7 +804,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     onSelect: run,
   }));
 
-  const paletteEntries = (graph: Graph): PaletteEntry[] => [
+  const paletteEntries = (graph: Graph, snapshot: RoomsSnapshot): PaletteEntry[] => [
     ...creates.map(({ id, label, icon, keywords, run }): PaletteEntry => ({
       id,
       group: "Action",
@@ -830,29 +885,40 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       id: `room:${room.id}`,
       group: "Room",
       label: roomLabel(graph, room),
+      hint: room.id,
       icon: <RoomSwatch room={room} />,
       run: () => map.current?.focusRoom(room.id),
     })),
     ...[...graph.cards.values()].map((each): PaletteEntry => {
       const face = cardFace(each);
+      const target = describeTarget({ cards: [each], rooms: [] }, each.id);
       return {
         id: `card:${each.id}`,
         group: "Card",
         label: face.title,
-        icon: <SiteCardMark card={each} siteMeta={source.siteMeta} />,
+        icon: glyph(face.icon),
         hint: lookName(lookOf(each)),
-        keywords: `${cardLook(each)} ${face.address ?? ""}`,
+        detail: [
+          each.id,
+          graph.rooms.get(each.roomId)?.name,
+          each.placeId && graph.cards.get(each.placeId)?.name,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        keywords: [target?.look, ...(target?.hosts ?? [])].join(" "),
         run: () => {
           map.current?.focusRoom(each.roomId);
           openCardPanel(each.id);
         },
       };
     }),
+    ...actionEntries(graph, snapshot, now, setActionSelection),
     ...[...graph.members.values()].map((member): PaletteEntry => ({
       id: `member:${member.id}`,
       group: "Member",
       label: member.name,
       icon: <Icon name={memberIcon(member)} />,
+      ...(member.name === member.id ? {} : { detail: member.id }),
       hint: member.kind === "leaf" ? member.verifier : member.kind === "identity" ? "account" : "set",
       run: () => map.current?.highlight(member.id),
     })),
@@ -1391,8 +1457,31 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               }))}
           />
         )}
-        {ready && paletteOpen && (
-          <Palette entries={paletteEntries(ready)} onClose={() => setPaletteOpen(false)} />
+        {paletteOpen && (
+          <Palette
+            entries={
+              ready && snapshot && store.load.status === "ready" ? paletteEntries(ready, snapshot) : null
+            }
+            onClose={() => setPaletteOpen(false)}
+          />
+        )}
+        {actionSelection && ready && snapshot && store.load.status === "ready" && (
+          <PaletteAction
+            key={JSON.stringify(actionSelection)}
+            selection={actionSelection}
+            graph={ready}
+            viewer={snapshot.viewer}
+            now={now}
+            gateOptions={{ complete: snapshot.admin, pauseMode }}
+            run={source.runAction}
+            onClose={() => setActionSelection(null)}
+            onActivity={() => {
+              setActionSelection(null);
+              closePanel();
+              closeCardPanel();
+              go({ view: "activity", cardId: actionSelection.cardId });
+            }}
+          />
         )}
 
         {askToast && !inboxOpen && (

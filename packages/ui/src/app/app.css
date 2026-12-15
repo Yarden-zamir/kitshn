@@ -226,13 +226,24 @@ body,
   font-weight: 400;
   color: var(--muted);
 }
+.palette-target {
+  grid-column: 2 / -1;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.palette-target > span {
+  font-size: 0.74rem;
+  font-weight: 400;
+  max-width: none;
+}
 .palette-option[aria-selected="true"] {
   color: var(--accent-fg);
   background: var(--accent);
   border-color: var(--border);
 }
 .palette-option[aria-selected="true"] .palette-icon {
-  color: var(--accent-fg);
+  color: var(--ink);
   background: var(--surface);
 }
 .palette-option[aria-selected="true"] .palette-hint-text {
