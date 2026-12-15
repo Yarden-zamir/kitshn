@@ -279,11 +279,22 @@ read_access() {
         any((.domain, .self_hosted_domains[]?, .destinations[]?.uri) | strings; covers($h)))' >/dev/null &&
       die "another Access application covers $host or one of its paths. Choose another domain."
   done
-  printf '%s' "$POLICIES" | jq -e --argjson owners "$(owner_rules)" '
+  # Only the policy already attached to this installation's passkey app is managed by the graph.
+  managed='[]'
+  if [ "$settings" != "{}" ]; then
+    managed=$(printf '%s' "$APPS" | jq -c --arg d "$KITSHN_HOST/op/passkey" '
+      [.[] | select(.domain == $d and .name == "kitshn passkey") | .policies[]?.id | strings | select(length > 0)]')
+  fi
+  printf '%s' "$POLICIES" | jq -e --argjson owners "$(owner_rules)" --argjson managed "$managed" '
     def normalized: map(.email.email |= ascii_downcase) | sort;
+    def email_only: keys == ["email"] and (.email | keys) == ["email"] and
+      (.email.email | type == "string" and test("^[^@,[:space:]]+@[^@,[:space:]]+$"));
     all(.[] | select(.name == "kitshn circle Owner" or .name == "kitshn fresh passkey");
+      .id as $id |
       .decision == "allow" and .require == [] and .exclude == [] and
-      (.include | normalized) == ($owners | normalized))' >/dev/null ||
+      (if .name == "kitshn fresh passkey" and ($managed | index($id)) != null then
+        all(.include[]; email_only) and ((($owners | normalized) - (.include | normalized)) == [])
+      else (.include | normalized) == ($owners | normalized) end))' >/dev/null ||
     die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
 }
 

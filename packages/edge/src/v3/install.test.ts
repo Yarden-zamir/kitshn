@@ -286,6 +286,22 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       ...["kitshn machines", "kitshn public paths"].map((name) => ({ name, id: policyId(name) })),
     ]),
   };
+  it.each([true, false])(
+    "keeps graph-managed passkey participants only on the existing application (%s)",
+    (attached) => {
+      const fresh = {
+        ...policy,
+        id: attached ? policyId(policy.name) : "unattached",
+        include: [
+          ...policy.include,
+          { email: { email: "first@example.com" } },
+          { email: { email: "participant@example.com" } },
+        ],
+      };
+      const { run } = bootstrap({ ...rerun, [policies + second]: ok([fresh]) }, {}, answers + "n\n");
+      expect(run.stderr).toContain(attached ? "setup cancelled" : "different owner rules");
+    },
+  );
   it("confirms the saved host and owners and reuses later pages", () => {
     const { run, plain, calls } = bootstrap(rerun, {}, answers + "y\n");
     expect(run.status, run.stderr).toBe(0);
