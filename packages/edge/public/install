@@ -239,13 +239,30 @@ kept "team domain $TEAM"
 
 # Check the existing Worker and optional GitHub owners before changing the account.
 NEED='"Account > Workers Scripts > Edit"'
-settings="{}"
-scripts=$(api GET "/accounts/$ACCOUNT/workers/scripts")
-if printf '%s' "$scripts" | jq -e --arg s "$SCRIPT" 'any(.[]; .id == $s)' >/dev/null; then
-  settings=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/settings")
-  printf '%s' "$settings" | jq -e 'any(.bindings[]?; .type == "durable_object_namespace" and .class_name == "Kitshn")' >/dev/null ||
-    die "a Worker named $SCRIPT exists and it is not kitshn. kitshn does not overwrite it."
-fi
+# Compare only this script. Its immutable tag distinguishes replacements with identical code.
+worker_revision() {
+  scripts=$(api GET "/accounts/$ACCOUNT/workers/scripts") || exit 1
+  printf '%s' "$scripts" | jq -ceS --arg s "$SCRIPT" '
+    select(type == "array" and all(.[]; .id | type == "string")) |
+    map(select(.id == $s) | {id, tag, etag, created_on, modified_on, migration_tag}) |
+    select(length <= 1) | .[0] // {}' || die "cannot verify the Worker list for $SCRIPT."
+}
+worker_settings() {
+  if [ "$1" = "{}" ]; then printf '{}'; return; fi
+  current=$(api GET "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/settings") || exit 1
+  printf '%s' "$current" | jq -ceS '
+    select(any(.bindings[]?; .type == "durable_object_namespace" and .class_name == "Kitshn")) |
+    .bindings |= sort_by(.name)' || die "a Worker named $SCRIPT exists and it is not kitshn. kitshn does not overwrite it."
+}
+worker=$(worker_revision)
+settings=$(worker_settings "$worker")
+check_worker() {
+  NEED='"Account > Workers Scripts > Edit"'
+  current_worker=$(worker_revision)
+  [ "$current_worker" = "$worker" ] || die "Worker $SCRIPT changed during setup. Review the current Worker and run setup again."
+  current_settings=$(worker_settings "$current_worker")
+  [ "$current_settings" = "$settings" ] || die "Worker $SCRIPT changed during setup. Review its settings and run setup again."
+}
 # K-811: the GitHub owners that may deploy, as account ids, which never change hands like a name can.
 DEPLOY_OWNER_IDS=$(printf "%s" "$settings" | jq -r '[.bindings[]? | select(.name == "DEPLOY_OWNER_IDS") | .text][0] // ""')
 if [ -n "${KITSHN_DEPLOY_OWNERS:-}" ]; then
@@ -410,6 +427,7 @@ manifest=$(jq -c 'map_values({hash, size})' "$WORK/bundle/assets.json")
 
 # Refresh after confirmation, before the first write.
 read_access "${1:-}"
+check_worker
 
 say "3. One-time PIN login (K-102) and GitHub login"
 NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
@@ -759,7 +777,7 @@ if [ -n "${KITSHN_ZONES:-}" ]; then
   kept "further zones $KITSHN_ZONES"
 fi
 # Any tag means that the class Kitshn exists already. v2 holds SiteDO too; an older tag (v1) gets only SiteDO.
-migration_tag=$(printf '%s' "$scripts" | jq -r --arg s "$SCRIPT" 'map(select(.id == $s)) | .[0].migration_tag // empty')
+migration_tag=$(printf '%s' "$worker" | jq -r '.migration_tag // empty')
 case "$migration_tag" in
   "") ;;
   v2) migrations=null ;;
@@ -804,13 +822,6 @@ switch KITSHN_V3_DAEMON_UPGRADE "${KITSHN_V3_DAEMON_UPGRADE+set}" "${KITSHN_V3_D
 # K-1815: backups are opt-in, on a new install too, and turning them off keeps KITSHN_BACKUP_KEY.
 switch KITSHN_V3_BACKUP "${KITSHN_V3_BACKUP+set}" "${KITSHN_V3_BACKUP:-}" 0
 bind ACCESS_PASSKEY_AUD "$PASSKEY_AUD"
-i=0
-while [ "$i" -lt "$(printf '%s' "$SECRET_UPDATES" | jq length)" ]; do
-  update=$(printf '%s' "$SECRET_UPDATES" | jq -c ".[$i]")
-  api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" "$update" >/dev/null
-  changed "updated the Worker secret $(printf '%s' "$update" | jq -r .name)"
-  i=$((i + 1))
-done
 # run_worker_first: the offline routes of live sites (K-1108) need the Worker before the map's assets.
 # html_handling none: the v3 Worker serves /ask.html for /ask/<askId>; the default would redirect it to /ask.
 metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --argjson migrations "$migrations" \
@@ -854,6 +865,15 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
     keep_bindings: ["secret_text"]
   } + (if $migrations == null then {} else {migrations: $migrations} end)')
 printf '%s' "$metadata" >"$WORK/metadata.json"
+# Asset staging can take minutes. Recheck before the first secret or script write.
+check_worker
+i=0
+while [ "$i" -lt "$(printf '%s' "$SECRET_UPDATES" | jq length)" ]; do
+  update=$(printf '%s' "$SECRET_UPDATES" | jq -c ".[$i]")
+  api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" "$update" >/dev/null
+  changed "updated the Worker secret $(printf '%s' "$update" | jq -r .name)"
+  i=$((i + 1))
+done
 http_status=$(curl -sS -o "$WORK/out" -w '%{http_code}' -X PUT "$API/accounts/$ACCOUNT/workers/scripts/$SCRIPT" \
   -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
   -F "metadata=@$WORK/metadata.json;type=application/json" \

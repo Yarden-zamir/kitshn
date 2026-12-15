@@ -50,11 +50,15 @@ ok() { jq -c '{success: true, errors: [], result: .}'; }
 id='gsub("[^a-z0-9]"; "-")'
 answer=$(jq -c --arg full "$method $full" --arg key "$method $path" '.[$full] // .[$key] // empty' "$FAKE_DIR/routes.json")
 case "$answer" in
+  *'"afterAssets"'*)
+    if grep -q '/assets-upload-session' "$FAKE_DIR/calls"; then
+      answer=$(printf '%s' "$answer" | jq -c '.afterAssets')
+    fi ;;
   *'"onRefresh"'*)
-    if [ -f "$FAKE_DIR/read-again" ]; then
+    if grep -Fxq "$method $full" "$FAKE_DIR/read-again" 2>/dev/null; then
       answer=$(printf '%s' "$answer" | jq -c '.onRefresh')
     else
-      touch "$FAKE_DIR/read-again"
+      echo "$method $full" >> "$FAKE_DIR/read-again"
     fi ;;
 esac
 if [ -z "$answer" ]; then
@@ -289,6 +293,76 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       ...["kitshn machines", "kitshn public paths"].map((name) => ({ name, id: policyId(name) })),
     ]),
   };
+  const scripts = "GET /accounts/acc/workers/scripts";
+  const settings = `${scripts}/kitshn/settings` as const;
+  const worker = { id: "kitshn", tag: "original", etag: "one", migration_tag: "v1" };
+  it.each([
+    ["created", [], [worker]],
+    ["deleted", [worker], []],
+    ["replaced", [worker], [{ ...worker, tag: "replacement" }]],
+    ["redeployed", [worker], [{ ...worker, etag: "two" }]],
+    ["migrated", [worker], [{ ...worker, migration_tag: "v2" }]],
+  ] as const)(
+    "Worker preflight stops before writes when the script is %s during confirmation",
+    (_, before, after) => {
+      const { run, calls } = bootstrap(
+        { ...(before.length ? rerun : freshRoutes), [scripts]: { ...ok(before), onRefresh: ok(after) } },
+        {},
+        answers + "y\n",
+      );
+      expect(run.stderr).toContain("Continue with this account?");
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain("Worker kitshn changed");
+      expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+    },
+  );
+  it("Worker preflight refuses changed settings even when the script is unchanged", () => {
+    const { run, calls } = bootstrap(
+      {
+        ...rerun,
+        [settings]: {
+          ...rerun[settings],
+          onRefresh: ok({
+            bindings: [
+              { type: "durable_object_namespace", class_name: "Kitshn" },
+              { name: "OWNER_EMAILS", text: "private-owner@example.com" },
+              { name: "KITSHN_HOST", text: HOST.toUpperCase() },
+            ],
+          }),
+        },
+      },
+      {},
+      answers + "y\n",
+    );
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("Worker kitshn changed");
+    expect(run.stderr + run.stdout).not.toContain("private-owner");
+    expect(calls.every((c) => c.method === "GET" || c.path.endsWith("/telemetry/query"))).toBe(true);
+  });
+  it("Worker preflight checks again after staging assets before updating secrets or uploading", () => {
+    const { run, calls } = bootstrap({
+      ...migratedRoutes,
+      [scripts]: { ...ok([worker]), afterAssets: ok([{ ...worker, tag: "new" }]) },
+    });
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("Worker kitshn changed");
+    expect(calls.some((c) => c.path.endsWith("/assets-upload-session"))).toBe(true);
+    expect(calls.filter((c) => c.method === "PUT" && c.path.includes("/workers/scripts/"))).toEqual([]);
+  });
+  it("Worker preflight ignores unrelated Workers and binding order", () => {
+    const saved = rerun[settings].result as { bindings: unknown[] };
+    const { run, plain } = bootstrap(
+      {
+        ...rerun,
+        [scripts]: { ...ok([worker]), onRefresh: ok([{ id: "other" }, worker]) },
+        [settings]: { ...ok(saved), onRefresh: ok({ bindings: saved.bindings.toReversed() }) },
+      },
+      {},
+      answers + "y\n",
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_HOST")).toBe(HOST);
+  });
   const people = { ...policy, name: "kitshn admin people", id: policyId("kitshn admin people") };
   const machines = { name: "kitshn machines", id: policyId("kitshn machines"), decision: "non_identity" };
   const admin = existingApp(HOST, "kitshn admin", [people.name, machines.name]);
