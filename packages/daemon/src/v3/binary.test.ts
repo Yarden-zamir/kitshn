@@ -93,7 +93,7 @@ describe.each([
   it("checks grammar before resolving the caller's identity", async () => {
     const result = await invoke(executable, "deploy web", "invalid");
     expect(result.code, result.stderr).toBe(2);
-    expect(result.stderr).toContain("--app web");
+    expect(result.stderr).toContain("--app <key>");
     expect(result.calls).toEqual([]);
   });
 
@@ -117,7 +117,7 @@ describe.each([
     expect(result.calls).toEqual([]);
   });
   it.each([
-    ["deploy web", /--app web/],
+    ["deploy web", /--app <key>/],
     ["deploy --check", /\bkitshn check\b/],
     ["restart box api", /--service/],
     ["rollback box r-41", /--release/],
@@ -127,6 +127,9 @@ describe.each([
     ["logs box --plugin cf-app --tail 1", /--tail/],
     ["check --json", /--json/],
     ["run box df -h", /--/],
+    ["run box ls -la", /Pass -- before/],
+    ["ssh box sh -c x", /Pass -- before/],
+    ["vault run personal cmd --foreign", /Pass -- before/],
   ] as const)("rejects %s before running a recipe or sending any request", async (command, hint) => {
     const result = await invoke(executable, command);
     expect({ code: result.code, calls: result.calls, evaluated: result.evaluated }, result.stderr).toEqual({

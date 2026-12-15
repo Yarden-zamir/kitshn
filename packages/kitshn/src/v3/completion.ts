@@ -23,6 +23,7 @@ import {
   AS_MACHINE_FLAG,
   COMPLETION_SHELLS,
   HELP_FLAG,
+  commandFirst,
   commandNames,
   flagsFor,
   specsNamed,
@@ -266,7 +267,7 @@ export interface Parsed {
 export function planCompletion(typed: readonly string[], scope: Scope): Plan & Parsed {
   const words = typed.map(shellUnquote);
   const current = words.at(-1) ?? "";
-  const before = words.slice(0, -1);
+  const before = commandFirst(words.slice(0, -1));
   let command: string | null = null;
   let server: string | null = null;
   let asMachine = false;

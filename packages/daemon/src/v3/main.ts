@@ -211,8 +211,10 @@ export function parseCommand(
   }
   if ((name === "status" || name === "mesh") && seen.has("server"))
     return usage(`${name} takes no --server.`);
+  if (name === "mesh" && seen.has("config"))
+    return usage("mesh takes no --config. Use --socket to select the daemon.");
   const positionals = name === "inspect" ? parsed.positionals.slice(1) : parsed.positionals;
-  if (positionals.length > 0) return usage(`unexpected argument ${positionals.join(" ")}`);
+  if (positionals.length > 0) return usage(`${name} takes no extra arguments.`);
   const { values } = parsed;
   if (name === "run" && values.json !== undefined) return usage("run takes no --json");
   if ((name === "run" || name === "status" || name === "mesh") && values["as-machine"] !== undefined)

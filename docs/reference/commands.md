@@ -671,10 +671,10 @@ kitshn status --json
 ### `mesh` (daemon)
 
 ~~~text
-kitshn mesh [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]
+kitshn mesh [--json] [--data <folder>] [--socket <path>]
 ~~~
 
-**Flags**  `--json`, `--data <folder>`, `--config <machine.json>`, `--socket <path>`, `-h, --help`
+**Flags**  `--json`, `--data <folder>`, `--socket <path>`, `-h, --help`
 
 **Examples**
 

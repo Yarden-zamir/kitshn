@@ -7,6 +7,29 @@ import { commandHelp } from "./help.ts";
 
 describe("local argument checks", () => {
   it.each([
+    "deploy example_private",
+    "restart example_private example_private",
+    "rollback example_private example_private",
+  ])("never copies rejected operands for %s", (line) => {
+    const error = validateCommand(line.split(" "), "app");
+    expect(error).toBeTruthy();
+    expect(error).not.toContain("example_private");
+  });
+  it.each(["run box ls -la", "ssh box sh -c x", "vault run personal cmd --foreign"])(
+    "explains the missing separator for %s",
+    (line) => {
+      expect(validateCommand(line.split(" "), "daemon")).toContain("Pass -- before");
+    },
+  );
+  it("plans prefix value flags like dispatch", () => {
+    for (const scope of ["app", "daemon"] as const) {
+      expect(planCompletion(["--dir", "deploy", "check", "--"], scope)).toEqual(
+        planCompletion(["check", "--dir", "deploy", "--"], scope),
+      );
+      expect(planCompletion(["--app", "deploy", "try", "--"], scope).command).toBe("try");
+    }
+  });
+  it.each([
     "run box echo --detach",
     "run box echo -- -n",
     "run box ls --help",
@@ -116,6 +139,7 @@ describe("local argument checks", () => {
     "service logs --lines 1 --lines 2",
     "skill check --repo",
     "ssh install --user root",
+    "mesh --config other",
     "inspect a b",
     "state --as-machine --as-machine",
     "--as-machine deploy --as-machine",

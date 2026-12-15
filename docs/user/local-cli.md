@@ -120,12 +120,12 @@ git config --global credential.https://github.com.useHttpPath true
 ```sh
 kitshn try                          # the only app of kitshn.recipe.ts, on a free port
 kitshn try --app api --port 8787    # one app of several
-kitshn try --check --no-build       # skip the build, stop after the route check
+kitshn try --check --no-build       # Site or Worker only, skip its build and check the route
 ```
 
 `kitshn try` runs one `compose`, `cfApp` or `site` app on `127.0.0.1`. By default it calls no kitshn server. With `--server` it checks the stored recipe for warnings. It removes what it made when it stops. Env values come from `.env.local` and `--env KEY=VALUE`.
 
-- A `site` or `cfApp` with `build` runs that command first. The run stops if the command fails. `--no-build` skips it.
+- A `site` or `cfApp` with `build` runs that command first. The run stops if the command fails. `--no-build` skips it. Compose always builds and rejects this flag before starting Docker.
 - A `cfApp` runs in `wrangler dev`. When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` bundles it with the same esbuild and checks. So TypeScript and npm imports work as in production.
 - The Worker gets the bindings of its deploy: `ASSETS` for the assets folder (with `runWorkerFirst`), each `kv` namespace, and each Durable Object class on SQLite. Every env value is a secret binding, so wrangler does not print it.
 
@@ -333,7 +333,7 @@ When a signature asks for approval, the agent prints the `/ask` link and a short
 
 On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. For a card on another machine, the daemon adds the machine's token. A card on this same machine gets the request straight on its local port or socket, with no token and no Cloudflare.
 
-The mesh is on by default, on port 4783. On a machine shared by several OS users, any of them can use the machine's access through the local port. To turn it off, or to move it, set `KITSHN_MESH_PORT` in the daemon's service environment:
+Use `kitshn mesh --socket <path>` to select a daemon. The command reads its socket and rejects `--config`. The mesh is on by default, on port 4783. On a machine shared by several OS users, any of them can use the machine's access through the local port. To turn it off, or to move it, set `KITSHN_MESH_PORT` in the daemon's service environment:
 
 ```sh
 # Linux (systemd)

@@ -161,6 +161,14 @@ describe("the command of a daemon v3 start", () => {
       kind: "status",
       json: true,
     });
+    expect(parseCommand(["mesh", "--config", "/other/machine.json"], {}, "linux", "/h")).toMatchObject({
+      kind: "usage",
+      error: "mesh takes no --config. Use --socket to select the daemon.",
+    });
+    expect(parseCommand(["mesh", "--socket", "/other.sock"], {}, "linux", "/h")).toMatchObject({
+      kind: "mesh",
+      config: { pluginSocket: "/other.sock" },
+    });
     expect(parseCommand(["mesh", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "mesh", json: true });
     expect(parseCommand(["state"], {}, "linux", "/h")).toMatchObject({ kind: "state", json: false });
     expect(parseCommand(["ops", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "ops", json: true });
@@ -455,7 +463,7 @@ function joined(env: Record<string, string> = {}, answers: Record<string, unknow
   };
   const command = (argv: string[]) => {
     const parsed = parseCommand(
-      [...argv, "--config", join(folder, "machine.json"), "--data", folder],
+      [...argv, ...(argv[0] === "mesh" ? [] : ["--config", join(folder, "machine.json")]), "--data", folder],
       {},
       "linux",
       folder,

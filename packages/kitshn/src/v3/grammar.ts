@@ -17,15 +17,14 @@ function optionsOf(spec: CommandSpec, scope: Scope) {
 }
 
 /** Return only syntax guidance. A rejected operand may be a secret or untrusted app text. */
-function extra(name: string, args: readonly string[]) {
-  const example = (at: number, fallback: string) => (/^[\w.-]+$/.test(args[at] ?? "") ? args[at] : fallback);
+function extra(name: string) {
   switch (name) {
     case "deploy":
-      return `To deploy one app, use kitshn deploy --app ${example(0, "<key>")}.`;
+      return "To deploy one app, use kitshn deploy --app <key>.";
     case "restart":
-      return `Use kitshn restart ${example(0, "<card>")} --service ${example(1, "<name>")}.`;
+      return "Use kitshn restart <card> --service <name>.";
     case "rollback":
-      return `Use kitshn rollback ${example(0, "<card>")} --release ${example(1, "<tag>")}.`;
+      return "Use kitshn rollback <card> --release <tag>.";
     case "vault set":
       return "vault set takes no value argument, which ps would show. Pipe the value on stdin.";
     case "send":
@@ -68,6 +67,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
               ? at < 0 && !isAppRun(own.slice(index + 1))
               : true),
     ) ?? specs[0]!;
+  const childHint = "Pass -- before remote command flags (for example: kitshn run box -- df -h).";
   const options = optionsOf(spec, scope);
   const help = own.includes("--help") || own.includes("-h");
   if (help && !spec.passthrough && name !== "vault") return null;
@@ -75,6 +75,14 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   try {
     parsed = parseArgs({ args: [...own], allowPositionals: true, options, tokens: true });
   } catch (error) {
+    if (
+      at < 0 &&
+      ((spec.passthrough && (name === "run" || name === "ssh")) || (name === "vault" && first === "run")) &&
+      error instanceof TypeError &&
+      "code" in error &&
+      error.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION"
+    )
+      return childHint;
     if (name === "deploy" && own.includes("--check"))
       return "deploy takes no --check. Use kitshn check to validate a recipe.";
     if (name === "op" && own.some((w) => w === "--arg" || w.startsWith("--arg=")))
@@ -99,7 +107,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   if (name === "run" || name === "ssh" || (name === "vault" && sub?.name === "run")) {
     const child = parsed.tokens.filter((t) => t.kind === "positional")[sub ? 3 : 2];
     if (child && (at >= 0 || parsed.tokens.some((t) => t.kind === "option" && t.index > child.index)))
-      return "Pass -- before remote command flags (for example: kitshn run box -- df -h).";
+      return childHint;
   }
   if (help) return null;
   if (spec.subcommands && !sub && spec.arity === undefined)
@@ -129,7 +137,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   if (at >= 0 && !form.passthrough) return `${label} takes no command after --.`;
   const arity = form.arity ?? 0;
   const [min, max] = typeof arity === "number" ? [arity, arity] : arity;
-  if (operands.length > max) return extra(label, operands);
+  if (operands.length > max) return extra(label);
   if (operands.length < min || operands.slice(0, min).some((word) => word === "")) {
     if (name === "send") return "send needs a file and a machine.";
     if (name === "vault") return `${label} needs ${operands[0] ? "a key" : "a store"}.`;

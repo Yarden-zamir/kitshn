@@ -130,6 +130,12 @@ describe("kitshn try: which app runs how", () => {
     expect(out).toEqual(["kitshn: route check: 200 text/html"]);
   });
 
+  it("rejects --no-build before starting Compose or reading environment files", async () => {
+    const fake = fakeDeps();
+    await expect(tryApp(web, options({ build: false }), io, fake.deps)).rejects.toThrow("--no-build");
+    expect(fake.started).toEqual([]);
+  });
+
   it("checks the recipe port of a Compose app and starts no door", async () => {
     files({ "compose.yaml": "services: {}\n" });
     const fake = fakeDeps();

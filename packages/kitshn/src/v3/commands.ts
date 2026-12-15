@@ -826,8 +826,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Daemon & setup",
     summary: "the http://<card>.kitshn.localhost URLs this machine reaches",
     server: false,
-    usage: ["mesh [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]"],
-    flags: [JSON_FLAG, DATA, CONFIG, SOCKET],
+    usage: ["mesh [--json] [--data <folder>] [--socket <path>]"],
+    flags: [JSON_FLAG, DATA, SOCKET],
     examples: ["kitshn mesh"],
     notes: [
       "The mesh is on by default (port 4783); KITSHN_MESH_PORT=off on the daemon service turns it off.",

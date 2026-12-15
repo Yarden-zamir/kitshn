@@ -437,6 +437,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   const field = pluginFieldOf(app);
   if (field !== "compose" && field !== "cf-app" && field !== "site")
     return fail(`kitshn try runs compose, cf-app and site apps; ${key} is a ${field} app.`);
+  if (field === "compose" && !options.build)
+    return fail("--no-build applies only to Site and Worker builds. Omit it to run Compose with --build.");
   if (
     field === "compose" &&
     app.compose!.port !== undefined &&
