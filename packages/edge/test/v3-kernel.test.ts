@@ -3155,7 +3155,10 @@ describe("plugin ops", () => {
       module: "export default {}",
       compatibilityDate: "2026-10-20",
     });
-    expect(deployed.body).toEqual({ ok: true, data: { script: "worker" } });
+    expect(deployed.body).toEqual({
+      ok: true,
+      data: { script: "worker", observedVersion: "12345678-aaaa-bbbb-cccc-123456789012" },
+    });
     const jobs = await inDb(current, (sql) =>
       sql.exec("SELECT kind, card_id, caller, state FROM jobs").toArray(),
     );
