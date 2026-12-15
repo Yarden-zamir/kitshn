@@ -7,6 +7,7 @@ import {
   type AccessMutation,
   type AccessReview,
 } from "./access.ts";
+import { CliError } from "../cli-error.ts";
 import { opClient } from "./client.ts";
 
 const until = "2099-02-28T18:00:00+02:00";
@@ -48,7 +49,7 @@ function fixture(status: AccessReview<string>["status"] = "direct") {
   const adapter = { client, discover: async () => state, lookup, review };
   const run = (args: string[], options: AccessFlags = {}, id = "request") =>
     executeAccess(parseAccess(args, options), adapter, id);
-  return { state, fetch, lookup, review, run };
+  return { state, fetch, lookup, review, run, adapter };
 }
 
 describe("access syntax", () => {
@@ -220,6 +221,21 @@ describe("one card per invocation", () => {
     });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+  it.each([new CliError("Run kitshn login --passkey."), new Error("Identity unavailable")])(
+    "preserves the pre-dispatch failure %s",
+    async (error) => {
+      const { adapter, fetch } = fixture();
+      const client = opClient(
+        adapter.client.server,
+        async () => {
+          throw error;
+        },
+        fetch,
+      );
+      await expect(executeAccess(parseAccess(grant, flags), { ...adapter, client })).rejects.toBe(error);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
   it("keeps the ID on a lost reply and reads the receipt without a second write", async () => {
     const { run, fetch } = fixture();
     fetch

@@ -12,7 +12,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { fail, usage } from "../cli-error.ts";
-import type { OpAnswer, OpClient } from "./client.ts";
+import { UnconfirmedCommandError, type OpAnswer, type OpClient } from "./client.ts";
 
 /** Pass positionals after access and the registry's validated flags. Only --op repeats.
  * --passkey authenticates the caller separately from --require-passkey on a Wire. */
@@ -251,7 +251,8 @@ export async function executeAccess<View, Impact>(
   let answer: Answer;
   try {
     answer = await client.call(mutation.op, mutation.input, { requestId });
-  } catch {
+  } catch (error) {
+    if (!(error instanceof UnconfirmedCommandError)) throw error;
     // OpClient already attempted receipt recovery. Never repeat the write on a lost reply.
     return { ...draft, kind: "unknown" as const, requestId };
   }

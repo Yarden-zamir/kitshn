@@ -38,6 +38,9 @@ export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
 /** kitshn, or something in front of it such as Access, answered HTTP with no op result. */
 export class HttpAnswerError extends CliError {}
 
+/** A write reached the transport and receipt recovery could not confirm its outcome. */
+export class UnconfirmedCommandError extends HttpAnswerError {}
+
 /** The credentials of one call. `passkey`: the call goes to the passkey route, which takes another Access token. */
 export type Credentials = (call?: {
   readonly passkey?: boolean;
@@ -124,21 +127,23 @@ export function opClient(
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);
     const requestId = requestIdOf(name, input, options.requestId);
+    const json = JSON.stringify(input);
+    const init: RequestInit = {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        [REQUEST_HEADER]: requestId,
+        ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
+        ...(options.body === undefined
+          ? { "content-type": "application/json" }
+          : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
+      },
+      body: options.body ?? json,
+      signal: options.signal ?? null,
+    };
+    options.signal?.throwIfAborted();
     try {
-      const json = JSON.stringify(input);
-      const response = await fetcher(url, {
-        method: "POST",
-        headers: {
-          ...authHeaders,
-          [REQUEST_HEADER]: requestId,
-          ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
-          ...(options.body === undefined
-            ? { "content-type": "application/json" }
-            : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
-        },
-        body: options.body ?? json,
-        signal: options.signal ?? null,
-      });
+      const response = await fetcher(url, init);
       const type = response.headers.get("content-type") ?? "";
       if (!type.startsWith("application/json")) {
         const text = await response.text().catch(() => "");
@@ -161,7 +166,7 @@ export function opClient(
         call("command.status", { requestId }, options.signal ? { signal: options.signal } : {}),
       );
       if (typeof recovered !== "string") return recovered;
-      throw new HttpAnswerError(recovered, { cause: error });
+      throw new UnconfirmedCommandError(recovered, { cause: error });
     }
   }
 
