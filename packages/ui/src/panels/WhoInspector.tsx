@@ -630,22 +630,22 @@ function RenameForm(props: {
   const trimmed = name.trim();
   const ready = trimmed !== "" && trimmed.length <= 80 && trimmed !== member.name;
   const save = () => {
-    if (!ready || (member.kind === "leaf" && member.verifier === "oauth")) return;
-    // A rename keeps the kind, the identity and the members; a token keeps its service token id.
+    if (!ready) return;
+    const base = { memberId: member.id, name: trimmed };
+    if (member.kind === "leaf") {
+      if (member.verifier === "oauth" || member.verifier === "everyone") return;
+      props.onSave({
+        name: "member.set",
+        input: { ...base, kind: "leaf", verifier: member.verifier, externalId: member.externalId },
+      });
+      return;
+    }
     props.onSave({
       name: "member.set",
       input:
         member.kind === "set"
-          ? { memberId: member.id, name: trimmed, kind: "set", memberIds: [...member.memberIds] }
-          : member.kind === "identity"
-            ? { memberId: member.id, name: trimmed, kind: "identity", leafIds: [...member.leafIds] }
-            : {
-                memberId: member.id,
-                name: trimmed,
-                kind: "leaf",
-                verifier: member.verifier,
-                externalId: member.externalId,
-              },
+          ? { ...base, kind: "set", memberIds: [...member.memberIds] }
+          : { ...base, kind: "identity", leafIds: [...member.leafIds] },
     });
   };
   return (
