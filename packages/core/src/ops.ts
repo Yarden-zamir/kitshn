@@ -3,7 +3,7 @@
 import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
-import { ASK_STATES, LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
+import { ASK_STATES, LEVELS, STANDARD_VERIFIERS, type AskId as AskIdType } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
   CARD_ICON_COLORS,
@@ -464,7 +464,7 @@ export const kernelOps = {
       Schema.Struct({
         ...memberFields,
         kind: Schema.Literal("leaf"),
-        verifier: Schema.Literals(VERIFIERS),
+        verifier: Schema.Literals(STANDARD_VERIFIERS),
         externalId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(320)),
         /**
          * Only for a `token` leaf: the id of its Access service token, which Access policies name (K-402). Omitted on

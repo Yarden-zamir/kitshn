@@ -181,7 +181,8 @@ export function randomGraph(seed: number): GraphInput {
     members.push(leaf(`l${i}`, verifier, machine ? `p${rng.int(0, placeCount - 1)}` : undefined));
   }
   // An identity takes some leaves that no other identity holds; never `everyone`.
-  const free = members.filter((member) => member.kind === "leaf" && member.id !== EVERYONE_MEMBER_ID);
+  const joinable = (member: Member) => member.kind !== "leaf" || member.verifier !== "oauth";
+  const free = members.filter((member) => joinable(member) && member.id !== EVERYONE_MEMBER_ID);
   const identityCount = rng.int(0, 2);
   for (let i = 0; i < identityCount; i++) {
     const taken = free.filter(() => rng.chance(0.5));
@@ -191,7 +192,10 @@ export function randomGraph(seed: number): GraphInput {
   // A set refers only to Members made before it, so the sets stay acyclic.
   const setCount = rng.int(0, 3);
   for (let i = 0; i < setCount; i++) {
-    const refs = members.filter(() => rng.chance(0.4)).map((member) => member.id);
+    const refs = members
+      .filter(joinable)
+      .filter(() => rng.chance(0.4))
+      .map((member) => member.id);
     members.push(set(`s${i}`, ...refs));
   }
 

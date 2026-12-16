@@ -81,10 +81,15 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     if (everyoneLeaf !== (member.id === EVERYONE_MEMBER_ID))
       issues.push({ issue: "bad-everyone", memberId: member.id });
   }
-  for (const member of members.values())
-    if (member.kind === "set")
-      for (const ref of member.memberIds)
-        if (!members.has(ref)) missing("member", member.id, "memberIds", ref);
+  for (const member of members.values()) {
+    if (member.kind === "leaf") continue;
+    for (const ref of childrenOf(member)) {
+      const child = members.get(ref);
+      if (member.kind === "set" && !child) missing("member", member.id, "memberIds", ref);
+      if (child?.kind === "leaf" && child.verifier === "oauth")
+        issues.push({ issue: "oauth-membership", memberId: member.id, leafId: ref });
+    }
+  }
 
   const identityOf = new Map<MemberId, MemberId>();
   for (const member of members.values()) {

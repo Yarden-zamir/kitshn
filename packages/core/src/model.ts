@@ -4,7 +4,15 @@ import type { Brand } from "effect";
 import type { CardParts } from "./card.ts";
 import type { Level, Verifier } from "./levels.ts";
 
-export { LEVELS, VERIFIERS, atLeast, higherLevel, type Level, type Verifier } from "./levels.ts";
+export {
+  LEVELS,
+  STANDARD_VERIFIERS,
+  VERIFIERS,
+  atLeast,
+  higherLevel,
+  type Level,
+  type Verifier,
+} from "./levels.ts";
 
 export type RoomId = string & Brand.Brand<"RoomId">;
 export type CardId = string & Brand.Brand<"CardId">;
@@ -162,15 +170,18 @@ export type Wire = Target & {
 };
 
 /**
- * The built-in leaf Member that stands for anyone, signed in or not. Every caller holds its grants too, and a request
+ * The built-in leaf Member that stands for anyone, signed in or not. Every ordinary caller holds its grants too, and a request
  * with no Access login calls as it. A Wire to it is an ordinary Wire: a full-level `view` Wire compiles to an Access
  * Bypass (compile.ts).
  */
 export const EVERYONE_MEMBER_ID = "everyone" as MemberId;
 
-/** The leaves whose grants a caller holds: itself and `everyone`. */
-export const callerLeaves = (caller: MemberId): ReadonlySet<MemberId> =>
-  new Set([caller, EVERYONE_MEMBER_ID]);
+/** OAuth connections have no ordinary caller authority, including public grants. */
+export function callerLeaves(graph: Graph, caller: MemberId): ReadonlySet<MemberId> {
+  const member = graph.members.get(caller);
+  if (member?.kind !== "leaf" || member.verifier === "oauth") return new Set();
+  return new Set([caller, EVERYONE_MEMBER_ID]);
+}
 
 /** Guardrail 1: only a person can prove a passkey. Tokens, repos and places get nothing from a passkey Wire. */
 export const canUsePasskey = (verifier: Verifier) => verifier === "person";
@@ -256,6 +267,7 @@ export type GraphIssue =
   | { readonly issue: "bad-top-room"; readonly reason: "has-parent" | "holds-folder" | "holds-card" }
   /** Only the `everyone` Member is a leaf with the `everyone` verifier. */
   | { readonly issue: "bad-everyone"; readonly memberId: MemberId }
+  | { readonly issue: "oauth-membership"; readonly memberId: MemberId; readonly leafId: MemberId }
   /** An identity holds only leaves, and never `everyone`. */
   | { readonly issue: "identity-holds-non-leaf"; readonly identityId: MemberId; readonly memberId: MemberId }
   /** A leaf sits in at most one identity. */
