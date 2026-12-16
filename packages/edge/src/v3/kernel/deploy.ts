@@ -573,6 +573,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           suggest: Schema.optionalKey(Schema.NullOr(Suggest)),
           /** The env keys of the app, which the Ask of a first deploy lists. */
           envSummary: Schema.optionalKey(EnvSummary),
+          /** Exact Compose host-access settings that the first deploy asks for (`K-818`). */
+          hostAccess: Schema.optionalKey(HostAccessInput),
+          /** Proxy cards that a Compose recipe asks to link (`compose({ proxies })`). */
+          proxies: Schema.optionalKey(
+            Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
+          ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
         }),
         output: Schema.Struct({
@@ -686,11 +692,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const roomId = suggestion.roomId ?? defaultRoom(graph);
           const roomNeed = control(roomTarget(roomId));
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
+          const hostAccess = input.driver === "compose" ? (input.hostAccess ?? []) : [];
+          const proxies = input.driver === "compose" ? (input.proxies ?? []) : [];
           const deploy: NonNullable<AskSpec["deploy"]> = {
             roomId,
             missingRoom: suggestion.missingRoom,
             wires: suggestion.wires,
             envSummary: input.envSummary ?? [],
+            ...(hostAccess.length > 0 ? { hostAccess } : {}),
+            ...(proxies.length > 0 ? { proxies } : {}),
           };
           // The approval binds the whole suggestion, so a recipe that suggests something else asks again.
           const bind = input;
@@ -710,9 +720,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             suggestion.missingRoom === null && suggestion.wires.length === 0
               ? ""
               : `; suggests${suggestion.missingRoom === null ? "" : ` the new Room "${suggestion.missingRoom}"`}${suggestion.wires.length === 0 ? "" : ` ${suggestion.wires.length} Wire(s)`}`;
+          const containmentText = [
+            hostAccess.length > 0 ? `hostAccess: ${hostAccess.join(", ")}` : null,
+            proxies.length > 0 ? `proxies: ${proxies.join(", ")}` : null,
+          ]
+            .filter((part): part is string => part !== null)
+            .join("; ");
           const text =
             `${ENSURE_OP} ${cardId}: create ${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
-            `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}`;
+            `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}` +
+            (containmentText === "" ? "" : `; ${containmentText}`);
           let placeId: CardId | null = null;
           let answer: AskSpec["answer"] = null;
           let approvalId: AskId | undefined;
@@ -737,8 +754,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             placeId = PLACE_EDGE_ID;
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
+            const placeNeed = (id: CardId): Requirement =>
+              hostAccess.length > 0
+                ? { ...cardTarget(id), level: "control", op: null }
+                : control(cardTarget(id));
             const verdictOn = (place: PlaceCandidate) =>
-              runs(graph, caller, control(cardTarget(place.id)), now).verdict;
+              runs(graph, caller, placeNeed(place.id), now).verdict;
             const runnable = candidates.filter((place) => verdictOn(place) === "run");
             const direct = runnable.find((place) => place.online) ?? runnable[0] ?? null;
             const roomRuns = runs(graph, caller, roomNeed, now).verdict === "run";
@@ -752,7 +773,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   "invalid",
                   `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. Add one to those sets first.`,
                 );
-              requirements.push(control(cardTarget(askedPlace.id)));
+              requirements.push(placeNeed(askedPlace.id));
             }
             // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
@@ -797,7 +818,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // spendApproval checks the approver's exact Room, machine and grants in the transaction.
           if (!approvalId) {
             const needs = [roomNeed, ...zoneNeeds];
-            if (!onEdge) needs.push(control(cardTarget(placeId)));
+            if (!onEdge)
+              needs.push(
+                hostAccess.length > 0
+                  ? { ...cardTarget(placeId), level: "control", op: null }
+                  : control(cardTarget(placeId)),
+              );
             if (needs.some((need) => runs(current, caller, need, writeTime).verdict !== "run"))
               throw new PluginError("refused", "Deploy authority changed. Run the deploy again.");
           }
@@ -894,6 +920,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
             ...(script === null ? {} : { script }),
             ...(input.driver === "compose" ? { project: cardId } : {}),
+            ...(input.driver === "compose" && hostAccess.length > 0 ? { hostAccess } : {}),
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {

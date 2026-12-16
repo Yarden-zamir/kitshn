@@ -2178,7 +2178,12 @@ async function answer(
         `Multiple machines match (${matches.map((m) => m.name).join(", ")}); pass choice to select one.`,
       );
     }
-    chosenRequirement = { ...cardTarget(chosenPlaceId), level: "control", op: spec.op };
+    const needsFullPlace = (spec.deploy?.hostAccess?.length ?? 0) > 0;
+    chosenRequirement = {
+      ...cardTarget(chosenPlaceId),
+      level: "control",
+      op: needsFullPlace ? null : spec.op,
+    };
   }
   // A first deploy: the approver may put the card in another Room, a new one included, and pick its exact Wires. A new
   // Room needs what `room.create` needs on the Room `kitshn`, and a new Member what `member.set` needs there. With no

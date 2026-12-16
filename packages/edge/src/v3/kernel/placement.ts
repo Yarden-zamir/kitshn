@@ -18,6 +18,7 @@ export interface PlaceRuntimeInfo {
   readonly online: boolean;
   readonly version: string | null;
   readonly os?: string | null;
+  readonly composeGuard?: boolean;
 }
 
 export interface PlaceCandidate {
@@ -28,6 +29,8 @@ export interface PlaceCandidate {
   readonly order: number;
   /** The names of the Member sets that hold the machine, automated sets included, sorted. */
   readonly sets: readonly string[];
+  /** Whether the connected daemon enforces the Compose containment guard (`K-818`, protocol 4.6). */
+  readonly composeGuard?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -65,6 +68,7 @@ export function describePlace(graph: Graph, card: Card, runtime: PlaceRuntimeInf
     os: runtime.os ?? null,
     order: placeOrder(capabilityConfig(card, "place")),
     sets: setsOf(graph, machineLeaf(graph, card)),
+    ...(runtime.composeGuard === undefined ? {} : { composeGuard: runtime.composeGuard }),
   };
 }
 

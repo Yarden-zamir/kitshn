@@ -401,6 +401,8 @@ export type AdapterOperations = {
         readonly kind: "secret" | "value" | "literal";
         readonly optional: boolean;
       }>;
+      readonly hostAccess?: globalThis.ReadonlyArray<string>;
+      readonly proxies?: globalThis.ReadonlyArray<string>;
       readonly releaseDigest?: string;
     };
     readonly output: {

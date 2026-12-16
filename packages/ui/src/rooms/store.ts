@@ -48,9 +48,11 @@ export type Load =
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** A reloaded snapshot keeps the live machine states: `/api/state` does not carry them (`liveMachines`). */
+/** A reloaded snapshot uses server `liveMachines` when sent, else keeps what this tab heard from `place.status`. */
 const keepLive = (next: RoomsSnapshot) => (current: RoomsSnapshot | null) =>
-  current?.liveMachines === undefined ? next : { ...next, liveMachines: current.liveMachines };
+  next.liveMachines !== undefined || current?.liveMachines === undefined
+    ? next
+    : { ...next, liveMachines: current.liveMachines };
 
 const changeIdOf = (data: unknown): ChangeId | null =>
   isRecord(data) && typeof data.changeId === "string" ? (data.changeId as ChangeId) : null;

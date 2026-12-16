@@ -20,6 +20,7 @@ import {
 import { beforeEach, describe, expect, it } from "vitest";
 import { placeEdgeCard } from "../src/v3/db/testkit.ts";
 import { getPluginKv, putMeta } from "../src/v3/db/store.ts";
+import { V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import { accountUseGrants, attestedGroupOf } from "../src/v3/kernel/client-grants.ts";
 import { toCard } from "../src/v3/kernel/graph.ts";
 import {
@@ -636,6 +637,77 @@ describe("the push of a new issue (K-1907)", () => {
         await notifyCardIssues(sql, graph, cardId, [out], NOW, async () => sent.push(["x", "x", []])),
       ).toBe(0);
       expect(sent).toHaveLength(2);
+    });
+  });
+
+  it("projects renamed grp-* attested group sets (such as T3 agents on a machine) into accountUseGrants", () => {
+    const placeId = "studio" as CardId;
+    const cardId = "claude-accounts" as CardId;
+    const grpId = "grp-0123456789abcdef0123456789abcdef01234567" as MemberId;
+    const graph = buildGraph({
+      rooms: [{ id: "work" as RoomId, name: "work", parentRoomId: null }],
+      cards: [
+        toCard(placeEdgeCard("work")),
+        card(placeId, null, { place: cap() }),
+        card(cardId, placeId, {
+          "external:claude-accounts": cap(),
+          accounts: cap({
+            slots: [{ id: "personal", provider: "claude", label: "Personal", required: true }],
+            loginOp: "claude-accounts.login",
+          }),
+        }),
+      ],
+      members: [{ id: grpId, kind: "set", name: "T3 agents on Studio", memberIds: [] }],
+      wires: [wire("w-grp", cardId, grpId, { level: "use", ops: ["accounts.use.personal"] })],
+    });
+    const grants = accountUseGrants(graph, placeId, NOW).get(cardId) ?? [];
+    expect(grants).toEqual([
+      expect.objectContaining({
+        memberId: grpId,
+        externalId: grpId,
+        op: "accounts.use.personal",
+        source: "wire",
+      }),
+    ]);
+  });
+
+  it("widens an existing v19 card_capabilities CHECK constraint idempotently without bumping V3_SCHEMA_VERSION", async () => {
+    const stub = v3Env.KITSHN.get(v3Env.KITSHN.idFromName("accounts-schema-widening"));
+    await runInDurableObject(stub, (instance) => {
+      const storage = (instance as unknown as { ctx: DurableObjectState }).ctx.storage;
+      const sql = storage.sql;
+      expect(V3_SCHEMA_VERSION).toBe(19);
+      // Simulate a pre-4.6 v19 database whose card_capabilities CHECK did not yet list 'accounts'.
+      sql.exec("DROP TABLE card_capabilities");
+      sql.exec(`
+        CREATE TABLE card_capabilities (
+          card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+          capability TEXT NOT NULL CHECK (
+            capability IN ('workload','place','proxy','repo','zone','values_meta','actions','data','hooks','expose')
+            OR capability LIKE 'external:%'
+          ),
+          version INTEGER NOT NULL,
+          config TEXT NOT NULL,
+          granted_by TEXT,
+          PRIMARY KEY (card_id, capability)
+        )
+      `);
+      expect(() =>
+        sql.exec(
+          "INSERT INTO card_capabilities (card_id, capability, version, config) VALUES ('place-edge', 'accounts', 1, '{}')",
+        ),
+      ).toThrow(/CHECK constraint/);
+      migrateV3(storage);
+      migrateV3(storage);
+      sql.exec(
+        "INSERT INTO card_capabilities (card_id, capability, version, config) VALUES ('place-edge', 'accounts', 1, '{}')",
+      );
+      const rows = sql
+        .exec<{ capability: string }>(
+          "SELECT capability FROM card_capabilities WHERE capability = 'accounts'",
+        )
+        .toArray();
+      expect(rows).toHaveLength(1);
     });
   });
 });

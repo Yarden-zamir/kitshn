@@ -65,6 +65,7 @@ export default defineApps(({ repo }) => {
 - Keep secret values out of recipes. For each `env` key, kitshn checks `from`, bound stores, `<cardId>-secrets` or `<cardId>-values`, the `KITSHN_<KEY>` GitHub parameter, then the default. A secret has no default. `preview: "override"` requires a separate preview value. `preview: false` excludes the secret.
 - Name each required key in the Compose service, for example `environment: [DB_PASSWORD]`. Workers receive secrets as secret bindings.
 - Mount `${KITSHN_SOCKET_DIR}` and serve HTTP on `default.sock` there, or set `port` in the recipe. With `strategy: "blue-green"` and a port, listen on `${KITSHN_PORT}`. Both slots share named volumes. Avoid a fixed `container_name`.
+- Compose apps run contained by default: host mounts, devices, `privileged`, `network_mode: host`, `ports`, `cap_add`, and other host-escape settings are refused unless declared explicitly in `hostAccess` and approved by a Member with full `control` on the machine. Link API [proxy cards](proxies.md) with `proxies: { alias: "card-id" }` so containers receive `KITSHN_MESH_PROXY_<ALIAS>` (works on Linux, macOS, and Windows) without seeing upstream keys.
 - For a Compose backup, declare `backup: { service: "app", dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] }`. Confirm that the administrator enabled backups and verify the result with `backup.list`.
 
 ## Check before you deploy

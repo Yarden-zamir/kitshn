@@ -142,7 +142,7 @@ export interface DeployProxy {
 }
 
 /**
- * The containment parts of a deploy Ask (protocol 4.5). The Worker adds them to the deploy view when the recipe asks
+ * The containment parts of a deploy Ask (protocol 4.6). The Worker adds them to the deploy view when the recipe asks
  * for host access or names proxies; an older Worker sends none, and the Ask shows nothing of them.
  */
 export interface DeployContainment {

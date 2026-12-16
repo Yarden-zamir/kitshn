@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { capabilityCard } from "../rooms/capability-card.ts";
 import { DEMO_RULED_PROXY } from "../rooms/demo.ts";
 import {
+  DEFAULT_TOKEN_LIFETIME,
   configureInput,
   decodeIssued,
   decodeTokens,
@@ -16,6 +17,7 @@ import {
   formProblems,
   inputOf,
   joinProxyPath,
+  lifetimeDays,
   rulePathProblem,
   tokenCurl,
   tokenEndsAt,
@@ -118,6 +120,8 @@ describe("response headers", () => {
       "access-control-allow-origin",
       "strict-transport-security",
       "link",
+      "x-kitshn-attest",
+      "cache-control",
     ])
       expect(exposeProblem(`retry-after, ${name}`), name).toMatch(/never passes on/);
     expect(exposeProblem("x-a x-a")).toBe("A response header is named twice.");
@@ -170,7 +174,9 @@ describe("issued tokens", () => {
     expect(() => decodeIssued({ token: "sk-live-123", memberId: "m1", endsAt: 9 })).toThrow();
   });
 
-  it("gives every token an end of at most 365 days, and a curl on the join route", () => {
+  it("gives every token an end of at most 365 days, defaults to 30d, and builds a curl on the join route", () => {
+    expect(DEFAULT_TOKEN_LIFETIME).toBe("30d");
+    expect(lifetimeDays(DEFAULT_TOKEN_LIFETIME)).toBe(30);
     expect(tokenEndsAt("365d", 0)).toBe(PROXY_TOKEN_MAX_TTL_MS);
     expect(tokenEndsAt("7d", 1000)).toBe(1000 + 7 * 86_400_000);
     expect(joinProxyPath("openai")).toBe("/join/proxy/openai");

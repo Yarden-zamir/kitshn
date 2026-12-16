@@ -43,6 +43,9 @@ import {
   type MeshProxyTarget,
   type DaemonGrants,
   type PauseMode,
+  type PlaceLive,
+  type PlaceMeshMode,
+  type UidCheckMode,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -418,6 +421,10 @@ interface Attachment {
   readonly os?: string | null;
   /** K-638: the OS user of the daemon, from its `status`. */
   readonly user?: string | null;
+  readonly sshReady?: boolean | null;
+  readonly mesh?: PlaceMeshMode;
+  readonly uidCheck?: UidCheckMode;
+  readonly composeGuard?: boolean;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
   readonly revision?: number;
@@ -620,13 +627,37 @@ export class ConnectBridge {
     readonly online: boolean;
     readonly version: string | null;
     readonly os: string | null;
+    readonly composeGuard?: boolean;
   } {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const attachment = attachmentOf(socket);
       if (attachment !== null && attachment.phase !== "challenged")
-        return { online: true, version: attachment.version, os: attachment.os ?? null };
+        return {
+          online: true,
+          version: attachment.version,
+          os: attachment.os ?? null,
+          ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
+        };
     }
     return { online: false, version: null, os: null };
+  }
+
+  /** The live status snapshot of a connected v3 daemon, matching `place.status` for `/api/state`. */
+  live(placeId: CardId): PlaceLive | null {
+    const found = this.socketOf(placeId);
+    if (found === null) return null;
+    const { attachment } = found;
+    if (attachment.version === null) return null;
+    return {
+      version: attachment.version,
+      os: attachment.os ?? "unknown",
+      plugins: attachment.plugins.map((plugin) => plugin.plugin),
+      sshReady: attachment.sshReady ?? null,
+      ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
+      ...(attachment.mesh === undefined ? {} : { mesh: attachment.mesh }),
+      ...(attachment.uidCheck === undefined ? {} : { uidCheck: attachment.uidCheck }),
+      ...(attachment.composeGuard === undefined ? {} : { composeGuard: attachment.composeGuard }),
+    };
   }
 
   /** Whether a daemon of this protocol (Sessions and Jobs) is connected for the place. */
@@ -832,11 +863,16 @@ export class ConnectBridge {
       case "answer":
         return refuse(socket, "A second answer.");
       case "status": {
+        const sshReady = message.sshProblem === undefined ? null : message.sshProblem === null;
         const nextBase = {
           ...attachment,
           version: message.version,
           os: message.os,
           user: message.user ?? null,
+          sshReady,
+          ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
+          ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
+          ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
         };
         const plugins = fitAttachment(message.plugins);
         try {
@@ -869,8 +905,8 @@ export class ConnectBridge {
                 version: message.version,
                 os: message.os,
                 plugins: message.plugins.map((plugin) => plugin.plugin),
-                sshReady: message.sshProblem === undefined ? null : message.sshProblem === null,
-                // Protocol 4.5: the effective containment states, as the daemon reports them (never the desired ones).
+                sshReady,
+                // Protocol 4.6: the effective containment states, as the daemon reports them (never the desired ones).
                 ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
                 ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
                 ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),

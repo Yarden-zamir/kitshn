@@ -675,6 +675,11 @@ async function ensureCard(
     readonly hostname?: string | readonly string[];
     readonly runsOn?: RunOnTarget;
   };
+  const composeProxies =
+    field === "compose" && app.compose?.proxies !== undefined
+      ? normalizeComposeProxies(app.compose.proxies).map((each) => each.cardId)
+      : [];
+  const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -684,6 +689,8 @@ async function ensureCard(
     ...(config.runsOn === undefined ? {} : { runsOn: config.runsOn }),
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
+    ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
+    ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
     ...(releaseDigest === undefined ? {} : { releaseDigest }),
   });
   // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.

@@ -59,6 +59,12 @@ export const BUILT_IN_ISSUE_KINDS = [
   "accounts.stale",
   "accounts.expiring",
   "accounts.error",
+  "wire_public",
+  "cloudflare_problem",
+  "runtime_unconfigured",
+  "reconcile_off",
+  "edge_plugin_off",
+  "daemon_legacy",
 ] as const;
 export type BuiltInIssueKind = (typeof BUILT_IN_ISSUE_KINDS)[number];
 
@@ -130,9 +136,9 @@ export const PREVIEW_LIMIT_MODES = ["systemd", "cgroupfs", "compose-divided"] as
 export type PreviewLimitMode = (typeof PREVIEW_LIMIT_MODES)[number];
 
 /**
- * The live state of a joined machine that a map tab hears through `place.status` while its daemon is connected: the
- * daemon version and OS, the plugins it runs, whether the installed SSH CA file matches kitshn’s, and the effective
- * containment states (protocol 4.5+). Not part of `/api/state`.
+ * The live state of a joined machine that a map tab reads from `/api/state` (`liveMachines`) and hears through
+ * `place.status` while its daemon is connected: the daemon version and OS, the plugins it runs, whether the installed
+ * SSH CA file matches kitshn’s, and the effective containment states (protocol 4.6+).
  */
 export interface PlaceLive {
   readonly version: string;

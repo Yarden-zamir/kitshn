@@ -22,6 +22,22 @@ const isCardIssue = (value: unknown) =>
 export const isCardIssueList = (value: unknown): boolean => Array.isArray(value) && value.every(isCardIssue);
 const isCardIssues = (value: unknown) => isRecord(value) && Object.values(value).every(isCardIssueList);
 
+const isPlaceLive = (value: unknown) =>
+  isRecord(value) &&
+  typeof value.version === "string" &&
+  typeof value.os === "string" &&
+  Array.isArray(value.plugins) &&
+  value.plugins.every((name) => typeof name === "string") &&
+  (value.sshReady === null || typeof value.sshReady === "boolean") &&
+  (value.protocol === undefined || typeof value.protocol === "string") &&
+  (value.mesh === undefined || value.mesh === "loopback" || value.mesh === "off") &&
+  (value.uidCheck === undefined ||
+    value.uidCheck === "enforced" ||
+    value.uidCheck === "unsupported" ||
+    value.uidCheck === "off") &&
+  (value.composeGuard === undefined || typeof value.composeGuard === "boolean");
+const isLiveMachines = (value: unknown) => isRecord(value) && Object.values(value).every(isPlaceLive);
+
 /**
  * Checks the frame of `GET /api/state`. Limit: the fields of each Room, card, Member and Wire are not checked one by
  * one; `buildGraph` checks their references. Revisit when the kernel shares a client-safe schema of `V3State`.
@@ -49,6 +65,8 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: invalid recipe cards`);
   if (body.cardIssues !== undefined && !isCardIssues(body.cardIssues))
     throw new Error(`${where}: invalid card issues`);
+  if (body.liveMachines !== undefined && !isLiveMachines(body.liveMachines))
+    throw new Error(`${where}: invalid live machines`);
   if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
   for (const release of Object.values(body.siteReleases)) {
     if (

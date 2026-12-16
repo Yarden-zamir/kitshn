@@ -28,25 +28,31 @@ export const MAX_AUTH_HEADERS = 4;
 /** The most route rules of one proxy. */
 export const MAX_PROXY_RULES = 32;
 /** The most response headers that a proxy passes on beyond the default ones. */
-export const MAX_EXPOSE_HEADERS = 16;
+export const MAX_EXPOSE_HEADERS = 32;
 /**
  * Response headers that no proxy passes on, however it is configured: they would let an upstream set cookies, redirect,
  * change the security policy of the admin host or take over its caching and reporting.
  */
 export const FORBIDDEN_EXPOSE_HEADERS = [
   "set-cookie",
+  "set-cookie2",
   "location",
   "refresh",
   "link",
   "content-security-policy",
+  "content-security-policy-report-only",
   "strict-transport-security",
   "clear-site-data",
   "www-authenticate",
+  "proxy-authenticate",
   "nel",
   "report-to",
   "reporting-endpoints",
   "alt-svc",
   "service-worker-allowed",
+  "x-frame-options",
+  "x-content-type-options",
+  "cache-control",
 ] as const;
 export const ISSUE_TOKEN_OP = "proxy.issue_token";
 export const LIST_TOKENS_OP = "proxy.list_tokens";
@@ -54,8 +60,9 @@ export const REVOKE_TOKEN_OP = "proxy.revoke_token";
 /** The lifetimes that an issued proxy token may have. Never `never`: protected access has a lifetime. */
 export const TOKEN_LIFETIMES = ["7d", "30d", "90d", "180d", "365d"] as const;
 export type TokenLifetime = (typeof TOKEN_LIFETIMES)[number];
-export const DEFAULT_TOKEN_LIFETIME: TokenLifetime = "90d";
-export const lifetimeMs = (lifetime: TokenLifetime) => Number.parseInt(lifetime, 10) * 24 * 60 * 60_000;
+export const DEFAULT_TOKEN_LIFETIME: TokenLifetime = "30d";
+export const lifetimeDays = (lifetime: TokenLifetime) => Number.parseInt(lifetime, 10);
+export const lifetimeMs = (lifetime: TokenLifetime) => lifetimeDays(lifetime) * 24 * 60 * 60_000;
 /** `MESH_PORT` of packages/daemon/src/v3/mesh.ts: the default port of the loopback mesh. */
 export const MESH_PORT = 4783;
 
@@ -119,8 +126,8 @@ export interface IssuedToken {
 
 export interface IssueTokenInput {
   readonly name: string;
-  /** Epoch ms: the lifetime is mandatory and at most `PROXY_TOKEN_MAX_TTL_MS`. */
-  readonly endsAt: number;
+  /** Days until the token ends: 1 to 365 (matches `proxy.issue_token`). */
+  readonly expiresInDays: number;
   readonly rules?: readonly ProxyRouteRule[];
 }
 
@@ -440,7 +447,9 @@ export function exposeProblem(text: string): string | undefined {
   if (bad !== undefined) return `${bad} is no header name.`;
   const forbidden = names.find(
     (name) =>
-      (FORBIDDEN_EXPOSE_HEADERS as readonly string[]).includes(name) || name.startsWith("access-control-"),
+      (FORBIDDEN_EXPOSE_HEADERS as readonly string[]).includes(name) ||
+      name.startsWith("access-control-") ||
+      name.startsWith("x-kitshn-"),
   );
   if (forbidden !== undefined)
     return `kitshn never passes on ${forbidden}: it would change the security of this host.`;

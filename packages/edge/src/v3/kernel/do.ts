@@ -3424,7 +3424,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return sampleSql(sql, "map", (measured, json) => json(readState(measured, graph, memberId, now)));
+        return sampleSql(sql, "map", (measured, json) =>
+          json(readState(measured, graph, memberId, now, (placeId) => this.bridge()?.live(placeId) ?? null)),
+        );
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.

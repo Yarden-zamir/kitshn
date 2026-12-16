@@ -97,11 +97,7 @@ export function authLink(raw: string, authOrigins: readonly string[]): AuthLink 
   return { ok: true, href: url.href, origin: url.origin, host: url.hostname };
 }
 
-/** The command that runs the same login on the machine itself. */
-export const loginCommand = (cardId: string, slotId: string) =>
-  `kitshn op accounts.login '${JSON.stringify({ cardId, slotId })}'`;
-
-/** A zoneless `workers.dev` install opens no Session on a machine, so the login runs there instead. */
+/** A zoneless `workers.dev` install opens no Session on a machine, so the login runs locally on the machine instead. */
 export const isZoneless = (hostname: string) => hostname.endsWith(".workers.dev");
 
 const httpLoginTransport: LoginTransport = {
@@ -350,12 +346,13 @@ export default function AccountsLoginModal({
           <div className="accounts-cli">
             <p>
               This kitshn runs on <code>workers.dev</code> with no domain of its own, so this page cannot open
-              a Session on {machineName}. Run the login on {machineName} instead:
+              a browser Session to {machineName}.
             </p>
-            <span className="address">
-              <code className="mono clip">{loginCommand(card.id, slot.id)}</code>
-              <CopyButton text={loginCommand(card.id, slot.id)} label="Copy the login command" />
-            </span>
+            <p className="muted">
+              Sign in directly on <strong>{machineName}</strong> using the local CLI of this account manager
+              for slot <code className="mono">{slot.id}</code>, or attach a custom domain to kitshn to use
+              guided remote login.
+            </p>
           </div>
         ) : (
           <LoginStep

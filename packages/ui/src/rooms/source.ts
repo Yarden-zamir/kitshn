@@ -191,6 +191,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   cardHealth: state.cardHealth,
   cardAlerts: state.cardAlerts,
   ...(state.cardIssues === undefined ? {} : { cardIssues: state.cardIssues }),
+  ...(state.liveMachines === undefined ? {} : { liveMachines: state.liveMachines }),
 });
 
 /** The snapshot with the new health of one card; a healthy card leaves the map. */

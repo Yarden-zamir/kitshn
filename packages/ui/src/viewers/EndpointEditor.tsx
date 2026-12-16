@@ -23,10 +23,10 @@ import {
   REVOKE_TOKEN_OP,
   TOKEN_LIFETIMES,
   joinProxyPath,
+  lifetimeDays,
   rulesOf,
   rulesProblem,
   tokenCurl,
-  tokenEndsAt,
   type IssuedToken,
   type ProxyRouteRule,
   type ProxyToken,
@@ -635,7 +635,7 @@ function ProxyTokens({
     try {
       const answer = await tokens.issue(card.id, {
         name: name.trim(),
-        endsAt: tokenEndsAt(lifetime, Date.now()),
+        expiresInDays: lifetimeDays(lifetime),
         ...(narrow ? { rules: rulesOf(rules) } : {}),
       });
       setRevealed(answer);

@@ -208,16 +208,16 @@ export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]
 });
 
 /**
- * The machines that reported to the demo tab: attic runs protocol 4.5 on a host without the OS user check, beside the
+ * The machines that reported to the demo tab: attic runs protocol 4.6 on a host without the OS user check, beside the
  * account manager of its agents, and studio runs an older daemon that reports no mesh and no Compose guard.
  */
 export const demoLiveMachines = (): Record<string, PlaceLive> => ({
   attic: {
-    version: "4.5.0-demo",
+    version: "4.6.0-demo",
     os: "linux arm64",
     plugins: ["compose", "sites", "agent-accounts"],
     sshReady: true,
-    protocol: "4.5.0",
+    protocol: "4.6.0",
     mesh: "loopback",
     uidCheck: "unsupported",
     composeGuard: true,
@@ -1560,13 +1560,14 @@ export function demoProxyTokens(wait: () => Promise<unknown>, paused: () => bool
       if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to issue a token.");
       issued += 1;
       const memberId = `ptok-demo-${issued}`;
+      const endsAt = Date.now() + input.expiresInDays * DAY;
       tokens = [
         ...tokens,
         {
           cardId,
           memberId,
           name: input.name,
-          endsAt: input.endsAt,
+          endsAt,
           createdAt: Date.now(),
           rules: input.rules ?? null,
         },
@@ -1574,7 +1575,7 @@ export function demoProxyTokens(wait: () => Promise<unknown>, paused: () => bool
       return {
         token: `kitshn_proxy_grant_${memberId}.d3m0n0nce${issued}.${"x".repeat(43)}`,
         memberId,
-        endsAt: input.endsAt,
+        endsAt,
       };
     },
     async revoke(_cardId, memberId) {

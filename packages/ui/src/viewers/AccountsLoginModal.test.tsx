@@ -8,7 +8,7 @@ import type { SessionHandlers } from "../lib/session.ts";
 import { DEMO_ACCOUNTS, demoGraph } from "../rooms/demo.ts";
 import type { AccountsSource, LoginTransport } from "./AccountsPanel.tsx";
 import { accountsOf, slotState } from "./AccountsPanel.tsx";
-import AccountsLoginModal, { authLink, decodeLoginLine, loginCommand } from "./AccountsLoginModal.tsx";
+import AccountsLoginModal, { authLink, decodeLoginLine } from "./AccountsLoginModal.tsx";
 
 const ORIGINS = DEMO_ACCOUNTS.authOrigins;
 
@@ -220,10 +220,11 @@ describe("AccountsLoginModal", () => {
     );
   });
 
-  it("gives the local command on a zoneless install and opens no Session", async () => {
+  it("explains local sign-in on a zoneless install and opens no Session", async () => {
     const { source, login } = fakeLogin();
     const { dialog } = renderModal(source, { zoneless: true });
-    expect(within(dialog).getByText(loginCommand("agent-accounts", "claude"))).toBeTruthy();
+    expect(within(dialog).getByText(/Sign in directly on/)).toBeTruthy();
+    expect(within(dialog).getByText("claude")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: /Continue with passkey/ })).toBeNull();
     expect(login).not.toHaveBeenCalled();
   });

@@ -72,19 +72,6 @@ export type Fix =
   /** A managed account slot of the card needs its owner: the panel of the card holds Sign in. */
   | { readonly kind: "sign-in"; readonly slotId: string | null };
 
-/**
- * The kinds of the issues that the core registry does not name yet. They match `ISSUE_KIND_PATTERN`, so a mute key of
- * one parses like any other (`parseIssueMuteKey`).
- */
-export const LOCAL_ISSUE_KINDS = [
-  "wire_public",
-  "cloudflare_problem",
-  "runtime_unconfigured",
-  "reconcile_off",
-  "edge_plugin_off",
-  "daemon_legacy",
-] as const;
-
 /** The words of each issue kind, for the ignored rules. A plugin kind reads as itself. */
 const KIND_LABEL: Readonly<Record<string, string>> = {
   machine_offline: "Machine offline",
@@ -128,18 +115,17 @@ export const kindLabel = (kind: string): string => KIND_LABEL[kind] ?? pluginKin
 export const isIssueKind = (kind: string): boolean => ISSUE_KIND_PATTERN.test(kind);
 
 /**
- * A kind that a Health issue carries: the core registry (`BUILT_IN_ISSUE_KINDS`), the local kinds, or `<plugin>.<kind>`.
+ * A kind that a Health issue carries: the core registry (`BUILT_IN_ISSUE_KINDS`) or `<plugin>.<kind>`.
  * A notification kind of the same mutes (`ask`, `job`, `machine`) is none, so the ignored list leaves it out.
  */
 export const isHealthKind = (kind: string): boolean =>
   (BUILT_IN_ISSUE_KINDS as readonly string[]).includes(kind) ||
-  (LOCAL_ISSUE_KINDS as readonly string[]).includes(kind) ||
   (kind.includes(".") && ISSUE_KIND_PATTERN.test(kind));
 
 export interface Issue {
   /** Stable across reloads, for React keys and tests. */
   readonly id: string;
-  /** The type of the issue, which Ignore mutes: `BUILT_IN_ISSUE_KINDS`, `LOCAL_ISSUE_KINDS` or `<plugin>.<kind>`. */
+  /** The type of the issue, which Ignore mutes: `BUILT_IN_ISSUE_KINDS` or `<plugin>.<kind>`. */
   readonly kind: string;
   readonly area: HealthArea;
   readonly severity: Severity;
@@ -157,7 +143,7 @@ export interface HealthInput {
   readonly pauseMode: PauseMode;
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
-  /** The active `card-issue` rows (`accounts.*`, `<plugin>.<kind>`). Missing: the Worker sends none (before 4.5). */
+  /** The active `card-issue` rows (`accounts.*`, `<plugin>.<kind>`). Missing: the Worker sends none (before 4.6). */
   readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>> | undefined;
   readonly liveMachines: Readonly<Record<string, PlaceLive>> | undefined;
   /** `GET /api/machines` for an owner; null for anyone else, who sees the machines of the map. */
@@ -455,7 +441,7 @@ const isHostTool = (card: Card) =>
 
 /**
  * The loopback mesh and Compose guard of each machine whose daemon reported to this tab. Only `liveMachines` carries
- * the effective `mesh`, `uidCheck` and `composeGuard` of protocol 4.5: an older daemon reports none of them, so it
+ * the effective `mesh`, `uidCheck` and `composeGuard` of protocol 4.6: an older daemon reports none of them, so it
  * reads as an unchecked mesh and an unguarded machine, which it is.
  */
 function containmentIssues(input: HealthInput): Issue[] {
@@ -506,7 +492,7 @@ function containmentIssues(input: HealthInput): Issue[] {
           "machine_unguarded",
           "warning",
           `${name} runs Compose apps without the containment guard`,
-          `Its daemon (${live.version}) does not check Compose files, so a deploy can mount host paths, use host devices or run privileged. Upgrade the daemon to 4.5 or later.`,
+          `Its daemon (${live.version}) does not check Compose files, so a deploy can mount host paths, use host devices or run privileged. Upgrade the daemon to 4.6 or later.`,
         ),
       );
     return issues;

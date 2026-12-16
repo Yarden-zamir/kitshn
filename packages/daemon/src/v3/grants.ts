@@ -16,6 +16,7 @@ import {
   type Level,
   type ReachVerifier,
 } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
 import { type AttestPayload, attestedExternalId, attestedGroupName } from "@kitshn/core/attest";
 import { type JWTPayload, type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
 import type { CardAccess, Checked, PlaceClient } from "./protocol.ts";
@@ -170,8 +171,11 @@ export class GrantTable {
     payload: Pick<AttestPayload, "placeId" | "plugin" | "subject" | "group">,
   ): ReturnType<GrantTable["checkAccountGrant"]> {
     const ids = [attestedExternalId(payload.placeId, payload.plugin, payload.subject)];
-    if (payload.group !== undefined)
-      ids.push(attestedGroupName(payload.placeId, payload.plugin, payload.group));
+    if (payload.group !== undefined) {
+      const groupName = attestedGroupName(payload.placeId, payload.plugin, payload.group);
+      const groupId = `grp-${createHash("sha256").update(groupName).digest("hex").slice(0, 40)}`;
+      ids.push(groupName, groupId);
+    }
     return this.checkAccountGrant(plugin, cardId, op, ids);
   }
 

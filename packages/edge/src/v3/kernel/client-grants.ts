@@ -374,8 +374,12 @@ export function accountUseGrants(
       }
       for (const setId of setsUnder(graph, wire.who)) {
         const set = graph.members.get(setId)!;
-        if (attestedGroupOf(set.name, placeId) === null) continue;
-        for (const op of covered) add({ ...base, memberId: set.id, op, externalId: set.name });
+        const named = attestedGroupOf(set.name, placeId) !== null;
+        if (!named && !set.id.startsWith("grp-")) continue;
+        // Include both the canonical `<placeId>/<plugin>:<group>` name when unchanged and the stable `grp-<sha>` ID
+        // so renamed attested group sets (including prettified `T3 agents on <machine>`) still match locally.
+        const externalId = named ? set.name : set.id;
+        for (const op of covered) add({ ...base, memberId: set.id, op, externalId });
       }
     }
     if (rows.size > 0)

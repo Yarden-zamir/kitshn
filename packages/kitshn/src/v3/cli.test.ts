@@ -528,6 +528,7 @@ describe("kitshn deploy", () => {
       dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
       actions: {},
       proxies: [],
+      hostAccess: [],
     });
     const published = server.calls.filter((call) => call.path === "/op/release.upload");
     expect(published.map((call) => call.input)).toEqual([

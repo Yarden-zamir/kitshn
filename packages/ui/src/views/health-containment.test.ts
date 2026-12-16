@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The containment and proxy checks of the Health view, the issues that card managers report, and ignoring by kind,
-// against the demo map: attic runs a 4.5 daemon with no OS user check beside an account manager, studio an old one.
+// against the demo map: attic runs a 4.6 daemon with no OS user check beside an account manager, studio an old one.
 import {
   BUILT_IN_ISSUE_KINDS,
   EVERYONE_MEMBER_ID,
@@ -15,7 +15,6 @@ import {
 import { describe, expect, it } from "vitest";
 import { demoCardIssues, demoGraph, demoLiveMachines } from "../rooms/demo.ts";
 import {
-  LOCAL_ISSUE_KINDS,
   activeRules,
   decodeMutes,
   healthIssues,
@@ -50,11 +49,11 @@ const kinds = (issues: readonly Issue[], cardId?: string) =>
   issues.filter((issue) => cardId === undefined || issue.cardId === cardId).map((issue) => issue.kind);
 
 const live = (over: Partial<PlaceLive> = {}): PlaceLive => ({
-  version: "4.5.0",
+  version: "4.6.0",
   os: "linux x64",
   plugins: ["compose"],
   sshReady: true,
-  protocol: "4.5.0",
+  protocol: "4.6.0",
   mesh: "loopback",
   uidCheck: "enforced",
   composeGuard: true,
@@ -106,16 +105,23 @@ describe("issue kinds", () => {
     );
   });
 
-  it("keeps the local kinds apart from the core registry", () => {
-    for (const kind of LOCAL_ISSUE_KINDS)
-      expect((BUILT_IN_ISSUE_KINDS as readonly string[]).includes(kind)).toBe(false);
+  it("includes every built-in Health kind in the core registry and leaves out notification kinds", () => {
+    for (const kind of [
+      "wire_public",
+      "cloudflare_problem",
+      "runtime_unconfigured",
+      "reconcile_off",
+      "edge_plugin_off",
+      "daemon_legacy",
+    ])
+      expect((BUILT_IN_ISSUE_KINDS as readonly string[]).includes(kind)).toBe(true);
     expect(isHealthKind("ask")).toBe(false);
     expect(isHealthKind("job")).toBe(false);
   });
 });
 
 describe("containment checks", () => {
-  it("flags a 4.5 machine that shares its unchecked mesh between Compose apps and host tools", () => {
+  it("flags a 4.6 machine that shares its unchecked mesh between Compose apps and host tools", () => {
     const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));
     const mixed = issues.find((issue) => issue.id === "mixed_host_loopback:attic");
     expect(mixed).toMatchObject({ kind: "mixed_host_loopback", severity: "warning", area: "machines" });

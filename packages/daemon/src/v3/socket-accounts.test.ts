@@ -397,4 +397,32 @@ describe("plugins.sock card-issue", () => {
     expect(cardIssueProblem("claude-accounts", own, CARD, [{ kind: "accounts.stale" }])).toBeNull();
     expect(cardIssueProblem("claude-accounts", null, CARD, [])).toMatch(/not placed/);
   });
+
+  it("matches attested group grants by deterministic grp-<sha> ID even when the set was renamed", async () => {
+    const { createHash } = await import("node:crypto");
+    const groupId = `grp-${createHash("sha256").update("studio/t3:agents").digest("hex").slice(0, 40)}`;
+    const grants = new GrantTable();
+    grants.policyTime = () => NOW;
+    grants.replace(
+      [
+        table(CARD, ACCOUNTS, [
+          grant(groupId, "accounts.use.personal", {
+            memberId: groupId as never,
+            entryPlaceId: "studio",
+            placeId: "studio",
+          }),
+        ]),
+      ],
+      "h1",
+      [],
+      NOW + 60_000,
+    );
+    const allowed = grants.checkAttestedOp("claude-accounts", CARD, "accounts.use.personal", {
+      placeId: "studio",
+      plugin: "t3",
+      subject: "thread-99",
+      group: "agents",
+    });
+    expect(allowed.allowed).toBe(true);
+  });
 });
