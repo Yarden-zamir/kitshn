@@ -51,7 +51,7 @@ interface View {
  * Access overview. `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
  * `activity`: the Activity view with the failed backfill of riffle in the inspector, its recovery and who can fix it.
- * `activity-recovery`: its Needs recovery lane. `releases`: the Releases view with riffle open, its drift and release
+ * `activity-recovery`: its Needs attention lane. `releases`: the Releases view with riffle open, its drift and release
  * history. `health`: the Health view of the demo map.
  */
 type Shot =
@@ -634,7 +634,7 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
   const list = page.getByRole("list", { name: "Activity" });
   await list.getByRole("listitem").first().waitFor();
   if (shot === "activity-recovery") {
-    await page.getByRole("button", { name: /^Needs recovery/ }).click();
+    await page.getByRole("button", { name: /^Needs attention/ }).click();
     await page.locator('.view-list[aria-busy="false"]').waitFor();
     await list.getByRole("listitem").first().waitFor();
     return;

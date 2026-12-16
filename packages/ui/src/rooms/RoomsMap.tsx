@@ -2933,7 +2933,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onSelect: () => setMatrix(target),
   });
   const cardItems = (card: Card): MenuItem[] => {
-    const address = cardFace(card).address;
+    const address = snapshot.siteReleases[card.id]?.state === "routing" ? null : cardFace(card).address;
     return [
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
       // The card panel holds the name and notes (`CardAbout`).

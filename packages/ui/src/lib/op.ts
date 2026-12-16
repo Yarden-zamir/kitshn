@@ -16,6 +16,8 @@ export interface CallOpOptions {
   readonly passkey?: boolean;
   /** A user action may open Access directly. Background reads leave this off. */
   readonly interactive?: boolean;
+  /** Passive refresh of a previously unlocked view. Never prompt when proof has expired. */
+  readonly silent?: boolean;
   readonly requestId?: string;
   /**
    * Why the caller asks, in their own words (`INTENT_HEADER`, URI-encoded). Only an Ask reads it; a call that runs
@@ -358,14 +360,16 @@ export async function fetchWithAuthRedirect(
   init: RequestInit,
   passkey = false,
   interactive = false,
+  silent = false,
 ): Promise<Response> {
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
-  const automatic = passkey && interactive && !init.keepalive;
+  const automatic = passkey && interactive && !silent && !init.keepalive;
   const prepared = automatic && passkeyLogin === "missing" && listeners.size > 0;
   if (prepared) await waitForLogin("passkey", init.signal, "auto");
   const first = await fetch(url, requestInit);
   if (passkey) recordPasskey(isRedirectResponse(first) ? "missing" : "fresh");
   if (!isRedirectResponse(first)) return first;
+  if (silent) throw new OpTransportError(401, "Sign in again to continue.");
   if (prepared) throw new OpTransportError(401, "Passkey confirmation did not finish. Try again.");
   await waitForLogin(passkey ? "passkey" : "session", requestInit.signal, automatic ? "auto" : "manual");
   const second = await fetch(url, requestInit);
@@ -425,6 +429,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     },
     opts.passkey === true,
     opts.interactive,
+    opts.silent,
   );
 
 /** Posts an op and checks the outer shape of its answer. */

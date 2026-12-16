@@ -30,6 +30,7 @@ import { Responsible } from "./Responsible.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
 
 interface ActivityViewProps {
+  readonly recovery?: import("react").ReactNode;
   readonly source: PanelsSource;
   readonly jobs: JobsSource;
   readonly graph: Graph;
@@ -109,6 +110,7 @@ export function ActivityView(props: ActivityViewProps) {
     <ViewFrame view="activity" toolbar={toolbar} notice={notice} onNotice={setNotice}>
       <div className={cx("view-split", open !== null && "has-open")}>
         <div className="view-list" aria-busy={feed.status === "loading" || stale}>
+          {(lane === "all" || lane === "recovery" || lane === "deploys") && props.recovery}
           {(feed.status === "loading" || stale) && <p className="label view-empty">Loading activity…</p>}
           {feed.status === "failed" && (
             <div className="panel-note" role="alert">
@@ -120,7 +122,11 @@ export function ActivityView(props: ActivityViewProps) {
           )}
           {page !== null && items.length === 0 && (
             <p className="muted view-empty">
-              {lane === "recovery" ? "Nothing needs recovery here." : "Nothing happened here yet."}
+              {lane === "recovery"
+                ? "No failed Jobs or refused Asks."
+                : props.recovery
+                  ? "No history entries yet."
+                  : "Nothing happened here yet."}
             </p>
           )}
           {items.length > 0 && (

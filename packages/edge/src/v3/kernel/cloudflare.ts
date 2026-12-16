@@ -580,6 +580,7 @@ export function sessionsAccess(
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
   readonly pending?: ReturnType<typeof pendingSiteRoutes>;
+  readonly onSiteConfirmed?: () => void;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly registry: Registry;
@@ -593,7 +594,7 @@ export async function reconcileCloudflare(input: {
 }): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
   const { sql, graph, registry, config, now, expired } = input;
   const publishing = Boolean(config.zoneId || config.extraZones?.length);
-  const pending = publishing ? (input.pending ?? pendingSiteRoutes(sql)) : [];
+  const pending = input.pending ?? pendingSiteRoutes(sql);
   const reports = publishing ? daemonTunnels(sql, graph) : [];
   const exposures = publishing ? exposuresOf(graph, registry, config, reports) : [];
   const tunnels = publishing ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();
@@ -727,18 +728,21 @@ export async function reconcileCloudflare(input: {
   const admin = await reconcileAdmin(sql, graph, config, now);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
-  observeSiteRoutes(
-    sql,
-    pending,
-    reports,
-    graph,
-    { ...plan, heldCards, objects: run.desired },
-    config.edgeScript,
-    now,
-    freshPasskey && admin && listed !== null && pauseModeOf(sql) === "off"
-      ? result.routesSettled
-      : () => false,
-  );
+  if (
+    observeSiteRoutes(
+      sql,
+      pending,
+      reports,
+      graph,
+      { ...plan, heldCards, objects: run.desired },
+      config.edgeScript,
+      now,
+      freshPasskey && admin && listed !== null && pauseModeOf(sql) === "off"
+        ? result.routesSettled
+        : () => false,
+    )
+  )
+    input.onSiteConfirmed?.();
 
   if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0))
     return { ...result, heldCards };

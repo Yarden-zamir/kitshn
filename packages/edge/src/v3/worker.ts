@@ -1,3 +1,4 @@
+import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
 import { siteNavigation } from "@kitshn/core/paths";
 import { staticRules } from "./static-rules.ts";
@@ -1130,7 +1131,10 @@ export default {
           "content-type": "text/plain",
           "cache-control": "no-store",
           ...(url.pathname === "/deploy/version"
-            ? { "x-kitshn-passive-state": "1", "x-kitshn-passive-ops": "state.access,state.file_destination" }
+            ? {
+                ...(passiveStateOps.includes("state.read") && { "x-kitshn-passive-state": "1" }),
+                "x-kitshn-passive-ops": passiveStateOps.filter((name) => name !== "state.read").join(","),
+              }
             : {}),
         },
       });

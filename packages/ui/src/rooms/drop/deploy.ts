@@ -2,12 +2,15 @@
 // its plugin. A refused drop tries to remove its cards. Pending and unconfirmed shares and repo links keep theirs.
 import {
   approvalDecision,
+  SITE_DROP_LIMIT,
+  type SiteDrop,
   ASK_RECOVERY_LIMIT,
   externalCapability,
   type CardId,
   type JsonObject,
   type RoomId,
 } from "@kitshn/core/client";
+import { prepareSite, sendSite, PendingSite, resumeSite, inspect } from "./static-site.ts";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isHiddenName, isRelativePath } from "@kitshn/core/paths";
 import { contentType } from "@kitshn/core/media";
@@ -19,8 +22,8 @@ import { openSession, sessionKey } from "../../lib/session.ts";
 import { tarGzip, type TarEntry } from "./tar.ts";
 import type { DropInput, DropOps, DropResult, DroppedFile } from "./types.ts";
 
-/** A site drop publishes at most this many files, one `files.publish` each; a bigger site needs `kitshn deploy`. */
-export const MAX_SITE_FILES = 500;
+/** A site drop publishes at most this many files, one object per path; a bigger site needs `kitshn deploy`. */
+export const MAX_SITE_FILES = SITE_DROP_LIMIT;
 
 /** The text for people of a refusal or an Ask of a kernel op. */
 const refusalOf = (result: { readonly askId: string } | { readonly error: { readonly message: string } }) =>
@@ -151,18 +154,56 @@ export interface SitePage {
   readonly type: string;
 }
 
-/** The pages of a site, each at its path (`files.publish` of a `site` card). `index.html` is its front page. */
+/** Static drops stage an immutable revision. Visitor choices keep the dedicated Active Site configuration flow. */
 export async function deploySite(
   pages: readonly SitePage[],
   input: DropInput,
   ops: DropOps,
   visitorChoices = false,
+  source: SiteDrop["source"] = "html",
 ): Promise<DropResult> {
   if (pages.length === 0) throw new Error("The folder has no files to publish.");
   if (pages.length > MAX_SITE_FILES)
     throw new Error(`A site drop publishes at most ${MAX_SITE_FILES} files; run kitshn deploy for this one.`);
   const bad = pages.find((page) => !isRelativePath(page.path));
   if (bad !== undefined) throw new Error(`${JSON.stringify(bad.path)} cannot be a path of a site.`);
+  if (!visitorChoices) {
+    ops.progress?.("Checking files");
+    const name = input.title.slice(0, 120);
+    const siteDrop = await prepareSite(pages, source, input.hostname);
+    const draft = {
+      name,
+      roomId: input.roomId,
+      placeId: null,
+      capabilities: { workload: { driver: "site", hostname: null, name } },
+      siteDrop,
+    };
+    const bytes = new Map(pages.map((page) => [page.path, page.data]));
+    let saved: CardId[] = [];
+    async function run(first: boolean): Promise<DropResult> {
+      try {
+        if (first) return await sendSite(ops, draft, bytes);
+        const [row] = await inspect(ops, { requestId: siteDrop.requestId });
+        if (!row) throw new DropFailed("Check Activity before trying again.", []);
+        if (row.cardId) saved = [row.cardId];
+        return await resumeSite(ops, row, bytes);
+      } catch (error) {
+        if (!(error instanceof PendingSite)) {
+          if (!first)
+            throw new DropFailed(
+              error instanceof Error ? error.message : "Check the deployment in Activity.",
+              saved,
+            );
+          throw error;
+        }
+        saved = error.cards;
+        const message = error.message + " Continue in Activity → Needs attention.";
+        if (error.askId) throw new DropApproval(message, error.cards, error.askId, () => run(false));
+        throw new DropFailed(message, error.cards);
+      }
+    }
+    return run(true);
+  }
   const capabilities = {
     workload: { driver: "site", hostname: input.hostname, name: input.title.slice(0, 200) },
   };
@@ -187,8 +228,6 @@ export async function deploySite(
     return { cardIds: [cardId] };
   };
   return undoOnFailure(ops, async (made) => {
-    if (!visitorChoices)
-      return publish(await createCard(ops, made, input.roomId, input.title, null, capabilities));
     return deployCard(ops, made, input, null, capabilities, (cardId) =>
       step(
         ops,
@@ -577,7 +616,12 @@ export async function deployBundle(
 }
 
 /** The calls of a drop over HTTP. `kernel` is the store's `run`, so a new card shows at once and joins Undo. */
-export const httpDropOps = (kernel: DropOps["kernel"], progress?: (text: string) => void): DropOps => ({
+export const httpDropOps = (
+  kernel: DropOps["kernel"],
+  progress?: (text: string) => void,
+  viewer?: string,
+): DropOps => ({
+  ...(viewer ? { viewer } : {}),
   kernel,
   plugin: (name, input, bytes) => callPluginOpWithPasskey(name, input, bytes ?? null),
   deployBundle: (cardId, start, bundle) => deployBundle(cardId, start, bundle, progress),

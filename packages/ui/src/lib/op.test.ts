@@ -250,6 +250,22 @@ describe("login prompts", () => {
     expect(fetch.mock.calls[1]![1]).toBe(fetch.mock.calls[0]![1]);
   });
 
+  it("returns expired passkey proof to a silent refresh without requesting login", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    const fetch = redirectingFetch(1);
+    await expect(
+      callPluginOpWithPasskey("release.inspect", {}, null, {
+        passkey: true,
+        interactive: false,
+        silent: true,
+      }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(prompt()).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("never opens Access for a passive plugin read, even after a passkey refusal", async () => {
     const { prompt } = page();
     const { open } = popupWindow("kitshn:passkey-ready");

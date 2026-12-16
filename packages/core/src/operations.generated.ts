@@ -1296,6 +1296,7 @@ export type AdapterOperations = {
     };
     readonly output: unknown;
   };
+  readonly "release.cancel": { readonly input: { readonly requestId: string }; readonly output: unknown };
   readonly "release.deploy": {
     readonly input: {
       readonly cardId: string;
@@ -1419,6 +1420,30 @@ export type AdapterOperations = {
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
+      };
+    };
+    readonly output: unknown;
+  };
+  readonly "release.inspect": {
+    readonly input: { readonly cardId?: string; readonly requestId?: string };
+    readonly output: unknown;
+  };
+  readonly "release.missing": {
+    readonly input: { readonly cardId: string; readonly revision: string };
+    readonly output: unknown;
+  };
+  readonly "release.revise": {
+    readonly input: {
+      readonly requestId: string;
+      readonly siteDrop: {
+        readonly requestId: string;
+        readonly source: "html" | "markdown" | "folder" | "dist";
+        readonly hostname: string | null;
+        readonly files: globalThis.ReadonlyArray<{
+          readonly path: string;
+          readonly sha256: string;
+          readonly contentType: string;
+        }>;
       };
     };
     readonly output: unknown;
@@ -2769,6 +2794,137 @@ export type AdapterOperations = {
         readonly createdAt: number;
         readonly expiresAt: number;
       }>;
+    };
+    readonly passive: true;
+  };
+  readonly "state.readiness": {
+    readonly input: {
+      readonly _passive: true;
+      readonly call:
+        | {
+            readonly op: "wire.set";
+            readonly input:
+              | {
+                  readonly wireId: string | null;
+                  readonly targetKind: "room";
+                  readonly targetId: string;
+                  readonly who: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly ops: globalThis.ReadonlyArray<string> | null;
+                  readonly needsPasskey: boolean;
+                  readonly asks: string | null;
+                  readonly endsAt: number | null;
+                }
+              | {
+                  readonly wireId: string | null;
+                  readonly targetKind: "card";
+                  readonly targetId: string;
+                  readonly who: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly ops: globalThis.ReadonlyArray<string> | null;
+                  readonly needsPasskey: boolean;
+                  readonly asks: string | null;
+                  readonly endsAt: number | null;
+                };
+            readonly impactId?: string;
+          }
+        | {
+            readonly op: "wire.delete";
+            readonly input: { readonly wireId: string };
+            readonly impactId?: string;
+          }
+        | {
+            readonly op: "files.publish";
+            readonly input: {
+              readonly cardId: string;
+              readonly path?: string;
+              readonly contentType?: string;
+            };
+          }
+        | { readonly op: "exec.run"; readonly input: { readonly cardId: string } }
+        | { readonly op: "exec.forward"; readonly input: { readonly cardId: string; readonly port?: number } }
+        | {
+            readonly op: "release.activate";
+            readonly input: { readonly cardId: string; readonly revision?: string };
+          }
+        | { readonly op: string; readonly input: { readonly cardId: string } };
+    };
+    readonly output: {
+      readonly decision:
+        | "ready"
+        | "needs-input"
+        | "approval"
+        | "passkey"
+        | "owner"
+        | "route"
+        | "refused"
+        | "unavailable"
+        | "unknown"
+        | "complete";
+      readonly reason:
+        | "unavailable"
+        | "unsupported"
+        | "paused"
+        | "missing-access"
+        | "above-caller"
+        | "no-approver"
+        | "invalid-wire"
+        | "invalid-expiry"
+        | "stale"
+        | "owner-lockout"
+        | "caller-proof"
+        | "approval"
+        | "direct"
+        | "direct-upload"
+        | "storage"
+        | "destination"
+        | "path"
+        | "contentType"
+        | "upload"
+        | "machine"
+        | "port"
+        | "disconnected"
+        | "legacy"
+        | "agent-unknown"
+        | "check-unavailable"
+        | "session-config"
+        | "route-unknown"
+        | "revision"
+        | "changed"
+        | "busy"
+        | "staging"
+        | "activating"
+        | "stale-route"
+        | "routing"
+        | "cleanup"
+        | "confirmed";
+      readonly message: string;
+      readonly action:
+        | "review-wire"
+        | "review-access"
+        | "choose-path"
+        | "choose-type"
+        | "choose-port"
+        | "choose-revision"
+        | "review-storage"
+        | "review-machine"
+        | "check-route"
+        | "continue-release"
+        | "check-release"
+        | "review-upload"
+        | "wait"
+        | "stop";
+      readonly routeScope?: { readonly viewer: string; readonly generation: string };
+      readonly approverId?: string;
+      readonly approverName?: string;
+      readonly requirements: globalThis.ReadonlyArray<
+        "control" | "direct-control" | "agent-connected" | "release-owner" | "storage-bound"
+      >;
+      readonly checkedAt: number;
+      readonly observedAt: number | null;
+      readonly unconfirmed: globalThis.ReadonlyArray<
+        "access" | "upload" | "session" | "activation" | "routing" | "cleanup"
+      >;
     };
     readonly passive: true;
   };

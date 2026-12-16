@@ -385,6 +385,24 @@ it("sends the nested reviewed input and reads its receipt on a lost HTTP reply",
   }
 });
 
+it("withholds the routing Site's address from the tile, metadata reader and Share", async () => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const { read } = fixture(false, false, (await source.load()).viewer);
+  const load = vi.spyOn(source.siteMeta, "load");
+  const user = userEvent.setup();
+  render(<App demo source={{ ...source, access: read }} />);
+  const menu = await screen.findByRole("button", { name: "Actions for trek-site" }, { timeout: 5000 });
+  expect(screen.queryByText("trek.example.com")).toBeNull();
+  expect(load.mock.calls.some(([id]) => id === "trek-site")).toBe(false);
+  await user.click(menu);
+  expect(
+    ((await screen.findByRole("menuitem", { name: "Copy address" })) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  await user.click(await screen.findByRole("menuitem", { name: "Share" }));
+  expect(await screen.findByText(/checking this Site’s address/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+});
+
 it("keeps the pending request through navigation and a lost read until cancellation is confirmed", async () => {
   const { open, click, runCall, read } = fixture(false, true);
   const first = open();

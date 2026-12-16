@@ -158,27 +158,35 @@ function exact(state: VisibleState, kind: "card" | "member", text: string) {
   return match.id;
 }
 
+export function grantInput<C extends string, M extends string>(
+  command: Extract<AccessCommand, { kind: "grant" }>,
+  card: (text: string) => C,
+  member: (text: string) => M,
+) {
+  const { level, ops, endsAt, approver, needsPasskey } = command.change;
+  return {
+    wireId: null,
+    targetKind: "card" as const,
+    targetId: card(command.target),
+    who: member(command.member),
+    level,
+    ops: ops ?? null,
+    endsAt,
+    asks: approver ? member(approver) : null,
+    needsPasskey: needsPasskey ?? false,
+  };
+}
+
 function resolve(
   command: Exclude<AccessCommand, { kind: "lookup" }>,
   state: VisibleState & { wires: readonly Wire[] },
 ): AccessMutation {
   const member = (text: string) => exact(state, "member", text) as MemberId;
   if (command.kind === "grant") {
-    const { level, ops, endsAt, approver, needsPasskey } = command.change;
     return {
       op: "wire.set",
       before: null,
-      input: {
-        wireId: null,
-        targetKind: "card",
-        targetId: exact(state, "card", command.target) as CardId,
-        who: member(command.member),
-        level,
-        ops: ops ?? null,
-        endsAt,
-        asks: approver ? member(approver) : null,
-        needsPasskey: needsPasskey ?? false,
-      },
+      input: grantInput(command, (id) => exact(state, "card", id) as CardId, member),
     };
   }
   const matches = state.wires.filter((wire) => wire.id === command.wireId);

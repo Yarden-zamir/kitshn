@@ -15,7 +15,7 @@ export const ACTIVITY_LANES = ["recovery", "all", "deploys", "access", "map"] as
 export type ActivityLane = (typeof ACTIVITY_LANES)[number];
 
 export const LANE_LABEL: Readonly<Record<ActivityLane, string>> = {
-  recovery: "Needs recovery",
+  recovery: "Needs attention",
   all: "Everything",
   deploys: "Deploys",
   access: "Access",

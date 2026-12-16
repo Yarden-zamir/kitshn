@@ -77,7 +77,7 @@ function dependents(
   if (
     sql
       .exec(
-        "SELECT 1 FROM site_releases WHERE (current=1 OR state IN ('staging','activating','routing','cleanup')) AND instr(lower(plan),?) LIMIT 1",
+        "SELECT 1 FROM site_releases WHERE (current=1 OR state IN ('staging','activating','routing','cleanup')) AND (NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL) AND instr(lower(plan),?) LIMIT 1",
         name,
       )
       .toArray().length

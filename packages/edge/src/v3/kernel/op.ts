@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { bindDrop, dropAudience } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
@@ -506,7 +507,8 @@ function toOpError(error: unknown): OpError {
 }
 
 /** Treat malformed markers as passive too. Never let them fall through to an ordinary call. */
-export const requestsPassive = (input: unknown) => isRecord(input) && Object.hasOwn(input, "_passive");
+export const requestsPassive = (input: unknown, name?: string) =>
+  name === "state.readiness" || (isRecord(input) && Object.hasOwn(input, "_passive"));
 
 type PassiveRun = Pick<PluginRun, "registry" | "body"> & { readonly passive: true };
 
@@ -521,14 +523,14 @@ export async function runOp(
 ): Promise<OpOutcome> {
   try {
     // Before receipts, gates, Jobs and even dynamic machine resolution. A readOnlyHint alone promises none of this.
-    if ("passive" in plugins || requestsPassive(rawInput)) {
+    if ("passive" in plugins || requestsPassive(rawInput, name)) {
       if (!isRecord(rawInput) || rawInput["_passive"] !== true) throw invalid("_passive must be true.");
       if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
         throw new OpFailure("refused", "This call does not support passive discovery.");
       const call = plugins.registry.prepare(name, rawInput);
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
-        caller: { memberId, preview, passkey, noAsk: true },
+        caller: { memberId, preview, passkey, noAsk: true, oidcRepoId: caller.oidcRepoId ?? null },
         now,
         body: plugins.body,
       });
@@ -660,6 +662,10 @@ async function run(
       : organizeText(planned);
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
+  const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
+  const audienceHash = draft
+    ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
+    : null;
   const [hash, joinCode] = await Promise.all([
     askBinding(
       plugins.askKey,
@@ -672,6 +678,11 @@ async function run(
   if (replay) return replay;
   const sql = storage.sql;
   const graph = loadGraph(sql);
+  if (
+    draft &&
+    audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
+  )
+    throw invalid("The Room changed. Review this Site again.");
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
   if (reviewed && (call.op === "wire.set" || call.op === "wire.delete")) {
@@ -753,6 +764,30 @@ async function run(
     });
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
+  // The empty Card inherits Room access. Creation and publication can have different approvers.
+  if (draft && call.op === "card.create") {
+    const host = draft.siteDrop?.hostname;
+    const publish: Requirement[] = [
+      { ...roomTarget(draft.roomId), level: "control", op: "release.deploy" },
+      ...zoneRequirements(graph, claimed, { cardId: null, hostnames: host ? [host] : [] }, "release.deploy"),
+    ];
+    for (const requirements of [kernelRequirements(graph, call), publish]) {
+      const verdict = evaluateRule(
+        graph,
+        { caller: caller.memberId, passkey: caller.passkey, requirements },
+        now,
+      );
+      if (verdict.verdict !== "refuse") continue;
+      if (verdict.reason === "missing" && verdict.passkeyHelps)
+        throw new OpFailure("passkey", "Confirm with your passkey.");
+      throw new OpFailure("refused", "Check your Room and publishing domain access.");
+    }
+    if (host) {
+      plugins.validateCardHostname?.(host, true, false);
+      if (claimed.has(host)) throw new OpFailure("refused", "This Site address is already in use.");
+    }
+  }
+  const save = draft && audienceHash ? bindDrop(sql, graph, caller, draft, hash, audienceHash, now) : null;
   const requirements =
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)
@@ -775,6 +810,7 @@ async function run(
             requirements,
             ...(call.op === "card.create"
               ? {
+                  ...(save ? { oneUse: true, onAsk: (id: string) => save(null, id) } : {}),
                   effects: Object.keys(call.input.capabilities).map(
                     (key) => "Add capability " + showValue(key),
                   ),
@@ -848,6 +884,7 @@ async function run(
       planned,
       used?.id as AskId | undefined,
     );
+    if (save && "cardId" in result) save(result.cardId, used?.id ?? null);
     plugins.command?.confirm(result, used?.id);
     return result;
   });
@@ -1026,6 +1063,29 @@ function unboundUpload(op: string, verifiedFile?: string) {
 const UNBOUND_UPLOAD =
   "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
 
+/** The same authority check applies to passive proposals and to execution, before any Ask is opened. */
+export function operationVerdict(
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "passkey">,
+  call: { op: string; requirements: readonly Requirement[]; verifiedFile?: string },
+  now: number,
+) {
+  const rule = (passkey: boolean) =>
+    evaluateRule(graph, { caller: caller.memberId, passkey, requirements: call.requirements }, now);
+  const verdict = rule(caller.passkey);
+  // A one-time approval cannot bind arbitrary bytes, even after a step-up.
+  if (
+    unboundUpload(call.op, call.verifiedFile) &&
+    (verdict.verdict === "ask" ||
+      (verdict.verdict === "refuse" &&
+        verdict.reason === "missing" &&
+        verdict.passkeyHelps &&
+        rule(true).verdict === "ask"))
+  )
+    return { verdict: "direct-upload" } as const;
+  return verdict;
+}
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -1041,6 +1101,7 @@ export function gate(
     requirements: readonly Requirement[];
     verifiedFile?: string;
     recheckOnly?: boolean;
+    onAsk?: (id: string) => void;
     oneTimeReview?: () => readonly string[];
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
@@ -1109,23 +1170,9 @@ export function gate(
       }
     }
   }
-  const verdict = evaluateRule(
-    graph,
-    { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
-    now,
-  );
-  if (verdict.verdict === "refuse") {
-    // A passkey is useful here only when it grants direct access to the bytes.
-    if (
-      verdict.reason === "missing" &&
-      verdict.passkeyHelps &&
-      unboundUpload(call.op, call.verifiedFile) &&
-      evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: call.requirements }, now)
-        .verdict === "ask"
-    )
-      throw new OpFailure("refused", UNBOUND_UPLOAD);
-    throw refusal(graph, caller.memberId, verdict, call.op, now);
-  }
+  const verdict = operationVerdict(graph, caller, call, now);
+  if (verdict.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
@@ -1141,7 +1188,6 @@ export function gate(
     command?.requireExactAsk(undefined);
     return { kind: "run", approval: null };
   }
-  if (unboundUpload(call.op, call.verifiedFile)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
@@ -1620,6 +1666,7 @@ export function createAsk(
   graph: Graph,
   caller: Caller,
   ask: {
+    onAsk?: (id: string) => void;
     client?: AskSpec["client"];
     verifiedFile?: string;
     op: string;
@@ -1737,6 +1784,7 @@ export function createAsk(
       },
       now,
     );
+    if (result.kind !== "capped") ask.onAsk?.(result.ask.id);
     const recovery = result.kind !== "capped" && command?.associate(result.ask.id);
     return { created: result, recovery };
   });
@@ -1830,6 +1878,7 @@ export async function gateDeployEnsure(
      * that writes, after a long wait (a move to a site that stops a Compose app first), so a failure before the write
      * keeps the approval for the next try.
      */
+    onAsk?: (id: string) => void;
     readonly deferUse?: boolean;
     readonly now: number;
   },
@@ -1882,6 +1931,7 @@ export async function gateDeployEnsure(
       hash,
       requirements: options.requirements,
       pending: verdict.pending,
+      ...(options.onAsk ? { onAsk: options.onAsk } : {}),
       ...(options.askable ? { askable: options.askable } : {}),
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
       ...(options.repoRun === undefined ? {} : { repoRun: options.repoRun }),
@@ -1961,7 +2011,7 @@ function requesterStillAsks(graph: Graph, ask: store.Ask, spec: AskSpec, now: nu
 }
 
 /** Recheck the recorded answer, including a deploy's substituted targets, at consumption. */
-function reusable(
+export function reusable(
   graph: Graph,
   ask: store.Ask,
   requirements: readonly Requirement[],
@@ -2571,6 +2621,20 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           reason: "jobUnavailable",
         });
       }
+      if (
+        spec.op === "release.deploy" &&
+        sql
+          .exec(
+            "SELECT 1 FROM site_releases WHERE caller=? AND json_extract(plan,'$.approvalId')=? LIMIT 1",
+            ask.caller,
+            ask.id,
+          )
+          .toArray().length
+      )
+        return step("A release exists. Check its progress before continuing.", {
+          kind: "verify",
+          reason: spec.usedAt === null ? "unconfirmed" : "consumed",
+        });
       if (spec.usedAt !== null)
         return step("The approval was consumed. Check the outcome before retrying.", {
           kind: "verify",

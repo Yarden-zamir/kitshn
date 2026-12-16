@@ -1590,6 +1590,8 @@ describe("first-owner bootstrap", () => {
       for (const [path, body] of [
         ["/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }],
         ["/op/state.read", { _passive: true }],
+        ["/op/state.readiness", {}],
+        ["/op/state.readiness", { _passive: true, call: { op: "exec.run", input: { cardId: "box" } } }],
         ["/op/secrets.names", { cardId: "vault", _passive: true }],
       ] as const) {
         const reply = await routeKernel(
@@ -2482,7 +2484,9 @@ describe("hosts of the production Worker", () => {
     );
     expect(deployVersion.status).toBe(200);
     expect(deployVersion.headers.get("x-kitshn-passive-state")).toBe("1");
-    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe("state.access,state.file_destination");
+    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe(
+      "state.access,state.file_destination,state.readiness",
+    );
     expect(await deployVersion.text()).toBe("abc123def456\n");
 
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
@@ -5015,6 +5019,19 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             .one(),
         );
       const counts = await count();
+      const readiness = async () =>
+        (
+          await op("owner", "state.readiness", {
+            _passive: true,
+            call: { op: "exec.run", input: { cardId: "vps-1" } },
+          })
+        ).body.data;
+      expect(await readiness()).toMatchObject({
+        decision: "unknown",
+        action: "check-route",
+        routeScope: { viewer: "owner", generation },
+        observedAt: null,
+      });
       const check = async (who: "owner" | "partner", id = "vps-1", key = generation) =>
         await (
           await send(who, "/session?check=" + id, {
@@ -5033,6 +5050,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ] as const) {
         http = code;
         expect(await check("owner")).toEqual({ outcome, http });
+        expect(await readiness()).toMatchObject({ decision: "unknown", observedAt: null });
         await stats();
       }
       expect(relayed).toHaveLength(4);
