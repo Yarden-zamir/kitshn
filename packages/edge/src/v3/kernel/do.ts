@@ -156,7 +156,9 @@ import {
   secretsEqual,
   type ActiveConfig,
   rowShapes,
+  machineDataProblem,
   type RowShape,
+  type ShapeChange,
   type CronFire,
   type CronSchedule,
   type HookResolution,
@@ -2349,21 +2351,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
-  protected async checkEdgeShapes(_id: CardId, _shapes: Record<string, RowShape>): Promise<string | null> {
+  siteRowShapes(id: string): Record<string, RowShape> {
+    return rowShapes(this.siteConfig(id) ?? {});
+  }
+  protected async checkEdgeShapes(_id: CardId, _shapes: ShapeChange): Promise<string | null> {
     throw new PluginError("offline", "Site storage is unavailable.");
   }
 
   private async checkSiteShapes(cardId: CardId, place: CardId, member: MemberId, active: ActiveConfig) {
-    const shapes = rowShapes(active);
-    if (!Object.keys(shapes).length) return;
+    const before = this.siteRowShapes(cardId);
+    const after = rowShapes(active);
+    if (JSON.stringify(before) === JSON.stringify(after)) return Infinity;
+    const shapes = { siteId: cardId, before, after, deadline: Date.now() + 30_000 };
     const result =
       place === PLACE_EDGE_ID
         ? { problem: await this.checkEdgeShapes(cardId, shapes) }
-        : ((await this.bridge()?.machineCall(place, cardId, "site.check_shapes", member, shapes)) as
+        : ((await this.deployBridge()?.machineCall(place, cardId, "site.check_shapes", member, shapes)) as
             { problem?: unknown } | undefined);
     if (typeof result?.problem === "string") throw new PluginError("invalid", result.problem);
     if (result?.problem !== null)
       throw new PluginError("offline", "The Site could not verify existing rows.");
+    return shapes.deadline;
   }
 
   /** Subclasses with a `SITE_DO` binding override this to hand the crons of a site to its `SiteDO`. */
@@ -2375,18 +2383,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * `site.configure`: the `active` key of a site card, written as a recorded change (History, Undo), then the
    * reconciler, which adds or drops the split login app.
    */
-  protected async configureSite(cardId: CardId, active: ActiveConfig, memberId: MemberId): Promise<string> {
+  protected async configureSite(
+    cardId: CardId,
+    active: ActiveConfig,
+    memberId: MemberId,
+    authorize: () => void,
+  ): Promise<string> {
     const sql = this.ctx.storage.sql;
-    if (Object.values(active.collections ?? {}).some((c) => c.shape)) {
+    let deadline = Infinity;
+    if (
+      Object.values(active.collections ?? {}).some((c) => c.shape) ||
+      Object.keys(this.siteRowShapes(cardId)).length
+    ) {
       const before = store.getCard(sql, cardId);
       if (!before?.placeId) throw new PluginError("invalid", "The Site has no placement.");
-      await this.checkSiteShapes(cardId, before.placeId as CardId, memberId, active);
+      const problem = before.placeId === PLACE_EDGE_ID ? null : machineDataProblem(active);
+      if (problem) throw new PluginError("invalid", problem);
+      deadline = await this.checkSiteShapes(cardId, before.placeId as CardId, memberId, active);
       if (JSON.stringify(store.getCard(sql, cardId)) !== JSON.stringify(before))
         throw new PluginError("refused", "The Site changed during validation. Review it again.");
     }
     const now = Date.now();
     let hadCrons = false;
     const changeId = this.ctx.storage.transactionSync(() => {
+      if (Date.now() >= deadline)
+        throw new PluginError("refused", "Row validation expired. Retry the change.");
+      authorize();
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
       const before = activeConfigOf(card);

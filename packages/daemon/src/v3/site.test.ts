@@ -71,9 +71,15 @@ describe("the site plugin (a site on a machine)", () => {
     expect(
       await host.call("site.check_shapes", {
         ...context,
-        input: { tasks: { fields: { title: { type: "string" } } } },
+        input: {
+          siteId: cardId,
+          before: {},
+          after: { tasks: { fields: { title: { type: "string" } } } },
+          deadline: Date.now() + 30000,
+        },
       }),
     ).toEqual({ problem: null });
+    expect(existsSync(join(siteFolderOf(data, cardId), "data", "site.db"))).toBe(false);
     expect(currentRelease(data, cardId)).toBe(before);
     const release = {
       revision: "20270101010101-aaaa",

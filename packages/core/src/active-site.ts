@@ -351,6 +351,7 @@ const FORBIDDEN_TEXT = [
   "site_outbox",
   "site_usage",
   "site_import_epoch",
+  "site_shapes",
   "cron_state",
   "sqlite_",
   "pragma",
@@ -1005,6 +1006,13 @@ export function rowShapes(active: ActiveConfig): Record<string, RowShape> {
       collection.shape ? [[name, collection.shape] as const] : [],
     ),
   );
+}
+
+export interface ShapeChange {
+  siteId: string;
+  before: Record<string, RowShape>;
+  after: Record<string, RowShape>;
+  deadline: number;
 }
 
 export const ACTIVE_FEATURES = [

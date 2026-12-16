@@ -126,7 +126,12 @@ interface ReleaseConfig extends DeployPluginConfig {
   readonly account: () => ReleaseAccount | null;
   readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
-  readonly checkShapes: (id: CardId, place: CardId, caller: MemberId, active: ActiveConfig) => Promise<void>;
+  readonly checkShapes: (
+    id: CardId,
+    place: CardId,
+    caller: MemberId,
+    active: ActiveConfig,
+  ) => Promise<number>;
 }
 
 function changed(): never {
@@ -636,10 +641,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     };
     let socket: string | null = null;
     const rules = placeId === PLACE_EDGE_ID ? await ready(row, manifest) : {};
-    if (manifest.active) {
+    let deadline = Infinity;
+    const prepareShapes = async () => {
+      if (!manifest.active) return;
       check();
-      await config.checkShapes(card.id, placeId, caller.memberId, manifest.active);
-    }
+      deadline = await config.checkShapes(card.id, placeId, caller.memberId, manifest.active);
+    };
     if (plan.retire?.kind === "cf-worker") {
       const api = config.account();
       if (
@@ -664,7 +671,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         )) as { ready?: string };
         if (ready?.ready !== row.revision) throw new PluginError("invalid", "The Site bundle is not ready.");
       }
+      await prepareShapes();
       check();
+      if (Date.now() >= deadline) changed();
       if (
         sql.exec(
           "UPDATE site_releases SET state='activating' WHERE revision=? AND state='staging'",
@@ -688,8 +697,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       )
         changed();
       socket = reply["socket"];
-    }
+    } else await prepareShapes();
     storage.transactionSync(() => {
+      if (Date.now() >= deadline) changed();
       const fresh = check();
       const old = capabilityConfig(fresh, "workload") ?? {};
       const active = manifest.active && grants(card.id, manifest.active, caller.memberId);

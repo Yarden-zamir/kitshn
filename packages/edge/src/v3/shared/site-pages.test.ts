@@ -53,8 +53,53 @@ function board() {
     });
     if (!result.ok) throw Error(result.reason);
   };
-  return { data, list, add, remove: (id: string) => db.prepare("DELETE FROM rows WHERE id=?").run(id) };
+  return {
+    data,
+    list,
+    add,
+    reopen: () => new SiteData(data.sql, () => []),
+    remove: (id: string) => db.prepare("DELETE FROM rows WHERE id=?").run(id),
+  };
 }
+
+it("holds both shapes across restart, rejects stale writers and ignores late confirmations", () => {
+  const { data, add, reopen } = board();
+  add("initial", 1);
+  const deadline = Date.now() + 30000;
+  const after = { work: { fields: { rank: { type: "number" as const } }, allowExtra: true } };
+  const first = { siteId: "board", before: {}, after, deadline };
+  expect(data.prepareShapes(first)).toBeNull();
+  expect(() => add("bad", "string")).toThrow("invalid");
+  expect(data.runQuery("SELECT * FROM site_shapes", {})).toHaveProperty("problem");
+  const resumed = reopen();
+  const original = resumed.getRow("work", "initial")!;
+  const invalid = { version: 1 as const, rows: [{ ...original, data: { rank: false } }] };
+  expect(resumed.importSite(invalid)).toHaveProperty("problem");
+  expect(resumed.getRow("work", "initial")).toEqual(original);
+  const pending = resumed.pendingShapes!;
+  resumed.settleShapes(pending, {}, deadline - 1);
+  expect(resumed.pendingShapes).toBe(pending);
+  resumed.settleShapes(pending, after, deadline - 1);
+  expect(resumed.pendingShapes).toBeNull();
+  const stable = reopen();
+  expect(stable.importSite(invalid)).toHaveProperty("problem");
+  expect(stable.prepareShapes({ ...first, before: after, after: {} })).toBeNull();
+  stable.settleShapes(pending, {}, deadline + 1);
+  expect(stable.importSite(invalid)).toHaveProperty("problem");
+  stable.settleShapes(stable.pendingShapes!, {}, deadline - 1);
+  expect(stable.importSite(invalid)).toBeNull();
+});
+
+it("abandons an expired proposal only after observing the current policy", () => {
+  const { data, add } = board();
+  const after = { work: { fields: { rank: { type: "number" as const } }, allowExtra: true } };
+  const change = { siteId: "board", before: {}, after, deadline: Date.now() + 30000 };
+  expect(data.prepareShapes(change)).toBeNull();
+  expect(data.prepareShapes({ ...change, after: { work: { fields: {} } } })).toMatch(/in progress/);
+  data.settleShapes(change, {}, change.deadline + 1);
+  expect(data.pendingShapes).toBeNull();
+  add("allowed", "no shape");
+});
 
 it("continues after the last returned value when earlier rows appear or disappear", () => {
   const { list, add, remove } = board();

@@ -164,6 +164,7 @@ export class TestKitshnV3 extends KitshnV3 {
         const release = input as { revision: string };
         if (op === "compose.release_identity") return { project: cardId, release: "v1" };
         if (op === "site.release_ready") return { ready: release.revision };
+        if (op === "site.check_shapes") return { problem: null };
         if (op === "site.activate_release") {
           this.siteRevision = release.revision;
           if (this.loseActivationReply) {

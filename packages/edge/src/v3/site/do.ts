@@ -26,6 +26,7 @@ import {
   type RuleCaller,
   type SiteImport,
   type RowShape,
+  type ShapeChange,
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
@@ -140,6 +141,7 @@ const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
 
 /** The kernel calls of the alarm: where a hook goes now, and what a cron sends now, read fresh from the map. */
 interface HookResolver {
+  siteRowShapes(id: string): Promise<Record<string, RowShape>>;
   publishSiteSubmission(event: SiteSubmission): Promise<SubmissionReply>;
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
   resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
@@ -242,6 +244,7 @@ export class SiteDO extends DurableObject {
   }
 
   async writeRow(write: RowWrite, siteId: string, cause: JobCause | null): Promise<RowWriteResult> {
+    if (this.data.pendingShapes) await this.resolveShapes();
     if (write.change.kind !== "create") return this.data.writeRow(write);
     const storage = this.ctx.storage;
     // SQLite-backed storage includes SQL and the alarm in the same transaction. A failed wake rolls back both rows.
@@ -285,11 +288,20 @@ export class SiteDO extends DurableObject {
     return this.data.exportSite();
   }
 
-  async checkShapes(shapes: Record<string, RowShape>): Promise<string | null> {
-    return this.data.checkShapes(shapes);
+  async checkShapes(change: ShapeChange): Promise<string | null> {
+    return this.data.prepareShapes(change);
+  }
+
+  private async resolveShapes() {
+    const pending = this.data.pendingShapes;
+    if (!pending) return;
+    const observed = Date.now();
+    const current = await this.resolver().siteRowShapes(pending.siteId);
+    this.data.settleShapes(pending, current, observed);
   }
 
   async importSite(snapshot: SiteImport): Promise<{ readonly problem: string } | null> {
+    if (this.data.pendingShapes) await this.resolveShapes();
     return this.data.importSite(snapshot);
   }
 

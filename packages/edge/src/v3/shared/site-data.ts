@@ -18,6 +18,7 @@ import {
   rowData,
   rowShapeProblem,
   type RowShape,
+  type ShapeChange,
   ruleAllows,
   viewOf,
   type ActiveSiteBackend,
@@ -43,6 +44,7 @@ import {
   type UploadDeleteResult,
 } from "@kitshn/core/active-site";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
+import { canonicalJson } from "@kitshn/core/client";
 
 export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   scope      TEXT NOT NULL,
@@ -132,6 +134,7 @@ export const DATA_SCHEMAS = [
   ROWS_INDEX,
   UPLOADS_SCHEMA,
   ...USAGE_SCHEMAS,
+  "CREATE TABLE IF NOT EXISTS site_shapes (id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
@@ -238,6 +241,7 @@ export class SiteData {
   readonly #windows = new Map<string, { start: number; ms: number; count: number }>();
   /** The fields whose expression index this instance made already, so a read costs no `CREATE INDEX`. */
   readonly #indexed = new Set<string>();
+  #policy: ShapeChange | null = null;
 
   readonly sql: SiteSql;
   /** Open live sockets at the time of each event. */
@@ -247,12 +251,15 @@ export class SiteData {
     this.sql = sql;
     this.sockets = sockets;
     for (const schema of DATA_SCHEMAS) sql.all(schema);
+    const stored = sql.all<{ policy: string }>("SELECT policy FROM site_shapes WHERE id=1")[0];
+    if (stored) this.#policy = JSON.parse(stored.policy);
   }
 
   /** Forgets the memory of the instance, after its tables were dropped. */
   reset(): void {
     this.#windows.clear();
     this.#indexed.clear();
+    this.#policy = null;
     for (const schema of DATA_SCHEMAS) this.sql.all(schema);
   }
 
@@ -360,11 +367,59 @@ export class SiteData {
     }
   }
 
+  /** Pin both policies until the authority confirms which one survived the switch. */
+  prepareShapes(change: ShapeChange): string | null {
+    const prior = this.#policy;
+    if (
+      prior?.deadline &&
+      prior.deadline > Date.now() &&
+      canonicalJson(prior.after) !== canonicalJson(change.before) &&
+      canonicalJson(prior.after) !== canonicalJson(change.after)
+    )
+      return "Another row policy change is in progress.";
+    const changed = Object.fromEntries(
+      Object.entries(change.after).filter(
+        ([name, shape]) => canonicalJson(shape) !== canonicalJson(change.before[name] ?? null),
+      ),
+    );
+    const problem = this.checkShapes(changed);
+    if (problem) return problem;
+    if (change.deadline <= Date.now()) return "Row policy validation expired. Retry the change.";
+    this.#savePolicy(change);
+    return null;
+  }
+
+  #savePolicy(policy: ShapeChange) {
+    this.sql.all("INSERT OR REPLACE INTO site_shapes VALUES(1,?)", JSON.stringify(policy));
+    this.#policy = policy;
+  }
+
+  get pendingShapes() {
+    return this.#policy?.deadline ? this.#policy : null;
+  }
+
+  settleShapes(pending: ShapeChange, actual: Record<string, RowShape>, observed: number) {
+    if (this.#policy !== pending) return;
+    if (canonicalJson(actual) !== canonicalJson(pending.after) && observed < pending.deadline) return;
+    this.#savePolicy({ siteId: pending.siteId, after: actual, before: {}, deadline: 0 });
+  }
+
+  #shapeProblem(collection: string, data: SiteRow["data"]): string | null {
+    if (!this.#policy) return null;
+    for (const shapes of [this.#policy.after, this.#policy.before]) {
+      if (!Object.hasOwn(shapes, collection)) continue;
+      const problem = rowShapeProblem(shapes[collection]!, data);
+      if (problem) return problem;
+    }
+    return null;
+  }
+
   /** Inspect existing rows one at a time before accepting a tighter collection policy. */
   checkShapes(shapes: Readonly<Record<string, RowShape>>): string | null {
     for (const [collection, shape] of Object.entries(shapes)) {
       for (const stored of this.sql.iterate("SELECT data_json FROM rows WHERE collection = ?", collection)) {
-        const problem = rowShapeProblem(shape, JSON.parse(String(stored["data_json"])));
+        const checked = rowData(JSON.parse(String(stored["data_json"])), shape);
+        const problem = "problem" in checked ? checked.problem : null;
         if (problem) return `An existing row in ${collection} does not match. ${problem}`;
       }
     }
@@ -494,6 +549,8 @@ export class SiteData {
         };
       const data = rowData(change.data, write.shape);
       if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
+      const invalid = this.#shapeProblem(collection, data.data);
+      if (invalid) return { ok: false, reason: "invalid", message: invalid };
       const row: SiteRow = {
         collection,
         id,
@@ -547,6 +604,8 @@ export class SiteData {
     }
     const data = rowData(value, write.shape);
     if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
+    const invalid = this.#shapeProblem(collection, data.data);
+    if (invalid) return { ok: false, reason: "invalid", message: invalid };
     this.sql.all(
       "UPDATE rows SET data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",
       data.json,
@@ -709,6 +768,10 @@ export class SiteData {
   importSite(snapshot: SiteImport): { readonly problem: string } | null {
     const problem = importProblem(snapshot);
     if (problem !== null) return { problem };
+    for (const row of snapshot.rows ?? []) {
+      const problem = this.#shapeProblem(row.collection, row.data);
+      if (problem) return { problem };
+    }
     this.sql.transaction(() => {
       if (snapshot.kv !== undefined) {
         this.sql.all("DELETE FROM kv");

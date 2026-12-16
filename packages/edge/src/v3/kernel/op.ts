@@ -1035,6 +1035,7 @@ export function gate(
     hash: string;
     requirements: readonly Requirement[];
     verifiedFile?: string;
+    recheckOnly?: boolean;
     oneTimeReview?: () => readonly string[];
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
@@ -1143,6 +1144,7 @@ export function gate(
     command?.requireExactAsk(approval.id);
     return { kind: "run", approval };
   }
+  if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
   if (anonymous && retry) {
     const pending = store.findPendingAsk(
       storage.sql,
@@ -1337,13 +1339,34 @@ async function runPlugin(
       );
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
+  const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
-  if (used !== null || plugins.command)
+  if (!siteConfig && (used !== null || plugins.command))
     storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
       plugins.command?.dispatch(used?.id);
     });
   const context: OpContext = {
+    ...(siteConfig
+      ? {
+          authorizeSiteCommit: () => {
+            if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
+            const at = Date.now();
+            const fresh = gate(
+              storage,
+              loadGraph(sql),
+              caller,
+              { op: name, text: reviewText, hash, requirements: call.requirements, recheckOnly: true },
+              false,
+              at,
+            );
+            if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
+              throw new OpFailure("refused", "Site authority changed during validation.");
+            if (used) markUsed(sql, used.id as AskId, at);
+            plugins.command?.dispatch(used?.id);
+          },
+        }
+      : {}),
     ...(verifiedFile
       ? {
           canActivate: () => {

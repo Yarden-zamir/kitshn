@@ -6,7 +6,7 @@
 // Kept releases make `site.rollback` a swap of the link. A site with the `data` capability also answers `/_kitshn/*`
 // from its `site.db` (`site-active.ts`); a site without it opens no SQLite file.
 import { createHash } from "node:crypto";
-import { type CardId, jobSpecHash, RELEASE_TAG } from "@kitshn/core/client";
+import { type CardId, jobSpecHash, RELEASE_TAG, LEASE_MS, canonicalJson } from "@kitshn/core/client";
 import { Schema } from "effect";
 import {
   existsSync,
@@ -21,7 +21,14 @@ import {
   symlinkSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { ACTIVE_PREFIX, RowShapeSchema, SLUG_PATTERN, MAX_COLLECTIONS } from "@kitshn/core/active-site";
+import {
+  ACTIVE_PREFIX,
+  RowShapeSchema,
+  SLUG_PATTERN,
+  MAX_COLLECTIONS,
+  rowShapes,
+  type ShapeChange,
+} from "@kitshn/core/active-site";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
@@ -269,10 +276,21 @@ export function sitePlugin({
   >();
   /** The open `site.db` of each site with `data`, opened at its first `/_kitshn/*` request. */
   const backends = new Map<CardId, MachineSiteBackend>();
+  // A preflight of a new static Site must not create an empty database or backup.
+  const pendingEmpty = new Map<CardId, ShapeChange>();
   const backendOf = (cardId: CardId) => {
     let backend = backends.get(cardId);
     if (backend === undefined) {
       backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId);
+      const pending = pendingEmpty.get(cardId);
+      if (pending && pending.deadline > Date.now()) {
+        const problem = backend.data.prepareShapes(pending);
+        if (problem) {
+          backend.close();
+          throw new Error(problem);
+        }
+      }
+      pendingEmpty.delete(cardId);
       backends.set(cardId, backend);
     }
     return backend;
@@ -307,6 +325,12 @@ export function sitePlugin({
     const visit = await visitOf(grants, access, cardId, config, visible, keys);
     if (visit === null) return null;
     const backend = backendOf(cardId);
+    const pending = backend.data.pendingShapes;
+    if (pending) {
+      const latest = activeConfigOfGrants(grants, cardId);
+      if (!latest) return new Response("Site unavailable.", { status: 503 });
+      backend.data.settleShapes(pending, rowShapes(latest), Date.now());
+    }
     const response = await serveActive(visible, visit, backend);
     const viewer = upgradeOf(response);
     if (viewer === undefined) return response;
@@ -531,13 +555,36 @@ export function sitePlugin({
         level: "control",
         async run(context) {
           const cardId = cardOf(context, "site.check_shapes");
-          const shapes = decode(
-            Schema.Record(Schema.String.check(Schema.isPattern(SLUG_PATTERN)), RowShapeSchema).check(
-              Schema.isMaxProperties(MAX_COLLECTIONS),
-            ),
+          const shapes = Schema.Record(
+            Schema.String.check(Schema.isPattern(SLUG_PATTERN)),
+            RowShapeSchema,
+          ).check(Schema.isMaxProperties(MAX_COLLECTIONS));
+          const request = decode(
+            Schema.Struct({ siteId: Schema.String, before: shapes, after: shapes, deadline: Schema.Int }),
             context.input,
           );
-          return { problem: backendOf(cardId).data.checkShapes(shapes) };
+          if (request.siteId !== cardId || request.deadline <= Date.now())
+            throw new Error("Invalid Site validation request.");
+          const change = { ...request, deadline: request.deadline + LEASE_MS };
+          if (!hasDatabase(siteDataOf(siteFolderOf(data, cardId)))) {
+            for (const [id, pending] of pendingEmpty)
+              if (pending.deadline <= Date.now()) pendingEmpty.delete(id);
+            const prior = pendingEmpty.get(cardId);
+            if (
+              prior &&
+              canonicalJson(prior.after) !== canonicalJson(change.before) &&
+              canonicalJson(prior.after) !== canonicalJson(change.after)
+            )
+              return { problem: "Another row policy change is in progress." };
+            pendingEmpty.set(cardId, change);
+            return { problem: null };
+          }
+          const existing = backends.has(cardId);
+          try {
+            return { problem: backendOf(cardId).data.prepareShapes(change) };
+          } finally {
+            if (!existing) closeBackend(cardId);
+          }
         },
       },
       "site.release_ready": {

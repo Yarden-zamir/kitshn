@@ -58,7 +58,12 @@ export interface SiteConfig {
   /** Whether a Member exists, for the recipients of `notify`. */
   readonly memberExists: (memberId: string) => boolean;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
-  readonly configure: (cardId: CardId, active: ActiveConfig, memberId: MemberId) => Promise<string>;
+  readonly configure: (
+    cardId: CardId,
+    active: ActiveConfig,
+    memberId: MemberId,
+    authorize: () => void,
+  ) => Promise<string>;
 }
 
 /** `state` is the document of `/_kitshn/state`; any other key is a shared KV key. */
@@ -243,7 +248,14 @@ export function sitePlugin(config: SiteConfig): Plugin {
         async run(context, input) {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
           const active = withGrants(input.cardId, input.active, context.caller.memberId);
-          return { changeId: await config.configure(input.cardId, active, context.caller.memberId) };
+          return {
+            changeId: await config.configure(input.cardId, active, context.caller.memberId, () => {
+              if (!context.authorizeSiteCommit)
+                throw new PluginError("refused", "Missing Site authorization.");
+              context.authorizeSiteCommit();
+              withGrants(input.cardId, input.active, context.caller.memberId);
+            }),
+          };
         },
       }),
       deliveries: callOp({
