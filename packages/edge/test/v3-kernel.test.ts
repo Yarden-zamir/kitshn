@@ -3583,6 +3583,51 @@ describe("plugin ops", () => {
 });
 
 describe("Cloudflare reconciler", () => {
+  it.each(["kit.example.com", "kitshn.account.workers.dev"])(
+    "preserves reserved SQLite rows during ordinary reconciliation on %s",
+    async (adminHost) => {
+      const object = await seed();
+      await runInDurableObject(stub(object), async (instance, state) => {
+        const sql = state.storage.sql;
+        const zone = adminHost.endsWith(".workers.dev") ? null : "example.com";
+        for (const [kind, key] of [
+          ["access_app", ":mcp-oauth"],
+          ["access_policy", ":mcp-oauth:bypass"],
+        ] as const)
+          sql.exec(
+            "INSERT INTO cf_objects (kind,key,desired,applied) VALUES (?,?,NULL,?)",
+            kind,
+            key,
+            JSON.stringify({ id: key, aud: "", body: { name: "kitshn mcp oauth" } }),
+          );
+        const rows = () =>
+          ["access_app", "access_policy"]
+            .flatMap((kind) => cfObjectsOfKind(sql, kind))
+            .filter((row) => row.key.startsWith(":mcp-oauth"));
+        const before = rows();
+        expect(before).toHaveLength(2);
+        await reconcileCloudflare({
+          sql,
+          graph: loadGraph(sql),
+          registry: createRegistry([]),
+          now: Date.now(),
+          expired: [],
+          config: {
+            client: instance.cf,
+            zone,
+            zoneId: zone ? "zone-1" : "",
+            adminHost,
+            edgeScript: "kitshn",
+            tunnelOf: () => null,
+            teamName: null,
+            reservedHosts: new Set([adminHost]),
+          },
+        });
+        expect(rows()).toEqual(before);
+        expect(instance.cf.calls.some((call) => call.id?.startsWith(":mcp-oauth"))).toBe(false);
+      });
+    },
+  );
   it("keeps an existing primary apex Site's route, DNS and Access through upgrade", async () => {
     const object = await seed();
     await runInDurableObject(stub(object), async (instance, state) => {
@@ -4954,6 +4999,13 @@ describe("parity routes", () => {
         );
       adopted("app:old:old.example.com", "cf-old");
       adopted("policy:old", "cf-policy");
+      // Path-only public applications never have Access sessions.
+      for (const key of [":public-op", ":mcp-oauth"])
+        sql.exec(
+          "INSERT OR REPLACE INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, NULL, ?)",
+          key,
+          JSON.stringify({ id: "cf-" + key, aud: "", body: { name: "kitshn " + key } }),
+        );
     });
     const again = await send(object, "ana", "POST", "/api/sessions/sign-out-all");
     expect(again.body).toEqual({

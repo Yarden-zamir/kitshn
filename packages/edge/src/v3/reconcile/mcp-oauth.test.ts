@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcile } from "./engine.ts";
-import { partitionMcpStore, planMcpOAuth, retireMissingMcpRows } from "./mcp-oauth.ts";
+import { reconcileMcpAccess, partitionMcpStore, planMcpOAuth, retireMissingMcpRows } from "./mcp-oauth.ts";
 import { FakeCloudflare, MemoryStore, T0, plan, wire, world } from "./testkit.ts";
 
 const host = "kitshn.example.com";
@@ -448,4 +448,132 @@ it("finishes disable after a lost app delete reply by removing only the policy",
   expect(client.calls).toEqual([{ op: "remove", kind: "access_policy", id: ids.policy }]);
   expect(store.list("access_policy")).toEqual([]);
   expect(store.list("access_app")).toEqual([]);
+});
+
+function lifecycle() {
+  const store = new MemoryStore();
+  const client = new FakeCloudflare();
+  const settings = { adminHost: host, adminId: "admin", ownerEnabled: true, pauseMode: "off" as const };
+  let listing = inventory([admin()]);
+  const run = (budget = 40, onList = () => {}, now = T0) =>
+    reconcileMcpAccess({
+      store,
+      client,
+      now,
+      budget,
+      settings: () => settings,
+      inventory: async (limit) => {
+        if (limit < 2) return { inventory: null, calls: 0 };
+        onList();
+        return { inventory: listing, calls: 2 };
+      },
+    });
+  return {
+    run,
+    store,
+    client,
+    settings,
+    list: (apps: unknown[], policies: unknown[]) => {
+      listing = inventory(apps, policies);
+    },
+  };
+}
+it("shares the call budget, converges and finishes cleanup after a lost deletion reply", async () => {
+  const { run, settings, client, store, list } = lifecycle();
+  settings.ownerEnabled = false;
+  expect(await run()).toMatchObject({ calls: 0, settled: true });
+  settings.ownerEnabled = true;
+  expect(await run(3)).toMatchObject({ calls: 3, settled: false });
+  expect(client.take()).toEqual(["put access_policy"]);
+  const savedPolicy = { ...policy, id: "access_policy-1" };
+  list([admin()], [savedPolicy]);
+  expect(await run(3)).toMatchObject({ calls: 3, settled: true });
+  expect(client.take()).toEqual(["put access_app"]);
+  list([admin(), { ...app, id: "access_app-2", policies: [savedPolicy] }], [savedPolicy]);
+  const writes = store.writes;
+  expect(await run()).toMatchObject({ calls: 2, settled: true });
+  expect(store.writes).toBe(writes);
+  settings.ownerEnabled = false;
+  client.fail((call) => call.op === "remove", 0);
+  expect(await run()).toMatchObject({ calls: 3, settled: false });
+  expect(client.take()).toEqual(["remove access_app"]);
+  client.heal();
+  list([], [savedPolicy]);
+  expect(await run()).toMatchObject({ calls: 3, settled: true });
+  expect(client.take()).toEqual(["remove access_policy"]);
+  expect(store.rows.size).toBe(0);
+});
+it.each([0, 408, 499, 500])("holds after an unanswered create (%i), including on disable", async (status) => {
+  for (const kind of ["access_policy", "access_app"]) {
+    const { run, settings, client, store } = lifecycle();
+    client.fail((call) => call.op === "put" && call.kind === kind, status);
+    expect(await run()).toMatchObject({ settled: false });
+    client.heal();
+    client.take();
+    const writes = store.writes;
+    for (const enabled of [true, false]) {
+      settings.ownerEnabled = enabled;
+      expect(await run()).toMatchObject({ status: "blocked", calls: 0 });
+    }
+    expect(client.take()).toEqual([]);
+    expect(store.writes).toBe(writes);
+  }
+});
+it("drops stale plans when settings or stored rows change during a listing", async () => {
+  const { run, settings, store, client } = lifecycle();
+  expect(
+    await run(40, () => {
+      settings.ownerEnabled = false;
+    }),
+  ).toMatchObject({ status: "blocked", calls: 2 });
+  settings.ownerEnabled = true;
+  expect(
+    await run(40, () =>
+      store.put({
+        kind: "access_app",
+        key: ":mcp-oauth",
+        desired: null,
+        applied: { id: "unknown" },
+        error: null,
+        retryAt: null,
+      }),
+    ),
+  ).toMatchObject({ status: "blocked", calls: 2 });
+  expect(await run()).toMatchObject({ status: "blocked", calls: 0 });
+  expect(client.take()).toEqual([]);
+});
+
+it("respects retry time after a definitive refusal and retries with fresh ownership evidence", async () => {
+  const { run, client } = lifecycle();
+  client.fail((call) => call.op === "put", 403);
+  expect(await run()).toMatchObject({ calls: 3, settled: false });
+  client.heal();
+  client.take();
+  expect(await run()).toMatchObject({ calls: 2, settled: false });
+  expect(client.take()).toEqual([]);
+  expect(await run(40, undefined, T0 + 3600000)).toMatchObject({ calls: 4, settled: true });
+  expect(client.take()).toEqual(["put access_policy", "put access_app"]);
+});
+
+it("holds without enough inventory budget and spends no effects on a listing-only run", async () => {
+  const { run, client, store } = lifecycle();
+  for (const limit of [-1, NaN, 0, 1])
+    expect(await run(limit)).toMatchObject({ status: "blocked", calls: 0 });
+  expect(store.writes).toBe(0);
+  expect(await run(2)).toMatchObject({ calls: 2, settled: false });
+  expect(client.calls).toEqual([]);
+});
+it.each([-1, NaN, 3])("holds before effects on invalid inventory accounting %s", async (calls) => {
+  const { store, client, settings } = lifecycle();
+  const result = await reconcileMcpAccess({
+    store,
+    client,
+    settings: () => settings,
+    now: T0,
+    budget: 2,
+    inventory: async () => ({ inventory: inventory([admin()]), calls }),
+  });
+  expect(result.status).toBe("blocked");
+  expect(store.writes).toBe(0);
+  expect(client.calls).toEqual([]);
 });

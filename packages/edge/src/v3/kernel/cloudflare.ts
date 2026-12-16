@@ -6,6 +6,7 @@ import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
+import { partitionMcpStore } from "../reconcile/mcp-oauth.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
 import {
   BACKOFF_BASE_MS,
@@ -626,7 +627,7 @@ export async function reconcileCloudflare(input: {
     console.warn(
       `v3 keeps the ingress, DNS and Access of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
     );
-  const objects = sqlCfObjectStore(sql);
+  const { ordinary: objects } = partitionMcpStore(sqlCfObjectStore(sql));
   // An absent desired row normally means delete. On workers.dev only /public/op belongs to this engine.
   if (!config.zoneId) {
     objects.get = () => null;

@@ -20,6 +20,8 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
+import { MCP_OAUTH_KEY } from "../reconcile/mcp-oauth.ts";
+import { PUBLIC_OP_KEY } from "../reconcile/plan.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks, askAudience, decodeSpec } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
@@ -821,7 +823,9 @@ async function signOutAll(context: ParityContext): Promise<Response> {
   // The reconciler's apps, then the v2 apps that the importer adopted (`app:<cardId>:<host>`) and the reconciler
   // has not replaced yet. One Access app counts once.
   const rows = [
-    ...store.cfObjectsOfKind(context.sql, "access_app"),
+    ...store
+      .cfObjectsOfKind(context.sql, "access_app")
+      .filter((row) => row.key !== PUBLIC_OP_KEY && row.key !== MCP_OAUTH_KEY),
     ...store.cfObjectsOfKind(context.sql, ACCESS_KIND).filter((row) => row.key.startsWith("app:")),
   ];
   const apps = [

@@ -1,37 +1,41 @@
-// Simulation only. No production caller, setting, Access read or route. Both custom zones and
-// kitshn.<account>.workers.dev still need provider verification. Preview hosts are unsupported.
-// Access can also match descendants (including the resource-specific discovery URL). Activation
-// needs an exact Worker dispatcher and a closed fallback for every other descendant.
-// No prefix fallback. /oauth/authorize, /mcp, /op and old hosts stay outside this plan.
-// A plan proves neither provider acceptance nor read-back of the policy or routing.
-import type { CfObjectStore } from "./engine.ts";
+// Provider provisioning stays disabled until consent, revocation and live verification are ready.
+import { MCP_ACCESS_PATHS as paths } from "../shared/mcp-paths.ts";
+import type { CfObject } from "../db/store.ts";
+import type { mcpInventory } from "./mcp-inventory.ts";
+import {
+  CALLS_PER_RUN,
+  decodeError,
+  reconcile,
+  sameJson,
+  type CfApiClient,
+  type CfObjectStore,
+} from "./engine.ts";
 import { Option, Schema } from "effect";
 import { ACCESS_NAME_PREFIX, type DesiredCfObject, type PlanInput } from "./plan.ts";
 
-const paths = [
-  "/.well-known/oauth-protected-resource",
-  "/.well-known/oauth-authorization-server",
-  "/oauth/register",
-  "/oauth/token",
-  "/oauth/revoke",
-  "/oauth/mcp",
-] as const;
-const key = ":mcp-oauth";
-const policyKey = `${key}:bypass`;
+export const MCP_OAUTH_KEY = ":mcp-oauth";
+const policyKey = `${MCP_OAUTH_KEY}:bypass`;
 const name = `${ACCESS_NAME_PREFIX}mcp oauth` as const;
 const policyName = `${name} bypass` as const;
 
+const policyBody = {
+  name: policyName,
+  decision: "bypass",
+  include: [{ everyone: {} }],
+  require: [],
+  exclude: [],
+} as const;
 function desired(host: string): DesiredCfObject[] {
   const destinations = paths.map((path) => ({ type: "public" as const, uri: host + path }));
   return [
     {
       kind: "access_policy",
       key: policyKey,
-      body: { name: policyName, decision: "bypass", include: [{ everyone: {} }], require: [], exclude: [] },
+      body: policyBody,
     },
     {
       kind: "access_app",
-      key,
+      key: MCP_OAUTH_KEY,
       body: {
         name,
         type: "self_hosted",
@@ -229,7 +233,7 @@ export function planMcpOAuth(input: Simulation): Plan {
 }
 
 const scopedKey = (kind: string) =>
-  kind === "access_app" ? key : kind === "access_policy" ? policyKey : null;
+  kind === "access_app" ? MCP_OAUTH_KEY : kind === "access_policy" ? policyKey : null;
 
 // Separate engines must each see only their own rows. A missing desired object means delete.
 // Use exact lookups for the two OAuth rows on both workers.dev and custom zones.
@@ -267,7 +271,7 @@ export function retireMissingMcpRows(
   plan: Extract<Plan, { status: "planned" }>,
 ): boolean {
   const missing = [
-    ["access_app", key, plan.absent?.app],
+    ["access_app", MCP_OAUTH_KEY, plan.absent?.app],
     ["access_policy", policyKey, plan.absent?.policy],
   ] as const;
   for (const [kind, id, expected] of missing) {
@@ -278,4 +282,87 @@ export function retireMissingMcpRows(
   }
   for (const [kind, id, expected] of missing) if (expected) store.remove(kind, id);
   return true;
+}
+
+const savedObject = Schema.decodeUnknownOption(
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    aud: Schema.String,
+    body: Schema.Unknown,
+    revoke: Schema.optionalKey(Schema.Literal(false)),
+  }),
+);
+
+// Read only the two reserved rows. An unanswered creation has no trusted identity. A failed
+// deletion retains its identity and can be resolved by a fresh listing.
+function savedAccess(app: CfObject | null, policy: CfObject | null): Simulation["applied"] {
+  function read(row: CfObject | null) {
+    if (!row) return null;
+    if (row.applied === null) return row.error === null || decodeError(row.error)?.refused ? null : undefined;
+    const value = Option.getOrUndefined(savedObject(row.applied));
+    return value?.id.trim() ? value : undefined;
+  }
+  const a = read(app),
+    p = read(policy);
+  if (a === undefined || p === undefined) return "unknown";
+  if (!p) return a ? "unknown" : { app: null, policy: null };
+  if (!sameJson(p.body, policyBody)) return "unknown";
+  if (!a) return { app: null, policy: p.id };
+  const body = a.body;
+  if (!body || typeof body !== "object" || !("domain" in body) || typeof body.domain !== "string")
+    return "unknown";
+  const host = body.domain.split("/")[0];
+  if (!host || !validHost(host)) return "unknown";
+  const expected = desired(host)[1];
+  if (expected?.kind !== "access_app") return "unknown";
+  const { policyKeys: _, ...fields } = expected.body;
+  if (!sameJson(body, { ...fields, policies: [{ id: p.id, precedence: 1 }] })) return "unknown";
+  return { app: a.id, policy: p.id, host };
+}
+
+// No production caller. A single serialized authority must own provider writes.
+// Recheck local state after listing and debit inventory and effects from one run budget.
+export async function reconcileMcpAccess(input: {
+  store: CfObjectStore;
+  client: CfApiClient;
+  now: number;
+  budget: number;
+  settings: () => Omit<Simulation, "applied" | "inventory">;
+  inventory: (budget: number) => ReturnType<typeof mcpInventory>;
+}) {
+  const { oauth: store } = partitionMcpStore(input.store);
+  const snapshot = () => ({
+    settings: input.settings(),
+    app: store.get("access_app", MCP_OAUTH_KEY),
+    policy: store.get("access_policy", policyKey),
+  });
+  const before = structuredClone(snapshot());
+  const applied = savedAccess(before.app, before.policy);
+  const blocked = (reason: string, calls = 0) => ({ status: "blocked" as const, reason, calls });
+  if (applied === "unknown") return blocked("unknown applied state");
+  const { ownerEnabled, pauseMode } = before.settings;
+  const active = ownerEnabled && pauseMode !== "lockdown";
+  const limit = Math.min(input.budget, CALLS_PER_RUN);
+  if (!Number.isSafeInteger(input.budget) || limit < 0) return blocked("invalid call budget");
+  const { inventory, calls } =
+    active || applied.app || applied.policy ? await input.inventory(limit) : { inventory: null, calls: 0 };
+  if (!Number.isSafeInteger(calls) || calls < 0 || calls > limit)
+    return blocked("invalid Access inventory accounting", limit);
+  if (!sameJson(before, snapshot())) return blocked("state changed during Access inventory", calls);
+  const plan = planMcpOAuth({ ...before.settings, applied, inventory });
+  if (plan.status === "blocked") return blocked(plan.reason, calls);
+  if (!retireMissingMcpRows(store, plan)) return blocked("applied rows changed", calls);
+  const result = await reconcile({
+    store,
+    client: input.client,
+    desired: plan.objects,
+    now: input.now,
+    maxCalls: limit - calls,
+  });
+  return {
+    status: "reconciled" as const,
+    calls: calls + result.calls,
+    settled: result.settled,
+    nextRetryAt: result.nextRetryAt,
+  };
 }
