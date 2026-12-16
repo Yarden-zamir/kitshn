@@ -27,13 +27,15 @@ import { isConnectedApp } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import {
+  InvalidShare,
   conditions,
+  lifetime,
   nameOf,
   reviewDiff,
   reviewAccess,
   titleOf,
-  saveShare,
-  savedShare,
+  saveShares,
+  savedShares,
   type PendingShare,
   type Intent,
   type Lookup,
@@ -90,7 +92,7 @@ function Address({
   const card = graph.cards.get(target.targetId);
   const release = snapshot.siteReleases[target.targetId];
   if (release?.state === "routing")
-    return <p className="share-note">Routing unconfirmed. Check the Site in Activity.</p>;
+    return <p className="share-note">Kitshn is checking this Site’s address. You can share access now.</p>;
   const automatic =
     release?.state === "confirmed" && release.active === release.revision && release.automatic;
   const address = card && cardFace(card).address;
@@ -266,8 +268,9 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   const { graph, snapshot, target, read, runCall, now, onClose, onNewMember, initial } = props;
   const key = "kitshn.share." + JSON.stringify([snapshot.viewer, targetKey(target)]);
   const [lookup, setLookup] = useState<Lookup | null>(null);
-  const [pending, setPending] = useState<PendingShare | null>(() => (initial ? null : savedShare(key)));
-  const [intent, setIntent] = useState<Intent | null>(initial ?? pending);
+  const [requests, setRequests] = useState(() => savedShares(key));
+  const [intent, setIntent] = useState<Intent | null>(initial ?? null);
+  const pending = requests.find((r) => r.requestId === intent?.requestId);
   const [review, setReview] = useState<Impact | null>(null);
   const [editor, setEditor] = useState<"invite" | "advanced" | Wire | null>(null);
   const [error, setError] = useState("");
@@ -279,6 +282,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   const installation = target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
   const privateRoom = target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID;
   const refresh = () => {
+    setRetry(false);
     setError("");
     setReview(null);
     setLookup(null);
@@ -344,36 +348,88 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
     setReview(null);
     setIntent({ call, before, requestId: crypto.randomUUID() });
   };
-  const remember = (item: PendingShare | null) => {
-    setPending(item);
-    saveShare(key, item);
+  const remember = (item: PendingShare | null, id = pending?.askId) => {
+    const next = requests.filter((r) => r.askId !== id && r.askId !== item?.askId);
+    if (item) next.unshift(item);
+    setRequests(next);
+    saveShares(key, next);
     setRetry(false);
+  };
+  const cancel = async (id: AskId) => {
+    setBusy(true);
+    try {
+      const result = await runCall({ name: "ask.cancel", input: { askId: id } });
+      if (!result.ok && "error" in result && result.error.code === "invalid") {
+        await check(id);
+        return;
+      }
+      if (!result.ok && !("error" in result && result.error.code === "not-found")) {
+        setStatus("Cancellation unconfirmed. Check the approval before continuing.");
+        return;
+      }
+      remember(null, id);
+      setStatus(result.ok ? "Request cancelled." : "Request no longer available.");
+      refresh();
+    } catch {
+      setStatus("Cancellation unconfirmed. Check the approval before continuing.");
+    } finally {
+      setBusy(false);
+    }
   };
   const check = async (id: AskId) => {
     setBusy(true);
     try {
       const answer = await runCall({ name: "ask.read", input: { askId: id } });
-      if (!answer.ok && "error" in answer && ["not-found", "refused"].includes(answer.error.code)) {
+      if (!answer.ok && "error" in answer && answer.error.code === "not-found") {
         setStatus("Approval unavailable. Check current access.");
-        remember(null);
+        remember(null, id);
         refresh();
         return;
       }
+      if (!answer.ok && "error" in answer) {
+        setStatus(answer.error.message);
+        return;
+      }
       if (!answer.ok || !("next" in answer.data)) throw Error();
+      setError("");
       setStatus(answer.data.next);
       const action = answer.data.nextAction;
       if (action?.kind === "stop" || (action?.kind === "verify" && action.reason !== "paused")) {
-        remember(null);
+        remember(null, id);
         refresh();
+      } else if (action?.kind === "retryExact" && !pending) {
+        setStatus("Already approved. Resume the request to check the change.");
       } else if (action?.kind === "retryExact" && pending) {
-        const fresh = await reviewAccess(read, snapshot.viewer, target, pending);
+        setStatus("");
+        if (
+          pending.call.name === "wire.set" &&
+          pending.call.input.endsAt !== null &&
+          pending.call.input.endsAt <= Date.now()
+        ) {
+          remember(null);
+          setError("The sharing deadline passed. Choose a future time.");
+          return;
+        }
+        let fresh: Impact;
+        try {
+          fresh = await reviewAccess(read, snapshot.viewer, target, pending);
+        } catch (error) {
+          if (error instanceof InvalidShare) remember(null, id);
+          setError(error instanceof Error ? error.message : "Could not review the approved change.");
+          return;
+        }
         if (fresh.impactId !== pending.impactId) {
+          remember(null, id);
           setError("Access changed since approval. Review the current Wires.");
           return;
         }
+        setError("");
         setReview(fresh);
         setRetry(true);
-      } else setRetry(false);
+      } else {
+        setRetry(false);
+        if (error && pending) setVersion((v) => v + 1);
+      }
     } catch {
       setStatus("Could not check approval. Try again.");
     } finally {
@@ -466,9 +522,15 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
           <p role="alert" className="share-warning">
             {error}
           </p>
+          {pending && (
+            <Button disabled={busy} onClick={() => void check(pending.askId)}>
+              Check approval
+            </Button>
+          )}
           <Button
+            disabled={busy}
             onClick={() => {
-              remember(null);
+              setStatus("");
               refresh();
             }}
           >
@@ -495,6 +557,11 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                 {!pending && (
                   <p>This request is already waiting for approval. Finish it in the tab that started it.</p>
                 )}
+                {!retry && (
+                  <Button disabled={busy} onClick={() => void cancel(openAsk as AskId)}>
+                    Cancel request
+                  </Button>
+                )}
                 {pending && !retry && (
                   <Button disabled={busy} onClick={() => void check(pending.askId)}>
                     Check approval
@@ -511,7 +578,6 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               <Button
                 disabled={busy}
                 onClick={() => {
-                  remember(null);
                   setStatus("");
                   refresh();
                 }}
@@ -583,6 +649,37 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
       ) : lookup ? (
         <>
           <h3>Who has access</h3>
+          {requests.map((request) => (
+            <div className="share-note" key={request.askId}>
+              <p>
+                {request.call.name === "wire.set"
+                  ? (request.before ? "Edit access for " : "Share with ") +
+                    nameOf(graph, request.call.input.who) +
+                    " · " +
+                    request.call.input.level
+                  : "Remove access"}{" "}
+                ·{" "}
+                {request.call.name === "wire.set"
+                  ? lifetime(request.call.input.endsAt)
+                  : nameOf(graph, request.before?.who ?? "")}
+              </p>
+              <div className="share-line">
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setStatus("");
+                    setReview(null);
+                    setIntent(request);
+                  }}
+                >
+                  Resume approval
+                </Button>
+                <Button disabled={busy} onClick={() => void cancel(request.askId)}>
+                  Cancel request
+                </Button>
+              </div>
+            </div>
+          ))}
           {lookup.grants.some(
             (g) => g.leafId === EVERYONE_MEMBER_ID && g.ops === null && g.asks === null,
           ) && (

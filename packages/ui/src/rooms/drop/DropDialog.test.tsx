@@ -1,3 +1,5 @@
+import { buildGraph, isZoneCard } from "@kitshn/core/client";
+import { demoGraph } from "../demo.ts";
 import type { CardId, RoomId } from "@kitshn/core/client";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -329,5 +331,84 @@ it("keeps the draft blocked when another member must ask an owner", async () => 
   expect(screen.queryByText("Cloudflare permissions")).toBeNull();
   await user.click(screen.getByText("Keep draft"));
   expect(screen.getByText("Deploy Site").hasAttribute("disabled")).toBe(true);
+  expect(site.run).not.toHaveBeenCalled();
+});
+
+it("retains existing suggestions after an owner refusal and only offers repair on the selected upload", async () => {
+  const site = choice({
+    id: "files:site",
+    label: "Site",
+    optionalInput: ["hostname"],
+    suggestHostnames: (_, zones = ["garden.example"]) => zones.map((z) => "lunch." + z),
+  });
+  const worker = choice({ id: "worker", label: "Worker" });
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ problem: "owner", bound: true }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ problem: "owner" }, { status: 403 }));
+  const { user } = setup([worker, { ...site, unavailable: "Check storage", afterStorageRepair: site }]);
+  expect(screen.queryByText("Review Site storage")).toBeNull();
+  await user.click(screen.getByRole("button", { name: /Site Unavailable/ }));
+  await user.click(screen.getByText("Review Site storage"));
+  await screen.findByText(/Storage is connected/);
+  await user.click(screen.getByText("Return to draft"));
+  await user.click(screen.getByText("Publishing domains"));
+  await screen.findByText(/Ask an owner/);
+  await user.click(screen.getByText("Return to draft"));
+  expect(screen.getByRole("button", { name: "Use lunch.garden.example" })).toBeTruthy();
+  expect(site.run).not.toHaveBeenCalled();
+});
+
+it("keeps a verified repair on native dialog dismissal", async () => {
+  const site = choice({ id: "files:site", label: "Site" });
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({
+      checked: 1,
+      storage: "verified",
+      zones: [],
+      available: [],
+      affected: [],
+      bucket: "present",
+      worker: "readable",
+    }),
+  );
+  const { user } = setup([{ ...site, unavailable: "Check storage", afterStorageRepair: site }]);
+  await user.click(screen.getByText("Review Site storage"));
+  await screen.findByText("Verified");
+  (screen.getByRole("dialog") as HTMLDialogElement).close();
+  expect((await screen.findByText("Deploy Site")).hasAttribute("disabled")).toBe(false);
+  expect(site.run).not.toHaveBeenCalled();
+});
+
+it("uses only live visible Zone Cards and the current storage binding after a map refresh", async () => {
+  const source = demoGraph(Date.UTC(2026, 11, 1));
+  const original = buildGraph({ ...source, cards: source.cards.filter((c) => !isZoneCard(c)) });
+  const site = choice({
+    id: "files:site",
+    label: "Site",
+    optionalInput: ["hostname"],
+    suggestHostnames: (_, zones = []) => zones.map((z) => "lunch." + z),
+  });
+  const props = {
+    candidates: [{ ...site, unavailable: "Check storage", afterStorageRepair: site }],
+    roomId: ROOM,
+    ops,
+    onClose: vi.fn(),
+    onDone: vi.fn(),
+  };
+  const view = render(<DropDialog {...props} graph={original} />);
+  expect(screen.getByText("Review Site storage")).toBeTruthy();
+  view.rerender(<DropDialog {...props} storageBound graph={original} />);
+  expect(screen.queryByText("Review Site storage")).toBeNull();
+  const user = userEvent.setup();
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ problem: "owner", bound: true }, { status: 403 }),
+  );
+  await user.click(screen.getByText("Publishing domains"));
+  await screen.findByText(/add the publishing domain/);
+  view.rerender(<DropDialog {...props} storageBound graph={buildGraph(source)} />);
+  (screen.getByRole("dialog") as HTMLDialogElement).close();
+  expect(await screen.findByRole("button", { name: "Use lunch.example.com" })).toBeTruthy();
+  view.rerender(<DropDialog {...props} storageBound graph={original} />);
+  expect(screen.queryByRole("button", { name: "Use lunch.example.com" })).toBeNull();
   expect(site.run).not.toHaveBeenCalled();
 });

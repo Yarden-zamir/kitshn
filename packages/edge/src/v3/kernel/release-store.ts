@@ -1,15 +1,20 @@
 import {
+  PLACE_EDGE_ID,
   canonicalJson,
   compileAccess,
+  cardTarget,
+  effectiveAudience,
   placeIngress,
   type CardId,
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
+import { createHash } from "node:crypto";
+import { loadGraph } from "./graph.ts";
 import { ingressOf, type daemonTunnels } from "./hosts.ts";
 import { routesSite, lanCardsOf, type Plan } from "../reconcile/plan.ts";
 
-export function routeEvidence(graph: Graph, id: CardId, now: number) {
+export function routeEvidence(graph: Graph, id: CardId, now: number, reviewed = false) {
   const card = graph.cards.get(id)!;
   const place = card.placeId && graph.cards.get(card.placeId);
   return canonicalJson({
@@ -17,6 +22,14 @@ export function routeEvidence(graph: Graph, id: CardId, now: number) {
     ingress: place ? placeIngress(place) : null,
     workload: card.capabilities.workload?.version,
     data: card.capabilities.data?.version,
+    // A reviewed Wire can change without changing the compiled login policy.
+    ...(reviewed
+      ? {
+          audience: createHash("sha256")
+            .update(canonicalJson(effectiveAudience(graph, cardTarget(id), now)))
+            .digest("hex"),
+        }
+      : {}),
     access: compileAccess(graph, id, now),
   });
 }
@@ -92,12 +105,21 @@ export function observeSiteRoutes(
   now: number,
   settled: (hosts: readonly string[]) => boolean,
 ) {
+  let confirmed = false;
+  const fresh = pending.length ? loadGraph(sql) : null;
   for (const row of pending) {
-    const { hostnames, retire, tunnelId } = JSON.parse(row.plan) as {
+    const { hostnames, retire, tunnelId, placeId, managesData, automatic, reviewed } = JSON.parse(
+      row.plan,
+    ) as {
+      automatic?: unknown;
+      reviewed?: boolean;
       hostnames: string[];
+      placeId: CardId;
+      managesData: boolean;
       retire: unknown;
       tunnelId: string | null;
     };
+    if (automatic && !hostnames.length) continue;
     const card = graph.cards.get(row.card_id);
     const local = retire === null && (!hostnames.length || lanCardsOf(graph).has(row.card_id));
     // routesSite checks the socket and DNS agree. The matching tunnel must also be the approved one.
@@ -121,7 +143,30 @@ export function observeSiteRoutes(
           approvedTunnel &&
           (row.socket === null || endpoint !== null) &&
           routesSite(plan, row.card_id, hostnames, edgeScript, endpoint)));
-    const evidence = verified ? routeEvidence(graph, row.card_id, now) : null;
+    const evidence = verified ? routeEvidence(graph, row.card_id, now, reviewed) : null;
+    // A provider reply can arrive after a Wire edit. Never confirm the old audience.
+    if (
+      evidence &&
+      hostnames.length &&
+      !automatic &&
+      !retire &&
+      !managesData &&
+      placeId === PLACE_EDGE_ID &&
+      fresh?.cards.has(row.card_id) &&
+      routeEvidence(fresh, row.card_id, Date.now(), reviewed) === evidence
+    ) {
+      if (
+        sql.exec(
+          "UPDATE site_releases SET state='confirmed',routed_at=? WHERE revision=? AND current=1 AND state='routing' AND activated=? AND (routed_at IS NULL OR routed_at<=?)",
+          now,
+          row.revision,
+          evidence,
+          now,
+        ).rowsWritten
+      )
+        confirmed = true;
+      continue;
+    }
     sql.exec(
       "UPDATE site_releases SET plan=json_set(plan, '$.routedService', ?), routed_at=CASE WHEN activated=? THEN ? ELSE NULL END WHERE revision=? AND current=1 AND state IN ('routing','cleanup') AND (routed_at IS NULL OR routed_at<=?)",
       endpoint,
@@ -131,6 +176,7 @@ export function observeSiteRoutes(
       now,
     );
   }
+  return confirmed;
 }
 
 // Reserve the address of a new Site without exposing legacy objects that share its card id.

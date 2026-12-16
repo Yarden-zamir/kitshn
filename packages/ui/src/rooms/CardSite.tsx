@@ -1,8 +1,8 @@
 // The site part of the card panel: the live preview or the social preview of the card's address, and the Display
 // settings of its tile (`ui_layout`).
 import type { Card, Graph } from "@kitshn/core/client";
-import { useState, type ReactNode } from "react";
-import { useConnection } from "../panels/Connection.tsx";
+import { useContext, useState, type ReactNode } from "react";
+import { PreviewViewer } from "../panels/Connection.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
@@ -44,9 +44,17 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
   const livePreview = display?.livePreview ?? "auto";
   const liveAllowed = canTryLive(address, meta, livePreview);
   const src = frameSrc(address, meta);
-  const connection = useConnection(card.placeId ?? card.id);
-  const app =
-    src && card.placeId && !/[?#]/.test(src) ? connection?.app(JSON.stringify([card.id, src])) : undefined;
+  const viewer = useContext(PreviewViewer);
+  const [preview, setPreview] = useState<{
+    viewer: string | undefined;
+    card: string;
+    src: string;
+    at: number;
+  }>();
+  const attempt =
+    preview && preview.viewer === viewer && preview.card === card.id && preview.src === src
+      ? preview.at
+      : undefined;
 
   const refreshButton = (
     <Tooltip content={REFRESH_TIP}>
@@ -73,7 +81,9 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
         src={src}
         title={title}
         variant="detail"
-        onAttempt={app?.observe}
+        onAttempt={() => {
+          if (!/[?#]/.test(src)) setPreview({ viewer, card: card.id, src, at: Date.now() });
+        }}
         actions={
           <>
             {refreshButton}
@@ -119,10 +129,10 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
     <section className="card-site" aria-label={`Site of ${title}`}>
       <div className="label">Site</div>
       {body}
-      {app?.attempt && liveAllowed && !summary && (
+      {attempt && liveAllowed && !summary && (
         <p className="ops-meta muted">
-          App route unknown · Preview attempted at {new Date(app.attempt).toLocaleTimeString()}. The browser
-          hides the response.
+          App route unknown · Preview attempted at {new Date(attempt).toLocaleTimeString()}. The browser hides
+          the response.
         </p>
       )}
     </section>

@@ -21,7 +21,7 @@ The local preview shows a static view of the front page with inline styles. Scri
 Open **Room** to browse Folders. The arrow expands a branch without selecting it. Check the audience after changing Rooms. Kitshn checks inherited access even if you cannot see every Wire. A public Room requires explicit confirmation. Choosing an address never adds a Wire.
 
 - **Automatic** gives a public static Site its own Cloudflare `workers.dev` address. Drop HTML, Markdown or a folder with an `index.html` at its root or inside `dist`. Each Site uses one Worker, including while a deleted Site is recoverable. The counter shows this installation’s limit. Cloudflare account limits still apply.
-- **Custom domain** uses a connected domain. You need permission to use its Zone Card. Choose this for private sign-in or an Active Site.
+- **Custom domain** uses a connected domain. You need permission to use its Zone Card. Kitshn checks the domain before creating the Card and again when you deploy. Choose this for private sign-in or an Active Site.
 - **Save without a link** keeps the Site on the map with the Room’s existing access. Use this for restricted content without a domain.
 
 Choose **Publish Site**. For an automatic address, **Copy link** appears after this browser reaches the current revision. If routing is unconfirmed, choose **Check routing**. Keep the same release. Later, open the Card or **⋯ → Share** and choose **Check automatic address**. A browser challenge or a different revision keeps **Copy link** hidden. Renaming the Card keeps the address. Removing public access closes live reads. People can keep copies they already saved.
@@ -36,7 +36,7 @@ Choose **Invite someone** for a person who can already sign in. The default is *
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
 - For a new person, an owner must complete enrollment. If you cannot enroll them, copy the request and send it privately to an owner.
-- If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. If the outcome is uncertain, check the current Wires and Activity first.
+- If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
 - **Manage access → Make public** adds a View Wire for Everyone. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
 
@@ -47,9 +47,9 @@ Choose **Review removal** to see which grants remain. **Remove Wire** removes on
 Open **Activity → Needs attention** or the Site Card with the same login. Kitshn keeps the reviewed audience and destination with the file list and checksums on the server. Check who will see the files before continuing. If the Room or access changed, cancel the pending deployment and review the new destination. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
 
 - **Check approval** follows the existing Ask. After approval, continue with the original login. If approval expires before activation, request fresh approval.
-- **Check upload** lists missing files. Choose the original HTML file, Markdown document or folder, including the parent of `dist/` if that was your drop. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.
-- **Activate Site** uses the staged files. **Routing unconfirmed** means the revision switched and the route still needs verification. Use **Check routing**. If cleanup is pending, retry cleanup before another deployment.
-- **Cancel deployment** stops a pending drop. A created Card and uploaded files remain. After activation, check the active revision before making another change.
+- **Check upload** lists missing files. Choose the original HTML file, Markdown document or folder, including either `dist/` or its parent for a built Site. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.
+- **Activate Site** uses the staged files. A static Site saved without a link finishes here. **Routing unconfirmed** means the revision switched and Kitshn is checking the address. The map offers the link once the route is confirmed. Use **Check routing** to retry after an interruption. If cleanup is pending, retry cleanup before another deployment.
+- **Cancel deployment** stops a pending drop. The Card and staged files remain. The Card accepts only releases. A new drop creates another Card. After activation, check the active revision before making another change.
 
 This recovery path covers new static Sites on edge storage. Check an existing mutable file or visitor-choice Site before repeating its upload. Resume a repository deployment in its workflow. A machine Site may need its entire bundle again.
 

@@ -3,6 +3,7 @@ import {
   DEPLOY_SESSION_PATH,
   SESSION_PATH,
   fresh,
+  localConnection,
   probeRelay,
   probeSession,
   routeText,
@@ -11,9 +12,8 @@ import {
   type RouteScope,
   type RouteResult,
 } from "@kitshn/core/client";
-import { clientRoutes, routeKind } from "./route-activity.ts";
 import { EXIT, nameWithId, usage } from "./common.ts";
-import { findPlace, readState, sessionRoute, type Remote } from "./remote.ts";
+import { findPlace, readState, availableSessionRoute, type Remote } from "./remote.ts";
 import type { Fetch } from "./client.ts";
 import type { SessionRoute } from "./session.ts";
 
@@ -76,6 +76,7 @@ export async function connection(remote: Remote, name: string, json: boolean) {
     (machine.connected ? (machine.protocol === "legacy" ? "legacy" : "connected") : "disconnected");
   const host = state.zone ? sessionHostname(placeId, state.zone) : null;
   const generation = info?.generation;
+  const tunnel = info ? localConnection(info).tunnel : null;
   let result: RouteResult = { outcome: "unavailable" };
   let kind: RouteScope["route"] | null = null;
   let attemptedAt: number | null = null;
@@ -83,32 +84,31 @@ export async function connection(remote: Remote, name: string, json: boolean) {
   if (state.lockdown) result = { outcome: "lockdown" };
   else if (machine.checkAllowed === false) result = { outcome: "refused" };
   else if (generation && host && agent === "connected" && state.viewerId && machine.checkAllowed === true) {
-    const route = await sessionRoute(remote);
-    kind = routeKind(route);
-    const scope: RouteScope = {
-      viewer: state.viewerId,
-      machine: placeId,
-      generation,
-      operation: "session",
-      route: kind,
-      destination: host,
-    };
-    const evidence = clientRoutes(remote.client)!;
-    await evidence.check(scope, () => check(remote, route, scope));
-    const observation = evidence.read(scope)!;
-    attemptedAt = observation.attemptedAt;
-    result = { outcome: observation.outcome, ...(observation.http ? { http: observation.http } : {}) };
-    const after = await readState(remote.client, { _passive: true });
-    const current = after.places.find((place) => place.placeId === placeId);
-    stale =
-      after.viewerId !== state.viewerId ||
-      after.zone !== state.zone ||
-      current?.connection?.generation !== generation ||
-      !current.checkAllowed ||
-      after.lockdown ||
-      !fresh(attemptedAt, Date.now());
+    const route = await availableSessionRoute(remote);
+    if (!route) result = { outcome: "login" };
+    else {
+      kind = route.kind === "relay" ? "ci-relay" : route.kind === "link" ? "local-link" : "direct";
+      const scope: RouteScope = {
+        viewer: state.viewerId,
+        machine: placeId,
+        generation,
+        operation: "session",
+        route: kind,
+        destination: host,
+      };
+      attemptedAt = Date.now();
+      result = await check(remote, route, scope);
+      const after = await readState(remote.client, { _passive: true });
+      const current = after.places.find((place) => place.placeId === placeId);
+      stale =
+        after.viewerId !== state.viewerId ||
+        after.zone !== state.zone ||
+        current?.connection?.generation !== generation ||
+        !current.checkAllowed ||
+        after.lockdown ||
+        !fresh(attemptedAt, Date.now());
+    }
   }
-  const tunnel = info?.tunnel ?? null;
   const at = (ms: number) => new Date(ms).toISOString();
   const label = stale ? "Stale · " + routeText[result.outcome] : routeText[result.outcome];
   const hint = stale

@@ -342,6 +342,17 @@ it.each(["migration", "purge"])(
       expect((await call("release.inspect", { requestId })).data).toMatchObject([
         { ...ref, state: "routing", destination: { public: true, host: automatic } },
       ]);
+      // Replacing a Wire leaves the compiled visitor policy unchanged, but invalidates the review.
+      deleteWire(sql, "public");
+      putWire(sql, { ...publicWire, id: "replacement" });
+      expect(await call("release.activate", ref)).toMatchObject({ ok: false });
+      expect(provider.writes).toHaveLength(1);
+      deleteWire(sql, "replacement");
+      putWire(sql, publicWire);
+      await map.alarm();
+      expect((await call("release.inspect", { requestId })).data).toMatchObject([
+        { ...ref, state: "routing", routedAt: null },
+      ]);
       provider.previews = true;
       expect(await call("release.activate", ref)).toMatchObject({ ok: false });
       provider.previews = false;
@@ -430,12 +441,18 @@ it.each(["migration", "purge"])(
           data: { state: "routing" },
         });
         expect((await map.visit(url)).status).toBe(200);
-        // The zone reconciler has its own provider fixtures. Supply its observed routing receipt.
-        sql.exec(
-          "UPDATE site_releases SET routed_at=? WHERE current=1 AND revision=?",
-          Date.now(),
-          moveRef.revision,
-        );
+        // The zone can settle independently. Only a successful managed check may confirm both.
+        await map.alarm();
+        expect((await call("release.inspect", { requestId: "migration" })).data).toMatchObject([
+          { ...moveRef, state: "routing", routedAt: expect.any(Number) },
+        ]);
+        map.stale = true;
+        expect(await call("release.activate", moveRef)).toMatchObject({
+          ok: true,
+          data: { state: "routing" },
+        });
+        expect(visibleReleases(sql, visible, () => true)[cardId]?.automatic).toBeUndefined();
+        map.stale = false;
         expect(await call("release.activate", moveRef)).toMatchObject({
           ok: true,
           data: { state: "confirmed" },

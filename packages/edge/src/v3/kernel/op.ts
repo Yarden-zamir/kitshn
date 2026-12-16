@@ -662,16 +662,17 @@ async function run(
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
-  const audience = draft ? dropAudience(loadGraph(storage.sql), caller.memberId, draft.roomId, now) : null;
+  const audience = draft
+    ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
+    : null;
   const review = draft?.siteDrop?.addressReview;
-  const [hash, joinCode, audienceHash, reviewedAudience] = await Promise.all([
+  const [hash, joinCode, reviewedAudience] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
       reviewed ?? (binding === null ? call.input : { input: call.input, binding }),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
-    audience ? askBinding(plugins.askKey, "site.drop", audience) : null,
     review && draft && audience
       ? audienceKey(plugins.askKey, caller.memberId, draft.roomId, audience.grants)
       : null,
@@ -683,8 +684,7 @@ async function run(
   if (
     draft &&
     audience &&
-    (canonicalJson(audience) !==
-      canonicalJson(dropAudience(graph, caller.memberId, draft.roomId, Date.now())) ||
+    (audience.hash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now()).hash ||
       (review && review.audience !== reviewedAudience) ||
       (review?.confirmedPublic ?? false) !==
         everyoneViews({ target: roomTarget(draft.roomId), grants: audience.grants }) ||
@@ -772,7 +772,30 @@ async function run(
     });
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
-  const save = draft && audienceHash ? bindDrop(sql, graph, caller, draft, hash, audienceHash, now) : null;
+  // The empty Card inherits Room access. Creation and publication can have different approvers.
+  if (draft && call.op === "card.create") {
+    const host = draft.siteDrop?.hostname;
+    const publish: Requirement[] = [
+      { ...roomTarget(draft.roomId), level: "control", op: "release.deploy" },
+      ...zoneRequirements(graph, claimed, { cardId: null, hostnames: host ? [host] : [] }, "release.deploy"),
+    ];
+    for (const requirements of [kernelRequirements(graph, call), publish]) {
+      const verdict = evaluateRule(
+        graph,
+        { caller: caller.memberId, passkey: caller.passkey, requirements },
+        now,
+      );
+      if (verdict.verdict !== "refuse") continue;
+      if (verdict.reason === "missing" && verdict.passkeyHelps)
+        throw new OpFailure("passkey", "Confirm with your passkey.");
+      throw new OpFailure("refused", "Check your Room and publishing domain access.");
+    }
+    if (host) {
+      plugins.validateCardHostname?.(host, true, false);
+      if (claimed.has(host)) throw new OpFailure("refused", "This Site address is already in use.");
+    }
+  }
+  const save = draft && audience ? bindDrop(sql, graph, caller, draft, hash, audience.hash, now) : null;
   const requirements =
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)
@@ -1988,7 +2011,7 @@ function requesterStillAsks(graph: Graph, ask: store.Ask, spec: AskSpec, now: nu
 }
 
 /** Recheck the recorded answer, including a deploy's substituted targets, at consumption. */
-function reusable(
+export function reusable(
   graph: Graph,
   ask: store.Ask,
   requirements: readonly Requirement[],

@@ -5,6 +5,7 @@ import {
   disconnected,
   type RouteScope,
   type RouteResult,
+  localConnection,
   type MachineConnection,
 } from "@kitshn/core/client";
 import type {
@@ -61,6 +62,7 @@ export interface RoomsSnapshot {
   readonly connections?: Readonly<Record<string, MachineConnection>>;
   readonly siteStorageBound?: boolean;
   readonly graph: GraphInput;
+  readonly reservedSites?: readonly string[];
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
@@ -192,7 +194,14 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
-  ...(state.connections ? { connections: state.connections } : {}),
+  ...(state.connections
+    ? {
+        connections: Object.fromEntries(
+          Object.entries(state.connections).map(([id, info]) => [id, localConnection(info)]),
+        ),
+      }
+    : {}),
+  reservedSites: state.reservedSites ?? [],
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   viewer: state.viewer,
@@ -225,7 +234,7 @@ export function withPlaceStatus(
   const info = status === null ? disconnected(snapshot.connections?.[placeId]?.lastSeen) : status.connection;
   return {
     ...snapshot,
-    ...(info ? { connections: { ...snapshot.connections, [placeId]: info } } : {}),
+    ...(info ? { connections: { ...snapshot.connections, [placeId]: localConnection(info) } } : {}),
     liveMachines: status === null ? rest : { ...rest, [placeId]: status },
   };
 }

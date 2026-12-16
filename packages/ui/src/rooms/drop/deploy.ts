@@ -179,21 +179,24 @@ export async function deploySite(
       siteDrop,
     };
     const bytes = new Map(pages.map((page) => [page.path, page.data]));
+    let saved: CardId[] = [];
     async function run(first: boolean): Promise<DropResult> {
       try {
         if (first) return await sendSite(ops, draft, bytes);
         const [row] = await inspect(ops, { requestId: siteDrop.requestId });
         if (!row) throw new DropFailed("Check Activity before trying again.", []);
+        if (row.cardId) saved = [row.cardId];
         return await resumeSite(ops, row, bytes);
       } catch (error) {
         if (!(error instanceof PendingSite)) {
           if (!first)
             throw new DropFailed(
-              "The approval check is unconfirmed. Continue in Activity → Needs attention.",
-              [],
+              error instanceof Error ? error.message : "Check the deployment in Activity.",
+              saved,
             );
           throw error;
         }
+        saved = error.cards;
         const message = error.message + " Continue in Activity → Needs attention.";
         if (error.askId) throw new DropApproval(message, error.cards, error.askId, () => run(false));
         throw new DropFailed(message, error.cards);
@@ -607,7 +610,7 @@ export async function deployBundle(
             ? resolve()
             : reject(new Error(end.kind === "exit" ? (end.error ?? tail.trim()) : end.text)),
       },
-      { stdin: stdin() },
+      { operation: "transfer", stdin: stdin() },
     );
   });
 }

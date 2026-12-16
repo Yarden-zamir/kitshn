@@ -108,6 +108,12 @@ export function provider(installation: Installation) {
       throw new Problem("conflict");
     return entry.version_id;
   };
+  const bindingVersion = async () => {
+    const active = await deployed();
+    const latest = await request<{ items: { id: string }[] }>(script + "/versions");
+    if (latest?.result.items[0]?.id !== active) throw new Problem("conflict");
+    return active;
+  };
   const bucketState = async () => {
     const info = await request<{ name: string }>(bucket);
     if (info === null) return "missing";
@@ -142,5 +148,5 @@ export function provider(installation: Installation) {
     await request(path + "/dns_records?per_page=1");
   };
   const createBucket = () => request(root + "/r2/buckets", { name: "kitshn" });
-  return { worker, deployed, available, validate, bucketState, createBucket };
+  return { worker, deployed, bindingVersion, available, validate, bucketState, createBucket };
 }

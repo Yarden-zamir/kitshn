@@ -1,7 +1,14 @@
+import { visibleZones } from "./pipeline.ts";
 import { Infrastructure } from "../../panels/Infrastructure.tsx";
 // The choice for a drop on the map: shown when more than one plugin takes it, or when its choice needs a machine, a
 // hostname or a port. The highest-priority choice is picked first; Deploy runs it and shows its progress.
-import { HOSTNAME as PORT_HOSTNAME, type CardId, type Room, type RoomId } from "@kitshn/core/client";
+import {
+  HOSTNAME as PORT_HOSTNAME,
+  type CardId,
+  type Graph,
+  type Room,
+  type RoomId,
+} from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
 import { UploadMessage } from "../../rooms/UploadMessage.tsx";
@@ -24,6 +31,8 @@ const MAX_TITLE = 80;
 const FORM_ID = "drop-form";
 
 export interface DropDialogProps {
+  readonly graph?: Graph;
+  readonly storageBound?: boolean;
   readonly demo?: boolean;
   readonly formats?: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
@@ -85,6 +94,8 @@ const fieldNames: Record<DropField, string> = {
 
 export function DropDialog({
   formats,
+  graph,
+  storageBound,
   candidates: original,
   demo,
   roomId: dropRoomId,
@@ -98,8 +109,9 @@ export function DropDialog({
 }: DropDialogProps) {
   const [repair, setRepair] = useState<"domains" | "storage">();
   const [repaired, setRepaired] = useState(false);
-  const [zones, setZones] = useState<string[]>();
-  const candidates = repaired ? original.map((choice) => choice.afterStorageRepair ?? choice) : original;
+  const zones = graph ? visibleZones(graph) : undefined;
+  const candidates =
+    repaired || storageBound ? original.map((choice) => choice.afterStorageRepair ?? choice) : original;
   const first = candidates.find((choice) => choice.unavailable === undefined) ?? candidates[0];
   const [chosenId, setChosenId] = useState(first?.id ?? "");
   const [hint, setHint] = useState<string>();
@@ -145,11 +157,8 @@ export function DropDialog({
       >
         <Infrastructure
           focus={repair}
-          onReturn={({ ready, zones }) => {
-            if (ready) setRepaired(true);
-            setZones(zones);
-            setRepair(undefined);
-          }}
+          onStorageReady={() => setRepaired(true)}
+          onReturn={() => setRepair(undefined)}
         />
       </Dialog>
     );
@@ -200,7 +209,7 @@ export function DropDialog({
   });
   const choose = (next: DropCandidate) => {
     if (next === choice) return;
-    if (sending || stuck || next.unavailable !== undefined) return;
+    if (sending || stuck || (next.unavailable !== undefined && !next.afterStorageRepair)) return;
     setChosenId(next.id);
     setDraft(nextDraft(next));
     setAlert(null);
@@ -331,7 +340,7 @@ export function DropDialog({
                     key={each.id}
                     pressed={selected}
                     className="drop-choice"
-                    aria-disabled={each.unavailable !== undefined || undefined}
+                    aria-disabled={(each.unavailable !== undefined && !each.afterStorageRepair) || undefined}
                     aria-describedby={`drop-hint-${index}`}
                     disabled={sending || stuck}
                     onPointerEnter={(event) => {
@@ -380,7 +389,7 @@ export function DropDialog({
             {choice.unavailable}
           </p>
         )}
-        {!demo && candidates.some((c) => c.afterStorageRepair) && (
+        {!demo && choice.afterStorageRepair && (
           <Button disabled={sending || stuck} onClick={() => setRepair("storage")}>
             Review Site storage
           </Button>

@@ -51,11 +51,14 @@ export const AddressReview = Schema.Struct({
   automatic: Schema.NullOr(Schema.String.check(Schema.isPattern(AUTOMATIC_SITE_HOST))),
   proposal: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 });
+export const SiteHostnameSchema = Schema.String.check(
+  Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
+);
 export const SiteDropSchema = Schema.Struct({
   addressReview: Schema.optionalKey(AddressReview),
   requestId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/)),
   source: Schema.Literals(["html", "markdown", "folder", "dist"]),
-  hostname: Schema.NullOr(Schema.String.check(Schema.isMaxLength(253))),
+  hostname: Schema.NullOr(SiteHostnameSchema),
   files: Schema.Array(SiteArtifactFileSchema).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(SITE_DROP_LIMIT),

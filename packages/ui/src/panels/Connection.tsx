@@ -7,13 +7,13 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
   FRESH_MS,
   RouteEvidence,
   fresh,
-  placeIngress,
   routeText,
   tunnelText,
   type MachineConnection,
@@ -35,29 +35,71 @@ type Detail = {
   dot: DotState;
   waiting: boolean;
   now: number;
-  app: (destination: string) => { observe: () => void; attempt: number | undefined };
   check: () => Promise<void>;
 };
 function clientMemory(viewer: string | undefined, source: RoomsSource) {
   return { viewer, source, routes: new RouteEvidence(), last: new Map<string, RouteScope>() };
 }
+// A tunnel sample or expiry must not refresh every map tile.
+type Badge = Pick<Detail, "dot" | "label">;
+function tileStore() {
+  const values = new Map<CardId, Badge>();
+  const listeners = new Map<CardId, Set<() => void>>();
+  return {
+    get: (id: CardId) => values.get(id),
+    subscribe(id: CardId, notify: () => void) {
+      const group = listeners.get(id) ?? new Set();
+      listeners.set(id, group);
+      group.add(notify);
+      return () => {
+        group.delete(notify);
+        if (!group.size) listeners.delete(id);
+      };
+    },
+    publish(ids: CardId[], detail: (id: CardId) => Detail | null) {
+      for (const id of new Set([...values.keys(), ...ids])) {
+        const next = detail(id),
+          old = values.get(id);
+        if (next?.label === old?.label && next?.dot === old?.dot) continue;
+        if (next) values.set(id, { label: next.label, dot: next.dot });
+        else values.delete(id);
+        listeners.get(id)?.forEach((notify) => notify());
+      }
+    },
+  };
+}
+const Tiles = createContext(tileStore());
+export function useMachineBadge(id: CardId | null) {
+  const tiles = useContext(Tiles);
+  return useSyncExternalStore(
+    (notify) => (id ? tiles.subscribe(id, notify) : () => {}),
+    () => (id ? tiles.get(id) : undefined),
+  );
+}
+export const PreviewViewer = createContext<string | undefined>(undefined);
 const Context = createContext<(id: CardId) => Detail | null>(() => null);
 export const useConnections = () => useContext(Context);
 export function useConnection(id: CardId) {
   return useContext(Context)(id);
 }
 
+function matchesRoute(snapshot: RoomsSnapshot | null, target: RouteScope) {
+  return (
+    snapshot?.viewer === target.viewer &&
+    snapshot.connections?.[target.machine]?.generation === target.generation &&
+    location.origin === target.destination
+  );
+}
 function scopeFor(snapshot: RoomsSnapshot, id: CardId): RouteScope | null {
   const generation = snapshot.connections?.[id]?.generation;
-  const card = snapshot.graph.cards.find((c) => c.id === id);
-  if (!generation || !card) return null;
+  if (!generation) return null;
   return {
     machine: id,
     viewer: snapshot.viewer,
     generation,
     operation: "session",
     route: "browser-relay",
-    destination: location.origin + "/" + placeIngress(card),
+    destination: location.origin,
   };
 }
 
@@ -71,7 +113,7 @@ export function Connections({
 }: {
   snapshot: RoomsSnapshot | null;
   source: RoomsSource;
-  refresh: () => Promise<RoomsSnapshot | undefined>;
+  refresh: () => Promise<RoomsSnapshot | "login" | undefined>;
   live: boolean;
   children: ReactNode;
 }) {
@@ -80,6 +122,7 @@ export function Connections({
   const [version, update] = useReducer((previous: number) => previous + 1, 0);
   const now = Date.now();
   const cache = useMemo(() => clientMemory(snapshot?.viewer, source), [source, snapshot?.viewer]);
+  const tiles = useMemo(tileStore, [cache]);
   const current = useRef(snapshot);
   useLayoutEffect(() => {
     current.current = snapshot;
@@ -106,14 +149,17 @@ export function Connections({
       cache.routes.stale();
       update();
     }
-    return watchSessions((machine) => {
+    return watchSessions((machine, operation) => {
       const scope = current.current && scopeFor(current.current, machine as CardId);
       if (!scope) return;
-      const finish = cache.routes.begin(scope);
+      const target = { ...scope, operation };
+      const finish = cache.routes.begin(target);
+      let ready = false;
       return (result) => {
-        const latest = current.current && scopeFor(current.current, machine as CardId);
-        if (latest?.generation !== scope.generation || latest.destination !== scope.destination) return;
-        if (finish(result)) {
+        if (!matchesRoute(current.current, target)) return;
+        const record = ready ? cache.routes.begin(target) : finish;
+        ready = result.outcome === "reached";
+        if (record(result) && operation === "session") {
           cache.last.set(machine, scope);
           update();
         }
@@ -139,7 +185,7 @@ export function Connections({
     if (!snapshot || !info) return null;
     const scope = scopeFor(snapshot, id);
     const last = cache.last.get(id);
-    const previous = last?.viewer === snapshot.viewer ? last : undefined;
+    const previous = info.checkAllowed !== false && last?.viewer === snapshot.viewer ? last : undefined;
     const old = previous && cache.routes.read(previous, now);
     const observed = scope && cache.routes.read(scope, now);
     const observation = observed ?? (old ? { ...old, stale: true } : undefined);
@@ -171,46 +217,44 @@ export function Connections({
       label,
       dot,
       now,
-      app: (destination) => {
-        if (!scope) return { observe: () => {}, attempt: undefined };
-        const route: RouteScope = {
-          ...scope,
-          route: scope.destination.endsWith("/lan") ? "lan" : "app",
-          operation: "app",
-          destination,
-        };
-        const observed = cache.routes.read(route, now);
-        return {
-          attempt: observed?.attemptedAt,
-          observe: () => {
-            // A sandboxed frame fires load on errors too. Record the attempt only, without another request.
-            cache.routes.begin(route)({ outcome: "unknown" });
-            update();
-          },
-        };
-      },
       waiting: !!scope && cache.routes.retryAt(scope) > now,
       check: async () => {
         const latest = await refresh();
-        if (!latest) {
-          cache.routes.stale();
-          update();
+        if (!latest) return;
+        if (latest === "login") {
+          if (scope && matchesRoute(current.current, scope)) {
+            cache.routes.begin(scope)({ outcome: "login", http: 401 });
+            cache.last.set(id, scope);
+            update();
+          }
           return;
         }
         if (latest.viewer !== snapshot.viewer) return;
         const target = scopeFor(latest, id);
         if (!target || !source.checkRoute) return;
-        cache.last.set(id, target);
         const request = source.checkRoute;
-        await cache.routes.check(target, async (): Promise<RouteResult> => {
-          if (latest.pauseMode === "lockdown") return { outcome: "lockdown" };
-          return request(target);
-        });
+        const matches = () => matchesRoute(current.current, target);
+        await cache.routes.check(
+          target,
+          async (): Promise<RouteResult> => {
+            if (latest.pauseMode === "lockdown") return { outcome: "lockdown" };
+            return request(target);
+          },
+          matches,
+        );
+        if (matches() && cache.routes.read(target)) cache.last.set(id, target);
         update();
       },
     };
   }
-  return <Context.Provider value={detail}>{children}</Context.Provider>;
+  useLayoutEffect(() => tiles.publish(Object.keys(snapshot?.connections ?? {}) as CardId[], detail));
+  return (
+    <Tiles.Provider value={tiles}>
+      <PreviewViewer.Provider value={snapshot?.viewer}>
+        <Context.Provider value={detail}>{children}</Context.Provider>
+      </PreviewViewer.Provider>
+    </Tiles.Provider>
+  );
 }
 
 const when = (at: number) => {
@@ -219,11 +263,35 @@ const when = (at: number) => {
     ? time.toLocaleTimeString([], { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : time.toLocaleString();
 };
+function guidance({ info, scope, observation: route }: Detail) {
+  if (info.agent === "disconnected") return "Check kitshn status on the machine.";
+  if (info.checkAllowed === false) return "Access required. Check this account’s machine access.";
+  if (!scope) return "This agent has no route check. Update it or refresh its status.";
+  if (!route || route.stale) return "Check from this browser without starting a Job.";
+  switch (route.outcome) {
+    case "unreachable":
+      return "Check the tunnel, then try this route again.";
+    case "login":
+      return "Sign in again with the same account.";
+    case "refused":
+      return "Check this account’s machine access.";
+    case "lockdown":
+      return "Ask the owner to review Lockdown.";
+    case "unavailable":
+      return route.http === 302
+        ? "Ask the owner to check the relay’s Access settings."
+        : "The relay cannot check this route.";
+    case "unknown":
+      return "No confirmed reply. Check again before continuing.";
+    case "reached":
+      return "The Session endpoint answered. Commands still need permission.";
+  }
+}
 export function ConnectionDetails({ id }: { id: CardId }) {
   const detail = useConnection(id);
   const [busy, setBusy] = useState(false);
   if (!detail) return null;
-  const { info, observation: route, scope, now, waiting, check } = detail;
+  const { info, observation: route, now, waiting, check } = detail;
   const { tunnel } = info;
 
   const retry = async () => {
@@ -270,25 +338,7 @@ export function ConnectionDetails({ id }: { id: CardId }) {
             : "Tunnel not checked"}
         </div>
       </div>
-      <div className="muted ops-meta">
-        {info.agent === "disconnected"
-          ? "Check kitshn status on the machine."
-          : !scope
-            ? "This agent has no route check. Update it or refresh its status."
-            : route?.outcome === "unreachable"
-              ? "Check the tunnel, then try this route again."
-              : route?.outcome === "login"
-                ? "Sign in again with the same account."
-                : route?.outcome === "refused"
-                  ? "Check this account’s machine access."
-                  : route?.outcome === "lockdown"
-                    ? "Ask the owner to review Lockdown."
-                    : route?.outcome === "unavailable"
-                      ? "The relay cannot check this route."
-                      : route?.outcome === "reached" && !route.stale
-                        ? "The Session endpoint answered. Commands still need permission."
-                        : "Check from this browser without starting a Job."}
-      </div>
+      <div className="muted ops-meta">{guidance(detail)}</div>
     </section>
   );
 }

@@ -85,11 +85,11 @@ Open the connection page to remove one destination or withdraw the whole connect
 
 ## Check a Session route
 
-**Agent connected** confirms the control link. Metrics use that link. **Tunnel connected** reports the machine’s last local sample. A tunnel can still return HTTP 530 to a client. **Route reached** confirms that the Session endpoint answered from this client. The WebSocket upgrade and permission for a specific command remain separate checks.
+**Agent connected** confirms the control link. Metrics use that link. **Tunnel connected** reports the machine’s last local sample. The time shows when the Worker received the sample, adjusted to this device’s clock. A tunnel can still return HTTP 530 to a client. **Route reached** confirms that the Session endpoint answered from this client. The WebSocket upgrade and permission for a specific command remain separate checks.
 
 **Check again** refreshes the map and checks one Session address. It needs unconditional access to machine metrics (`place.stats`). It creates no Job, Pass or approval. A legacy agent must update before it can serve current Sessions. Older compatible agents can still serve Sessions without supporting the check.
 
-Route results stay in the current tab or CLI process. After 60 seconds, a reconnect or a network change, check again. A successful check through the browser relay says nothing about a terminal’s direct route, local agent link, CI relay or an application URL. Use the original identity and route. If the route is unreachable, check the tunnel service. If access was refused, review that identity’s access before retrying.
+Route results stay in the current tab or CLI process. After 60 seconds, a reconnect or a network change, check again. A successful check through the browser relay says nothing about a terminal’s direct route, local agent link, CI relay or an application URL. Use the original identity and route. If the route is unreachable, check the tunnel service. If access was refused, review that identity’s access before retrying. The tunnel report and route check require access to machine metrics without approval or a passkey. If the browser asks you to sign in, use the same account. If the relay itself needs Access, ask the owner to check its settings.
 
 ## If setup stops
 

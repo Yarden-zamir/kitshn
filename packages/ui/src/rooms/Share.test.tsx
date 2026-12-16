@@ -194,6 +194,7 @@ it("rechecks the audience before enabling Finish sharing", async () => {
   });
   await click("Check approval");
   expect(await screen.findByText(/Access changed since approval/)).toBeTruthy();
+  expect(sessionStorage.length).toBe(0);
   expect(screen.queryByText("Finish sharing")).toBeNull();
   expect(runCall).toHaveBeenCalledTimes(2);
 });
@@ -283,6 +284,7 @@ it("retains the exact deadline and request ID across an Ask and reload and only 
   await screen.findByText("Open approval");
   first.unmount();
   open();
+  await click("Resume approval");
   const guidance = (kind: string) => ({
     ok: true as const,
     data: { next: kind, nextAction: { kind } } as OpOutput<"ask.read">,
@@ -326,4 +328,111 @@ it("sends the nested reviewed input and reads its receipt on a lost HTTP reply",
   } finally {
     fetch.mockRestore();
   }
+});
+
+it("withholds the routing Site's address from the tile, metadata reader and Share", async () => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const { read } = fixture(false, false, (await source.load()).viewer);
+  const load = vi.spyOn(source.siteMeta, "load");
+  const user = userEvent.setup();
+  render(<App demo source={{ ...source, access: read }} />);
+  const menu = await screen.findByRole("button", { name: "Actions for trek-site" }, { timeout: 5000 });
+  expect(screen.queryByText("trek.example.com")).toBeNull();
+  expect(load.mock.calls.some(([id]) => id === "trek-site")).toBe(false);
+  await user.click(menu);
+  expect(
+    ((await screen.findByRole("menuitem", { name: "Copy address" })) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  await user.click(await screen.findByRole("menuitem", { name: "Share" }));
+  expect(await screen.findByText(/checking this Site’s address/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+});
+
+it("keeps the pending request through navigation and a lost read until cancellation is confirmed", async () => {
+  const { open, click, runCall, read, snapshot } = fixture(false, true);
+  const automatic = "ks-0123456789abcdefabcd.sample.workers.dev";
+  snapshot.siteReleases = { app: { state: "confirmed", active: "live", revision: "live", automatic } };
+  const first = open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await click("View access");
+  await screen.findByText("Resume approval");
+  expect(await screen.findByRole("button", { name: "Check automatic address" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+  first.unmount();
+  read.mockRejectedValueOnce(Error("Offline"));
+  open();
+  await screen.findByText("Offline");
+  await click("Check access again");
+  await click("Resume approval");
+  await screen.findByText("Check approval");
+  runCall.mockRejectedValueOnce(Error("Lost response"));
+  await click("Cancel request");
+  await screen.findByText(/Cancellation unconfirmed/);
+  expect(sessionStorage.length).toBeGreaterThan(0);
+  runCall.mockResolvedValueOnce({ ok: true, data: {} });
+  await click("Cancel request");
+  expect(runCall).toHaveBeenLastCalledWith({ name: "ask.cancel", input: { askId: "waiting" } });
+  await screen.findByText("Request cancelled.");
+  expect(screen.queryByText("Resume approval")).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+});
+
+it("explains a refused recheck without directing the person to finish", async () => {
+  const { open, click, runCall, read } = fixture(false, true);
+  open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await screen.findByText("Check approval");
+  runCall.mockResolvedValueOnce({
+    ok: true,
+    data: { next: "Retry now", nextAction: { kind: "retryExact" } } as OpOutput<"ask.read">,
+  });
+  read.mockResolvedValueOnce({
+    kind: "blocked",
+    caller: M("alice"),
+    partial: false,
+    reason: "invalid-expiry",
+  });
+  await click("Check approval");
+  await screen.findByText(/Choose an end time in the future/);
+  expect(sessionStorage.length).toBe(0);
+  expect(screen.queryByText("Retry now")).toBeNull();
+  expect(screen.queryByText("Finish sharing")).toBeNull();
+});
+
+it("refreshes a failed review on wait and reconciles cancellation with a terminal Ask", async () => {
+  const { open, click, runCall, read } = fixture(false, true);
+  open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await click("View access");
+  await screen.findByText("Resume approval");
+  read.mockRejectedValueOnce(Error("Offline"));
+  await click("Resume approval");
+  await screen.findByText("Offline");
+  const status = (kind: string) => ({
+    ok: true as const,
+    data: { next: kind, nextAction: { kind } } as OpOutput<"ask.read">,
+  });
+  runCall.mockResolvedValueOnce(status("wait"));
+  await click("Check approval");
+  await screen.findByText("Open approval");
+  expect(screen.queryByText("Offline")).toBeNull();
+  runCall
+    .mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "No longer pending" } })
+    .mockResolvedValueOnce(status("stop"));
+  await click("Cancel request");
+  await screen.findByText("Who has access");
+  expect(screen.queryByText("Resume approval")).toBeNull();
+  expect(sessionStorage.length).toBe(0);
 });

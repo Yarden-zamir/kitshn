@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi, afterEach } from "vitest";
 import type { CardId, RoomId } from "@kitshn/core/client";
+import { DropApproval } from "./deploy.ts";
 import { DropDialog } from "./DropDialog.tsx";
 import type { DropCandidate, DropOps } from "./types.ts";
 import { checkSiteLink } from "../AutomaticLink.tsx";
@@ -54,6 +55,21 @@ it("binds the full server audience even when the map sees no Room Wires", async 
     }),
     expect.anything(),
   );
+});
+
+it("keeps the reviewed destination and checks the original Ask after publishing needs approval", async () => {
+  const { run, user } = fixture();
+  const check = vi.fn(async () => ({ cardIds: ["lunch" as CardId] }));
+  run.mockRejectedValueOnce(new DropApproval("Waiting for approval.", [], "existing", check));
+  await screen.findByText("Anyone can open this");
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(button("Publish Site"));
+  expect(screen.getByRole("link", { name: /Open the Ask/ }).getAttribute("href")).toContain("existing");
+  expect(button("Custom domain").disabled).toBe(true);
+  expect(screen.getByRole("checkbox")).toHaveProperty("checked", true);
+  await user.click(button("Check approval"));
+  expect(check).toHaveBeenCalledOnce();
+  expect(run).toHaveBeenCalledOnce();
 });
 
 it("prefers a visible domain and resets public confirmation when the destination changes", async () => {
