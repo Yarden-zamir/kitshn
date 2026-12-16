@@ -1,6 +1,7 @@
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
   EVERYONE_MEMBER_ID,
+  canCheckRoute,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   LEVELS,
@@ -117,6 +118,7 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
   return {
     placeId: card.id,
     name: cardTitle(card),
+    ...(report.connection ? { connection: report.connection } : {}),
     connected: report.protocol !== "offline",
     protocol: report.protocol,
     version: report.version,
@@ -326,7 +328,10 @@ export function readStateSummary(
     cards: visible.cards.map((card) => cardView(registry, scope, card)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
-      .map((card) => machineInfo(card, source.machine(card.id))),
+      .map((card) => ({
+        ...machineInfo(card, source.machine(card.id)),
+        checkAllowed: canCheckRoute(graph, viewer, card.id, now),
+      })),
     members: visible.members.map((member) => ({
       id: member.id,
       kind: member.kind,
@@ -599,7 +604,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
   const card = graph.cards.get(cardId);
   // The rule checked `view` on the card, so it exists.
   if (card === undefined) throw new Error(`diagnostics.read passed the rule for a missing card ${cardId}`);
-  const { scope } = scopeOf(graph, viewer, "diagnostics.read", now);
+  const { scope, visible } = scopeOf(graph, viewer, "diagnostics.read", now);
   const room = graph.rooms.get(card.roomId)!;
   const parent = room.parentRoomId === null ? null : graph.rooms.get(room.parentRoomId)!;
   // A body that its plugin cannot read has no declared exposures; the reconciler logs the same error and goes on.
@@ -640,7 +645,10 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
       .flatMap((link) => scope.wires.get(targetKey(link)) ?? [])
       .map((wire) => wireView(scope.graph, wire)),
     cloudflare,
-    machine: place === undefined ? null : machineInfo(place, source.machine(place.id)),
+    machine:
+      place === undefined || !visible.cards.some((item) => item.id === place.id)
+        ? null
+        : machineInfo(place, source.machine(place.id)),
     changes: full
       ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
           changeView,

@@ -1487,6 +1487,32 @@ describe("Sessions of a GitHub Actions run", () => {
     });
   }
 
+  it("checks only the CI relay with the repository identity", async () => {
+    state = {
+      ...STATE,
+      viewer: { memberId: "repo" },
+      places: [
+        {
+          placeId: "place-1",
+          name: "box",
+          connected: true,
+          protocol: "v3",
+          checkAllowed: true,
+          connection: { agent: "connected", generation: crypto.randomUUID(), tunnel: null },
+        },
+      ],
+    };
+    const machine = fakeMachine(echoJob(0));
+    expect(
+      await inActions(["connection", "box", "--json"], machine, { json: { outcome: "reached", http: 204 } }),
+    ).toBe(0);
+    const check = server!.calls.find((call) => call.path === "/deploy/session");
+    expect(check?.query.get("check")).toBe("place-1");
+    expect(check?.query.has("pass")).toBe(false);
+    expect(check?.headers.authorization).toBe("Bearer gh-jwt");
+    expect(machine.sessions).toHaveLength(0);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ route: "ci-relay", outcome: "reached" });
+  });
   it("opens the Session through /deploy/session of the server, with the OIDC token of its origin", async () => {
     const machine = fakeMachine(echoJob(0));
     const code = await inActions(["run", "box", "--", "cat", "-"], machine, refuse("unused"));
@@ -1699,5 +1725,97 @@ describe("githubMasked", () => {
       await call("secrets.read");
       expect(err).toEqual([]);
     }
+  });
+});
+
+describe("kitshn connection", () => {
+  const sample = {
+    ...STATE,
+    viewer: { memberId: "alice" },
+    places: [
+      {
+        placeId: "place-1",
+        name: "box",
+        connected: true,
+        protocol: "v3",
+        checkAllowed: true,
+        connection: {
+          agent: "connected",
+          generation: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+          tunnel: { state: "ready", observedAt: Date.now() },
+        },
+      },
+    ],
+  };
+  it.each([530, 403, 204])("observes HTTP %s with no command or grant", async (status) => {
+    state = sample;
+    let calls = 0;
+    const exit = await cli(
+      ["connection", "box", "--json"],
+      () => {
+        throw Error("unexpected action");
+      },
+      null,
+      {
+        fetch: async (url, init) => {
+          if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return fetch(url, init);
+          calls++;
+          expect(url.href).toBe("https://kitshn-s-place-1.example.com/session");
+          expect(init.method).toBe("HEAD");
+          expect(init.redirect).toBe("manual");
+          const headers = new Headers(init.headers);
+          expect(headers.get("cf-access-client-id")).toBe("id");
+          return new Response(null, {
+            status,
+            headers: { "x-kitshn-reply": headers.get("x-kitshn-check")! },
+          });
+        },
+      },
+    );
+    expect(lines.join(" ")).not.toContain("secret");
+    expect(calls).toBe(1);
+    expect(server?.calls.map((call) => [call.path, call.input])).toEqual(
+      Array(2).fill(["/op/state.read", { _passive: true }]),
+    );
+    expect(JSON.parse(lines[0]!)).toMatchObject({
+      agent: "connected",
+      route: "direct",
+      http: status,
+      outcome: status === 204 ? "reached" : status === 403 ? "refused" : "unreachable",
+    });
+    expect(exit).toBe(status === 204 ? 0 : 1);
+  });
+  it.skipIf(process.platform === "win32")(
+    "checks a local agent link without attaching the caller's Access token",
+    async () => {
+      state = sample;
+      const { createServer } = await import("node:http");
+      const socket = join(dir, "link.sock");
+      let path = "";
+      let credential = false;
+      const proxy = createServer((req, res) => {
+        path = req.url ?? "";
+        credential = !!req.headers["cf-access-client-secret"];
+        res.writeHead(204, { "x-kitshn-reply": req.headers["x-kitshn-check"] });
+        res.end();
+      });
+      await new Promise<void>((resolve, reject) => proxy.on("error", reject).listen(socket, resolve));
+      try {
+        expect(
+          await cli(["connection", "box", "--json"], () => refuse("never"), null, { linkSocket: socket }),
+        ).toBe(0);
+        expect(path).toBe("/place-1/session");
+        expect(credential).toBe(false);
+        expect(JSON.parse(lines.at(-1)!)).toMatchObject({ route: "local-link", outcome: "reached" });
+      } finally {
+        proxy.close();
+      }
+    },
+  );
+  it("does not contact a machine without check access", async () => {
+    state = { ...sample, places: [{ ...sample.places[0], checkAllowed: false }] };
+    expect(await cli(["connection", "box"], () => refuse("never"), null)).toBe(1);
+    expect(lines.join(" ")).toContain("Access required");
+    expect(server?.calls).toHaveLength(1);
   });
 });

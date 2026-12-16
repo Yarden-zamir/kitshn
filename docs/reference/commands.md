@@ -20,6 +20,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`rollback`](#rollback-npm-and-daemon) | npm and daemon | Starts a retained Compose release. | Match the reported release tag to the intended one and test the app. | No rebuild or database restore. |
 | [`restart`](#restart-npm-and-daemon) | npm and daemon | Restarts Compose containers. | Check the selected services, fresh logs and health. | No new release. |
 | [`logs`](#logs-npm-and-daemon) | npm and daemon | Reads or follows plugin logs. Resolving the plugin can run local recipe code. | Match the card, provider and timestamps to the event. | Live output and line limits depend on the provider. |
+| [`connection`](#connection-npm-and-daemon) | npm and daemon | Checks one Session endpoint without starting a Job. | Read agent status, tunnel sample time and the result for this route. | A route check cannot prove command permission or application health. |
 | [`stats`](#stats-npm-and-daemon) | npm and daemon | Reads recorded resource usage. | Check the card, sample times and window. | Only machine and Compose metrics. |
 | [`access`](#access-npm-and-daemon) | npm and daemon | Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change. | Check the Ask decision and look up effective access again for the affected Member. | Edits and revocations apply only to direct card Wires. A partial view can hide inherited access. |
 | [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a port or publishes a file. A public port share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | File uploads require an existing single-file card. No exact approval replay for file bytes. |
@@ -264,6 +265,22 @@ kitshn logs <card> [--plugin <kind>] [--live | --tail <n>] [--dir <app>]
 ~~~text
 kitshn logs my-app-prod
 kitshn logs my-app-prod --plugin compose --tail 50
+~~~
+
+### `connection` (npm and daemon)
+
+~~~text
+kitshn connection <machine> [--json]
+~~~
+
+**Flags**  `--json`, `--server <url>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn connection my-box
 ~~~
 
 ### `stats` (npm and daemon)

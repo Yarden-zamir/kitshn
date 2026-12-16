@@ -12,6 +12,9 @@
 import type { CardId, JobId } from "@kitshn/core/client";
 import {
   CHANNELS,
+  CHECK_HEADER,
+  GENERATION_HEADER,
+  REPLY_HEADER,
   INITIAL_CREDIT_BYTES,
   KEEPALIVE_MS,
   PASS_PARAM,
@@ -62,6 +65,7 @@ export interface RedeemRequest {
 }
 
 export interface SessionDeps {
+  readonly generation?: () => string | null;
   readonly authorized?: (id: JobId | null) => boolean;
   readonly jobs: Jobs;
   readonly host: PluginHost;
@@ -731,6 +735,23 @@ export class SessionServer {
     const fetch = (request: Request, server: Bun.Server<SessionData>) => {
       const url = new URL(request.url);
       if (url.pathname !== SESSION_PATH) return new Response("not found", { status: 404 });
+      // Access protects this listener. Confirm only the caller's known connection, never return machine data.
+      if (request.method === "HEAD" && !url.search && !request.headers.has("upgrade")) {
+        const nonce = request.headers.get(CHECK_HEADER);
+        const generation = this.deps.generation?.();
+        if (
+          !generation ||
+          request.headers.get(GENERATION_HEADER) !== generation ||
+          !nonce ||
+          !/^[a-f0-9-]{36}$/.test(nonce)
+        )
+          return new Response(null, { status: 404 });
+        if (this.deps.authorized?.(null) === false) return new Response(null, { status: 403 });
+        return new Response(null, {
+          status: 204,
+          headers: { [REPLY_HEADER]: nonce, "cache-control": "no-store" },
+        });
+      }
       const passId = url.searchParams.get(PASS_PARAM) ?? "";
       // No Pass, no work: the Pass decides, and Access only proved a known member. The endpoint reads no Access JWT:
       // only the tunnel and local processes reach it (of this user only, except on the loopback port of Windows), and

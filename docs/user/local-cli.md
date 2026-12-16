@@ -247,6 +247,7 @@ kitshn jobs stop box job-123
 
 | Task | Example |
 | --- | --- |
+| Check the Session route without executing a command | `kitshn connection box --json` |
 | Build a local folder remotely and copy back the result | `kitshn run box --sync --out dist -- make build` |
 | Open an SSH session with a short-lived certificate | `kitshn ssh box` |
 | Forward a loopback port or connect to a TCP card | `kitshn forward box 8080:8888` or `kitshn connect game` |

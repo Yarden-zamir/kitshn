@@ -50,7 +50,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /** A reloaded snapshot keeps the live machine states: `/api/state` does not carry them (`liveMachines`). */
 const keepLive = (next: RoomsSnapshot) => (current: RoomsSnapshot | null) =>
-  current?.liveMachines === undefined ? next : { ...next, liveMachines: current.liveMachines };
+  current?.liveMachines === undefined || current.viewer !== next.viewer
+    ? next
+    : { ...next, liveMachines: current.liveMachines };
 
 const changeIdOf = (data: unknown): ChangeId | null =>
   isRecord(data) && typeof data.changeId === "string" ? (data.changeId as ChangeId) : null;
@@ -298,11 +300,12 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     return seq === loadSeq.current ? { status: "ok", snapshot: next, seq } : { status: "stale" };
   };
 
-  const reload = async () => {
+  const refresh = async (initial = false) => {
     const result = await loadLatest();
     if (result.status === "stale") return;
     if (result.status === "error") {
-      setLoad({ status: "failed", message: String(result.error) });
+      if (initial) setLoad({ status: "failed", message: String(result.error) });
+      else setNotice("Could not refresh the agent status. Try again when the map reconnects.");
       return;
     }
     startTransition(() => {
@@ -310,6 +313,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       pruneLanded(result.snapshot, result.seq);
       setLoad({ status: "ready" });
     });
+    return result.snapshot;
+  };
+  const reload = async () => {
+    await refresh(true);
   };
   // An approval allows one retry of this exact command, including its request id.
   const waiting = useRef(new Map<string, { call: Call; options: BatchOptions }>());
@@ -470,6 +477,18 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       onEvent(event);
       return;
     }
+    if (event.type === "place.connection") {
+      setSnapshot((current) => {
+        if (
+          !current ||
+          (event.connection.generation !== null &&
+            current.connections?.[event.placeId]?.generation !== event.connection.generation)
+        )
+          return current;
+        return { ...current, connections: { ...current.connections, [event.placeId]: event.connection } };
+      });
+      return;
+    }
     if (event.type === "place.status") {
       setSnapshot((current) =>
         current === null ? null : withPlaceStatus(current, event.placeId, event.status),
@@ -506,7 +525,15 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     seenChanges.current.clear();
     waiting.current.clear();
     void reload();
-    return source.subscribe(handle, setLive);
+    let dropped = false;
+    return source.subscribe(handle, (status) => {
+      setLive(status);
+      if (status === "closed") dropped = true;
+      if (status === "open" && dropped) {
+        dropped = false;
+        void reload();
+      }
+    });
     // `reload` reads only `source`, so the effect depends on `source` alone.
   }, [source]);
 
@@ -618,6 +645,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     trackAction,
     load,
     live,
+    refresh,
     reload,
     run,
     runCall,

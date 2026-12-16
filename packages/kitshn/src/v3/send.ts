@@ -138,6 +138,7 @@ export async function send(remote: Remote, path: string, target: string, flags: 
     grantOf(BEAM_OP, dataOf(remote.client, BEAM_OP, answer)),
     key,
     route,
+    "transfer",
   );
   const stdout: Uint8Array[] = [];
   const exit = await pumpJob(session, {

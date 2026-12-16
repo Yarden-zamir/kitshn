@@ -42,7 +42,7 @@ export function progressAt(stage: JoinStage, ms: number): number {
 
 /** The status line of a stage after `ms` in it. */
 export function joinStatus(stage: JoinStage, ms: number): string {
-  if (stage === "online") return "The machine is online.";
+  if (stage === "online") return "Agent connected. Open the machine to check the Session route.";
   if (stage === "command") return "Access for this machine is warming up while you run the command.";
   if (ms < INSTALL_MS) return "Installing the daemon and the tunnel…";
   if (ms < SLOW_CONNECT_MS) return "Waiting for the first connection…";

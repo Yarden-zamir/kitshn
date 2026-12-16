@@ -658,6 +658,17 @@ export type AdapterOperations = {
             readonly retryAt: number | null;
           }>;
           readonly machine: {
+            readonly checkAllowed?: boolean;
+            readonly connection?: {
+              readonly agent: "connected" | "legacy" | "disconnected";
+              readonly generation: string | null;
+              readonly lastSeen: number | null;
+              readonly tunnel: {
+                readonly state:
+                  "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+                readonly observedAt: number;
+              } | null;
+            };
             readonly placeId: string;
             readonly name: string;
             readonly connected: boolean;
@@ -718,6 +729,17 @@ export type AdapterOperations = {
               }>;
             }>;
             readonly machines: globalThis.ReadonlyArray<{
+              readonly checkAllowed?: boolean;
+              readonly connection?: {
+                readonly agent: "connected" | "legacy" | "disconnected";
+                readonly generation: string | null;
+                readonly lastSeen: number | null;
+                readonly tunnel: {
+                  readonly state:
+                    "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+                  readonly observedAt: number;
+                } | null;
+              };
               readonly placeId: string;
               readonly name: string;
               readonly connected: boolean;
@@ -920,6 +942,16 @@ export type AdapterOperations = {
         }>;
       }>;
       readonly machines: globalThis.ReadonlyArray<{
+        readonly checkAllowed?: boolean;
+        readonly connection?: {
+          readonly agent: "connected" | "legacy" | "disconnected";
+          readonly generation: string | null;
+          readonly lastSeen: number | null;
+          readonly tunnel: {
+            readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+            readonly observedAt: number;
+          } | null;
+        };
         readonly placeId: string;
         readonly name: string;
         readonly connected: boolean;
@@ -2657,6 +2689,16 @@ export type AdapterOperations = {
         }>;
       }>;
       readonly places: globalThis.ReadonlyArray<{
+        readonly checkAllowed?: boolean;
+        readonly connection?: {
+          readonly agent: "connected" | "legacy" | "disconnected";
+          readonly generation: string | null;
+          readonly lastSeen: number | null;
+          readonly tunnel: {
+            readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+            readonly observedAt: number;
+          } | null;
+        };
         readonly placeId: string;
         readonly name: string;
         readonly connected: boolean;
