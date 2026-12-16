@@ -259,7 +259,11 @@ it("explains alternatives without selecting on focus or hover and keeps a disabl
 
 it("returns from a storage test to the same Room, address, audience and name without publishing", async () => {
   const user = userEvent.setup();
-  const site = choice({ id: "files:site", label: "Site", optionalInput: ["hostname"] });
+  const site = choice({ id: "files:site", label: "Site", staticSite: true, optionalInput: ["hostname"] });
+  const plugin = vi.fn<DropOps["plugin"]>(async () => ({
+    ok: true,
+    data: { audience: "reviewed", public: true, canPublish: true, automatic: null },
+  }));
   const open = "open" as RoomId;
   const response = (storage: string) =>
     Response.json({
@@ -279,7 +283,7 @@ it("returns from a storage test to the same Room, address, audience and name wit
   render(
     <DropDialog
       roomId={ROOM}
-      ops={ops}
+      ops={{ ...ops, plugin }}
       candidates={[{ ...site, unavailable: "Enable R2", afterStorageRepair: site }]}
       publicRooms={new Set([open])}
       audienceComplete
@@ -300,11 +304,20 @@ it("returns from a storage test to the same Room, address, audience and name wit
   await user.click(await screen.findByText("Test upload"));
   expect(send.mock.calls[1]?.[0]).toBe("/op/passkey/infrastructure");
   await user.click(await screen.findByText("Return to draft"));
-  expect(screen.getByText(/Everyone can view/)).toBeTruthy();
+  expect(await screen.findByText("Anyone can open this")).toBeTruthy();
+  expect(plugin).toHaveBeenCalledWith("release.address", { roomId: open });
+  expect(screen.getByLabelText("Custom address")).toHaveProperty("value", "lunch.garden.example");
   expect(site.run).not.toHaveBeenCalled();
-  await user.click(screen.getByText("Deploy Site"));
+  expect(screen.getByText("Publish Site")).toHaveProperty("disabled", true);
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByText("Publish Site"));
   expect(site.run).toHaveBeenCalledWith(
-    expect.objectContaining({ title: "Lunch", roomId: open, hostname: "lunch.garden.example" }),
+    expect.objectContaining({
+      title: "Lunch",
+      roomId: open,
+      hostname: "lunch.garden.example",
+      addressReview: { audience: "reviewed", confirmedPublic: true, automatic: null },
+    }),
     expect.anything(),
   );
 });

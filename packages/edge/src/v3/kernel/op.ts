@@ -2,7 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
-import { bindDrop, dropAudience } from "./site-drop.ts";
+import { bindDrop, dropAudience, audienceKey } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
@@ -663,16 +663,20 @@ async function run(
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
-  const audienceHash = draft
+  const audience = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
-  const [hash, joinCode] = await Promise.all([
+  const review = draft?.siteDrop?.addressReview;
+  const [hash, joinCode, reviewedAudience] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
       reviewed ?? (binding === null ? call.input : { input: call.input, binding }),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
+    review && draft && audience
+      ? audienceKey(plugins.askKey, caller.memberId, draft.roomId, audience.grants)
+      : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -680,7 +684,12 @@ async function run(
   const graph = loadGraph(sql);
   if (
     draft &&
-    audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
+    audience &&
+    (audience.hash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now()).hash ||
+      (review && review.audience !== reviewedAudience) ||
+      (review?.confirmedPublic ?? false) !==
+        everyoneViews({ target: roomTarget(draft.roomId), grants: audience.grants }) ||
+      (review?.automatic && (!review.confirmedPublic || draft.siteDrop?.hostname !== null)))
   )
     throw invalid("The Room changed. Review this Site again.");
   const paused = isPaused(sql);
@@ -787,7 +796,7 @@ async function run(
       if (claimed.has(host)) throw new OpFailure("refused", "This Site address is already in use.");
     }
   }
-  const save = draft && audienceHash ? bindDrop(sql, graph, caller, draft, hash, audienceHash, now) : null;
+  const save = draft && audience ? bindDrop(sql, graph, caller, draft, hash, audience.hash, now) : null;
   const requirements =
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)

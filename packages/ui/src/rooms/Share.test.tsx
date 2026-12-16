@@ -104,8 +104,30 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
     );
   const user = userEvent.setup();
   const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
-  return { open, click, read, runCall, readiness };
+  return { open, click, read, runCall, snapshot, readiness };
 }
+
+it("offers the public link only after this browser reaches the active release", async () => {
+  const { open, click, snapshot, runCall } = fixture();
+  const automatic = "ks-0123456789abcdefabcd.sample.workers.dev";
+  snapshot.siteReleases = { app: { state: "confirmed", active: "live", revision: "live", automatic } };
+  const check = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(null, { headers: { "x-kitshn-release": "old" } }))
+    .mockResolvedValueOnce(new Response(null, { headers: { "x-kitshn-release": "live" } }));
+  try {
+    open();
+    await click("Check automatic address");
+    expect(await screen.findByText(/could not confirm/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+    await click("Check automatic address");
+    await click("Copy link");
+    expect(await navigator.clipboard.readText()).toBe("https://" + automatic + "/");
+    expect(runCall).not.toHaveBeenCalled();
+  } finally {
+    check.mockRestore();
+  }
+});
 
 it("opens the same passive sheet from the map and copies the address without a Wire", async () => {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
@@ -343,7 +365,9 @@ it("withholds the routing Site's address from the tile, metadata reader and Shar
 });
 
 it("keeps the pending request through navigation and a lost read until cancellation is confirmed", async () => {
-  const { open, click, runCall, read } = fixture(false, true);
+  const { open, click, runCall, read, snapshot } = fixture(false, true);
+  const automatic = "ks-0123456789abcdefabcd.sample.workers.dev";
+  snapshot.siteReleases = { app: { state: "confirmed", active: "live", revision: "live", automatic } };
   const first = open();
   await click("Invite someone");
   await click("bob");
@@ -352,6 +376,8 @@ it("keeps the pending request through navigation and a lost read until cancellat
   await click("Request approval");
   await click("View access");
   await screen.findByText("Resume approval");
+  expect(await screen.findByRole("button", { name: "Check automatic address" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
   first.unmount();
   read.mockRejectedValueOnce(Error("Offline"));
   open();

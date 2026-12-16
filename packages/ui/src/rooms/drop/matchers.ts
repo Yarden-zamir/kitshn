@@ -176,6 +176,7 @@ const filesHandler: DropHandler = {
           plugin: "files",
           id: "files:site",
           cardLook: "site",
+          staticSite: !choices,
           label: choices ? "Active Site" : "Site",
           description: choices
             ? "Visitors at the same table share temporary picks. Requires control of the new card."
@@ -199,6 +200,7 @@ const filesHandler: DropHandler = {
           plugin: "files",
           id: "files:site",
           cardLook: "site",
+          staticSite: true,
           label: "Site from markdown",
           description: "Turn the markdown into a styled page and publish it as a site.",
           preview: { source: one, markdown: true },
@@ -245,6 +247,8 @@ const filesHandler: DropHandler = {
       plugin: "files",
       id: "files:site",
       cardLook: "site",
+      staticSite: true,
+      noIndex: !index,
       label: !index ? "Shared folder site" : "Static site",
       description: !index
         ? "Publish every file of the folder at its path, as a site to browse and download from."
@@ -815,6 +819,7 @@ export function canRunImmediately(candidates: readonly DropCandidate[]): DropCan
   const [only] = candidates;
   return candidates.length === 1 &&
     only !== undefined &&
+    !only.staticSite &&
     only.needsInput.length === 0 &&
     only.unavailable === undefined
     ? only

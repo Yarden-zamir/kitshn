@@ -15,6 +15,8 @@ import { UploadMessage } from "../../rooms/UploadMessage.tsx";
 import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
+import { checkSiteLink } from "../AutomaticLink.tsx";
+import { SiteOutcome, useSiteAddress } from "./SiteAddress.tsx";
 import { DropPreview } from "./DropPreview.tsx";
 import "./make-it.css";
 import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
@@ -129,6 +131,20 @@ export function DropDialog({
   const [stuck, setStuck] = useState(false);
 
   const choice = candidates.find((each) => each.id === chosenId) ?? first;
+  const reviewed = !demo && !!choice?.staticSite && !choice.unavailable;
+  const address = useSiteAddress(
+    ops,
+    reviewed ? roomId : null,
+    draft.hostname.trim() || choice?.suggestHostnames?.(choice.defaultTitle, zones)[0],
+    sending || stuck,
+    choice?.noIndex,
+  );
+  const [completion, setCompletion] = useState<{
+    route: NonNullable<DropResult["route"]>;
+    link: string | null;
+  }>();
+  if (completion)
+    return <SiteOutcome route={completion.route} initialLink={completion.link} ops={ops} onClose={onClose} />;
   if (choice === undefined) return null;
   if (repair)
     return (
@@ -146,7 +162,12 @@ export function DropDialog({
         />
       </Dialog>
     );
-  const problems = problemsOf(choice, draft);
+  const hostname = reviewed ? (address.hostname ?? "") : draft.hostname;
+  const changeHost = (hostname: string) => {
+    setDraft({ ...draft, hostname });
+    if (reviewed) address.setHost?.(hostname);
+  };
+  const problems = problemsOf(choice, { ...draft, hostname });
   const site = choice.id === "files:site";
   const upload = site
     ? "Site"
@@ -155,10 +176,12 @@ export function DropDialog({
       : choice.plugin === "files"
         ? "upload"
         : null;
-  const unaddressed = draft.hostname.trim() === "";
+  const unaddressed = hostname.trim() === "";
   const suggestions =
-    unaddressed && problems.title === undefined
-      ? (choice.suggestHostnames?.(draft.title, zones).filter((host) => HOSTNAME.test(host)) ?? [])
+    (unaddressed || (reviewed && address.mode === "custom")) && problems.title === undefined
+      ? (choice
+          .suggestHostnames?.(draft.title, zones)
+          .filter((host) => host !== hostname && HOSTNAME.test(host)) ?? [])
       : [];
   const addresses = suggestions.map((host) => (
     <Button
@@ -167,14 +190,19 @@ export function DropDialog({
       className="drop-suggestion"
       disabled={sending || stuck}
       onClick={() => {
-        setDraft({ ...draft, hostname: host });
+        changeHost(host);
         addressField.current?.focus();
       }}
     >
       Use <span className="mono">{host}</span>
     </Button>
   ));
-  const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !stuck;
+  const ready =
+    address.ready &&
+    choice.unavailable === undefined &&
+    Object.keys(problems).length === 0 &&
+    !sending &&
+    !stuck;
   const shown = (field: DropField) => (tried ? (problems[field] ?? null) : null);
 
   const nextDraft = (next: DropCandidate) => ({
@@ -201,15 +229,28 @@ export function DropDialog({
       title: draft.title.trim(),
       roomId,
       machineId: draft.machineId,
-      hostname: draft.hostname.trim() === "" ? null : draft.hostname.trim(),
+      hostname: hostname.trim() || null,
+      ...(address.review ? { addressReview: address.review } : {}),
       port: port === "" ? null : Number(port),
     };
     try {
       const result = approval
         ? await approval.check()
         : await choice.run(input, { ...ops, progress: setProgress });
-      onDone(result, choice);
-      onClose();
+      if (result.route) {
+        setProgress("Checking this browser");
+        const link = await checkSiteLink(ops, result.route).catch(() => null);
+        setCompletion({ route: result.route, link });
+        onDone(
+          link
+            ? { ...result, releaseState: "confirmed", notice: "Site published." }
+            : { ...result, notice: "Site uploaded. Check the address before sharing." },
+          choice,
+        );
+      } else {
+        onDone(result, choice);
+        onClose();
+      }
     } catch (error) {
       setApproval(error instanceof DropApproval ? error : null);
       setAlert(
@@ -218,6 +259,7 @@ export function DropDialog({
           : (uploadNotice(error) ?? (error instanceof Error ? error.message : String(error))),
       );
       setStuck(error instanceof DropFailed);
+      if (!(error instanceof DropFailed)) address.refresh?.();
       setProgress(null);
     } finally {
       setSending(false);
@@ -227,6 +269,7 @@ export function DropDialog({
   return (
     <Dialog
       open
+      busy={sending}
       onClose={() => {
         if (!sending) onClose();
       }}
@@ -241,9 +284,22 @@ export function DropDialog({
             type="submit"
             form={FORM_ID}
             variant="primary"
-            disabled={sending || (stuck && !approval) || choice.unavailable !== undefined}
+            disabled={
+              sending ||
+              (stuck && !approval) ||
+              choice.unavailable !== undefined ||
+              (!approval && !address.ready)
+            }
           >
-            {sending ? "Deploying…" : approval ? "Check approval" : `Deploy ${choice.label}`}
+            {sending
+              ? "Deploying…"
+              : approval
+                ? "Check approval"
+                : reviewed
+                  ? address.mode === "save"
+                    ? "Save Site"
+                    : "Publish Site"
+                  : `Deploy ${choice.label}`}
           </Button>
         </>
       }
@@ -372,22 +428,29 @@ export function DropDialog({
             {shown("machine") !== null && <span className="field-error">{shown("machine")}</span>}
           </div>
         )}
-        {shows(choice, "hostname") && (
+        {address.controls}
+        {shows(choice, "hostname") && (!reviewed || address.mode === "custom") && (
           <Field
             ref={addressField}
-            label={choice.needsInput.includes("hostname") ? "Address" : "Address (optional)"}
-            value={draft.hostname}
+            label={
+              reviewed
+                ? "Custom address"
+                : choice.needsInput.includes("hostname")
+                  ? "Address"
+                  : "Address (optional)"
+            }
+            value={hostname}
             className="mono"
             placeholder="app.example.com"
             disabled={sending || stuck}
             {...(site && !choice.unavailable && shown("hostname") === null
               ? { "aria-describedby": "drop-site-address" }
               : {})}
-            onChange={(event) => setDraft({ ...draft, hostname: event.target.value.toLowerCase() })}
+            onChange={(event) => changeHost(event.target.value.toLowerCase())}
             error={shown("hostname")}
           />
         )}
-        {site && !choice.unavailable && (
+        {site && !choice.unavailable && (!reviewed || address.mode === "custom") && (
           <>
             {!demo && (
               <div>
@@ -405,9 +468,11 @@ export function DropDialog({
               addresses
             )}
             <p className="drop-description" id="drop-site-address">
-              {unaddressed
-                ? "Leave the address blank to save the Site without a web link."
-                : "Address availability has not been checked."}
+              {unaddressed && reviewed
+                ? "Enter an address in a connected domain."
+                : unaddressed
+                  ? "Leave the address blank to save the Site without a web link."
+                  : "Address availability has not been checked."}
             </p>
           </>
         )}
@@ -428,7 +493,7 @@ export function DropDialog({
             <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} disabled={sending || stuck} />
           </div>
         )}
-        {upload && !choice.unavailable && rooms && (
+        {upload && !reviewed && !choice.unavailable && rooms && (
           <p role="status" className="drop-description">
             {publicRooms?.has(roomId)
               ? `Public · Everyone can view this ${upload}.`

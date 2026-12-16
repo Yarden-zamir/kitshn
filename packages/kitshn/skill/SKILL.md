@@ -152,6 +152,18 @@ Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3
 - For a Site, check **Releases** after activation. A route can still await verification. If cleanup fails, keep the new Site active and retry the printed `release.activate` command with the same identity. Finish cleanup before another release.
 - Before you [move a Worker or Compose app to a site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.
 
+### Automatic addresses for static Sites
+
+Use `release.address` with `roomId` and, for an existing Site, `cardId`. It checks access and may read Cloudflare. A proposed name reserves nothing. Never grant Everyone access to make an address work. For a restricted Site, use an authorized custom domain or save without a link.
+
+After explicit public confirmation, pass the returned `audience`, `automatic` and `proposal` with `confirmedPublic: true` in `release.deploy`’s `manifest.addressReview`. Keep automatic names out of `hostnames`. Allocation needs `use` on the edge for `release.address` and public publishing needs Room control for `release.deploy.public`. Review again after a change of Room, audience or destination. Use the same manifest at activation.
+
+If routing remains unconfirmed, check the address from the browser. API clients can send an anonymous HTTPS HEAD to the exact automatic address at `/` without following redirects. Require HTTP 200 and a matching `x-kitshn-release`. Within 60 seconds, pass `x-kitshn-observed` as `observed` to `release.activate` with the original Card and revision. Only a confirmed response completes routing.
+
+For a replacement, review the existing Card. Its automatic address stays attached when you add a custom hostname. To retire that alias, call `release.retire_address` as the release owner with `cardId`, `revision`, `automatic` and the new custom `host`. Kitshn verifies the active revision there before removing the Worker. If the edge cannot reach the custom host, repeat the anonymous HTTPS HEAD check above on that host. Pass its fresh receipt as `observed` to `release.retire_address`. Keep the alias if verification fails.
+
+After removing public access, the automatic address stops serving. The release owner or a permanent installation owner with current Card control can call `release.retire_address` with just `cardId`, `revision` and `automatic`. Recover these values from `release.inspect` with the original request ID. An installation owner can also get the closed address and revision from `release.address` with the current Room and Card IDs. Omit `host` and `observed`. Review the private Card again before deploying without a link or with a custom domain. Never reuse a retired name.
+
 ## [Use kitshn from your terminal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md)
 
 ### Before you start

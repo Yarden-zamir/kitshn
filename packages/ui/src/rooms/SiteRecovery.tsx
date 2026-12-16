@@ -16,8 +16,9 @@ import {
   selectedPages,
   type Missing,
 } from "./drop/static-site.ts";
+import { checkSiteLink } from "./AutomaticLink.tsx";
+import type { DropResult, DropOps } from "./drop/types.ts";
 import type { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
-import type { DropOps } from "./drop/types.ts";
 import "./site-recovery.css";
 
 type Props = Pick<DropOps, "kernel"> & {
@@ -247,10 +248,15 @@ function ReleaseRow({
         "Activate Site",
       ];
     return [
-      left.count + " of " + row.total + " files missing",
+      row.total === 1 ? "1 file missing" : left.count + " of " + row.total + " files missing",
       "Kitshn checks the original files and sends only missing ones.",
       folder ? "Choose the same folder" : "Choose the same file",
     ];
+  }
+  async function complete(result: DropResult) {
+    if (result.route && !result.route.confirmed && (await checkSiteLink(ops, result.route)))
+      return done("Release confirmed.");
+    done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
   }
   async function act(files?: File[], cancel = false) {
     if (busy) return;
@@ -269,7 +275,7 @@ function ReleaseRow({
       }
       if (renew || review) {
         const result = await reviseSite(ops, row, review);
-        done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
+        await complete(result);
         return;
       }
       let pages;
@@ -286,7 +292,7 @@ function ReleaseRow({
         pages = selection.pages;
       }
       const result = await resumeSite(ops, row, pages);
-      done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
+      await complete(result);
     } catch (e) {
       if (e instanceof PendingSite || renew || review) done(messageOf(e), !renew && !review);
       else setError(messageOf(e));
@@ -331,6 +337,12 @@ function ReleaseRow({
         <Tag tone={stopped ? "coral" : left?.count === 0 ? "green" : "warning"}>{headline}</Tag>
       </div>
       <p>{explanation}</p>
+      {row.destination && (
+        <p>
+          Reviewed for {row.destination.public ? "everyone" : "restricted access"} ·{" "}
+          <span className="mono">{row.destination.host ?? "No web link"}</span>
+        </p>
+      )}
       {left && needFiles && !review && (
         <details>
           <summary>
@@ -380,7 +392,7 @@ function ReleaseRow({
             </ul>
             <div className="recovery-actions">
               <Button size="sm" variant="primary" disabled={busy} onClick={() => void act()}>
-                Start new revision
+                {row.destination?.public ? "Publish changes for everyone" : "Start new revision"}
               </Button>
               <Button size="sm" disabled={busy} onClick={() => setReview(undefined)}>
                 Keep original

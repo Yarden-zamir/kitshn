@@ -1,3 +1,5 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { assignment, customProof, managedContent, routeReceipt } from "./kernel/site-address.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
 import { siteNavigation } from "@kitshn/core/paths";
@@ -430,6 +432,30 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.BUCKET ?? null;
   }
 
+  async customSiteObservation(host: string, revision: string) {
+    const sql = this.ctx.storage.sql;
+    const row = sql
+      .exec<{ card_id: string }>("SELECT card_id FROM site_releases WHERE revision=? AND current=1", revision)
+      .toArray()[0];
+    if (!row || assignment(sql, row.card_id)?.desired !== revision) return null;
+    // Recheck the anonymous route after the bucket lookup. The host or grant may have changed.
+    const answer = this.content({ kind: "host", hostname: host, pathname: "/" }, null);
+    if (answer.kind !== "objects" || !answer.public || answer.revision !== revision) return null;
+    return routeReceipt(await customProof(await this.askKey(), host), revision, Date.now());
+  }
+
+  async automaticSite(host: string, path: string, proof: string): Promise<ContentAnswer> {
+    if (!this.createCloudflare()) return { kind: "none" };
+    return managedContent(
+      this.ctx.storage.sql,
+      await this.askKey(),
+      this.env.CLOUDFLARE_ACCOUNT_ID,
+      host,
+      path,
+      proof,
+    );
+  }
+
   protected override releaseBucket() {
     return this.env.BUCKET ?? null;
   }
@@ -775,7 +801,27 @@ export async function serveHost(
       : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
     viewer,
   );
-  if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
+  if (answer.kind === "objects") {
+    const response = await fromBucket(request, env, answer, library !== null);
+    if (
+      library === null &&
+      viewer === null &&
+      answer.public &&
+      answer.revision &&
+      request.method === "HEAD" &&
+      url.protocol === "https:" &&
+      !url.port &&
+      url.pathname === "/" &&
+      response.status === 200
+    ) {
+      const receipt = await stub.customSiteObservation(url.hostname, answer.revision);
+      if (receipt) {
+        response.headers.set("cache-control", "private, no-store");
+        exposeObservation(response, env, receipt);
+      }
+    }
+    return response;
+  }
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
     if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
@@ -1106,6 +1152,38 @@ export async function githubWebhook(
       "kitshn wrote its event rows of today (UTC). Redeliver this webhook from the App settings after midnight UTC.",
     );
   return answer(202, { ok: true, data: published });
+}
+
+function exposeObservation(response: Response, env: V3Env, receipt: string) {
+  response.headers.set("access-control-allow-origin", "https://" + env.KITSHN_HOST);
+  response.headers.set("access-control-expose-headers", "x-kitshn-release, x-kitshn-observed");
+  response.headers.set("x-kitshn-observed", receipt);
+}
+
+/** Only generated Site Workers use this entrypoint. No map, login, Active Site API or origin fallback. */
+export class StaticSite extends WorkerEntrypoint<V3Env> {
+  override async fetch(request: Request) {
+    const url = new URL(request.url);
+    const proof = request.headers.get("x-kitshn-assignment");
+    if (
+      !proof ||
+      url.protocol !== "https:" ||
+      url.port ||
+      !["GET", "HEAD"].includes(request.method) ||
+      request.headers.has("upgrade") ||
+      /^\/_kitshn(?:\/|$)/i.test(url.pathname)
+    )
+      return text("Not found.", 404);
+    const answer = await this.env.KITSHN.getByName("kitshn").automaticSite(url.hostname, url.pathname, proof);
+    if (answer.kind !== "objects" || !answer.public || !answer.revision) return text("Not found.", 404);
+    const response = await fromBucket(request, this.env, answer, false);
+    response.headers.set("cache-control", "private, no-store");
+    response.headers.set("content-security-policy", "worker-src 'none'; frame-ancestors 'none'");
+    response.headers.set("referrer-policy", "no-referrer");
+    if (request.method === "HEAD" && url.pathname === "/" && response.status === 200)
+      exposeObservation(response, this.env, await routeReceipt(proof, answer.revision, Date.now()));
+    return response;
+  }
 }
 
 export default {

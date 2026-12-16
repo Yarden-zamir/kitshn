@@ -1,6 +1,7 @@
 // Keep only the static recipe. Never serialize arbitrary capability inputs, responses or file bodies.
 import {
   canonicalJson,
+  askBinding,
   PLACE_EDGE_ID,
   type Card,
   effectiveAudience,
@@ -40,6 +41,13 @@ export function releasePrincipal(graph: Graph, member: MemberId, binding: string
   return fingerprint(binding, [leaf.verifier, leaf.externalId]);
 }
 
+export const audienceKey = (
+  key: Uint8Array<ArrayBuffer>,
+  caller: MemberId,
+  roomId: RoomId,
+  grants: unknown,
+) => askBinding(key, "site.audience", { caller, roomId, grants });
+
 export function dropAudience(key: Uint8Array, graph: Graph, member: MemberId, room: RoomId, now: number) {
   const leaf = graph.members.get(member);
   if (leaf?.kind !== "leaf" || leaf.verifier !== "person" || !graph.rooms.has(room))
@@ -49,9 +57,10 @@ export function dropAudience(key: Uint8Array, graph: Graph, member: MemberId, ro
     grants: effectiveAudience(graph, roomTarget(room), now).grants,
   };
   // Keep the original site.drop binding synchronous across authorization and commit.
-  return createHmac("sha256", key)
+  const hash = createHmac("sha256", key)
     .update("site.drop\n" + canonicalJson(audience))
     .digest("hex");
+  return { hash, grants: audience.grants };
 }
 
 export function findDrop(sql: SqlStorage, member: MemberId, id: string) {
@@ -143,5 +152,5 @@ export function dropMatches(graph: Graph, drop: DropRow, draft: Draft, key: Uint
       graph.wiresOn.get("card:" + card.id)?.length)
   )
     return false;
-  return dropAudience(key, graph, drop.caller, drop.room, Date.now()) === drop.audience;
+  return dropAudience(key, graph, drop.caller, drop.room, Date.now()).hash === drop.audience;
 }

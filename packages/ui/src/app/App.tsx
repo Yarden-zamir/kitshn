@@ -2,6 +2,7 @@ import { ReadinessCheck } from "../rooms/ReadinessCheck.tsx";
 import { SiteReleases } from "../rooms/site-face.ts";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
+import { AutomaticLink } from "../rooms/AutomaticLink.tsx";
 import {
   CARD_ICON_TYPES,
   GraphError,
@@ -1717,7 +1718,8 @@ function CardPanel({
   const driver = workloadDriver(card);
   // A site of many files has the Active Site tab; a site in single-file mode (`kitshn share`) has none.
   const site = driver === "site" && siteFile(card) === null;
-  const routing = site && snapshot.siteReleases[card.id]?.state === "routing";
+  const release = site ? snapshot.siteReleases[card.id] : null;
+  const routing = release?.state === "routing";
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
@@ -1864,6 +1866,9 @@ function CardPanel({
               return result;
             }}
           />
+        )}
+        {release?.state === "confirmed" && release.automatic && release.active === release.revision && (
+          <AutomaticLink key={release.revision} automatic={release.automatic} revision={release.revision} />
         )}
         {!routing && face.address !== null && <AddressPill address={face.address} status={status} />}
         {!routing && face.address !== null && (

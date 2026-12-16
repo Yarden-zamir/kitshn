@@ -3949,10 +3949,10 @@ describe("demo seed and /api/state", () => {
         "pendingAsksCount",
         "recipeCards",
         "recipeNeeds",
+        "reservedSites",
         "rooms",
         "siteMeta",
         "siteReleases",
-        "reservedSites",
         "siteStorageBound",
         "uiLayout",
         "wires",
@@ -3966,6 +3966,7 @@ describe("demo seed and /api/state", () => {
           .map((card) => [card.id, { agent: "disconnected", tunnel: null, generation: null }]),
       ),
     });
+    expect(state).toMatchObject({ reservedSites: [] });
     expect(state.siteReleases).toEqual({});
     const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
     expect(validateGraph(input)).toEqual([]);

@@ -2,6 +2,13 @@
 
 The Worker serves the page and file libraries. [Site releases](deploys.md#site-moves-and-recovery) use a separate revision model. Single files and Sites without a release still use the mutable file prefix. The first release switches a Site to immutable revisions and closes direct file writes. Keep the prefix until those older Sites have a release. [Active Sites](../v3/architecture.md#15-active-sites) share routes and data rules across the edge, machines and local trials.
 
+## Automatic Site addresses
+
+- **sites/isolated-origin** A shared path lets one page act in another page’s origin. Bind one generated Worker to a public static Card, outside the DNS plan. The named receiver verifies the assignment and anonymous access on each request. Keep the claim after purge so a replacement Card cannot take over browser storage. [No-zone release and purge](../../packages/edge/test/v3-site-address.test.ts) · [Generated Worker boundaries](../../packages/edge/src/v3/kernel/site-worker.test.ts).
+
+- **sites/reviewed-drop** Keep the reviewed destination and audience in the original drop. Rebuilding the manifest from the current Room could publish changed files or broaden access after a restart. Check the [interrupted upload](../../packages/ui/src/rooms/drop/static-site.test.ts) and [activation and revocation](../../packages/edge/test/v3-site-address.test.ts).
+- **sites/browser-route** Same-zone Worker requests can miss the public route. Changing global fetch routing would also affect origin forwarding. A browser can relay a signed, one-minute receipt from the Site root. Recheck the original caller, provider and active revision before confirming. See the [receipt tests](../../packages/edge/test/v3-site-address.test.ts) and [browser check](../../packages/ui/src/rooms/drop/SiteAddress.test.tsx).
+
 ## Active Sites
 
 - **sites/quota-accounting** Counting every row before each create exhausts the free read allowance as a collection grows. SQLite triggers keep initialized counts and upload bytes current across edge, machine and preview writers, including an older writer after rollback. Import replaces collection counts in the same transaction as the rows. The [quota tests](../../packages/edge/test/v3-site-quota.test.ts) measure complete SQLite cursors, including trigger work.
