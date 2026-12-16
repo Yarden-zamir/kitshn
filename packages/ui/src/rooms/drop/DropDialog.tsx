@@ -94,6 +94,7 @@ export function DropDialog({
   const first = candidates.find((choice) => choice.unavailable === undefined) ?? candidates[0];
   const [chosenId, setChosenId] = useState(first?.id ?? "");
   const [hint, setHint] = useState<string>();
+  const [hover, setHover] = useState<string>();
   const [draft, setDraft] = useState<Draft>(() => draftOf(first));
   const addressField = useRef<HTMLInputElement>(null);
   const [roomId, setRoomId] = useState(dropRoomId);
@@ -146,7 +147,6 @@ export function DropDialog({
     ...(titleEdited ? { title: draft.title } : {}),
   });
   const choose = (next: DropCandidate) => {
-    setHint(next.id);
     if (next === choice) return;
     if (sending || stuck || next.unavailable !== undefined) return;
     setChosenId(next.id);
@@ -255,14 +255,17 @@ export function DropDialog({
                     aria-describedby={`drop-hint-${index}`}
                     disabled={sending || stuck}
                     onPointerEnter={(event) => {
-                      if (event.pointerType === "mouse") setHint(each.id);
+                      if (event.pointerType === "mouse") setHover(each.id);
                     }}
                     onPointerLeave={(event) => {
-                      if (event.pointerType === "mouse") setHint(undefined);
+                      if (event.pointerType === "mouse") setHover(undefined);
                     }}
                     onFocus={() => setHint(each.id)}
                     onBlur={() => setHint(undefined)}
-                    onClick={() => choose(each)}
+                    onClick={(event) => {
+                      event.currentTarget.focus();
+                      choose(each);
+                    }}
                   >
                     {each.label}
                     <small>
@@ -277,9 +280,11 @@ export function DropDialog({
               })}
             </div>
             {candidates.map((each, index) => (
-              <div key={each.id} id={`drop-hint-${index}`} hidden={(hint ?? choice.id) !== each.id}>
+              <div key={each.id} id={`drop-hint-${index}`} hidden={(hover ?? hint ?? choice.id) !== each.id}>
                 <p className="drop-description">{each.description}</p>
-                {each.unavailable && <p className="drop-description">{each.unavailable}</p>}
+                {each.unavailable && each.unavailable !== choice.unavailable && (
+                  <p className="drop-description">{each.unavailable}</p>
+                )}
               </div>
             ))}
           </div>
@@ -290,7 +295,7 @@ export function DropDialog({
         )}
         {choice.preview && <DropPreview preview={choice.preview} />}
         {choice.note !== undefined && <p className="drop-note">{choice.note}</p>}
-        {choice.unavailable !== undefined && candidates.length === 1 && (
+        {choice.unavailable !== undefined && (
           <p className="matrix-alert" role="alert">
             {choice.unavailable}
           </p>

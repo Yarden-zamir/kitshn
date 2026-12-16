@@ -2,7 +2,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  padding-inline-start: 0.85rem;
+  padding-inline-start: 2rem;
   overflow-wrap: anywhere;
 }
 .menu-branch,
@@ -10,5 +10,5 @@
   display: grid;
 }
 .menu-branch > div {
-  grid-template-columns: auto 1fr;
+  grid-template-columns: 2rem minmax(0, 1fr);
 }

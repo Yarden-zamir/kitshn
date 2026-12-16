@@ -29,7 +29,6 @@ export function CardMark({
   readonly fallback?: CardIcon;
   readonly localOnly?: boolean;
 }) {
-  const [broken, setBroken] = useState<string | null>(null);
   const prefs = useUiPrefs();
   const choice = parseCardIcon(card.icon);
   const basic = fallback ?? cardFace(card).icon;
@@ -48,17 +47,32 @@ export function CardMark({
   const auto = choice?.kind === "auto" && prefs.favicons;
   const website = choice?.kind === "favicon" && meta?.faviconSource === "site";
   const src = choice?.kind === "image" ? iconUrl(card) : website || auto ? faviconUrl(meta) : null;
-  return !src || broken === src ? (
-    glyph(basic)
-  ) : (
-    <img
-      className="favicon"
-      src={src}
-      alt=""
-      draggable={false}
-      decoding="async"
-      onError={() => setBroken(src)}
-    />
+  return src ? <ImageMark key={src} src={src} fallback={basic} /> : glyph(basic);
+}
+
+// Key by URL so a late decode can only update the image that started it.
+function ImageMark({ src, fallback }: { readonly src: string; readonly fallback: CardIcon }) {
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  return (
+    <>
+      {status !== "ready" && glyph(fallback)}
+      {status !== "failed" && (
+        <img
+          className="favicon"
+          src={src}
+          alt=""
+          draggable={false}
+          hidden={status !== "ready"}
+          onLoad={({ currentTarget }) => {
+            currentTarget.decode().then(
+              () => setStatus("ready"),
+              () => setStatus("failed"),
+            );
+          }}
+          onError={() => setStatus("failed")}
+        />
+      )}
+    </>
   );
 }
 

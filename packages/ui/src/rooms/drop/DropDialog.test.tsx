@@ -248,6 +248,8 @@ it("explains alternatives without selecting on focus or hover and keeps a disabl
   const worker = screen.getByRole("button", { name: /Worker Unavailable/ });
   await user.pointer({ keys: "[TouchA]", target: worker });
   expect(visible("Build first.")).toBe(true);
+  await user.click(screen.getByLabelText("Name"));
+  expect(visible("Build first.")).toBe(false);
   expect(screen.getByRole("button", { name: /File Available/ }).getAttribute("aria-pressed")).toBe("true");
   expect(file.run).not.toHaveBeenCalled();
   expect(blocked.run).not.toHaveBeenCalled();

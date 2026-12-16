@@ -115,7 +115,7 @@ export function RoomPicker(props: RoomPickerProps) {
           if (event.pointerType !== "touch") onPreview(null);
         }}
       >
-        <RoomDirectory rooms={mapRooms(graph)} selected={froms[0]?.id ?? null}>
+        <RoomDirectory key={froms[0]?.id} rooms={mapRooms(graph)} selected={froms[0]?.id ?? null}>
           {(room) => {
             const current = cards.every((card) => card.roomId === room.id);
             const gate = current
@@ -168,7 +168,12 @@ export function RoomPicker(props: RoomPickerProps) {
       {shown && (
         <div className={cx("move-summary", shown.gate.kind === "deny" && "gate-deny")} role="status">
           <div className="move-summary-head">
-            <MoveHeadline from={froms[0] ?? null} to={shown.to} more={Math.max(0, froms.length - 1)} />
+            <MoveHeadline
+              graph={graph}
+              from={froms[0] ?? null}
+              to={shown.to}
+              more={Math.max(0, froms.length - 1)}
+            />
             {shown.gate.kind === "allow" && <span className="muted move-no-gate">No gate</span>}
           </div>
           <RequiresRow graph={graph} gate={shown.gate} />

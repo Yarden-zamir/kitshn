@@ -91,6 +91,7 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
     const fail = (message: string, popupBlocked?: boolean) =>
       reject(new OpTransportError(401, message, popupBlocked));
     if (typeof window === "undefined" || typeof window.open !== "function") return fail(spec.unavailable);
+    if (kind === "passkey") probeVersion++;
     let popup: Window | null;
     try {
       popup = window.open(`${spec.startPath}?popup=1`, spec.channel, "popup,width=520,height=680");
@@ -98,8 +99,8 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
       popup = null;
     }
     if (popup === null) {
-      // A blocked popup leaves the user to sign in via a new tab, so let the next click try the op directly.
-      if (kind === "passkey") passkeyLogin = "unknown";
+      // Only a standalone failure directs the user to another tab. A queued prompt can retry on click.
+      if (kind === "passkey" && !onOpen) resetPasskeySession();
       return fail(spec.blocked, true);
     }
     let settled = false;
@@ -145,7 +146,7 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
     const timeout = setTimeout(() => shut(spec.timedOut), LOGIN_TIMEOUT_MS);
     onOpen?.(() => shut(spec.cancelled));
   }).then(() => {
-    if (kind === "passkey") passkeyLogin = "fresh";
+    if (kind === "passkey") recordPasskey("fresh");
   });
 }
 
@@ -159,9 +160,16 @@ export const promptPasskeyLogin = () =>
  */
 let passkeyLogin: "fresh" | "missing" | "unknown" = "unknown";
 
+// An older background response cannot supersede a newer check, popup or route response.
+let probeVersion = 0;
+function recordPasskey(state: typeof passkeyLogin) {
+  probeVersion++;
+  passkeyLogin = state;
+}
+
 /** Clears the cached passkey check state (tests). */
 export const resetPasskeySession = () => {
-  passkeyLogin = "unknown";
+  recordPasskey("unknown");
 };
 
 /**
@@ -169,11 +177,13 @@ export const resetPasskeySession = () => {
  * the login popup. It never opens a popup or prompt, and a failed check leaves the state as it was.
  */
 export async function probePasskeySession(): Promise<void> {
+  const version = ++probeVersion;
   try {
     const response = await fetch(`${PASSKEY_START_PATH}?popup=1`, {
       credentials: "same-origin",
       redirect: "manual",
     });
+    if (version !== probeVersion) return;
     if (isRedirectResponse(response)) passkeyLogin = "missing";
     else if (response.ok) passkeyLogin = "fresh";
   } catch {
@@ -207,6 +217,7 @@ export interface PendingLogin {
 
 interface Waiting {
   prompt: PendingLogin;
+  readonly open: (automatic: boolean) => void;
   readonly done: Promise<void>;
   readonly settle: (error: Error | null) => void;
   readonly readyTimer: ReturnType<typeof setTimeout>;
@@ -258,6 +269,7 @@ function waitForLogin(
   const spec = LOGINS[kind];
   if (listeners.size === 0) return Promise.reject(new OpTransportError(401, spec.unavailable));
   let entry = waiting.get(kind);
+  const isNew = entry === undefined;
   if (entry === undefined) {
     let settle: Waiting["settle"] = () => {};
     const done = new Promise<void>((resolve, reject) => {
@@ -295,6 +307,7 @@ function waitForLogin(
     });
     const created: Waiting = {
       prompt: prompt("ready"),
+      open,
       done,
       settle: (error) => settle(error),
       readyTimer: setTimeout(
@@ -305,11 +318,11 @@ function waitForLogin(
     };
     waiting.set(kind, created);
     entry = created;
-    if (mode === "auto" && shown() === entry.prompt && !globalThis.document?.hidden) open(true);
-    if (!entry.close) emit();
   }
   entry.waiters += 1;
+  if (mode === "auto" && shown() === entry.prompt && !globalThis.document?.hidden) entry.open(true);
   if (mode === "click") entry.prompt.open();
+  if (isNew && !entry.close) emit();
   if (!signal) return entry.done;
   const active = entry;
   return new Promise<void>((resolve, reject) => {
@@ -351,12 +364,12 @@ export async function fetchWithAuthRedirect(
   const prepared = automatic && passkeyLogin === "missing" && listeners.size > 0;
   if (prepared) await waitForLogin("passkey", init.signal, "auto");
   const first = await fetch(url, requestInit);
-  if (passkey) passkeyLogin = isRedirectResponse(first) ? "missing" : "fresh";
+  if (passkey) recordPasskey(isRedirectResponse(first) ? "missing" : "fresh");
   if (!isRedirectResponse(first)) return first;
   if (prepared) throw new OpTransportError(401, "Passkey confirmation did not finish. Try again.");
   await waitForLogin(passkey ? "passkey" : "session", requestInit.signal, automatic ? "auto" : "manual");
   const second = await fetch(url, requestInit);
-  if (passkey) passkeyLogin = isRedirectResponse(second) ? "missing" : "fresh";
+  if (passkey) recordPasskey(isRedirectResponse(second) ? "missing" : "fresh");
   if (isRedirectResponse(second)) {
     throw new OpTransportError(
       401,
@@ -387,6 +400,9 @@ export type PluginOpName = `${string}.${string}`;
 /** The answer of a plugin op: `OpResult` with an output that the client decodes itself. */
 export type PluginOpResult =
   Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
+
+export const isPasskeyRefusal = (result: PluginOpResult) =>
+  !result.ok && "error" in result && result.error.code === "passkey";
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
 function headersOf(init: RequestInit, intent: string | undefined, requestId: string): Headers {

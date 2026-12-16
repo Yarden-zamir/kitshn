@@ -15,7 +15,7 @@ import {
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
-import { OpTransportError } from "../lib/op.ts";
+import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
@@ -116,7 +116,7 @@ export interface BatchOptions {
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent, passkey = false }: BatchOptions,
+  { intent, passkey = false, click }: BatchOptions,
   login: Promise<void> | null,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
@@ -131,7 +131,11 @@ async function sendCalls(
     }
   }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
-    const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
+    const options = {
+      ...(click === false && { interactive: false }),
+      ...(passkey && { passkey: true }),
+      ...(intent && { intent }),
+    };
     const response =
       Object.keys(options).length === 0
         ? source.call(call.name, call.input as never)
@@ -157,7 +161,7 @@ async function sendCalls(
   for (const call of calls) {
     // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
     let result = await send(call, usePasskey);
-    if (!usePasskey && !result.ok && "error" in result && result.error.code === "passkey") {
+    if (click !== false && !usePasskey && isPasskeyRefusal(result)) {
       // Retry once through the passkey Access app (K-1723) and reuse it for the rest of the batch.
       usePasskey = true;
       onPasskey();

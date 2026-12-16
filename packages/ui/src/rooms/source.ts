@@ -104,7 +104,7 @@ export interface RoomsSource {
   readonly call: <K extends OpName>(
     name: K,
     input: OpInput<K>,
-    options?: Pick<CallOpOptions, "passkey" | "intent">,
+    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive">,
   ) => Promise<OpResult<K>>;
   /** Calls `onEvent` for each live event and `onStatus` when the socket opens or drops. Returns the unsubscribe. */
   readonly subscribe: (
@@ -246,7 +246,7 @@ export const httpRoomsSource: RoomsSource = {
     });
     if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
   },
-  call: (name, input, options) => callOp(name, input, { ...options, interactive: name !== "ask.read" }),
+  call: (name, input, options) => callOp(name, input, { interactive: name !== "ask.read", ...options }),
   subscribe(onEvent, onStatus) {
     const connection = connectLive({
       url: liveUrl(window.location),

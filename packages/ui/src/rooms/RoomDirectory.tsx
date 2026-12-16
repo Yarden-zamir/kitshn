@@ -89,6 +89,7 @@ export function RoomSelect({
 }) {
   const [expanded, setOpen] = useState(false);
   const open = expanded && !disabled && rooms.length > 0;
+  if (expanded && !open) setOpen(false);
   const trigger = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (open) trigger.current?.parentElement?.scrollIntoView({ block: "nearest" });

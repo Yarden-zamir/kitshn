@@ -182,6 +182,56 @@ describe("login prompts", () => {
     ]);
   });
 
+  it("opens one shared popup when a click joins a passive prompt", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    redirectingFetch(1);
+    const passive = callOp("card.move", move, { passkey: true, interactive: false });
+    await vi.waitFor(() => expect(prompt()?.status).toBe("ready"));
+    expect(open).not.toHaveBeenCalled();
+    const click = preparePasskeyOnClick();
+    const joined = preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(prompt()?.status).toBe("waiting");
+    await Promise.all([passive, click, joined]);
+    expect(prompt()).toBeNull();
+  });
+
+  it("retries on the next gesture after cancelling a blocked automatic popup", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    open.mockReturnValueOnce(null as never);
+    const fetch = redirectingFetch(1);
+    await probePasskeySession();
+    const first = callOp("card.move", move, { passkey: true, interactive: true });
+    expect(prompt()?.status).toBe("ready");
+    prompt()!.cancel();
+    await expect(first).rejects.toThrow("cancelled");
+    const next = preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await next;
+  });
+
+  it("ignores late probes after a newer probe or successful popup", async () => {
+    const { open } = popupWindow("kitshn:passkey-ready");
+    const fetch = redirectingFetch(2);
+    const older = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(older.promise);
+    const first = probePasskeySession();
+    await probePasskeySession();
+    older.resolve(new Response());
+    await first;
+    const stale = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(stale.promise);
+    const pending = probePasskeySession();
+    await preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(1);
+    stale.resolve(redirect());
+    await pending;
+    expect(preparePasskeyOnClick()).toBeNull();
+  });
+
   it("keeps the exact request pending after a blocked automatic popup", async () => {
     const { prompt } = page();
     const { open } = popupWindow("kitshn:passkey-ready");
