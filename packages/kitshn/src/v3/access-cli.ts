@@ -91,6 +91,7 @@ function audience(view: Audience, line: (s: string) => void) {
         .map(([op, rule]) => op + " " + rule)
         .join(", ")}`,
     );
+  if (site.queries === undefined) line("  This server did not report named query access.");
   for (const q of site.queries ?? [])
     line(
       `  Query ${q.name} · requires ${q.level} · public read ${q.publicRead ? "yes" : "no"} · collection rules do not filter named SQL`,

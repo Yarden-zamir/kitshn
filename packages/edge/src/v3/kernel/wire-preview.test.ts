@@ -132,6 +132,10 @@ describe("read-only Wire preview", () => {
       ["first", true, false],
       ["second", true, false],
     ]);
+    for (const target of review.targets.filter((t) => t.current.site)) {
+      expect(target.current.site?.queries[0]?.publicRead).toBe(true);
+      expect(target.resulting.site?.queries[0]?.publicRead).toBe(false);
+    }
     expect(review.effects.join(" ")).toContain("Remove");
   });
   it("distinguishes a removed Wire from a Wire outside a partial view", () => {
@@ -238,9 +242,9 @@ describe("read-only Wire preview", () => {
       kind: "direct",
       partial: true,
       effects: [],
-      targets: [{ resulting: { site: null } }],
+      targets: [{ current: { site: null }, resulting: { site: null } }],
     });
-    expect(JSON.stringify(result)).not.toMatch(/private-person|person:|hidden|owner|externalId/);
+    expect(JSON.stringify(result)).not.toMatch(/private-person|person:|hidden|owner|externalId|totals|staff/);
     for (const call of [
       withdraw("hidden"),
       withdraw("missing"),
@@ -318,7 +322,9 @@ describe("read-only Wire preview", () => {
     });
     expect(previewWire(graph, withdraw("key"), { ...context, pauseMode: "lockdown" })).toMatchObject({
       kind: "direct",
-      targets: [{ resulting: { site: { public: false } } }],
+      targets: [
+        { resulting: { site: { public: false, queries: [{ publicRead: false }, { publicRead: false }] } } },
+      ],
     });
   });
 });

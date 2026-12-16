@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGraph, type Wire } from "@kitshn/core";
-import { M, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
+import { M, card, onCard, onRoom, wire, world } from "../../../../core/src/testkit.ts";
 import { createRegistry } from "../plugins/registry.ts";
 import { encodeSpec } from "./asks.ts";
 import * as graph from "./graph.ts";
@@ -81,6 +81,34 @@ function fixture(extra: Wire[] = [], pause = "off") {
 }
 
 describe("passive state.access", () => {
+  it("reports named query audiences only in a full view", async () => {
+    const { run } = fixture();
+    const app = card("reportsite", "work", {
+      capabilities: {
+        workload: { version: 1, config: { driver: "site", file: "reportsite" }, grantedBy: null },
+        data: {
+          version: 1,
+          config: { queries: { privatecount: { sql: "SELECT 1 AS secretcolumn", level: "use" } } },
+          grantedBy: null,
+        },
+      },
+    });
+    vi.mocked(graph.loadGraph).mockReturnValue(
+      buildGraph(
+        world([owner, inherited, wire("public", onCard("reportsite"), "everyone", { level: "use" })], {
+          cards: [app],
+        }),
+      ),
+    );
+    const full = await run({ cardId: "reportsite" });
+    expect(full).toMatchObject({
+      site: { queries: [{ name: "privatecount", level: "use", publicRead: true }] },
+    });
+    expect(JSON.stringify(full)).not.toContain("secretcolumn");
+    const partial = await run({ cardId: "reportsite" }, "bob");
+    expect(partial).toMatchObject({ partial: true, site: null });
+    expect(JSON.stringify(partial)).not.toContain("privatecount");
+  });
   it("requires an explicit passive marker and decodes only Wire calls", () => {
     const { registry } = fixture();
     for (const input of [
