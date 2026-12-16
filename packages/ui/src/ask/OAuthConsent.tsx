@@ -1,3 +1,10 @@
+import {
+  MAX_SHARED_CARDS as limit,
+  SHARE_DURATIONS,
+  type ShareDuration as Duration,
+  type ConsentCard as Card,
+  type ConsentSelection,
+} from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -7,15 +14,8 @@ import "../styles/controls.css";
 import "./client-consent.css";
 import "./oauth-consent.css";
 
-const durations = [
-  { value: "1h", label: "1 hour" },
-  { value: "1d", label: "1 day" },
-  { value: "7d", label: "7 days" },
-] as const;
-type Duration = (typeof durations)[number]["value"];
-const limit = 100;
-
-type Card = { cardId: string; name: string; roomName: string; unavailableReason?: string };
+const labels: Record<Duration, string> = { "1h": "1 hour", "1d": "1 day", "7d": "7 days" };
+const durations = SHARE_DURATIONS.map((value) => ({ value, label: labels[value] }));
 
 export interface OAuthConsentProps {
   requestId: string;
@@ -26,7 +26,7 @@ export interface OAuthConsentProps {
   busy: boolean;
   /** A user-facing explanation supplied by the caller. */
   error?: string;
-  onApprove(selection: { cardIds: string[]; duration: Duration }): void;
+  onApprove(selection: ConsentSelection): void;
   onDeny(): void;
 }
 
@@ -51,7 +51,11 @@ function Request({
     if (!card.cardId.trim()) continue;
     choices.set(
       card.cardId,
-      choices.has(card.cardId) ? { ...card, unavailableReason: "Duplicate Card ID" } : card,
+      choices.has(card.cardId)
+        ? { ...card, unavailableReason: "Duplicate Card ID" }
+        : card.durations.length
+          ? card
+          : { ...card, unavailableReason: "No sharing time available" },
     );
   }
   // Forget withdrawn choices even if they become available again in this request.
@@ -59,6 +63,10 @@ function Request({
     (id) => choices.has(id) && choices.get(id)?.unavailableReason === undefined,
   );
   if (cardIds.length !== selected.length) setSelected(cardIds);
+  const available = durations.filter(({ value }) =>
+    cardIds.every((id) => choices.get(id)?.durations.includes(value)),
+  );
+  const validDuration = available.some((option) => option.value === duration);
   const full = cardIds.length >= limit;
 
   return (
@@ -80,10 +88,7 @@ function Request({
               {returnOrigin}
             </bdi>
           </div>
-          <p>
-            The app can read only the ID, name and placement of each selected Card. It cannot read contents or
-            make changes.
-          </p>
+          <p>Share only the ID, name and placement of selected Cards. No contents or editing.</p>
         </section>
         <section className="client-section">
           <h2 className="label" aria-live="polite">
@@ -125,15 +130,22 @@ function Request({
           <Segmented
             label="Access duration"
             value={duration}
-            options={durations}
+            options={available}
             disabled={busy}
             onChange={setDuration}
           />
+          {!validDuration && (
+            <p role="alert" className="client-problem">
+              {available.length
+                ? "Choose a shorter duration for these Cards."
+                : "These Cards have no sharing duration in common."}
+            </p>
+          )}
           <p className="muted">
             {allowsRefresh
               ? "The app can renew access only within this period."
               : "The app cannot renew access and may lose it sooner."}{" "}
-            Disconnect the app in kitshn to stop sharing early.
+            Disconnect the app in kitshn to stop sharing.
           </p>
         </section>
         {error && (
@@ -148,7 +160,7 @@ function Request({
           </Button>
           <Button
             variant="primary"
-            disabled={busy || !cardIds.length}
+            disabled={busy || !cardIds.length || !validDuration}
             onClick={() => onApprove({ cardIds, duration })}
           >
             Share selected Cards

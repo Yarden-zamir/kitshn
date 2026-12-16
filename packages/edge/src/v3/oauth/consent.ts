@@ -4,6 +4,7 @@ import {
   MAX_SHARED_CARDS,
   SHARE_DURATIONS,
   type CardId,
+  type ConsentCard,
   type Graph,
   type MemberId,
   type ShareDuration,
@@ -33,7 +34,7 @@ export type StagedRead = {
 
 // Only return names for Cards this person can share. The app never receives this list.
 export function consentCards(graph: Graph, personId: MemberId, now: number) {
-  const cards = [];
+  const cards: ConsentCard[] = [];
   for (const card of graph.cards.values()) {
     const durations = SHARE_DURATIONS.filter((duration) =>
       canShareCard(graph, personId, card.id, now + durationMs[duration], now),

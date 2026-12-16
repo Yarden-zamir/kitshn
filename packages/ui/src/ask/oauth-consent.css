@@ -41,3 +41,16 @@
   color: var(--muted);
   cursor: not-allowed;
 }
+
+@media (max-height: 680px) {
+  .oauth-consent .client-panel {
+    gap: 8px;
+    padding-block: 10px;
+  }
+  .oauth-consent .client-section {
+    gap: 4px;
+  }
+  .oauth-consent .client-actions {
+    padding-block: 6px env(safe-area-inset-bottom);
+  }
+}

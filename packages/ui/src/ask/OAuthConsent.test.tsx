@@ -2,8 +2,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import OAuthConsent, { type OAuthConsentProps } from "./OAuthConsent.tsx";
 
-const desk = { cardId: "desk", name: "Desk", roomName: "Studio" };
-const files = { cardId: "files", name: "Desk", roomName: "Private" };
+const durations = ["1h", "1d", "7d"] as const;
+const desk = { durations, cardId: "desk", name: "Desk", roomName: "Studio" };
+const files = { durations, cardId: "files", name: "Desk", roomName: "Private" };
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
 const share = () => button("Share selected Cards");
 const checkbox = (name: RegExp) => screen.getByRole<HTMLInputElement>("checkbox", { name });
@@ -116,4 +117,29 @@ it("caps sharing at 100 and lets the user swap a Card", () => {
     cardIds: cards.slice(1).map((card) => card.cardId),
     duration: "1h",
   });
+});
+
+it("requires a new duration when a shorter grant joins the selection", () => {
+  const { onApprove } = mount({ cards: [desk, { ...files, durations: ["1h"] }] });
+  fireEvent.click(checkbox(/Studio/));
+  fireEvent.click(button("7 days"));
+  fireEvent.click(checkbox(/Private/));
+  expect(screen.queryByRole("button", { name: "7 days" })).toBeNull();
+  expect(share().disabled).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("shorter");
+  fireEvent.click(button("1 hour"));
+  fireEvent.click(share());
+  expect(onApprove).toHaveBeenCalledWith({ cardIds: ["desk", "files"], duration: "1h" });
+  fireEvent.click(checkbox(/Private/));
+  expect(button("7 days").getAttribute("aria-pressed")).toBe("false");
+});
+it("blocks approval when a selected Card can no longer be shared for that long", () => {
+  const { change } = mount();
+  fireEvent.click(checkbox(/Studio/));
+  fireEvent.click(button("1 day"));
+  change({ cards: [{ ...desk, durations: ["1h"] }] });
+  expect(share().disabled).toBe(true);
+  change({ cards: [{ ...desk, durations: [] }] });
+  expect(checkbox(/Studio/).checked).toBe(false);
+  expect(checkbox(/Studio/).disabled).toBe(true);
 });
