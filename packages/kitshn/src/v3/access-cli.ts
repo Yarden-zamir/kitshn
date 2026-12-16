@@ -91,6 +91,10 @@ function audience(view: Audience, line: (s: string) => void) {
         .map(([op, rule]) => op + " " + rule)
         .join(", ")}`,
     );
+  for (const q of site.queries ?? [])
+    line(
+      `  Query ${q.name} · requires ${q.level} · public read ${q.publicRead ? "yes" : "no"} · collection rules do not filter named SQL`,
+    );
 }
 function scope(view: Access, line: (s: string) => void) {
   if (view.partial) line("Partial view. Hidden Wires, group members and Site policy are omitted.");

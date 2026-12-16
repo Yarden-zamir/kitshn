@@ -32,6 +32,7 @@ const audience = {
     public: true,
     plainLogin: [],
     passkeyLogin: ["sam"],
+    queries: [{ name: "counts", level: "view", publicRead: true }],
     collections: [{ name: "items", publicRead: false, rules: { read: "own" } }],
   },
 };
@@ -105,7 +106,15 @@ describe("access dispatch", () => {
       { _passive: true },
       { _passive: true, cardId: "book" },
     ]);
-    for (const text of ["inherited room home", "passkey login sam", "read own", "permanent", "data.read"])
+    for (const text of [
+      "inherited room home",
+      "passkey login sam",
+      "read own",
+      "permanent",
+      "data.read",
+      "Query counts · requires view · public read yes",
+      "collection rules do not filter named SQL",
+    ])
       expect(r.text).toContain(text);
   });
   it("submits an exact edit and independently verifies the stored Wire with the original caller", async () => {

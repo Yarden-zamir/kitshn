@@ -46,6 +46,8 @@ Discovery never runs the app. Running `kitshn do groceries search area=dairy` is
 
 Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A partial view can omit grants. Check the caller and server before making a change.
 
+For an Active Site, a full access report lists each named query’s required level and whether anonymous readers can run it. Review these separately from collection rules. The same information appears for current and proposed access in a Wire preview. Older servers may omit query details.
+
 ```sh
 kitshn access grant journal alex --level use --op action.search --until 2099-01-01T12:00Z --preview
 kitshn access edit wire-123 --require-passkey --preview

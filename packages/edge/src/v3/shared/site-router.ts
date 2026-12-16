@@ -6,6 +6,7 @@
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
 import {
   ACTIVE_PREFIX,
+  queryLevel,
   ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
   DEFAULT_NOTIFY_RATE_LIMIT,
@@ -686,7 +687,7 @@ async function query(
   if (request.method !== "GET" && request.method !== "POST") return fail(405, "invalid", "Use GET or POST.");
   if (request.method === "POST" && !sameSiteWrite(request, url))
     return fail(403, "csrf", `A POST comes from the site itself and sends ${REQUESTED_HEADER}: 1.`);
-  const need: Level = config.level ?? "view";
+  const need = queryLevel(config);
   if (!can(site.caller.level, need)) return refuse(site, need);
   if (backend === null) return noBackend();
   let given: [string, Json][];

@@ -458,6 +458,9 @@ export const QueryConfigSchema = Schema.Struct({
 }).check(Schema.makeFilter((query) => queryProblem(query) ?? undefined, { expected: "a read-only query" }));
 export type QueryConfig = typeof QueryConfigSchema.Type;
 
+/** A named query has its own audience, independent of collection rules. */
+export const queryLevel = (query: QueryConfig) => query.level ?? "view";
+
 export const UploadsConfigSchema = Schema.Struct({
   enabled: Schema.Boolean,
   /** No cap of kitshn's own when missing; Cloudflare still caps a request at `MAX_UPLOAD_BYTES`. */

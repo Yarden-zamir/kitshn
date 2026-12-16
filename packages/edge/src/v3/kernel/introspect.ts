@@ -2,6 +2,7 @@
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
+  LEVELS,
   callerLeaves,
   cardTarget,
   childrenOf,
@@ -373,6 +374,15 @@ const Audience = Schema.Struct({
       public: Schema.Boolean,
       plainLogin: Schema.Array(Schema.String),
       passkeyLogin: Schema.Array(Schema.String),
+      queries: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            level: Schema.Literals(LEVELS),
+            publicRead: Schema.Boolean,
+          }),
+        ),
+      ),
       collections: Schema.Array(
         Schema.Struct({
           name: Schema.String,

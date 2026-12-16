@@ -11,7 +11,13 @@ const journal = (id: string) =>
       workload: { version: 1, config: { driver: "site", file: id }, grantedBy: null },
       data: {
         version: 1,
-        config: { collections: { posts: {}, drafts: { rules: { read: "author" } } } },
+        config: {
+          collections: { posts: {}, drafts: { rules: { read: "author" } } },
+          queries: {
+            totals: { sql: "SELECT COUNT(*) FROM rows" },
+            staff: { sql: "SELECT id FROM rows", level: "control" },
+          },
+        },
         grantedBy: null,
       },
     },
@@ -82,6 +88,10 @@ describe("read-only Wire preview", () => {
           resulting: {
             site: {
               public: true,
+              queries: [
+                { name: "totals", level: "view", publicRead: true },
+                { name: "staff", level: "control", publicRead: false },
+              ],
               plainLogin: expect.arrayContaining(["bob"]),
               collections: [
                 { name: "posts", publicRead: true, rules: { update: "author | control" } },

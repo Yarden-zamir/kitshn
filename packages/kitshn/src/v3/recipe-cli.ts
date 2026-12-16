@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RECIPE_DTS } from "#recipe-dts";
+import { queryLevel } from "@kitshn/core/active-site";
 import { jsonSchemaProblem, jsonSchemaToTs, validateJsonSchema, type JsonSchema } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { fail } from "../cli-error.ts";
@@ -155,8 +156,13 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   if (context !== null) await warnUntrusted(dir, io, context);
   const loaded = loadRecipe(dir, io, context === null ? offlineZones(io.env) : contextZones(context, io));
   let ok = true;
-  for (const [key, app] of Object.entries(loaded.apps))
+  for (const [key, app] of Object.entries(loaded.apps)) {
     io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app) ?? "(found or created on deploy)"}`);
+    for (const [name, query] of Object.entries(app.site?.active?.queries ?? {}))
+      io.out(
+        `${key}.queries.${name}: requires ${queryLevel(query)}${query.level === undefined ? " (default)" : ""}. Collection rules do not filter named SQL. Use collection.list for scoped rows.`,
+      );
+  }
   if (client === null || context === null) return ok;
 
   for (const [key, app] of Object.entries(loaded.apps)) {

@@ -362,6 +362,10 @@ export default defineApp(
 );
 ```
 
+The `pushes` query defaults to `view`. Anyone who can view this Site can run it, including anonymous readers on a public Site. **Collection rules do not filter named SQL.** The query chooses which rows, keys and uploads it returns. A `:me` parameter supplies the caller’s principal ID or null. Only the SQL determines how that value limits the result.
+
+Use `collection.list` when each reader should see only the rows allowed by the collection rules. For a report reserved for controllers, set `level: "control"` on the query. Run `kitshn check` to review each query’s required level. With full map visibility, `kitshn access tracker` also shows whether the public can run each query.
+
 A GitHub Actions step posts an event with the secret as a bearer token:
 
 ```yaml
