@@ -199,6 +199,8 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly maxCalls?: number;
+  /** Only for single-call runs. A 404 must trigger replanning before any replacement create. */
+  readonly beforeCreate?: (request: CfRequest) => void;
   /** Card ids whose Access applications must end their sessions (K-409 on Wire expiry). */
   readonly revokeCards?: readonly string[];
   /** #348: tunnel ids whose ingress stays as it is in this run (`Plan.heldTunnels`). */
@@ -231,11 +233,14 @@ export async function reconcile({
   client,
   now,
   maxCalls = CALLS_PER_RUN,
+  beforeCreate,
   revokeCards = [],
   heldTunnels = [],
   keptHostnames = [],
   kitshnApps = [],
 }: ReconcileInput): Promise<ReconcileResult> {
+  if (beforeCreate && maxCalls !== 0 && maxCalls !== 1)
+    throw new Error("Create checkpoints require a single-call budget");
   const kept = new Set(keptHostnames.map((hostname) => hostname.toLowerCase()));
   const isHeld = (kind: CfKind, key: string) =>
     (kind === "tunnel_ingress" && heldTunnels.includes(key)) ||
@@ -388,11 +393,17 @@ export async function reconcile({
   };
   /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
   const put = async (request: CfRequest, id: string | null) => {
+    const create = () =>
+      call(() => {
+        beforeCreate?.(request);
+        return client.put(request, null);
+      });
+    if (id === null) return create();
     try {
       return await call(() => client.put(request, id));
     } catch (error) {
-      if (id === null || !(error instanceof CfApiError) || error.status !== 404) throw error;
-      return call(() => client.put(request, null));
+      if (!(error instanceof CfApiError) || error.status !== 404) throw error;
+      return create();
     }
   };
   const remove = async (row: Row, applied: Applied) => {
