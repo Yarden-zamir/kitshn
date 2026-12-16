@@ -341,6 +341,19 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.KITSHN_STORES_KEY || null;
   }
 
+  protected override installation() {
+    const { env } = this;
+    return {
+      account: env.CLOUDFLARE_ACCOUNT_ID,
+      host: env.KITSHN_HOST,
+      version: env.KITSHN_VERSION,
+      token: env.CLOUDFLARE_API_TOKEN ?? "",
+      bucket: env.BUCKET,
+      installed: this.zones(),
+      enabled: env.KITSHN_V3_RECONCILE === "1",
+    };
+  }
+
   protected override zones(): readonly string[] {
     const { env } = this;
     const extra = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES).map((zone) => zone.name);

@@ -46,9 +46,9 @@ import { pauseModeOf } from "./op.ts";
 
 export interface CloudflareConfig {
   readonly client: CfApiClient;
-  /** The primary Cloudflare zone id (`CLOUDFLARE_ZONE_ID`). Empty for account Access only. */
+  /** The primary Cloudflare zone id (`CLOUDFLARE_ZONE_ID`). Empty when the map has no primary zone. */
   readonly zoneId: string;
-  /** K-1111, K-817: further zones from `KITSHN_ZONES` whose hostnames use their own zone id. */
+  /** K-1111, K-817: installed and attached extra zones whose hostnames use their own zone id. */
   readonly extraZones?: readonly Zone[];
   /** The script of the kitshn Worker, which serves R2 files and the offline page. */
   readonly edgeScript: string;
@@ -56,7 +56,7 @@ export interface CloudflareConfig {
   readonly tunnelOf: (placeId: CardId) => string | null;
   /** K-603: the Access team of the origin checks, the first label of `ACCESS_TEAM_DOMAIN`. null: no check. */
   readonly teamName: string | null;
-  /** The DNS zone of tunnel hostnames (`tunnelHostProblem`). null: no card body names one (#348). */
+  /** The DNS zone of tunnel hostnames (`tunnelHostProblem`). null leaves only extra publishing domains. */
   readonly zone: string | null;
   /** The lowercase hosts of kitshn itself, which no card body may hold on a tunnel (#348). */
   readonly reservedHosts: ReadonlySet<string>;
@@ -88,6 +88,7 @@ export function exposuresOf(
   const reported: Exposure[] = [];
   const cardTarget = new Map<CardId, Exposure["target"]>();
   for (const { placeId, cardId, hostname, service, httpHostHeader } of daemon) {
+    if (!zoneIdForHost(hostname, config.zoneId, config.extraZones)) continue;
     if (claimed.has(hostname.toLowerCase())) {
       console.warn(`v3 daemon exposure ${hostname} of ${cardId} is claimed already; it stays out`);
       continue;
@@ -159,13 +160,14 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
         // validateCardHostname still refuses new claims. Removing the address retires them normally.
         const existingSiteApex = target.kind === "r2" && lower === config.zone?.toLowerCase();
         if (
-          config.zone !== null &&
+          (config.zone !== null || extraZoneNames.length > 0) &&
           !existingSiteApex &&
           tunnelHostProblem(lower, config.zone, config.reservedHosts, extraZoneNames) !== null
         )
           return [];
       }
       const zoneId = zoneIdForHost(lower, config.zoneId, config.extraZones);
+      if (!zoneId) return [];
       const exposure = (planTarget: Exposure["target"]): Exposure[] => [
         { cardId: card.id, hostname: lower, zoneId, target: planTarget },
       ];
@@ -590,10 +592,11 @@ export async function reconcileCloudflare(input: {
   readonly hookTokenIds?: ReadonlyMap<string, string>;
 }): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
   const { sql, graph, registry, config, now, expired } = input;
-  const pending = config.zoneId ? (input.pending ?? pendingSiteRoutes(sql)) : [];
-  const reports = config.zoneId ? daemonTunnels(sql, graph) : [];
-  const exposures = config.zoneId ? exposuresOf(graph, registry, config, reports) : [];
-  const tunnels = config.zoneId ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();
+  const publishing = Boolean(config.zoneId || config.extraZones?.length);
+  const pending = publishing ? (input.pending ?? pendingSiteRoutes(sql)) : [];
+  const reports = publishing ? daemonTunnels(sql, graph) : [];
+  const exposures = publishing ? exposuresOf(graph, registry, config, reports) : [];
+  const tunnels = publishing ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();
   const serviceTokenId = serviceTokenIds(sql, graph);
   const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null, exposures);
   // Every exposure and every placed card may need an Access application, which the engine may adopt. `sessions.hostnames`
@@ -628,8 +631,31 @@ export async function reconcileCloudflare(input: {
       `v3 keeps the ingress, DNS and Access of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
     );
   const { ordinary: objects } = partitionMcpStore(sqlCfObjectStore(sql));
-  // An absent desired row normally means delete. On workers.dev only /public/op belongs to this engine.
-  if (!config.zoneId) {
+  // An absent desired row normally means delete. A domainless map owns only /public/op.
+  if (!config.zoneId && publishing) {
+    // An extra domain on workers.dev does not take ownership of old primary-domain rows.
+    const list = objects.list;
+    const managed = (host: string) => Boolean(zoneIdForHost(host, "", config.extraZones));
+    const appHost = (key: string) => key.slice(key.indexOf(":") + 1).split("/")[0] ?? "";
+    const owners = new Set(
+      list("access_app")
+        .filter((row) => managed(appHost(row.key)))
+        .map((row) => row.key.split(":")[0]),
+    );
+    objects.list = (kind) =>
+      list(kind).filter((row) => {
+        if (kind === "dns" || kind === "worker_route") return managed(row.key);
+        if (kind === "access_app") return row.key === PUBLIC_OP_KEY || managed(appHost(row.key));
+        if (kind === "access_policy")
+          return (
+            row.key === PUBLIC_OP_POLICY_KEY ||
+            owners.has(row.key.split(":")[0]) ||
+            plan.objects.some((o) => o.kind === kind && o.key === row.key)
+          );
+        return plan.objects.some((o) => o.kind === kind && o.key === row.key);
+      });
+  }
+  if (!publishing) {
     objects.get = () => null;
     objects.list = (kind) => {
       const key =
