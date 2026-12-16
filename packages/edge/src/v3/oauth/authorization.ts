@@ -14,6 +14,7 @@ export interface ConsentRequest {
   readonly allowsRefresh: boolean;
   readonly clientName: string;
   readonly redirectUri: string;
+  readonly redirectUris: readonly string[];
   readonly returnOrigin: string;
   readonly initiatorId: MemberId;
   readonly state: string | null;
@@ -84,6 +85,7 @@ export async function prepareConsent(request: Request, context: AuthorizationCon
       allowsRefresh: client.allowsRefresh,
       clientName: client.name,
       redirectUri,
+      redirectUris: client.redirectUris,
       returnOrigin: new URL(redirectUri).origin,
       initiatorId: personId,
       state,

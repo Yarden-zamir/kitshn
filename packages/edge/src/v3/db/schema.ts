@@ -24,6 +24,7 @@ import {
   LINK_RELATIONS,
 } from "@kitshn/core/client";
 import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
+import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 import { migrateExecutions } from "../kernel/execution-schema.ts";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
 import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
@@ -103,6 +104,7 @@ const actionSchedulesTable = (name: string) => `CREATE TABLE IF NOT EXISTS ${nam
 
 /** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
 export const TABLES = {
+  ...OAUTH_TABLES,
   client_connections: `CREATE TABLE client_connections (
     id TEXT PRIMARY KEY, entry TEXT NOT NULL, initiator TEXT NOT NULL,
     expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending','waiting','approved','denied','revoked')),
@@ -443,6 +445,7 @@ const INDEXES = [
 /** The tables that a later version than 1 makes (`meta` comes before every version). */
 const LATER_TABLES: ReadonlySet<string> = new Set([
   "meta",
+  ...(Object.keys(OAUTH_TABLES) as (keyof typeof OAUTH_TABLES)[]),
   "client_connections",
   "card_icons",
   "passes",
@@ -858,9 +861,11 @@ export function migrateV3(
         if (typeof statement === "string") sql.exec(statement);
         else statement(sql);
       }
-    // The previous Worker rejects a higher schema version. These guards are inert on its data
-    // and need no new columns, so install them on existing and fresh stores without a version bump.
+    // The previous Worker rejects a higher version. It ignores these private tables and
+    // the guards are inert on its data, so install both without raising the version.
     if (target === V3_SCHEMA_VERSION) {
+      for (const statement of Object.values(OAUTH_TABLES)) sql.exec(statement);
+      for (const statement of OAUTH_INDEXES) sql.exec(statement);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
         WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
         BEGIN ${fail("OAuth Members cannot join sets or identities")}; END`);
