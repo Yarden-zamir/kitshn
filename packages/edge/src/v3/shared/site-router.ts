@@ -296,7 +296,12 @@ async function kv(
   if (method === "GET") {
     const entry = await backend.read(scope, target.key);
     // The state document always exists to a reader: version 0 is "not written yet".
-    if (entry === null && !target.state) return fail(404, "not-found", `No key ${target.key}.`);
+    if (entry === null && !target.state)
+      return fail(
+        404,
+        url.pathname.startsWith(ACTIVE_PREFIX + "autosave/") ? "missing-key" : "not-found",
+        `No key ${target.key}.`,
+      );
     return entryResponse(viewOf(entry));
   }
   const ifMatch = parseIfMatch(request.headers.get("if-match"));
@@ -1339,7 +1344,11 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   // A prior server must refuse a guarded write rather than ignore the extra header.
   const guarded = path.startsWith("autosave/");
   const keyPath = guarded ? path.slice("autosave/".length) : path;
-  if (guarded && request.headers.get("x-kitshn-scope") !== saveScope(site))
+  if (
+    guarded &&
+    (keyPath === "state" || keyPath.startsWith("kv/")) &&
+    request.headers.get("x-kitshn-scope") !== saveScope(site)
+  )
     return fail(409, "identity-changed", "The Site or account changed. Open a new editor.");
   if (keyPath === "state")
     return config.state === true

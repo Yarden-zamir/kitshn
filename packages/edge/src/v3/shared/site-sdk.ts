@@ -141,7 +141,7 @@ function entry(path, key, mine, debounceMs) {
   const empty = { value: null, version: 0, updatedAt: null, updatedBy: null };
   const saves = debounceMs ? autosave(path, debounceMs, empty) : null;
   const get = () =>
-    (saves ? saves.get() : call("GET", path)).catch((error) => {
+    saves ? saves.get() : call("GET", path).catch((error) => {
       if (error.status === 404) return empty;
       throw error;
     });
@@ -186,7 +186,7 @@ globalThis.addEventListener?.("pagehide", discard);
 function autosave(path, delay, empty) {
   const identity = me().then(m => m?.saveScope, () => null);
   const queue = [];
-  let timer, running, failure, closed, last, epoch = 0;
+  let timer, running, inFlight, failure, closed, last, epoch = 0;
   const cancel = () => {
     clearTimeout(timer);
     epoch++;
@@ -200,7 +200,7 @@ function autosave(path, delay, empty) {
     if (!scope) throw new Error("Reopen this editor to confirm the account.");
     const before = last;
     const value = await call("GET", "autosave/" + path, undefined, {headers: {"x-kitshn-scope":scope}}).catch(e => {
-      if (e.status === 404) return empty;
+      if (e.status === 404 && e.code === "missing-key") return empty;
       throw e;
     });
     if (last === before) last = value;
@@ -208,6 +208,7 @@ function autosave(path, delay, empty) {
   };
   async function drain() {
     const scope = await identity;
+    let previous;
     while (queue[0]?.ready) {
       const job = queue.shift();
       const start = epoch;
@@ -216,20 +217,29 @@ function autosave(path, delay, empty) {
         if (failure) throw failure;
         const opts = job.opts;
         opts.headers = { ...opts.headers, "x-kitshn-scope": scope };
+        // Advance only within the original window. A concurrent change must still conflict.
+        if (job.chain) {
+          delete opts.ifVersion;
+          opts.ifRevision = previous.revision;
+        }
         if (job.method === "DELETE" && !condition(opts)) {
           const current = last || await get();
           if (start !== epoch) {
             job.reject(new DOMException("Save canceled", "AbortError"));
             continue;
           }
-          opts.ifRevision = current.revision;
+          if (current.version === 0) opts.ifVersion = 0;
+          else opts.ifRevision = current.revision;
         }
-        last = await call(job.method, "autosave/" + path, job.value, opts);
+        inFlight = true;
+        last = previous = await call(job.method, "autosave/" + path, job.value, opts);
         job.resolve(last);
       } catch (e) {
         failure = e || new Error("Save outcome unknown.");
         job.reject(e);
         cancel();
+      } finally {
+        inFlight = false;
       }
     }
     if (!queue.length) drafts.delete(cancel);
@@ -250,8 +260,8 @@ function autosave(path, delay, empty) {
     const options = { ...opts };
     const match = condition(options);
     if (method === "DELETE") {
-      const pending = queue.at(-1);
-      if (!match && !running && pending?.match) {
+      const pending = queue.find(job => job.match);
+      if (!match && !inFlight && pending) {
         if (pending.opts.ifRevision) options.ifRevision = pending.opts.ifRevision;
         else options.ifVersion = pending.opts.ifVersion;
       }
@@ -265,8 +275,17 @@ function autosave(path, delay, empty) {
     if (prior && !options.headers && !prior.opts.headers && (method === "PUT" || prior.method === "PUT")) {
       prior.value = method === "PUT" ? value : patched(prior.value, value);
       prior.method = "PUT";
+      // A replacement supersedes every unsent patch back to the last flush or custom headers.
+      while (method === "PUT" && queue.length > 1) {
+        const earlier = queue.at(-2);
+        if (earlier.ready || earlier.opts.headers) break;
+        queue.pop().resolve(earlier.promise);
+        earlier.method = "PUT";
+        earlier.value = value;
+        job = earlier;
+      }
     } else {
-      job = { method, value, opts: options, match };
+      job = { method, value, opts: options, match, chain: prior && !!match };
       job.promise = new Promise((resolve, reject) => Object.assign(job, {resolve, reject}));
       queue.push(job);
     }

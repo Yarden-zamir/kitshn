@@ -314,6 +314,75 @@ describe("an Active Site", () => {
       expect((await json(await visit(host, "/_kitshn/" + path, emails.ana))).body.value).toBe(1);
     }
   });
+  it("checks revisions, permissions and Pause on guarded reads and writes", async () => {
+    const { host, emails } = await board("save-conditions", { kv: true });
+    const headers = async (who: Who) => ({
+      "x-kitshn-scope": String((await json(await visit(host, "/_kitshn/me", who))).body.saveScope),
+    });
+    const target = "/_kitshn/autosave/kv/note";
+    const header = await headers(emails.ana);
+    const read = async () => json(await visit(host, target, emails.ana, { headers: header }));
+    expect((await visit(host, "/_kitshn/autosave/unknown", emails.ana)).status).toBe(404);
+    expect(await read()).toMatchObject({ status: 404, body: { error: { code: "missing-key" } } });
+    const absent = { ...header, "if-match": '"v0"' };
+    expect((await write(host, target, emails.ana, "DELETE", undefined, absent)).status).toBe(404);
+    const first = await json(
+      await write(host, target, emails.ana, "PATCH", { nested: { old: true } }, absent),
+    );
+    expect(first.status).toBe(200);
+    expect((await write(host, target, emails.ana, "DELETE", undefined, absent)).status).toBe(409);
+    const guarded = (revision: unknown) => ({ ...header, "if-match": JSON.stringify(revision) });
+    const second = await json(
+      await write(host, target, emails.ana, "PATCH", { nested: null }, guarded(first.body.revision)),
+    );
+    expect(second.status).toBe(200);
+    expect(
+      (
+        await write(
+          host,
+          target,
+          emails.ana,
+          "PATCH",
+          { nested: { fresh: true } },
+          guarded(first.body.revision),
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await write(
+          host,
+          target,
+          emails.ana,
+          "PATCH",
+          { nested: { fresh: true } },
+          guarded(second.body.revision),
+        )
+      ).status,
+    ).toBe(200);
+    const current = await read();
+    expect(current.body.value).toEqual({ nested: { fresh: true } });
+    for (const who of [emails.carol, null]) {
+      const matching = await headers(who);
+      for (const method of ["PATCH", "DELETE"])
+        expect(
+          (await write(host, target, who, method, method === "PATCH" ? {} : undefined, matching)).status,
+        ).toBe(who ? 403 : 401);
+    }
+    await setPause("pause");
+    try {
+      expect((await read()).status).toBe(200);
+      for (const method of ["PATCH", "DELETE"])
+        expect(
+          (await write(host, target, emails.ana, method, method === "PATCH" ? {} : undefined, header)).status,
+        ).toBe(503);
+    } finally {
+      await setPause("off");
+    }
+    expect(
+      (await write(host, target, emails.ana, "DELETE", undefined, guarded(current.body.revision))).status,
+    ).toBe(204);
+  });
   it("stores state with versions, merge patches and If-Match conflicts", async () => {
     const { host, emails, leaves, identity } = await board("state", { state: true });
     expect(await json(await visit(host, "/_kitshn/state", null))).toEqual({

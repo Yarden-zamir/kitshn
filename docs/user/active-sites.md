@@ -97,7 +97,7 @@ await kitshn.me(); // { signedIn, principalId, name, level, canView, canUse, can
 kitshn.login(); // to /_kitshn/login (and on to /_kitshn/login/passkey when only a passkey helps), then back here
 kitshn.logout(); // ends the login of this site
 
-const doc = kitshn.state({ debounceMs: 200 }); // get, set, patch, subscribe
+const doc = kitshn.state({ debounceMs: 200 }); // get, set, patch, subscribe, flush, cancel
 const key = kitshn.kv("score"); // get, set, patch, delete, subscribe
 const mine = kitshn.kv("draft", { scope: "me" });
 const todos = kitshn.collection("todos"); // list, get, add, patch, delete, subscribe
@@ -131,7 +131,7 @@ const [entry] = await Promise.all([saved, draft.flush()]);
 await draft.delete({ ifRevision: entry.revision });
 ```
 
-- `flush()` sends pending changes now. A full value can absorb later patches with the same condition. Separate merge patches run in order so that removing and recreating an object drops its old fields. A different condition during the same window is refused. Wait for the first save before editing its result.
+- `flush()` sends pending changes now. A full value replaces pending patches in its window and can absorb later patches with the same condition. Separate merge patches run in order so that removing and recreating an object drops its old fields. When patches share a condition, each subsequent request checks the revision returned by the previous write. A concurrent change stops the sequence. Earlier successful writes remain committed. A different condition during the same window is refused. Wait for the first save before editing its result.
 - Call `cancel()` on unmount. It returns the number of unsent requests removed and rejects their promises with `AbortError`. Leaving the page or calling the SDK login or logout methods also cancels pending work. A request already sent can still commit.
 - A debounced key’s `delete()` cancels unsent changes, waits for an in-flight save and checks the revision before deleting. A lost save reply blocks deletion. Keep your draft, check the saved value through a new handle and resolve any uncertainty before retrying. Use a new handle after deletion or failure.
 
