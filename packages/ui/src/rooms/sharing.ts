@@ -4,6 +4,7 @@ import {
   type Graph,
   type Level,
   type MemberId,
+  type Member,
   type RoomId,
   type CardId,
   type Wire,
@@ -28,7 +29,31 @@ export interface PendingShare extends Intent {
   askId: AskId;
   impactId: string;
 }
-export const nameOf = (graph: Graph, id: string) => graph.members.get(id as MemberId)?.name ?? id;
+export function duplicateNames(members: Iterable<Member>) {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of members) {
+    const key = name.trim().toLowerCase();
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  return duplicates;
+}
+
+// A single review can name the same people on many descendant Cards.
+const collisions = new WeakMap<Graph, ReadonlySet<string>>();
+export function nameOf(graph: Graph, id: string) {
+  const member = graph.members.get(id as MemberId);
+  if (!member) return id;
+  let duplicates = collisions.get(graph);
+  if (!duplicates) {
+    duplicates = duplicateNames(graph.members.values());
+    collisions.set(graph, duplicates);
+  }
+  return duplicates.has(member.name.trim().toLowerCase()) && member.name !== id
+    ? member.name + " · " + id
+    : member.name;
+}
 export function titleOf(graph: Graph, target: { targetKind: string; targetId: string }) {
   if (target.targetKind === "room")
     return graph.rooms.get(target.targetId as RoomId)?.name ?? target.targetId;
@@ -154,7 +179,7 @@ export function reviewDiff(graph: Graph, review: Impact): import("./impact.ts").
     const wire = { ...on, id: wireId ?? "preview", who, level, ops, asks, needsPasskey, endsAt } as Wire;
     tiers[level].push({
       key: tone + key(grant),
-      member,
+      member: { ...member, name: nameOf(graph, member.id) },
       level,
       via: via || null,
       wire,

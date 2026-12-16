@@ -11,18 +11,13 @@ import {
   type Level,
   type AskId,
 } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
-import { Dialog } from "../primitives/Dialog.tsx";
+import { useEffect, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
-import { Icon } from "../primitives/Icons.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
-import { newWireCall } from "./apply.ts";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
 import { WireEditor } from "./WireEditor.tsx";
-import { isConnectedApp } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import {
@@ -47,12 +42,11 @@ interface Props {
   graph: Graph;
   snapshot: RoomsSnapshot;
   target: Target;
-  read: ReadAccess;
+  read: ReadAccess | undefined;
   runCall: ReturnType<typeof useRooms>["runCall"];
   now: number;
   onClose: () => void;
   onNewMember?: ((target: Target, level: Level) => void) | undefined;
-  initial?: Intent | undefined;
 }
 
 function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
@@ -222,31 +216,16 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
   );
 }
 
-export function Share(props: Props) {
-  const [source, setSource] = useState<Target>(props.target);
-  const original = targetKey(props.target) === targetKey(source);
-  return createPortal(
-    <Sheet
-      {...props}
-      key={props.snapshot.viewer + ":" + targetKey(source)}
-      target={source}
-      initial={original ? props.initial : undefined}
-      navigate={setSource}
-      back={original ? null : () => setSource(props.target)}
-    />,
-    document.body,
-  );
-}
-
-function Sheet(props: Props & { navigate: (target: Target) => void; back: (() => void) | null }) {
-  const { graph, snapshot, target, read, runCall, now, onClose, onNewMember, initial } = props;
+/** Keep the draft mounted while the Worker reviews it. */
+export function useSharing(props: Props) {
+  const { graph, snapshot, target, read, runCall, now, onClose, onNewMember } = props;
   const key = "kitshn.share." + JSON.stringify([snapshot.viewer, targetKey(target)]);
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [requests, setRequests] = useState(() => savedShares(key));
-  const [intent, setIntent] = useState<Intent | null>(initial ?? null);
+  const [intent, setIntent] = useState<Intent | null>(null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
   const [review, setReview] = useState<Impact | null>(null);
-  const [editor, setEditor] = useState<"invite" | "advanced" | Wire | null>(null);
+  const [editor, setEditor] = useState<"invite" | Level | Wire | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -266,7 +245,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   };
   useEffect(() => {
     let active = true;
-    if (error || (intent && review)) return;
+    if (!read || error || (intent && review)) return;
     const load = async () => {
       if (intent) {
         const result = await reviewAccess(read, snapshot.viewer, target, intent);
@@ -376,7 +355,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
       } else if (action?.kind === "retryExact" && cancelling) {
         setStatus("The approval is still active. Check the request before continuing.");
         refresh();
-      } else if (action?.kind === "retryExact" && pending) {
+      } else if (action?.kind === "retryExact" && pending && read) {
         setStatus("");
         if (
           pending.call.name === "wire.set" &&
@@ -473,24 +452,45 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
         }
       : undefined;
   const openAsk = pending?.askId ?? review?.pendingProposals?.[0];
-  return (
-    <Dialog
-      open
-      busy={busy}
-      className="share-sheet"
-      heading={<>Share · {titleOf(graph, target)}</>}
-      onClose={onClose}
-      headerActions={
-        <Button size="sm" icon aria-label="Close sharing" disabled={busy} onClick={onClose}>
-          ×
-        </Button>
-      }
-    >
-      {props.back && !intent && (
-        <Button size="sm" onClick={props.back}>
-          ← Back to Card or Room
-        </Button>
-      )}
+  const canRevise = editor && intent && !review && !pending;
+  const back = () => {
+    if (busy) return;
+    setStatus("");
+    if (pending || (error && !canRevise) || openAsk) refresh();
+    else if (intent) {
+      setError("");
+      setIntent(null);
+      setReview(null);
+    } else setEditor(null);
+  };
+  const section = useRef<HTMLDivElement>(null);
+  const step = error ? "error" : intent ? (review ? "review" : "checking") : editor ? "editing" : "idle";
+  const previous = useRef(step);
+  useLayoutEffect(() => {
+    if (previous.current === step) return;
+    previous.current = step;
+    const root = section.current;
+    if (!root) return;
+    const focus =
+      step === "editing" ? root.querySelector<HTMLElement>('[aria-label="Who"] input[type="search"]') : null;
+    const destination =
+      step === "idle" ? root.closest(".matrix")?.querySelector<HTMLElement>(".share-invite") : focus;
+    (destination ?? root).focus({ preventScroll: true });
+    (destination ?? root).scrollIntoView?.({ block: "nearest" });
+    const matrix = root.closest(".matrix");
+    if (matrix && step !== "idle") matrix.scrollTop = 0;
+  }, [step]);
+  const active = step !== "idle" || busy;
+  const selected = typeof editor === "object" ? editor : null;
+  const publicAccess = lookup?.grants.some(
+    (g) =>
+      g.leafId === EVERYONE_MEMBER_ID &&
+      g.ops === null &&
+      g.asks === null &&
+      (g.endsAt === null || g.endsAt > now),
+  );
+  const controls = read && (
+    <div className="share-inline" ref={section} tabIndex={-1} aria-label="Sharing" role="region">
       {(review?.partial ?? lookup?.partial) && <p className="share-warning">Some access is hidden</p>}
       {status && (
         <p role="status" className="share-note">
@@ -512,6 +512,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               Check approval
             </Button>
           )}
+          {canRevise && <Button onClick={back}>Edit draft</Button>}
           <Button
             disabled={busy}
             onClick={() => {
@@ -558,13 +559,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               <p>This Wire already exists. No change needed.</p>
             ) : null}
             <div className="share-line">
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  setStatus("");
-                  refresh();
-                }}
-              >
+              <Button disabled={busy} onClick={back}>
                 {pending ? "View access" : "Back"}
               </Button>
               {!duplicate && !restrictedSet && (!openAsk || retry) && (
@@ -595,21 +590,26 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
         ) : (
           <p role="status">Checking this change…</p>
         )
-      ) : lookup && editor ? (
-        <>
+      ) : !lookup ? (
+        <p role="status">Checking access…</p>
+      ) : null}
+      {lookup && editor && (
+        <div hidden={!!intent || !!error}>
+          {selected && <WireInfo graph={graph} lookup={lookup} wire={selected} now={now} />}
           <WireEditor
             key={typeof editor === "string" ? editor : editor.id}
             graph={graph}
             target={target}
             wire={typeof editor === "string" ? null : editor}
-            level="view"
+            level={typeof editor === "string" && editor !== "invite" ? editor : "view"}
             now={now}
             invite={editor === "invite"}
             canRemove={lookup.canRemove}
+            canEdit={!!canInvite && (!selected || graph.members.has(selected.who))}
             review
             memberIcon={(id) => memberIcon(graph.members.get(id)!)}
             onSend={start}
-            onClose={() => setEditor(null)}
+            onClose={back}
             onNewMember={enrollment}
           />
           {editor === "invite" && (
@@ -628,10 +628,10 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               )}
             </p>
           )}
-        </>
-      ) : lookup ? (
+        </div>
+      )}
+      {lookup && !intent && !error && !editor && (
         <>
-          <h3>Who has access</h3>
           {requests.map((request) => (
             <div className="share-note" key={request.askId}>
               <p>
@@ -663,9 +663,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               </div>
             </div>
           ))}
-          {lookup.grants.some(
-            (g) => g.leafId === EVERYONE_MEMBER_ID && g.ops === null && g.asks === null,
-          ) && (
+          {publicAccess && (
             <p className="share-warning">Everyone has access, including visitors who have not signed in.</p>
           )}
           {privateRoom ? (
@@ -676,66 +674,9 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
           ) : (
             lookup.kind === "room" && <p>Current and future Cards inherit Room Wires.</p>
           )}
-          <div className="share-list">
-            {[...lookup.wires, ...lookup.inheritedWires].map((w) => {
-              const members = lookup.grants
-                .filter((g) => g.wireId === w.id && g.leafId !== w.who)
-                .map((g) => nameOf(graph, g.leafId));
-              const direct = lookup.wires.includes(w);
-              const who = graph.members.get(w.who as MemberId);
-              const original = w as Wire;
-              return (
-                <div key={w.id} className="share-row">
-                  <div className="share-line">
-                    <strong>
-                      {who && <Icon name={memberIcon(who)} />} {nameOf(graph, w.who)}
-                    </strong>
-                    <span className="tag plain">{w.level}</span>
-                  </div>
-                  {members.length > 0 && <p>{members.join(", ")}</p>}
-                  {isConnectedApp(who) && (
-                    <p>Connected app · Removing this Wire leaves its other Cards connected.</p>
-                  )}
-                  <p>
-                    {direct ? "Direct Wire" : "Through " + titleOf(graph, w)} · {conditions(graph, w)}
-                  </p>
-                  {w.endsAt !== null && w.endsAt <= now ? (
-                    <strong>Expired</strong>
-                  ) : (
-                    !lookup.partial &&
-                    !lookup.grants.some((g) => g.wireId === w.id) && <strong>No eligible recipients</strong>
-                  )}
-                  {!direct && w.targetKind === "room" && w.targetId === KITSHN_ROOM_ID ? (
-                    <p>Installation-wide access applies to every Room, including Private.</p>
-                  ) : (
-                    !direct && (
-                      <Button size="sm" onClick={() => props.navigate(original)}>
-                        Open {titleOf(graph, w)}
-                      </Button>
-                    )
-                  )}
-                  {direct && (canInvite || lookup.canRemove) && (
-                    <div className="share-line">
-                      {canInvite && who && !isConnectedApp(who) && (
-                        <Button size="sm" onClick={() => setEditor(original)}>
-                          Edit
-                        </Button>
-                      )}
-                      {lookup.canRemove && (
-                        <Button
-                          size="sm"
-                          onClick={() => start({ name: "wire.delete", input: { wireId: original.id } })}
-                        >
-                          Review removal
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-            {!lookup.wires.length && !lookup.inheritedWires.length && <p>No visible Wires</p>}
-          </div>
+          {lookup.inheritedWires.some((w) => w.targetId === KITSHN_ROOM_ID) && (
+            <p>Installation-wide access applies to every Room, including Private.</p>
+          )}
           <SitePolicy graph={graph} site={lookup.site} />
           {lookup.kind === "room" && (
             <details>
@@ -753,40 +694,67 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               ))}
             </details>
           )}
-          {canInvite ? (
-            <Button variant="primary" onClick={() => setEditor("invite")}>
-              Invite someone
-            </Button>
-          ) : (
-            !privateRoom && (
-              <p>
-                {snapshot.pauseMode === "off"
-                  ? "Control is required to invite someone."
-                  : "Sharing is paused."}
-              </p>
-            )
+          {!canInvite && !privateRoom && (
+            <p>
+              {snapshot.pauseMode === "off" ? "Control is required to invite someone." : "Sharing is paused."}
+            </p>
           )}
           <Address graph={graph} target={target} committed={committed} />
-          {canInvite && (
-            <details>
-              <summary>Manage access</summary>
-              <Button size="sm" onClick={() => setEditor("advanced")}>
-                Add a scoped Wire
-              </Button>
-              <p>Everyone includes visitors who have not signed in.</p>
-              {graph.members.has(EVERYONE_MEMBER_ID) ? (
-                <Button size="sm" onClick={() => start(newWireCall(target, EVERYONE_MEMBER_ID, "view"))}>
-                  Make public
-                </Button>
-              ) : (
-                <p>Ask an owner to review public access.</p>
-              )}
-            </details>
-          )}
         </>
-      ) : (
-        <p role="status">Checking access…</p>
       )}
-    </Dialog>
+    </div>
+  );
+  return {
+    lookup,
+    canInvite,
+    busy,
+    active,
+    publicAccess,
+    controls,
+    start,
+    back,
+    edit: setEditor,
+    invite: canInvite && !active && (
+      <Button
+        size="sm"
+        className="share-invite"
+        variant="primary"
+        onClick={() => {
+          setStatus("");
+          setEditor("invite");
+        }}
+      >
+        Invite someone
+      </Button>
+    ),
+  };
+}
+
+export function WireInfo({
+  graph,
+  lookup,
+  wire,
+  now,
+}: {
+  graph: Graph;
+  lookup: Lookup;
+  wire: Wire;
+  now: number;
+}) {
+  const recipients = lookup.grants.filter((g) => g.wireId === wire.id);
+  const names = recipients.filter((g) => g.leafId !== wire.who).map((g) => nameOf(graph, g.leafId));
+  return (
+    <div className="share-note">
+      <strong>
+        {nameOf(graph, wire.who)} · {wire.level}
+      </strong>
+      <p>{conditions(graph, wire)}</p>
+      {names.length > 0 && <p>{names.join(", ")}</p>}
+      {wire.endsAt !== null && wire.endsAt <= now ? (
+        <strong>Expired</strong>
+      ) : (
+        !lookup.partial && !recipients.length && <strong>No eligible recipients</strong>
+      )}
+    </div>
   );
 }
