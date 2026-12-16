@@ -1161,10 +1161,17 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         if (inFlight.has(input.cardId)) return { state: "busy" };
         if (row.state !== "confirmed") {
           config.validateHostnames?.(card.id, plan.hostnames);
+          if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
+            return { state: "disconnected" };
+          if (
+            (row.state === "routing" || row.state === "cleanup") &&
+            plan.retire?.kind === "compose" &&
+            (!bridge || !config.machineStatus(plan.retire.placeId).online)
+          )
+            return { state: "disconnected" };
           if (row.state === "staging" || row.state === "activating") {
             if (plan.placeId === PLACE_EDGE_ID && !bucket) return { state: "storage" };
-            if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
-              return { state: "disconnected" };
+
             if (plan.placeId !== PLACE_EDGE_ID && plan.retire && !plan.tunnelId) return { state: "changed" };
           }
         }

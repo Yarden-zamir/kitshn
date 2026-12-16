@@ -510,11 +510,18 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await driverOf(object, "api")).toBe("compose");
     expect((await instance(object)).machineCalls).toEqual([]);
     expect(await publish(object, ana, input)).toEqual(ref);
-    expect(await inspect()).toMatchObject({ reason: "routing" });
+    expect(await inspect()).toMatchObject({
+      reason: "disconnected",
+      message: expect.stringContaining("machine agent"),
+    });
     expect(await driverOf(object, "api")).toBe("site");
     expect((await instance(object)).machineCalls).toEqual([]);
     await routed(object, "api");
+    const progress = async () => (await op(object, ana, "release.inspect", { cardId: "api" })).body.data;
+    expect(await progress()).toMatchObject([{ ...ref, state: "routing" }]);
     expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("cleanup");
+    expect(await progress()).toMatchObject([{ ...ref, state: "cleanup" }]);
+    expect(await inspect()).toMatchObject({ reason: "disconnected" });
     await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
     expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
     expect(await inspect()).toMatchObject({ decision: "complete", reason: "confirmed", unconfirmed: [] });

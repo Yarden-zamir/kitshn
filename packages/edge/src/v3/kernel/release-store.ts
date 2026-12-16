@@ -143,7 +143,13 @@ export function observeSiteRoutes(
           approvedTunnel &&
           (row.socket === null || endpoint !== null) &&
           routesSite(plan, row.card_id, hostnames, edgeScript, endpoint)));
-    const evidence = verified ? routeEvidence(graph, row.card_id, now, reviewed) : null;
+    const observed = verified ? routeEvidence(graph, row.card_id, now, reviewed) : null;
+    const evidence =
+      observed &&
+      fresh?.cards.has(row.card_id) &&
+      routeEvidence(fresh, row.card_id, Date.now(), reviewed) === observed
+        ? observed
+        : null;
     // A provider reply can arrive after a Wire edit. Never confirm the old audience.
     if (
       evidence &&
@@ -153,8 +159,7 @@ export function observeSiteRoutes(
       !managesData &&
       placeId === PLACE_EDGE_ID &&
       fresh?.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
-      activeSiteRevision(sql, row.card_id) === row.revision &&
-      routeEvidence(fresh, row.card_id, Date.now(), reviewed) === evidence
+      activeSiteRevision(sql, row.card_id) === row.revision
     ) {
       if (
         sql.exec(

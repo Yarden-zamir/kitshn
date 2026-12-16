@@ -142,7 +142,7 @@ const reasons = {
   disconnected: [
     "route",
     "review-machine",
-    "The Session agent is disconnected. Check the machine connection.",
+    "The machine agent is disconnected. Check the machine connection.",
   ],
   legacy: ["route", "review-machine", "Update the machine agent before starting a Session."],
   "agent-unknown": ["unknown", "review-machine", "Current agent status is unavailable."],
