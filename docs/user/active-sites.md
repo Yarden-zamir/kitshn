@@ -400,7 +400,8 @@ kitshn.kv("status").subscribe(({ value }) => {
 
 - Durable Objects with SQLite storage run on the Workers Free plan. A `SiteDO` uses no compute while no visitor, cron or queued call wakes it, and a plain static site has none.
 - The live sockets are hibernatable WebSockets. An idle socket keeps no Durable Object awake, and the SDK keepalive `ping` gets its `pong` without waking it.
-- kitshn writes a row only on a change. Presence lives in the socket and writes nothing.
+- kitshn counts existing rows once per collection on its first quota check. It also totals the number and size of existing uploads on first use. Each later insert or deletion updates one counter in the same transaction. Import rebuilds the affected counters in bulk.
+- Budget for index writes, pending submission events and alarms as well as the data itself. Presence lives in the socket and writes nothing.
 - Uploads live in R2, which includes 10 GB of storage on the free tier.
 - Check the current numbers on [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
 

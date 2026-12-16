@@ -1,0 +1,209 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { expect, it, vi } from "vitest";
+import { drainSubmissions } from "../src/v3/site/submissions.ts";
+import { MAX_ROWS_PER_COLLECTION, type RowWrite, type SiteUpload } from "@kitshn/core/active-site";
+import { MAX_UPLOADS, SiteData } from "../src/v3/shared/site-data.ts";
+import { removeUsageSchema } from "./site-conformance.ts";
+
+const caller = { level: "use", principalId: "writer" } as const;
+const create = (id: string, collection = "tasks"): RowWrite => ({
+  collection,
+  change: { kind: "create", id, data: {} },
+  guard: { caller, allow: "use", read: "view" },
+  indexes: [],
+  ifMatch: null,
+});
+const upload = (id: string, sizeBytes = 1): SiteUpload => ({
+  id,
+  r2Key: id,
+  filename: "file",
+  contentType: "text/plain",
+  sizeBytes,
+  createdAt: 1,
+  createdBy: caller.principalId,
+});
+
+// Use workerd's completed cursors to measure every statement, including the trigger work.
+function measured(storage: DurableObjectStorage) {
+  let reads = 0,
+    writes = 0;
+  const data = new SiteData(
+    {
+      all: (text, ...params) => {
+        const cursor = storage.sql.exec(text, ...params);
+        const rows = cursor.toArray();
+        reads += cursor.rowsRead;
+        writes += cursor.rowsWritten;
+        return rows as never;
+      },
+      iterate: (text, ...params) => storage.sql.exec(text, ...params),
+      transaction: (body) => storage.transactionSync(body),
+    },
+    () => [],
+  );
+  return {
+    data,
+    cost: () => ({ reads, writes }),
+    clear: () => {
+      reads = writes = 0;
+    },
+  };
+}
+
+it("fills a collection with linear total work and recovers one slot on deletion", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("row-cost"), (_, { storage }) => {
+    const { data, cost, clear } = measured(storage);
+    clear();
+    for (let i = 0; i < MAX_ROWS_PER_COLLECTION; i++) {
+      if (!data.writeRow(create(String(i))).ok) throw new Error("early row refusal");
+    }
+    expect(cost().reads).toBeLessThanOrEqual(4 * MAX_ROWS_PER_COLLECTION);
+    expect(cost().writes).toBeLessThanOrEqual(4 * MAX_ROWS_PER_COLLECTION + 1);
+    expect(data.writeRow(create("last"))).toMatchObject({ reason: "full" });
+    expect(data.writeRow(create("0"))).toMatchObject({ reason: "exists" });
+    expect(data.writeRow(create("0", "other")).ok).toBe(true);
+    expect(data.writeRow({ ...create("0"), change: { kind: "delete", id: "0" } }).ok).toBe(true);
+    expect(data.writeRow(create("last")).ok).toBe(true);
+    expect(data.writeRow(create("extra"))).toMatchObject({ reason: "full" });
+  });
+}, 30000);
+
+it("bounds the count and byte checks for a full upload directory", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("file-cost"), (_, { storage }) => {
+    const { data, cost, clear } = measured(storage);
+    clear();
+    for (let i = 0; i < MAX_UPLOADS; i++) {
+      if (data.recordUpload(upload(String(i))) !== "ok") throw new Error("early upload refusal");
+    }
+    expect(cost().reads).toBeLessThanOrEqual(4 * MAX_UPLOADS);
+    expect(cost().writes).toBeLessThanOrEqual(3 * MAX_UPLOADS + 1);
+    expect(data.recordUpload(upload("extra"))).toBe("count");
+    expect(data.deleteUpload("0", "author", caller).ok).toBe(true);
+    expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS)).toBe("quota");
+    expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS + 1)).toBe("ok");
+    const reopened = measured(storage);
+    reopened.clear();
+    expect(reopened.data.uploadStats()).toEqual({ count: MAX_UPLOADS, totalBytes: MAX_UPLOADS + 1 });
+    expect(reopened.cost().reads).toBeLessThan(5);
+    expect(reopened.cost().writes).toBe(0);
+  });
+}, 30000);
+
+it("seeds old data once, tracks prior writers, and rolls back a failed write", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("upgrade"), (_, { storage }) => {
+    const { sql } = storage;
+    removeUsageSchema(sql.exec.bind(sql));
+    sql.exec(
+      `WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < ?)
+      INSERT INTO rows SELECT 'tasks', 'old'||i, '{}', 1, 'writer', 1, 1 FROM ids`,
+      MAX_ROWS_PER_COLLECTION,
+    );
+    sql.exec("INSERT INTO uploads VALUES ('old','file','file','text/plain',5,'writer',1)");
+    const { data, cost, clear } = measured(storage);
+    expect(data.recordUpload(upload("too-big", 2), 6)).toBe("quota");
+    expect(data.uploadStats()).toEqual({ count: 1, totalBytes: 5 });
+    expect(data.writeRow(create("new"))).toMatchObject({ reason: "full" });
+    clear();
+    expect(data.writeRow(create("new"))).toMatchObject({ reason: "full" });
+    expect(cost().reads).toBeLessThan(5);
+    expect(cost().writes).toBe(0);
+    sql.exec("DELETE FROM rows WHERE collection='tasks' AND id='old1'");
+    expect(() =>
+      storage.transactionSync(() => {
+        data.writeRow(create("new"));
+        data.deleteUpload("old", "author", caller);
+        throw new Error("interrupted");
+      }),
+    ).toThrow("interrupted");
+    const reopened = measured(storage);
+    reopened.clear();
+    expect(reopened.data.uploadStats()).toEqual({ count: 1, totalBytes: 5 });
+    expect(reopened.data.writeRow(create("new")).ok).toBe(true);
+    expect(reopened.data.writeRow(create("extra"))).toMatchObject({ reason: "full" });
+    expect(reopened.cost().reads).toBeLessThan(12);
+    expect(reopened.data.runQuery("SELECT * FROM site_usage", {})).toHaveProperty("problem");
+  });
+});
+
+it("replaces only imported collections' accounting in the same transaction and resets it on purge", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("restore"), async (instance, { storage }) => {
+    const { data, cost, clear } = measured(storage);
+    expect(data.recordUpload(upload("saved", 5))).toBe("ok");
+    expect(data.writeRow(create("old")).ok).toBe(true);
+    expect(data.writeRow(create("removed", "retired")).ok).toBe(true);
+    const rows = Array.from({ length: 100 }, (_, i) => ({
+      collection: "tasks",
+      id: String(i),
+      data: {},
+      version: 1,
+      createdBy: "writer",
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    clear();
+    expect(data.importSite({ version: 1, rows })).toBeNull();
+    // Three writes per row (table + two indexes). Only a constant number of tally writes.
+    expect(cost().writes).toBeLessThanOrEqual(3 * rows.length + 9);
+    expect(storage.sql.exec("SELECT items FROM site_usage WHERE scope='retired'").toArray()).toEqual([]);
+    expect(data.importSite({ version: 1, kv: [] })).toBeNull();
+    expect(data.uploadStats()).toEqual({ count: 1, totalBytes: 5 });
+    const tally = () =>
+      storage.sql.exec("SELECT items FROM site_usage WHERE scope='tasks'").toArray()[0]?.["items"];
+    expect(tally()).toBe(rows.length);
+    storage.sql.exec(`CREATE TRIGGER fail_import BEFORE INSERT ON rows WHEN NEW.id='broken'
+      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+    expect(() => data.importSite({ version: 1, rows: [rows[0]!, { ...rows[1]!, id: "broken" }] })).toThrow();
+    expect(tally()).toBe(rows.length);
+    expect(data.getRow("tasks", "99")).not.toBeNull();
+    await instance.purgeAll();
+    expect(data.uploadStats()).toEqual({ count: 0, totalBytes: 0 });
+    expect(data.writeRow(create("new")).ok).toBe(true);
+    expect(tally()).toBe(1);
+  });
+});
+
+it("accounts for the edge outbox and alarm separately from the collection", async () => {
+  const sites = 10,
+    perSite = 32;
+  const total = { writes: 0, outbox: 0, alarms: 0 };
+  for (let i = 0; i < sites; i++) {
+    const id = "small-" + i;
+    const sample = await runInDurableObject(env.SITE_DO!.getByName(id), async (instance, { storage }) => {
+      const sql = storage.sql,
+        exec = sql.exec.bind(sql);
+      const cursors: { outbox: boolean; cursor: { readonly rowsWritten: number } }[] = [];
+      const trace = vi.spyOn(sql, "exec").mockImplementation((statement, ...args) => {
+        const c = exec(statement, ...args);
+        cursors.push({ outbox: statement.includes("site_outbox"), cursor: c });
+        return c;
+      });
+      // Simulate one burst before the first wake. Keep the event timestamp and its alarm identical.
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      const alarm = vi.spyOn(storage, "setAlarm");
+      try {
+        for (let j = 0; j < perSite; j++) {
+          const r = await instance.writeRow(create(String(j)), id, null);
+          if (!r.ok) throw new Error("early refusal");
+        }
+        await drainSubmissions(sql, async () => "ack", perSite);
+        const measured = { writes: 0, outbox: 0, alarms: alarm.mock.calls.length };
+        for (const { outbox, cursor } of cursors) {
+          measured.writes += cursor.rowsWritten;
+          if (outbox) measured.outbox += cursor.rowsWritten;
+        }
+        return measured;
+      } finally {
+        alarm.mockRestore();
+        clock.mockRestore();
+        trace.mockRestore();
+      }
+    });
+    total.writes += sample.writes;
+    total.outbox += sample.outbox;
+    total.alarms += sample.alarms;
+  }
+  expect(total.outbox).toBe(2 * sites * perSite);
+  expect(total.alarms).toBe(sites);
+  expect(total.writes).toBe(sites * (6 * perSite + 1));
+});

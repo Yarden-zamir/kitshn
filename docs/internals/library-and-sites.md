@@ -2,6 +2,10 @@
 
 The Worker serves the page and file libraries. [Site releases](deploys.md#site-moves-and-recovery) use a separate revision model. Single files and Sites without a release still use the mutable file prefix. The first release switches a Site to immutable revisions and closes direct file writes. Keep the prefix until those older Sites have a release. [Active Sites](../v3/architecture.md#15-active-sites) share routes and data rules across the edge, machines and local trials.
 
+## Active Sites
+
+- **sites/quota-accounting** Counting every row before each create exhausts the free read allowance as a collection grows. SQLite triggers keep initialized counts and upload bytes current across edge, machine and preview writers, including an older writer after rollback. Import replaces collection counts in the same transaction as the rows. The [quota tests](../../packages/edge/test/v3-site-quota.test.ts) measure complete SQLite cursors, including trigger work.
+
 ## Pages and files
 
 - **K-1003** The Worker serves the pages and files of kitshn 2 at their old addresses, on `pages.<zone>` and `files.<zone>`, so no link breaks. Only the kitshn admin host may frame a page or a file (`frame-ancestors`), for the previews of K-520.

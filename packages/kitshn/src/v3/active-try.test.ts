@@ -1,4 +1,10 @@
-import { testConfig, scenarios, checkSite, checkTable } from "../../../edge/test/site-conformance.ts";
+import {
+  testConfig,
+  scenarios,
+  checkSite,
+  checkTable,
+  checkDiskQuotas,
+} from "../../../edge/test/site-conformance.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -274,6 +280,13 @@ describe("local test identities", () => {
     log: () => {},
     port: 0,
     upstream: base,
+  });
+
+  it("upgrades quota accounting and rolls back a failed import", async () => {
+    await checkDiskQuotas(async () => {
+      const preview = await startActiveTry({ ...options("use"), dataDir: join(dataDir, "quota") });
+      return { data: preview.site.data, close: preview.close };
+    });
   });
 
   it.each(scenarios)("applies the shared policy to $identity", async (scenario) => {
