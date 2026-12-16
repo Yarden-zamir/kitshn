@@ -11,6 +11,8 @@ import {
   everyoneViews,
   effectiveWires,
   higherLevel,
+  getLeaf,
+  type Grant,
   isActive,
   isOAuthCardRead,
   targetKey,
@@ -109,9 +111,8 @@ export const cardsInside = (graph: Graph, roomId: RoomId): Card[] => [
  * Room do not count: they reach every card, so with them no card would stay dim.
  */
 export function isLit(graph: Graph, cardId: CardId, now: number): boolean {
-  return effectiveAudience(graph, cardTarget(cardId), now).grants.some(
-    (grant) => !onTopRoom(grant.source.on),
-  );
+  for (const grant of mapGrants(graph, cardTarget(cardId), now)) if (!onTopRoom(grant.source.on)) return true;
+  return false;
 }
 
 /** The Rooms and Folders that `everyone` views at `now`: every card inside them is public. */
@@ -430,12 +431,24 @@ export function audienceLeaves(graph: Graph, memberId: MemberId) {
   return leaves;
 }
 
+/** App Wires only count on their consented card, with their original scope and lifetime. */
+export const activeMapWire = (graph: Graph, wire: Wire, now: number) =>
+  isConnectedApp(graph.members.get(wire.who)) ? isOAuthCardRead(wire, now) : isActive(wire, now);
+
 /** The map includes managed grants, which confer no ordinary kernel authority. */
-export function* mapGrants(graph: Graph, target: Target, now: number) {
+export function* mapGrants(graph: Graph, target: Target, now: number): Iterable<Grant> {
   yield* effectiveAudience(graph, target, now).grants;
   for (const wire of directWires(graph, target))
-    if (isConnectedApp(graph.members.get(wire.who)) && isOAuthCardRead(wire, now))
-      yield { leafId: wire.who, level: wire.level };
+    if (isConnectedApp(graph.members.get(wire.who)) && isOAuthCardRead(wire, now)) {
+      const { verifier, externalId } = getLeaf(graph, wire.who);
+      yield {
+        ...wire,
+        leafId: wire.who,
+        verifier,
+        externalId,
+        source: { wireId: wire.id, who: wire.who, on: target },
+      };
+    }
 }
 
 /** Where a Member reaches, by its leaves, read from the audience engine. */
@@ -510,7 +523,7 @@ type WireFields = Omit<
 export function sumWires(graph: Graph, a: RoomId, b: RoomId, now: number): WireFields[] {
   const out = new Map<string, WireFields>();
   for (const wire of [...wiresBelowTop(graph, roomTarget(a)), ...wiresBelowTop(graph, roomTarget(b))]) {
-    if (!isActive(wire, now)) continue;
+    if (!activeMapWire(graph, wire, now)) continue;
     const { who, level, ops, needsPasskey, asks, endsAt } = wire;
     const fields = { who, level, ops, needsPasskey, asks, endsAt };
     out.set(JSON.stringify(fields), fields);

@@ -244,7 +244,11 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   }
   const recipient = next && graph.members.get(next.who);
   const effects =
-    next && recipient && (recipient.kind === "leaf" ? receivesWire(next, recipient.verifier) : full)
+    next &&
+    recipient &&
+    (recipient.kind === "leaf"
+      ? recipient.verifier === "oauth" || receivesWire(next, recipient.verifier)
+      : full)
       ? requestedWireEffects(
           graph,
           next,

@@ -64,6 +64,7 @@ import {
   PRIVATE_ROOM_ID,
   directWires,
   holdsEveryone,
+  isConnectedApp,
   opensToAnyone,
   rollup,
 } from "./model.ts";
@@ -619,6 +620,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   const pressChip = (wire: Wire, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     dragged.current = false;
+    if (isConnectedApp(graph.members.get(wire.who))) return;
     // The chip keeps the pointer while it leaves its row. jsdom has no pointer capture.
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setWireDrag({
@@ -669,7 +671,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   };
 
   const menuWire = chipMenu === null ? undefined : direct.find((wire) => wire.id === chipMenu.wireId);
-  const chipItems = (wire: Wire): MenuItem[] => [
+  const editItems = (wire: Wire): MenuItem[] => [
     {
       id: "edit",
       label: "Edit Wire",
@@ -690,6 +692,9 @@ export const AccessMatrix = memo(function AccessMatrix({
         onSelect: () => void send(call),
       };
     }),
+  ];
+  const chipItems = (wire: Wire): MenuItem[] => [
+    ...(isConnectedApp(graph.members.get(wire.who)) ? [] : editItems(wire)),
     {
       id: "delete",
       label: "Delete Wire",
@@ -902,21 +907,22 @@ export const AccessMatrix = memo(function AccessMatrix({
                 )}
                 {own.map((wire) => {
                   const lifted = wireDrag?.moved === true && wireDrag.wireId === wire.id;
-                  const up = canHoist !== null && isActive(wire, now) && !lifted;
+                  const managed = isConnectedApp(graph.members.get(wire.who));
+                  const up = !managed && canHoist !== null && isActive(wire, now) && !lifted;
                   return (
                     <span key={wire.id} className={cx("chip-slot", up && "hoists-up")}>
                       <button
                         type="button"
                         className={cx(
                           "chip",
-                          "wire-chip",
+                          !managed && "wire-chip",
                           holdsEveryone(graph, wire.who) && "everyone",
                           !isActive(wire, now) && "ended",
                           lifted && "dragging",
                         )}
                         style={lifted ? { translate: `${wireDrag.dx}px ${wireDrag.dy}px` } : undefined}
                         aria-pressed={wire.id === selected}
-                        aria-roledescription="draggable Wire"
+                        aria-roledescription={managed ? undefined : "draggable Wire"}
                         onPointerDown={(event) => pressChip(wire, event)}
                         onPointerMove={moveChip}
                         onPointerUp={releaseChip}

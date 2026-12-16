@@ -3,7 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
-import { allowsWireEdit, checkOAuthChanges, isOAuth, oauthMember, oauthRefusal } from "./oauth-members.ts";
+import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
   type BuiltinOperations,
@@ -702,15 +702,7 @@ async function run(
   // Only a named caller with an existing Ask path can propose a new Wire above its own grant.
   // A replacement still needs the caller's authority over both the old and new access.
   let requestedWire: OpInput<"wire.set"> | undefined;
-  if (call.op === "member.set") {
-    const input = call.input;
-    const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
-    if (isOAuth(input) || oauthMember(graph, input.memberId) || children.some((id) => oauthMember(graph, id)))
-      throw invalid(oauthRefusal);
-  }
   if (call.op === "wire.set") {
-    const old = call.input.wireId === null ? null : graph.wires.get(call.input.wireId);
-    if (!allowsWireEdit(graph, old, call.input)) throw invalid(oauthRefusal);
     selfReportedRefusal(graph, call.input.who, call.input.asks);
     if (call.input.wireId !== null || caller.memberId === EVERYONE_MEMBER_ID)
       capWire(graph, caller, call.input, now);
@@ -785,9 +777,7 @@ async function run(
             ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
               ? { wire: call.input.wireId }
               : {}),
-            ...(call.op === "wire.set"
-              ? { subjects: [call.input.who, ...(call.input.asks ? [call.input.asks] : [])] }
-              : {}),
+            ...(call.op === "wire.set" ? { wireChange: call.input } : {}),
             ...(requestedWire ? { requestedWire, oneUse: true } : {}),
             ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
           },
@@ -1051,7 +1041,7 @@ export function gate(
     effects?: readonly string[];
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
-    subjects?: readonly string[];
+    wireChange?: OpInput<"wire.set">;
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
@@ -1130,6 +1120,16 @@ export function gate(
       throw new OpFailure("refused", UNBOUND_UPLOAD);
     throw refusal(graph, caller.memberId, verdict, call.op, now);
   }
+  // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
+  const input = call.memberChange;
+  if (input && "kind" in input) {
+    const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
+    if (oauthMember(graph, input.memberId) || children.some((id) => oauthMember(graph, id)))
+      throw invalid(oauthRefusal);
+  }
+  const wire = call.wireChange;
+  if (wire && !allowsWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire))
+    throw invalid(oauthRefusal);
   const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
@@ -1183,6 +1183,7 @@ export function gate(
       caller,
       {
         ...call,
+        ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
         ...(effects ? { oneUse: true, effects: [...(call.effects ?? []), ...effects] } : {}),
         pending: verdict.pending,
         ...(repoRun === undefined ? {} : { repoRun }),

@@ -377,9 +377,10 @@ function FirstDeployAsk(props: DeployAskProps) {
       onSelect: () => setRoom({ kind: "create", name: "", custom: true }),
     },
   ];
+  const wireMembers = deploy.members.filter((member) => member.verifier !== "oauth");
   const firstByName = new Map<string, MemberId>();
   const showIds = new Set<MemberId>();
-  for (const member of deploy.members) {
+  for (const member of wireMembers) {
     const first = firstByName.get(member.name);
     if (first !== undefined) showIds.add(first);
     else firstByName.set(member.name, member.id);
@@ -391,9 +392,10 @@ function FirstDeployAsk(props: DeployAskProps) {
   const distinguish = (id: MemberId | null) => id !== null && showIds.has(id);
   const recipient = (wire: WireDraft) =>
     distinguish(wire.memberId) ? wire.label + " (" + wire.memberId + ")" : wire.label;
+  const member = wireMembers.find((each) => each.id === adding?.memberId);
   const addWire = () => {
     if (adding === null) return;
-    const member = deploy.members.find((each) => each.id === adding.memberId);
+    if (adding.who === "member" && !member) return;
     const text = adding.text.trim();
     const draft: WireDraft = {
       key: `c${Date.now()}`,
@@ -429,7 +431,7 @@ function FirstDeployAsk(props: DeployAskProps) {
   const addReady =
     adding !== null &&
     (adding.who === "member"
-      ? adding.memberId !== null
+      ? member !== undefined
       : adding.who === "email"
         ? isEmail(adding.text.trim())
         : isRepo(adding.text.trim()));
@@ -486,7 +488,7 @@ function FirstDeployAsk(props: DeployAskProps) {
               disabled={!open || adding !== null}
               onClick={() =>
                 setAdding({
-                  who: deploy.members.length > 0 ? "member" : "email",
+                  who: wireMembers.length > 0 ? "member" : "email",
                   memberId: null,
                   text: "",
                   level: "view",
@@ -600,7 +602,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                 label="Who"
                 value={adding.who}
                 options={
-                  deploy.members.length > 0
+                  wireMembers.length > 0
                     ? (["member", "email", "repo"] as const)
                     : (["email", "repo"] as const)
                 }
@@ -610,7 +612,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                 <>
                   <MenuButton
                     label="Member"
-                    items={deploy.members.map((member) => ({
+                    items={wireMembers.map((member) => ({
                       id: member.id,
                       label: member.name,
                       hint:
@@ -619,7 +621,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                       onSelect: () => setAdding({ ...adding, memberId: member.id }),
                     }))}
                   >
-                    {deploy.members.find((member) => member.id === adding.memberId)?.name ?? "Pick a Member"}
+                    {member?.name ?? "Pick a Member"}
                   </MenuButton>
                   {distinguish(adding.memberId) && (
                     <code className="deploy-member-id">{adding.memberId}</code>

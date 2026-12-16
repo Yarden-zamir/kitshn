@@ -94,6 +94,8 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
         ...entry,
         skipped:
           entry.skipped ??
+          (oauthMember(graph, entry.memberId) ? "Connected apps cannot receive new Wires" : null) ??
+          (oauthMember(graph, asks) ? "Connected apps cannot approve requests" : null) ??
           (wire.asks !== undefined && asks === null
             ? `no Member ${wire.asks} to ask`
             : asks !== null && isSelfReportedSet(graph.members.get(asks))
