@@ -4954,6 +4954,13 @@ describe("parity routes", () => {
         );
       adopted("app:old:old.example.com", "cf-old");
       adopted("policy:old", "cf-policy");
+      // Path-only public applications never have Access sessions.
+      for (const key of [":public-op", ":mcp-oauth"])
+        sql.exec(
+          "INSERT OR REPLACE INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, NULL, ?)",
+          key,
+          JSON.stringify({ id: "cf-" + key, aud: "", body: { name: "kitshn " + key } }),
+        );
     });
     const again = await send(object, "ana", "POST", "/api/sessions/sign-out-all");
     expect(again.body).toEqual({

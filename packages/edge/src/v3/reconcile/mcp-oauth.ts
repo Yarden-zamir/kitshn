@@ -16,8 +16,8 @@ const paths = [
   "/oauth/revoke",
   "/oauth/mcp",
 ] as const;
-const key = ":mcp-oauth";
-const policyKey = `${key}:bypass`;
+export const MCP_OAUTH_KEY = ":mcp-oauth";
+const policyKey = `${MCP_OAUTH_KEY}:bypass`;
 const name = `${ACCESS_NAME_PREFIX}mcp oauth` as const;
 const policyName = `${name} bypass` as const;
 
@@ -31,7 +31,7 @@ function desired(host: string): DesiredCfObject[] {
     },
     {
       kind: "access_app",
-      key,
+      key: MCP_OAUTH_KEY,
       body: {
         name,
         type: "self_hosted",
@@ -229,7 +229,7 @@ export function planMcpOAuth(input: Simulation): Plan {
 }
 
 const scopedKey = (kind: string) =>
-  kind === "access_app" ? key : kind === "access_policy" ? policyKey : null;
+  kind === "access_app" ? MCP_OAUTH_KEY : kind === "access_policy" ? policyKey : null;
 
 // Separate engines must each see only their own rows. A missing desired object means delete.
 // Use exact lookups for the two OAuth rows on both workers.dev and custom zones.
@@ -267,7 +267,7 @@ export function retireMissingMcpRows(
   plan: Extract<Plan, { status: "planned" }>,
 ): boolean {
   const missing = [
-    ["access_app", key, plan.absent?.app],
+    ["access_app", MCP_OAUTH_KEY, plan.absent?.app],
     ["access_policy", policyKey, plan.absent?.policy],
   ] as const;
   for (const [kind, id, expected] of missing) {
