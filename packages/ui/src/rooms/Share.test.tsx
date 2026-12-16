@@ -208,6 +208,7 @@ it("keeps an unambiguous selection and draft through search, review, refusal and
   expect(who.getByText("No matches")).toBeTruthy();
   await user.keyboard("{Escape}");
   await user.type(field, "runner-39{Enter}");
+  expect(document.activeElement).toBe(who.getByRole("button", { name: "Change recipient" }));
   await click("1h");
   await click("Review access");
   expect(await screen.findByText(/Builder · runner-39 · use/)).toBeTruthy();
