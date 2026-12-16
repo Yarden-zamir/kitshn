@@ -363,6 +363,7 @@ async function reconcileMcpAccess(input: {
   if (applied === "unknown") return blocked("unknown applied state");
   const { ownerEnabled, pauseMode } = before.settings;
   const active = ownerEnabled && pauseMode !== "lockdown";
+  if (active && !validHost(before.settings.adminHost ?? "")) return blocked("unsupported host");
   const limit = Math.min(input.budget, CALLS_PER_RUN);
   if (!Number.isSafeInteger(input.budget) || limit < 0) return blocked("invalid call budget");
   // A change of desired state cancels backoff. Otherwise avoid even an inventory read.
@@ -402,7 +403,7 @@ async function reconcileMcpAccess(input: {
     },
   });
   const changed = !sameJson(before.settings, input.settings());
-  const deferred = result.calls === 0 && result.nextRetryAt === input.now;
+  const deferred = result.calls === 0 && result.nextRetryAt !== null && result.nextRetryAt <= input.now;
   return {
     status: "reconciled" as const,
     calls: calls + result.calls,

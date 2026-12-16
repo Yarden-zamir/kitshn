@@ -199,7 +199,7 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly maxCalls?: number;
-  /** Persist intent only for a create that has acquired a call slot. */
+  /** Only for single-call runs. A 404 must trigger replanning before any replacement create. */
   readonly beforeCreate?: (request: CfRequest) => void;
   /** Card ids whose Access applications must end their sessions (K-409 on Wire expiry). */
   readonly revokeCards?: readonly string[];
@@ -239,6 +239,8 @@ export async function reconcile({
   keptHostnames = [],
   kitshnApps = [],
 }: ReconcileInput): Promise<ReconcileResult> {
+  if (beforeCreate && maxCalls !== 0 && maxCalls !== 1)
+    throw new Error("Create checkpoints require a single-call budget");
   const kept = new Set(keptHostnames.map((hostname) => hostname.toLowerCase()));
   const isHeld = (kind: CfKind, key: string) =>
     (kind === "tunnel_ingress" && heldTunnels.includes(key)) ||

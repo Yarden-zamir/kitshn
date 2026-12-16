@@ -618,7 +618,7 @@ it("replans after disable during policy creation, without making an application"
     settings.ownerEnabled = false;
     return put(req, id);
   };
-  expect(await run()).toMatchObject({ settled: false, calls: 3 });
+  expect(await run()).toMatchObject({ settled: false, calls: 3, nextRetryAt: T0 });
   expect(client.take()).toEqual(["put access_policy"]);
   list([], [{ ...policy, id: "access_policy-1" }]);
   expect(await run()).toMatchObject({ settled: true });
@@ -636,4 +636,42 @@ it("defers overlapping calls and releases ownership after a thrown listing", asy
   expect(await run()).toMatchObject({ calls: 0, settled: false, nextRetryAt: T0 + 60000 });
   expect(await first).toMatchObject({ calls: 3, settled: false });
   expect(client.take()).toEqual(["put access_policy"]);
+});
+
+it("delays a late retry when inventory consumes the entire call budget", async () => {
+  const { run, client } = lifecycle();
+  client.fail((call) => call.op === "put", 403);
+  expect(await run()).toMatchObject({ nextRetryAt: T0 + 3600000 });
+  client.heal();
+  client.take();
+  const late = T0 + 3600001;
+  expect(await run(2, undefined, late)).toMatchObject({
+    calls: 2,
+    settled: false,
+    nextRetryAt: late + 60000,
+  });
+  expect(client.take()).toEqual([]);
+  expect(await run(3, undefined, late + 60000)).toMatchObject({ calls: 3 });
+  expect(client.take()).toEqual(["put access_policy"]);
+});
+
+it("schedules immediate cleanup when disabled during application creation", async () => {
+  const { run, client, settings, list } = lifecycle();
+  await run();
+  const saved = { ...policy, id: "access_policy-1" };
+  list([admin()], [saved]);
+  client.take();
+  const put = client.put.bind(client);
+  client.put = async (req, id) => {
+    settings.ownerEnabled = false;
+    return put(req, id);
+  };
+  expect(await run()).toMatchObject({ calls: 3, settled: false, nextRetryAt: T0 });
+  expect(client.take()).toEqual(["put access_app"]);
+  list([admin(), { ...app, id: "access_app-2", policies: [saved] }], [saved]);
+  expect(await run()).toMatchObject({ settled: false, calls: 3 });
+  expect(client.take()).toEqual(["remove access_app"]);
+  list([admin()], [saved]);
+  expect(await run()).toMatchObject({ settled: true, calls: 3 });
+  expect(client.take()).toEqual(["remove access_policy"]);
 });

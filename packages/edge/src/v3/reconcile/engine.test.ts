@@ -664,3 +664,12 @@ describe("reconcile placed plugin cards that no daemon reports (#348)", () => {
     expect(store.rows.size).toBe(0);
   });
 });
+
+it("requires a new plan before a checkpointed update can fall back to creation", async () => {
+  const { store, cf } = setup();
+  await expect(
+    reconcile({ store, client: cf, desired: [], now: T0, maxCalls: 2, beforeCreate: () => {} }),
+  ).rejects.toThrow("single-call budget");
+  expect(cf.calls).toEqual([]);
+  expect(store.writes).toBe(0);
+});
