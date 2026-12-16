@@ -26,11 +26,13 @@ let root: string;
 let scope: string;
 let advertised: boolean;
 let allowed: boolean;
+let readiness: boolean;
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "kitshn-discover-"));
   scope = "viewer-a";
   advertised = allowed = true;
+  readiness = false;
   server = await fakeKitshn(({ path }) => {
     if (path === "/token") return { json: { value: "synthetic" } };
     if (path === "/deploy/version")
@@ -42,10 +44,24 @@ beforeEach(async () => {
           id: 1,
           result: {
             _meta: { "kitshn.com/discovery-scope": scope },
-            tools: [{ name: "state.read", _meta: { "kitshn.com/passive": advertised ? 1 : 0 } }],
+            tools: [
+              { name: "state.read", _meta: { "kitshn.com/passive": advertised ? 1 : 0 } },
+              { name: "state.readiness", _meta: { "kitshn.com/passive": readiness ? 1 : 0 } },
+            ],
           },
         },
       };
+    if (path === "/op/state.readiness")
+      return run({
+        decision: "unknown",
+        reason: "route-unknown",
+        message: "Check the route.",
+        action: "check-route",
+        checkedAt: 100,
+        observedAt: null,
+        requirements: ["control"],
+        unconfirmed: ["session"],
+      });
     if (path === "/op/state.read" || path === "/deploy/op/state.read")
       return run({
         viewer: { name: "Alex", memberId: "alex" },
@@ -77,6 +93,47 @@ async function cli(...argv: string[]) {
   return { code, out, err };
 }
 const tab = (...words: string[]) => cli("__complete", "--shell", "bash", "--", ...words);
+describe("passive readiness", () => {
+  it("lists generated checks without a configured server", async () => {
+    const out: string[] = [];
+    expect(
+      await runCli(["ready", "--json"], {
+        env: {},
+        cwd: root,
+        out: (line) => out.push(line),
+        err: () => {},
+        write: () => {},
+      }),
+    ).toBe(EXIT.ok);
+    expect(JSON.parse(out.join(""))).toContain("release.activate");
+    expect(server.calls).toHaveLength(0);
+  });
+  it("never probes an older server and preserves target discovery", async () => {
+    const result = await cli("ready", "exec.run", "box", "--json");
+    expect(result.code).toBe(EXIT.ok);
+    expect(JSON.parse(result.out.join(""))).toMatchObject({ decision: "unknown", reason: "unsupported" });
+    expect(server.calls.map((c) => c.path)).toEqual(["/mcp"]);
+    expect((await cli("show", "groceries")).code).toBe(EXIT.ok);
+  });
+  it("sends only the chosen target and safe inputs", async () => {
+    readiness = true;
+    const result = await cli("ready", "exec.forward", "box", "8080", "--json");
+    expect(result.code).toBe(EXIT.ok);
+    expect(JSON.parse(result.out.join(""))).toMatchObject({
+      decision: "unknown",
+      observedAt: null,
+      action: "check-route",
+    });
+    expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.readiness"]);
+    expect(server.calls[1]?.input).toEqual({
+      _passive: true,
+      call: { op: "exec.forward", input: { cardId: "box", port: 8080 } },
+    });
+    expect((await cli("ready", "exec.run", "box", "private")).code).toBe(EXIT.usage);
+    expect(server.calls).toHaveLength(2);
+  });
+});
+
 describe("scoped Action discovery", () => {
   it("keeps free text and unsupported servers out of map drafts", async () => {
     const refused = await cli(

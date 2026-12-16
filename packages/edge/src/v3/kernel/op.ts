@@ -507,7 +507,8 @@ function toOpError(error: unknown): OpError {
 }
 
 /** Treat malformed markers as passive too. Never let them fall through to an ordinary call. */
-export const requestsPassive = (input: unknown) => isRecord(input) && Object.hasOwn(input, "_passive");
+export const requestsPassive = (input: unknown, name?: string) =>
+  name === "state.readiness" || (isRecord(input) && Object.hasOwn(input, "_passive"));
 
 type PassiveRun = Pick<PluginRun, "registry" | "body"> & { readonly passive: true };
 
@@ -522,14 +523,14 @@ export async function runOp(
 ): Promise<OpOutcome> {
   try {
     // Before receipts, gates, Jobs and even dynamic machine resolution. A readOnlyHint alone promises none of this.
-    if ("passive" in plugins || requestsPassive(rawInput)) {
+    if ("passive" in plugins || requestsPassive(rawInput, name)) {
       if (!isRecord(rawInput) || rawInput["_passive"] !== true) throw invalid("_passive must be true.");
       if (caller.plugin || caller.siteButton || !plugins.registry.ops.get(name)?.op.passive)
         throw new OpFailure("refused", "This call does not support passive discovery.");
       const call = plugins.registry.prepare(name, rawInput);
       const { memberId, preview, passkey } = caller;
       const output = await plugins.registry.run(call, {
-        caller: { memberId, preview, passkey, noAsk: true },
+        caller: { memberId, preview, passkey, noAsk: true, oidcRepoId: caller.oidcRepoId ?? null },
         now,
         body: plugins.body,
       });

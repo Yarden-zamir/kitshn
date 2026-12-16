@@ -102,21 +102,7 @@ export interface FilesConfig {
   readonly drops?: DropQueue;
 }
 
-export function filesPlugin(config: FilesConfig): Plugin {
-  const { bucket } = config;
-  // One owner per card through the R2 write or prefix deletion.
-  const pending = new Set<CardId>();
-  async function exclusive<T>(id: CardId, change: () => Promise<T>) {
-    if (pending.has(id))
-      throw new PluginError("refused", "A file change is in progress. Retry after it finishes.");
-    pending.add(id);
-    try {
-      return await change();
-    } finally {
-      pending.delete(id);
-    }
-  }
-
+export function siteDestinations(config: Pick<FilesConfig, "cards" | "revision">) {
   /** A site card on the edge: a site on a machine keeps its files on that machine (`MachineSiteBackend`). */
   function edgeSite(cardId: CardId) {
     // Only release.deploy may move a Worker or Compose card to a Site.
@@ -163,6 +149,27 @@ export function filesPlugin(config: FilesConfig): Plugin {
     return { key: `${cardPrefix(cardId)}${checkPath(path)}` };
   }
 
+  return { edgeSite, destination };
+}
+export const publishGate = onCard("control");
+export const publishContentType = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
+
+export function filesPlugin(config: FilesConfig): Plugin {
+  const { bucket } = config;
+  // One owner per card through the R2 write or prefix deletion.
+  const pending = new Set<CardId>();
+  async function exclusive<T>(id: CardId, change: () => Promise<T>) {
+    if (pending.has(id))
+      throw new PluginError("refused", "A file change is in progress. Retry after it finishes.");
+    pending.add(id);
+    try {
+      return await change();
+    } finally {
+      pending.delete(id);
+    }
+  }
+
+  const { edgeSite, destination } = siteDestinations(config);
   const look = (cardLook: "file" | "site", title: string, icon: string) => ({
     look: cardLook,
     title,
@@ -178,7 +185,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
     },
   });
 
-  const contentType = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
+  const contentType = publishContentType;
   const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
   return {
     kind: "files",
@@ -228,7 +235,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
           address: Schema.optionalKey(Schema.String),
           revision: Schema.optionalKey(Schema.Number),
         }),
-        ...onCard("control"),
+        ...publishGate,
         body: "bytes",
         async run(context, input) {
           if (context.body === null)
