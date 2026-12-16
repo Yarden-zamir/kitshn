@@ -45,7 +45,6 @@ import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
-import { Share } from "./Share.tsx";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { kernelCall, newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
@@ -312,7 +311,7 @@ const TOUCH_SLOP = 8;
 /** The length of the one-shot `landed`, `bloomed` and `born` keyframes in rooms.css. */
 const LAND_MS = 340;
 const BLOOM_MS = 440;
-const MATRIX_W = 376;
+const MATRIX_W = 460;
 /** The widest drag ghost card, in screen pixels. */
 const GHOST_MAX_W = 220;
 /** The cards of a selection drag that show behind the lead card. The `.behind-<n>` offsets in rooms.css match. */
@@ -676,6 +675,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<HTMLSpanElement>(null);
+  const reviewDrop = useRef<((target: Target, call: ReturnType<typeof newWireCall>) => void) | null>(null);
   const matrixElRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
   const ghostStackRef = useRef<HTMLDivElement>(null);
@@ -731,7 +731,6 @@ export function RoomsMap(props: RoomsMapProps) {
   const fitted = useRef(false);
   const [openFolder, setOpenFolder] = useState<RoomId | null>(null);
   /** The target of the floating Access Matrix: a Room, a Folder, or a card from its menu. */
-  const [sharing, setSharing] = useState<Target | null>(null);
   const [matrix, setMatrix] = useState<Target | null>(null);
   const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
     null,
@@ -1181,14 +1180,24 @@ export function RoomsMap(props: RoomsMapProps) {
       if (phoneRef.current || anchor === null || !rect) {
         el.style.left = "";
         el.style.top = "";
+        el.style.maxHeight = "";
         return;
       }
       const left = Math.max(8, Math.min(rect.width - MATRIX_W - 8, next.x + anchor.x * next.s + 10));
-      const top = Math.max(8, Math.min(rect.height - 120, next.y + anchor.y * next.s));
+      const top = Math.max(8, Math.min(Math.max(8, rect.height - 720), next.y + anchor.y * next.s));
       el.style.left = `${left}px`;
       el.style.top = `${top}px`;
+      el.style.maxHeight = `${rect.height - top - 8}px`;
     },
     [getViewportRect],
+  );
+
+  const bindMatrix = useCallback(
+    (element: HTMLDivElement | null) => {
+      matrixElRef.current = element;
+      if (element) syncMatrixDom(viewRef.current);
+    },
+    [syncMatrixDom],
   );
 
   const syncViewDom = useCallback(
@@ -1667,7 +1676,8 @@ export function RoomsMap(props: RoomsMapProps) {
         at(cardTarget(spot.cardId), "view");
         return;
       case "tier":
-        at(spot.target, spot.level);
+        if (store.access) reviewDrop.current?.(spot.target, newWireCall(spot.target, who, spot.level));
+        else at(spot.target, spot.level);
     }
   };
 
@@ -2309,7 +2319,10 @@ export function RoomsMap(props: RoomsMapProps) {
       case "who": {
         // Returning onto the pressed row or onto an open overlay panel cancels the drop target.
         const top = document.elementsFromPoint(pointer.x, pointer.y)[0];
-        const over = inWhoOrigin || top?.closest(".overlay") ? null : dropAt(pointer, () => true);
+        const over =
+          inWhoOrigin || top?.closest(".overlay")
+            ? null
+            : dropAt(pointer, (value) => !top?.closest(".matrix") || value.startsWith("tier|"));
         const next: Drag = { ...current, ...moved, over };
         dragRef.current = next;
         syncDragDom(next);
@@ -2916,7 +2929,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const shareItem = (target: Target): MenuItem => ({
     id: "access",
     label: store.access ? "Share" : "Access Matrix",
-    onSelect: () => (store.access ? setSharing(target) : setMatrix(target)),
+    onSelect: () => setMatrix(target),
   });
   const cardItems = (card: Card): MenuItem[] => {
     const address = snapshot.siteReleases[card.id]?.state === "routing" ? null : cardFace(card).address;
@@ -3258,23 +3271,6 @@ export function RoomsMap(props: RoomsMapProps) {
 
   return (
     <>
-      {sharing &&
-        store.access &&
-        (sharing.targetKind === "card"
-          ? graph.cards.has(sharing.targetId)
-          : graph.rooms.has(sharing.targetId)) && (
-          <Share
-            key={targetKey(sharing)}
-            target={sharing}
-            graph={graph}
-            snapshot={snapshot}
-            read={store.access}
-            runCall={store.runCall}
-            now={now}
-            onNewMember={onNewMember}
-            onClose={() => setSharing(null)}
-          />
-        )}
       <div
         ref={viewport}
         className={cx(
@@ -3705,7 +3701,8 @@ export function RoomsMap(props: RoomsMapProps) {
 
         {matrix !== null && matrixValid && (
           <AccessMatrix
-            ref={matrixElRef}
+            ref={bindMatrix}
+            reviewDrop={reviewDrop}
             key={targetKey(matrix)}
             graph={graph}
             snapshot={snapshot}
