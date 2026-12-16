@@ -174,8 +174,8 @@ async function until(check: () => boolean, what: string) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-async function openLive(host: string, who: Who) {
-  const response = await visit(host, "/_kitshn/live", who, {
+async function openLive(host: string, who: Who, query = "") {
+  const response = await visit(host, "/_kitshn/live" + query, who, {
     headers: { upgrade: "websocket", origin: `https://${host}` },
   });
   expect(response.status).toBe(101);
@@ -357,6 +357,84 @@ describe("an Active Site", () => {
     expect((await visit(host, "/_kitshn/kv/me/draft", emails.bob)).status).toBe(404);
     // Carol only views the site, so she keeps no keys of her own.
     expect((await visit(host, "/_kitshn/kv/me/draft", emails.carol)).status).toBe(403);
+  });
+
+  it("isolates table choices from other tables and ordinary presence and revokes them on opt-out", async () => {
+    const { host, cardId, emails } = await board("choices", { live: true, kv: true });
+    const query = "?table=" + "ab".repeat(16);
+    const upgrade = (suffix: string) =>
+      visit(host, "/_kitshn/live" + suffix, null, {
+        headers: { upgrade: "websocket", origin: `https://${host}` },
+      });
+    expect((await upgrade(query)).status).toBe(404);
+    await made(
+      "site.configure",
+      { cardId, active: { live: true, visitorChoices: true, kv: true } },
+      "changeId",
+    );
+    for (const bad of [
+      "?table=",
+      query + "0",
+      query.slice(0, -1),
+      query.replace("=ab", "=AB"),
+      query + "&table=1",
+    ])
+      expect((await upgrade(bad)).status).toBe(400);
+    const ordinary = await openLive(host, emails.ana);
+    const other = await openLive(host, null, "?table=" + "c".repeat(32));
+    const one = await openLive(host, null, query);
+    const two = await openLive(host, emails.bob, query);
+    await until(() => two.messages.length > 0 && one.messages.length >= 2, "table join");
+    const a = one.messages[0]!.self;
+    const b = two.messages[0]!.self;
+    expect(a).toEqual(expect.any(String));
+    expect(b).toEqual(expect.any(String));
+    expect(a).not.toBe(b);
+    expect(one.messages[0]).toEqual({ type: "table", self: a, players: [{ id: a, choice: 0 }] });
+    expect(two.messages[0]).toEqual({
+      type: "table",
+      self: b,
+      players: expect.arrayContaining([
+        { id: a, choice: 0 },
+        { id: b, choice: 0 },
+      ]),
+    });
+    ordinary.socket.send(JSON.stringify({ type: "ping" }));
+    one.socket.send(JSON.stringify({ type: "ping" }));
+    one.socket.send(JSON.stringify({ type: "pick", choice: 1, id: b }));
+    for (const choice of [null, "1", 0, -1, 0.5, 256])
+      one.socket.send(JSON.stringify({ type: "pick", choice }));
+    one.socket.send(" ".repeat(100) + JSON.stringify({ type: "pick", choice: 2 }));
+    expect((await write(host, "/_kitshn/kv/x", null, "PUT", 1)).status).toBe(401);
+    expect((await write(host, "/_kitshn/kv/x", emails.ana, "PUT", 1)).status).toBe(200);
+    one.socket.send(JSON.stringify({ type: "pick", choice: 255 }));
+    await until(
+      () => two.messages.length >= 2 && ordinary.messages.some((m) => m.type === "kv"),
+      "pick and ordinary write",
+    );
+    expect(two.messages[1]).toEqual({
+      type: "table",
+      self: b,
+      players: expect.arrayContaining([
+        { id: a, choice: 255 },
+        { id: b, choice: 0 },
+      ]),
+    });
+    two.socket.close(1000, "done");
+    await until(() => one.messages.length >= 4, "table leave");
+    expect(one.messages).toHaveLength(4);
+    expect(one.messages.at(-1)).toEqual({ type: "table", self: a, players: [{ id: a, choice: 255 }] });
+    expect(other.messages).toHaveLength(1);
+    expect(ordinary.messages.map((m) => m.type)).toEqual(["presence", "presence", "kv"]);
+    expect(ordinary.messages[1]).toMatchObject({ anonymous: 0, members: [{ name: "Ana" }] });
+    let closed = false;
+    one.socket.addEventListener("close", () => {
+      closed = true;
+    });
+    await made("site.configure", { cardId, active: { live: true } }, "changeId");
+    await until(() => closed, "visitor choices disabled");
+    expect((await upgrade(query)).status).toBe(404);
+    for (const { socket } of [one, ordinary, other]) socket.close(1000, "done");
   });
 
   it("broadcasts kv changes live, from browsers and agents, and keeps kv/me events to their principal", async () => {

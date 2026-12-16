@@ -216,7 +216,7 @@ function serveLive(site: ActiveTrySite, viewer: LiveViewer, socket: Socket, key:
     },
   };
   site.sockets.add(live);
-  site.data.sendPresence();
+  site.data.rosterChanged(viewer);
   let pending = Buffer.from(head);
   const read = (chunk: Buffer) => {
     pending = Buffer.concat([pending, chunk]);
@@ -257,7 +257,7 @@ function serveLive(site: ActiveTrySite, viewer: LiveViewer, socket: Socket, key:
   if (pending.length > 0) read(Buffer.alloc(0));
   const gone = () => {
     if (!site.sockets.delete(live)) return;
-    site.data.sendPresence();
+    site.data.rosterChanged(viewer);
   };
   socket.on("close", gone);
   socket.on("error", gone);

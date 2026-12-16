@@ -326,6 +326,19 @@ function live(
   if (!can(site.caller.level, "view")) return refuse(site, "view");
   if (backend === null) return noBackend();
   const { caller } = site;
+  const tables = url.searchParams.getAll("table");
+  if (tables.length) {
+    if (site.config.visitorChoices !== true) return fail(404, "not-found", "Visitor choices are disabled.");
+    const table = tables[0]!;
+    if (tables.length !== 1 || !/^[0-9a-f]{32}$/.test(table))
+      return fail(400, "invalid", "Expected one 32-character lowercase hex table id.");
+    return backend.live(request, {
+      principalId: caller.principalId,
+      name: null,
+      level: caller.level,
+      player: { table, id: crypto.randomUUID(), choice: 0, windowStart: 0, changes: 0 },
+    });
+  }
   return backend.live(request, { principalId: caller.principalId, name: caller.name, level: caller.level });
 }
 

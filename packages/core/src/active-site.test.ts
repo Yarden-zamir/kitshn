@@ -294,6 +294,14 @@ describe("sqlProblem", () => {
 describe("collection, query and upload configs", () => {
   const decode = (active: unknown) => Schema.decodeUnknownOption(ActiveConfigSchema)(active)._tag;
 
+  it("requires live sockets for visitor choices", () => {
+    expect(decode({ live: true, visitorChoices: true })).toBe("Some");
+    expect(decode({ visitorChoices: false })).toBe("Some");
+    expect(decode({ visitorChoices: true })).toBe("None");
+    expect(decode({ live: false, visitorChoices: true })).toBe("None");
+    expect(decode({ live: true, visitorChoices: 1 })).toBe("None");
+  });
+
   it("turns the site active for collections, queries or enabled uploads only", () => {
     expect(hasActiveFeatures({ collections: { notes: {} } })).toBe(true);
     expect(hasActiveFeatures({ queries: { open: { sql: "SELECT 1" } } })).toBe(true);

@@ -117,7 +117,7 @@ export class MachineSiteBackend extends DiskSiteBackend {
 
   opened(socket: SiteSocket): void {
     this.#sockets.add(socket);
-    this.data.sendPresence();
+    this.data.rosterChanged(socket.data.viewer);
   }
 
   message(socket: SiteSocket, message: string | Buffer): void {
@@ -125,7 +125,7 @@ export class MachineSiteBackend extends DiskSiteBackend {
   }
 
   closed(socket: SiteSocket): void {
-    if (this.#sockets.delete(socket)) this.data.sendPresence();
+    if (this.#sockets.delete(socket)) this.data.rosterChanged(socket.data.viewer);
   }
 
   /** A grant change can revoke a viewer, and a socket keeps the viewer it opened with, so every socket goes. */

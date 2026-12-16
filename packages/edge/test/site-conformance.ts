@@ -19,6 +19,25 @@ export const testConfig = {
   queries: { staff: { level: "control", sql: "SELECT 1 AS one" } },
 } satisfies ActiveConfig;
 
+/** Exercise real socket adapters with one anonymous choice and its server echo. */
+export async function checkTable(socket: WebSocket) {
+  const messages: unknown[] = [];
+  try {
+    socket.addEventListener("message", (event) => {
+      messages.push(JSON.parse(String(event.data)));
+      if (messages.length === 1) socket.send(JSON.stringify({ type: "pick", choice: 42 }));
+    });
+    await expect.poll(() => messages.length).toBe(2);
+    const id = (messages[0] as { self: string }).self;
+    expect(id).toEqual(expect.any(String));
+    expect(messages).toEqual(
+      [0, 42].map((choice) => ({ type: "table", self: id, players: [{ id, choice }] })),
+    );
+  } finally {
+    socket.close();
+  }
+}
+
 export const scenarios = [
   { identity: "anonymous", level: "view", denied: 401 },
   { identity: "view", level: "view", denied: 403 },

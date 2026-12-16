@@ -400,6 +400,7 @@ export type ActiveSite = {
   readonly state?: boolean;
   readonly kv?: boolean;
   readonly live?: boolean;
+  readonly visitorChoices?: boolean;
   readonly hooks?: {
     readonly [x: string]: {
       readonly target:
@@ -505,6 +506,7 @@ const ACTIVE_KEYS = [
   "state",
   "kv",
   "live",
+  "visitorChoices",
   "hooks",
   "collections",
   "queries",
