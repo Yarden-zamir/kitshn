@@ -2,7 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
-import { bindDrop, dropAudience } from "./site-drop.ts";
+import { bindDrop, dropAudience, audienceKey } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
@@ -663,7 +663,8 @@ async function run(
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
   const audience = draft ? dropAudience(loadGraph(storage.sql), caller.memberId, draft.roomId, now) : null;
-  const [hash, joinCode, audienceHash] = await Promise.all([
+  const review = draft?.siteDrop?.addressReview;
+  const [hash, joinCode, audienceHash, reviewedAudience] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
@@ -671,6 +672,9 @@ async function run(
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     audience ? askBinding(plugins.askKey, "site.drop", audience) : null,
+    review && draft && audience
+      ? audienceKey(plugins.askKey, caller.memberId, draft.roomId, audience.grants)
+      : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -678,7 +682,13 @@ async function run(
   const graph = loadGraph(sql);
   if (
     draft &&
-    canonicalJson(audience) !== canonicalJson(dropAudience(graph, caller.memberId, draft.roomId, Date.now()))
+    audience &&
+    (canonicalJson(audience) !==
+      canonicalJson(dropAudience(graph, caller.memberId, draft.roomId, Date.now())) ||
+      (review && review.audience !== reviewedAudience) ||
+      (review?.confirmedPublic ?? false) !==
+        everyoneViews({ target: roomTarget(draft.roomId), grants: audience.grants }) ||
+      (review?.automatic && (!review.confirmedPublic || draft.siteDrop?.hostname !== null)))
   )
     throw invalid("The Room changed. Review this Site again.");
   const paused = isPaused(sql);

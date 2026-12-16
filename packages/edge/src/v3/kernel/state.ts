@@ -8,6 +8,7 @@ import {
   cardTarget,
   covers,
   effectiveAudience,
+  everyoneViews,
   fillKeyRefs,
   hasFullControl,
   isJsonObject,
@@ -47,7 +48,7 @@ export interface V3State {
   /** Available to map viewers without disclosing provider inventory. */
   readonly siteStorageBound?: boolean;
   readonly siteReleases: Readonly<
-    Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
+    Record<string, { automatic?: string; revision: string; state: SiteReleaseState; active: string | null }>
   >;
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];
@@ -257,10 +258,11 @@ export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: numbe
   return nextCaps === card.capabilities ? card : { ...card, capabilities: nextCaps };
 }
 
-/** Expose only revision and progress. Retained files, callers, hostnames and retirement plans stay private. */
+/** Only a confirmed current public origin may leave the authority. Retained hosts and plans stay private. */
 export function visibleReleases(
   sql: SqlStorage,
   cards: readonly Pick<Card, "id">[],
+  publicSite?: (id: CardId) => boolean,
 ): V3State["siteReleases"] {
   const visible = new Set(cards.map((card) => card.id));
   const summaries = new Map<string, V3State["siteReleases"][string]>();
@@ -269,13 +271,22 @@ export function visibleReleases(
     revision: string;
     state: SiteReleaseState;
     active: string | null;
+    automatic: string | null;
   }>(`
-    SELECT r.card_id,r.revision,r.state,NULLIF(h.revision,'') AS active
+    SELECT r.card_id,r.revision,r.state,NULLIF(h.revision,'') AS active,
+    CASE WHEN r.current=1 AND r.state='confirmed' AND json_extract(CAST(a.blob AS TEXT),'$.state')='serving'
+    AND json_extract(CAST(a.blob AS TEXT),'$.observed')=r.revision THEN json_extract(CAST(a.blob AS TEXT),'$.host') END AS automatic
     FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
+    LEFT JOIN plugin_kv a ON a.plugin_kind='site-address' AND a.scope_key=r.card_id
     WHERE r.current=1 OR (r.state IN ('staging','activating') AND (NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL))
     ORDER BY r.card_id,r.revision DESC`)) {
     if (!visible.has(row.card_id) || summaries.has(row.card_id)) continue;
-    summaries.set(row.card_id, { revision: row.revision, state: row.state, active: row.active });
+    summaries.set(row.card_id, {
+      ...(row.automatic && publicSite?.(row.card_id) ? { automatic: row.automatic } : {}),
+      revision: row.revision,
+      state: row.state,
+      active: row.active,
+    });
   }
   return Object.fromEntries(summaries);
 }
@@ -319,7 +330,11 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
-    siteReleases: visibleReleases(sql, shownCards),
+    siteReleases: visibleReleases(
+      sql,
+      shownCards,
+      (id) => pauseMode !== "lockdown" && everyoneViews(effectiveAudience(graph, cardTarget(id), now)),
+    ),
     ...recipeMap(
       sql,
       cards,

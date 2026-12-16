@@ -1040,6 +1040,12 @@ export type AdapterOperations = {
       readonly cardId: string;
       readonly revision: string;
       readonly manifest?: {
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly confirmedPublic: boolean;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly key: string;
         readonly move: boolean;
         readonly commit?: string;
@@ -1159,8 +1165,21 @@ export type AdapterOperations = {
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
       };
+      readonly observed?: string;
     };
     readonly output: unknown;
+  };
+  readonly "release.address": {
+    readonly input: { readonly roomId: string; readonly cardId?: string };
+    readonly output: {
+      readonly audience: string;
+      readonly public: boolean;
+      readonly canPublish: boolean;
+      readonly automatic: string | null;
+      readonly proposal?: string;
+      readonly remaining: number | null;
+      readonly reason: string | null;
+    };
   };
   readonly "release.bundle": {
     readonly input: {
@@ -1168,6 +1187,12 @@ export type AdapterOperations = {
       readonly revision: string;
       readonly key: string;
       readonly manifest: {
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly confirmedPublic: boolean;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly key: string;
         readonly move: boolean;
         readonly commit?: string;
@@ -1296,6 +1321,12 @@ export type AdapterOperations = {
       readonly cardId: string;
       readonly requestId?: string;
       readonly manifest: {
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly confirmedPublic: boolean;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly key: string;
         readonly move: boolean;
         readonly commit?: string;
@@ -1426,10 +1457,25 @@ export type AdapterOperations = {
     readonly input: { readonly cardId: string; readonly revision: string };
     readonly output: unknown;
   };
+  readonly "release.retire_address": {
+    readonly input: {
+      readonly cardId: string;
+      readonly revision: string;
+      readonly host: string;
+      readonly automatic: string;
+    };
+    readonly output: unknown;
+  };
   readonly "release.revise": {
     readonly input: {
       readonly requestId: string;
       readonly siteDrop: {
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly confirmedPublic: boolean;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly requestId: string;
         readonly source: "html" | "markdown" | "folder" | "dist";
         readonly hostname: string | null;

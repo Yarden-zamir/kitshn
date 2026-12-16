@@ -1,6 +1,6 @@
 // The shapes of a drop on the map: what the browser handed over, the choices that the plugins offer for it, and what a
 // choice needs to run. Pure types, so matchers, executors and the dialog share them with no runtime import.
-import type { CardId, OpInput, OpResult, RoomId } from "@kitshn/core/client";
+import type { BuiltinInput, CardId, OpInput, OpResult, RoomId } from "@kitshn/core/client";
 import type { PluginsList } from "@kitshn/edge/reads";
 import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
 
@@ -61,6 +61,7 @@ export interface MatchContext {
 
 /** What the person settled in the dialog, or the defaults of a choice that runs at once. */
 export interface DropInput {
+  readonly addressReview?: NonNullable<BuiltinInput<"release.deploy">["manifest"]["addressReview"]>;
   readonly title: string;
   readonly roomId: RoomId;
   readonly machineId: CardId | null;
@@ -91,6 +92,7 @@ export interface DropOps {
 
 export interface DropResult {
   readonly releaseState?: import("@kitshn/core/client").SiteReleaseState;
+  readonly route?: { cardId: CardId; revision: string; automatic: string; confirmed: boolean };
   readonly notice?: string;
   /** The cards that the drop made, the main one first. */
   readonly cardIds: readonly CardId[];
@@ -99,6 +101,8 @@ export interface DropResult {
 }
 
 export interface DropCandidate {
+  readonly staticSite?: boolean;
+  readonly noIndex?: boolean;
   /** The plugin that runs it, such as `files` or `compose`. */
   readonly plugin: string;
   /** Unique in one match, such as `files:site`. */

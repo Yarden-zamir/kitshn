@@ -1,5 +1,6 @@
 import {
   approvalDecision,
+  AUTOMATIC_SITE_HOST,
   SITE_DROP_LIMIT,
   dropManifest,
   type CardId,
@@ -37,13 +38,20 @@ export async function prepareSite(
   pages: readonly SitePage[],
   source: SiteDrop["source"],
   hostname: string | null,
+  addressReview?: SiteDrop["addressReview"],
 ) {
   const files: SiteDrop["files"][number][] = [];
   for (const page of pages.toSorted((a, b) => (a.path < b.path ? -1 : 1))) {
     if (files.at(-1)?.path === page.path) throw new Error("The Site has duplicate paths.");
     files.push({ path: page.path, contentType: page.type, sha256: await digest(page.data) });
   }
-  return { files, hostname, source, requestId: crypto.randomUUID() };
+  return {
+    files,
+    hostname,
+    source,
+    ...(addressReview ? { addressReview } : {}),
+    requestId: crypto.randomUUID(),
+  };
 }
 
 export function dataOf<T>(reply: PluginOpResult): T {
@@ -84,6 +92,7 @@ export async function selectedPages(draft: Draft, files: readonly File[]) {
     })),
     source,
     draft.siteDrop.hostname,
+    draft.siteDrop.addressReview,
   );
   const changed = updated.files
     .filter(
@@ -142,6 +151,7 @@ export async function resumeSite(ops: SiteOps, previous: ReleaseProgress, pages?
       dataOf<SiteRelease>(
         await ops.plugin("release.activate", { cardId: row.cardId, revision: row.revision }),
       ),
+      row.destination?.host && AUTOMATIC_SITE_HOST.test(row.destination.host) ? row.destination.host : null,
     );
   }
   if (!row.draft) throw new Error("Continue from the original deployment client.");
@@ -162,11 +172,14 @@ export async function resumeSite(ops: SiteOps, previous: ReleaseProgress, pages?
   return sendSite(ops, row.draft, pages, row);
 }
 
-function finish(ops: SiteOps, cardId: CardId, release: SiteRelease) {
+function finish(ops: SiteOps, cardId: CardId, release: SiteRelease, automatic?: string | null): DropResult {
   ops.progress?.("Checking routing");
   return {
     cardIds: [cardId],
     releaseState: release.state,
+    ...(automatic
+      ? { route: { cardId, revision: release.revision, automatic, confirmed: release.state === "confirmed" } }
+      : {}),
     notice:
       release.state === "confirmed"
         ? "Release confirmed."
@@ -211,29 +224,43 @@ export async function sendSite(
     let revision = row?.revision;
     if (!revision) {
       const staged = dataOf<SiteRelease>(await ops.plugin("release.deploy", { cardId, requestId, manifest }));
-      if (staged.state !== "staging") return finish(ops, cardId, staged);
+      if (staged.state !== "staging") return finish(ops, cardId, staged, manifest.addressReview?.automatic);
       revision = staged.revision;
     }
     const ref = { cardId, revision };
-    let left = await missing(ops, cardId, revision);
-    while (left.count) {
-      if (!pages) return { cardIds: [cardId], notice: "Choose the original files to continue." };
-      let sent = manifest.files.length - left.count;
-      for (const file of left.files) {
-        const data = pages.get(file.path);
-        if (!data) throw new Error("Choose the original files to continue.");
-        ops.progress?.("Uploading " + ++sent + " of " + manifest.files.length);
-        dataOf(await ops.plugin("release.upload", { ...ref, path: file.path }, data));
+    const upload = async () => {
+      const { cardId, revision } = ref;
+      let left = await missing(ops, cardId, revision);
+      while (left.count) {
+        if (!pages) return { cardIds: [cardId], notice: "Choose the original files to continue." };
+        let sent = manifest.files.length - left.count;
+        for (const file of left.files) {
+          const data = pages.get(file.path);
+          if (!data) throw new Error("Choose the original files to continue.");
+          ops.progress?.("Uploading " + ++sent + " of " + manifest.files.length);
+          dataOf(await ops.plugin("release.upload", { ...ref, path: file.path }, data));
+        }
+        const next = await missing(ops, cardId, revision);
+        if (next.count >= left.count) throw new Error("Upload unconfirmed.");
+        left = next;
       }
-      const next = await missing(ops, cardId, revision);
-      if (next.count >= left.count) throw new Error("Upload unconfirmed.");
-      left = next;
-    }
-    ops.progress?.("Activating the verified Site");
-    return finish(
-      ops,
-      cardId,
-      dataOf<SiteRelease>(await ops.plugin("release.activate", { ...ref, manifest })),
+      ops.progress?.("Activating the verified Site");
+      return finish(
+        ops,
+        cardId,
+        dataOf<SiteRelease>(await ops.plugin("release.activate", { ...ref, manifest })),
+        manifest.addressReview?.automatic,
+      );
+    };
+    // Only one tab may act on a missing-file list. A new holder reads it again after interruption.
+    if (!globalThis.navigator?.locks) return await upload();
+    return await navigator.locks.request(
+      "kitshn.site.upload." + revision,
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) throw new Error("Another tab is uploading this Site.");
+        return upload();
+      },
     );
   } catch (error) {
     if (error instanceof CreationRefused) throw error;

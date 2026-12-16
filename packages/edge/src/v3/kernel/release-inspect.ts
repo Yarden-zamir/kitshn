@@ -51,6 +51,7 @@ export function inspectReleases(
       ? (JSON.parse(row.plan) as {
           principal?: string;
           mapDrop?: boolean;
+          automatic?: { host: string };
           preview: boolean;
           repoId: string | null;
           placeId: CardId;
@@ -122,6 +123,16 @@ export function inspectReleases(
       routedAt: row?.routed_at ?? null,
       manifestDigest: row?.manifest ?? null,
       ...(input.requestId && draft ? { draft } : {}),
+      ...(draft?.siteDrop.addressReview
+        ? {
+            destination: {
+              public: draft.siteDrop.addressReview.confirmedPublic,
+              host: draft.siteDrop.addressReview.automatic ?? draft.siteDrop.hostname,
+            },
+          }
+        : plan?.mapDrop && plan.automatic
+          ? { destination: { public: true, host: plan.automatic.host } }
+          : {}),
     });
   }
   for (const drop of sql.exec<DropRow>(

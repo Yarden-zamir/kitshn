@@ -189,6 +189,15 @@ function hostContent(
   const card = cardOfHost(sql, hostname);
   if (card === null) return NONE;
   if ("broken" in card) return { kind: "broken", reason: card.broken };
+  return cardContent(sql, card, pathname, viewer);
+}
+
+export function cardContent(
+  sql: SqlStorage,
+  card: Card,
+  pathname: string,
+  viewer: ContentViewer,
+): ContentAnswer {
   const access = readable(sql, card.id, viewer);
   if (access === false) return { kind: "private", passkeyLogin: passkeyLoginOpens(sql, card, viewer) };
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));

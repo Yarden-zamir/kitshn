@@ -1089,6 +1089,7 @@ if [ -z "$DEPLOY_OWNER_IDS" ]; then
   say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner, then grant the repo access on your map."
 fi
 if [ -z "$ZONE" ]; then
+  say "With R2, public static Sites can use an automatic workers.dev address. Private sign-in and Active Sites need a custom domain."
   say "To publish on a custom domain, open Settings → Infrastructure and add an active Cloudflare domain. Your map address stays the same."
 elif [ -z "$R2" ]; then
   say "To publish a site, enable R2 at https://dash.cloudflare.com/$ACCOUNT/r2/overview and check Site storage in Settings → Infrastructure."

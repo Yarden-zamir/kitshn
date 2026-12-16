@@ -1231,6 +1231,10 @@ it("correlates each lost Ask, waits on the same approval and fences expired or c
   const input = staticInput();
   const { requestId, files } = input.siteDrop;
   const inspect = async () => (await op(object, guest, "release.inspect", { requestId })).body.data;
+  expect((await op(object, guest, "release.address", { roomId: input.roomId })).body).toMatchObject({
+    ok: true,
+    data: { public: false, automatic: null },
+  });
   const ask = await op(object, guest, "card.create", input);
   expect(ask.body).toMatchObject({ ok: false, askId: expect.any(String) });
   expect(await inspect()).toMatchObject([{ state: "create", askId: ask.body.askId }]);

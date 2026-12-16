@@ -230,6 +230,14 @@ describe("files", () => {
     expect(failed.calls.map((c) => c.name)).toEqual(["card.create", "site.configure"]);
   });
 
+  it("never runs a sole static Site choice without review, including a folder without index.html", async () => {
+    for (const path of ["index.html", "menu.txt"]) {
+      const site = await pick(folder("Lunch", file(path)), "files:site");
+      expect(canRunImmediately([site])).toBeNull();
+      expect(site.noIndex).toBe(path !== "index.html");
+    }
+  });
+
   it("an .html file is a site first, published as index.html", async () => {
     const payload = loose(file("landing.html", "<h1>Hi</h1>", "text/html"));
     expect(await ids(payload)).toEqual(["files:site", "files:file"]);

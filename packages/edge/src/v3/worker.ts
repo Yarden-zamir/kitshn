@@ -1,3 +1,5 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { managedContent, routeReceipt } from "./kernel/site-address.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
 import { siteNavigation } from "@kitshn/core/paths";
 import { staticRules } from "./static-rules.ts";
@@ -428,6 +430,18 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override backupBucket(): BucketLister | null {
     return this.env.BUCKET ?? null;
+  }
+
+  async automaticSite(host: string, path: string, proof: string): Promise<ContentAnswer> {
+    if (!this.createCloudflare()) return { kind: "none" };
+    return managedContent(
+      this.ctx.storage.sql,
+      await this.askKey(),
+      this.env.CLOUDFLARE_ACCOUNT_ID,
+      host,
+      path,
+      proof,
+    );
   }
 
   protected override releaseBucket() {
@@ -1100,6 +1114,36 @@ export async function githubWebhook(
       "kitshn wrote its event rows of today (UTC). Redeliver this webhook from the App settings after midnight UTC.",
     );
   return answer(202, { ok: true, data: published });
+}
+
+/** Only generated Site Workers use this entrypoint. No map, login, Active Site API or origin fallback. */
+export class StaticSite extends WorkerEntrypoint<V3Env> {
+  override async fetch(request: Request) {
+    const url = new URL(request.url);
+    const proof = request.headers.get("x-kitshn-assignment");
+    if (
+      !proof ||
+      url.protocol !== "https:" ||
+      url.port ||
+      !["GET", "HEAD"].includes(request.method) ||
+      request.headers.has("upgrade") ||
+      /^\/(?:_kitshn|op|api|public|session|connect)(?:\/|$)/i.test(url.pathname)
+    )
+      return text("Not found.", 404);
+    const answer = await this.env.KITSHN.getByName("kitshn").automaticSite(url.hostname, url.pathname, proof);
+    if (answer.kind !== "objects" || !answer.public || !answer.revision) return text("Not found.", 404);
+    const response = await fromBucket(request, this.env, answer, false);
+    response.headers.set("cache-control", "private, no-store");
+    response.headers.set("content-security-policy", "worker-src 'none'; frame-ancestors 'none'");
+    response.headers.set("referrer-policy", "no-referrer");
+    if (request.method === "HEAD") {
+      response.headers.set("access-control-allow-origin", "https://" + this.env.KITSHN_HOST);
+      response.headers.set("access-control-expose-headers", "x-kitshn-release, x-kitshn-observed");
+      if (url.pathname === "/" && response.status === 200)
+        response.headers.set("x-kitshn-observed", await routeReceipt(proof, answer.revision, Date.now()));
+    }
+    return response;
+  }
 }
 
 export default {

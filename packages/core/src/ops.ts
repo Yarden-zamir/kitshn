@@ -1,6 +1,6 @@
 // The typed OpRegistry (docs/v3/architecture.md section 6.1). The Worker decodes every op input with these
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
-import { SITE_DROP_LIMIT } from "./deploys.ts";
+import { SITE_DROP_LIMIT, AUTOMATIC_SITE_HOST } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
@@ -45,7 +45,14 @@ export const SiteArtifactFileSchema = Schema.Struct({
   sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   contentType: Schema.String.check(Schema.isPattern(/^[ -~]{1,200}$/)),
 });
+export const AddressReview = Schema.Struct({
+  audience: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  confirmedPublic: Schema.Boolean,
+  automatic: Schema.NullOr(Schema.String.check(Schema.isPattern(AUTOMATIC_SITE_HOST))),
+  proposal: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+});
 export const SiteDropSchema = Schema.Struct({
+  addressReview: Schema.optionalKey(AddressReview),
   requestId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/)),
   source: Schema.Literals(["html", "markdown", "folder", "dist"]),
   hostname: Schema.NullOr(Schema.String.check(Schema.isMaxLength(253))),

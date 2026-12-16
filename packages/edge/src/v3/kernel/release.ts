@@ -4,6 +4,8 @@ import {
   askBinding,
   dropManifest,
   SiteDropSchema,
+  AddressReview,
+  everyoneViews,
   SiteArtifactFileSchema,
   EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
@@ -42,6 +44,18 @@ import {
   type ActiveConfig,
 } from "@kitshn/core/active-site";
 import { siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import {
+  addressOp,
+  addressPlan,
+  assignment,
+  reserveAddress,
+  routeProof,
+  routeReceipt,
+  saveAddress,
+  removeAddress,
+} from "./site-address.ts";
+import { reconcileAddress } from "./site-worker.ts";
+import type { Fetcher } from "./site-meta.ts";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
 import { fileProblem, releasePrincipal, dropAudience, findDrop, type Draft } from "./site-drop.ts";
@@ -76,6 +90,7 @@ import {
 
 const File = SiteArtifactFileSchema;
 const Manifest = Schema.Struct({
+  addressReview: Schema.optionalKey(AddressReview),
   key: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/)),
   move: Schema.Boolean,
   commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{7,40}$/))),
@@ -107,6 +122,7 @@ interface Plan {
   mapDrop?: boolean;
   principal?: string;
   cancelled?: boolean;
+  automatic?: { host: string; account: string };
   fallback?: string;
   routedService?: string | null;
   placeId: CardId;
@@ -125,6 +141,8 @@ interface Plan {
   repoId: string | null;
 }
 interface ReleaseConfig extends DeployPluginConfig {
+  readonly addressApi: () => ReleaseAccount | null;
+  readonly probe: Fetcher;
   readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
   readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
@@ -465,6 +483,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         changed();
       const draft = JSON.parse(drop.draft) as Draft;
       if (
+        (!manifest.addressReview &&
+          everyoneViews(effectiveAudience(graph, cardTarget(cardId), Date.now()))) ||
         canonicalJson(dropManifest(draft.siteDrop)) !== canonicalJson(manifest) ||
         canonicalJson(card.capabilities.workload?.config) !== canonicalJson(draft.capabilities.workload) ||
         card.capabilities.data ||
@@ -494,6 +514,29 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       need,
       ...(config.zoneRequirements?.({ cardId, hostnames }, OP) ?? []),
     ];
+    const before = snapshot(graph, card);
+    const automatic = await addressPlan(
+      config,
+      graph,
+      card,
+      caller.memberId,
+      manifest.addressReview,
+      requirements,
+    );
+    if (
+      automatic &&
+      (caller.preview ||
+        moving ||
+        placeId !== PLACE_EDGE_ID ||
+        hasActiveFeatures(manifest.active ?? activeConfigOf(card)) ||
+        !manifest.files.some((f) => f.path === "index.html"))
+    )
+      throw new PluginError("refused", "Automatic addresses require a static edge Site with index.html.");
+    if (automatic && configHostnames(body).some((host) => !hostnames.includes(host)))
+      throw new PluginError(
+        "refused",
+        "Keep the existing custom addresses until the automatic address is verified.",
+      );
     if (manifest.active) {
       const problem = placeId === PLACE_EDGE_ID ? null : machineDataProblem(manifest.active);
       if (problem) throw new PluginError("invalid", problem);
@@ -506,7 +549,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       grants(cardId, manifest.active, caller.memberId);
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
-    const before = snapshot(graph, card);
     const beforeDigest = await jobSpecHash(before);
     // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
     // revision before asking the daemon for a new predecessor.
@@ -536,6 +578,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
     const plan: Plan = {
+      ...(automatic ? { automatic } : {}),
       ...(fallback ? { fallback } : {}),
       managesData: manifest.active !== undefined,
       previousMachineSite:
@@ -606,7 +649,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
               },
             }
           : {}),
-        text: `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
+        text: `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${[...hostnames, ...(automatic ? [automatic.host] : [])].join(", ")}. ${manifest.addressReview?.confirmedPublic ? "Anyone can open this Site. " : ""}${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
         bind: { plan, digest, requestId: id ?? null },
         ...(repoRun ? { repoRun } : {}),
         ...(caller.noAsk ? { noAsk: true } : {}),
@@ -788,6 +831,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         if (!hostnames.length) delete next["address"];
       }
       const now = Date.now();
+      reserveAddress(sql, card.id, row.revision, plan.automatic);
       if (plan.approvalId) spendApproval(sql, plan.approvalId, now);
       const writer = new Writer(sql);
       if (placeId !== fresh.placeId) writer.cardRow(card.id, { ...fresh, placeId });
@@ -830,7 +874,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     notify();
   }
 
-  async function resume(caller: PluginCaller, input: Ref, manifest?: Manifest) {
+  async function resume(caller: PluginCaller, input: Ref, manifest?: Manifest, observed?: string) {
     let row = owned(caller, input);
     if (row.state === "confirmed") {
       if (!row.current) changed();
@@ -850,8 +894,20 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         if (!owned(caller, input).current) changed();
         sql.exec("UPDATE site_releases SET data_ready=1 WHERE revision=?", row.revision);
       }
-      await config.scheduleReconcile();
-      return { ...outcome(row), state: "routing" };
+      // A no-zone installation never runs DNS reconciliation. The local head is
+      // authoritative for an unaddressed edge Site. A managed Worker still needs
+      // the independent provider and HTTP checks below.
+      if (plan.placeId === PLACE_EDGE_ID && !plan.retire && !plan.hostnames.length) {
+        verify(caller, rowOf(input));
+        sql.exec(
+          "UPDATE site_releases SET routed_at=? WHERE revision=? AND current=1 AND state='routing'",
+          Date.now(),
+          row.revision,
+        );
+      } else {
+        await config.scheduleReconcile();
+        return { ...outcome(row), state: "routing" };
+      }
     }
     const check = () => {
       const live = rowOf(input);
@@ -867,6 +923,58 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         if (!endpoint || endpoint !== planOf(live).routedService) changed();
       }
     };
+    if (plan.automatic) {
+      const api = config.addressApi();
+      const a = assignment(sql, card.id);
+      if (
+        !api ||
+        !a ||
+        a.host !== plan.automatic.host ||
+        a.account !== api.accountId ||
+        a.desired !== row.revision
+      )
+        changed();
+      const guard = () => {
+        check();
+        const current = assignment(sql, card.id);
+        if (current?.tag !== a.tag || current.desired !== row.revision || current.state === "retiring")
+          changed();
+      };
+      try {
+        const proof = await routeProof(await config.askKey(), a);
+        await reconcileAddress(api, a, proof, guard, () => saveAddress(sql, card.id, a));
+        guard();
+        if (a.state !== "serving") {
+          a.state = "serving";
+          saveAddress(sql, card.id, a);
+        }
+        if (observed) {
+          const at = Number(observed.split(".")[0]);
+          const age = Date.now() - at;
+          if (age < 0 || age > 60_000 || observed !== (await routeReceipt(proof, row.revision, at)))
+            throw new PluginError("refused", "Check this Site address again.");
+        } else {
+          const response = await config
+            .probe("https://" + a.host + "/", {
+              method: "HEAD",
+              redirect: "manual",
+              signal: AbortSignal.timeout(8000),
+            })
+            .catch(() => null);
+          if (response?.status !== 200 || response.headers.get("x-kitshn-release") !== row.revision)
+            return outcome(rowOf(input));
+        }
+        guard();
+        a.observed = row.revision;
+        saveAddress(sql, card.id, a);
+      } catch (error) {
+        if (error instanceof PluginError) throw error;
+        throw new PluginError(
+          "offline",
+          "Site saved. Cloudflare routing is unconfirmed. Check routing again.",
+        );
+      }
+    }
     if (row.socket !== null) {
       const status = await machineSite(plan.placeId, card.id, caller);
       if (status.current !== row.revision) changed();
@@ -927,6 +1035,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       if (
         !drop.card_id ||
         activeSiteRevision(sql, drop.card_id) !== "" ||
+        canonicalJson(draft.siteDrop.addressReview ?? null) !==
+          canonicalJson(replacement.addressReview ?? null) ||
         draft.siteDrop.hostname !== replacement.hostname ||
         draft.siteDrop.source !== replacement.source ||
         findDrop(sql, caller.memberId, replacement.requestId)
@@ -1045,6 +1155,63 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
           return stopDrop(caller, requestId, siteDrop);
         },
       }),
+      address: addressOp(config),
+      retire_address: callOp({
+        description: "Retire an automatic alias after confirming the current revision at a custom domain.",
+        ...gate,
+        input: Schema.Struct({ ...ref, host: Schema.String, automatic: Schema.String }),
+        output: Schema.Unknown,
+        async run({ caller }, input) {
+          const { cardId, revision, host, automatic } = input;
+          const check = () => {
+            const row = owned(caller, input);
+            const plan = planOf(row);
+            const graph = loadGraph(sql);
+            if (
+              !row.current ||
+              row.state !== "confirmed" ||
+              !plan.hostnames.includes(host) ||
+              plan.automatic?.host !== automatic ||
+              evaluateRule(
+                graph,
+                {
+                  caller: caller.memberId,
+                  passkey: caller.passkey ?? false,
+                  requirements: [{ ...cardTarget(cardId), level: "control", op: "release.retire_address" }],
+                },
+                Date.now(),
+              ).verdict !== "run"
+            )
+              changed();
+            const a = assignment(sql, cardId);
+            if (a && (a.host !== automatic || a.desired !== revision)) changed();
+            return a;
+          };
+          if (!check()) return { retired: true };
+          const response = await config.probe("https://" + host + "/", {
+            method: "HEAD",
+            redirect: "manual",
+            signal: AbortSignal.timeout(8000),
+          });
+          if (response.status !== 200 || response.headers.get("x-kitshn-release") !== revision)
+            throw new PluginError(
+              "refused",
+              "The custom address has not served this revision. Keep the automatic alias.",
+            );
+          if (check()) {
+            try {
+              await removeAddress(sql, cardId, config.addressApi());
+            } catch {
+              throw new PluginError(
+                "offline",
+                "Automatic address cleanup is unconfirmed. Check the original Worker and retry retirement.",
+              );
+            }
+            notify();
+          }
+          return { retired: true };
+        },
+      }),
       deploy: callOp({
         description: "Authorize an immutable Site release. Reuse the request id to recover its state.",
         ...gate,
@@ -1134,12 +1301,16 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         description:
           "Verify the complete artifact, activate, and resume route verification or predecessor cleanup.",
         ...gate,
-        input: Schema.Struct({ ...ref, manifest: Schema.optionalKey(Manifest) }),
+        input: Schema.Struct({
+          ...ref,
+          manifest: Schema.optionalKey(Manifest),
+          observed: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9]{13}\.[0-9a-f]{64}$/))),
+        }),
         output: Schema.Unknown,
         async run({ caller }, input) {
           if (inFlight.has(input.cardId))
             throw new PluginError("invalid", "A release is in progress. Retry the same revision.");
-          const task = resume(caller, input, input.manifest);
+          const task = resume(caller, input, input.manifest, input.observed);
           inFlight.add(input.cardId);
           try {
             return await task;

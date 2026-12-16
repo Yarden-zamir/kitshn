@@ -1,6 +1,7 @@
 // Keep only the static recipe. Never serialize arbitrary capability inputs, responses or file bodies.
 import {
   canonicalJson,
+  askBinding,
   effectiveAudience,
   roomTarget,
   type CardId,
@@ -36,6 +37,13 @@ export function releasePrincipal(graph: Graph, member: MemberId, binding: string
   if (leaf?.kind !== "leaf") throw new OpFailure("refused", "Sign in to inspect your own deployment.");
   return fingerprint(binding, [leaf.verifier, leaf.externalId]);
 }
+
+export const audienceKey = (
+  key: Uint8Array<ArrayBuffer>,
+  caller: MemberId,
+  roomId: RoomId,
+  grants: unknown,
+) => askBinding(key, "site.audience", { caller, roomId, grants });
 
 export function dropAudience(graph: Graph, member: MemberId, room: RoomId, now: number) {
   const leaf = graph.members.get(member);
