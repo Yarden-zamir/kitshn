@@ -285,21 +285,20 @@ export const readiness = (source: IntrospectSource) =>
         if (release.state === "storage") return answer("storage", ["release-owner"]);
         if (release.state === "unavailable" || release.state === "changed" || release.state === "busy")
           return answer(release.state);
+        const phase = release.state === "disconnected" ? release.phase : release.state;
+        const at = "routedAt" in release ? release.routedAt : null;
+        const stale =
+          (phase === "routing" || phase === "cleanup") && at !== null && !freshReleaseRoute(at, now);
         const effects: typeof Output.Type.unconfirmed =
-          release.state === "confirmed"
+          phase === "confirmed"
             ? []
-            : release.state === "cleanup"
+            : phase === "cleanup" && !stale
               ? ["cleanup"]
-              : release.state === "routing"
+              : phase === "routing" || phase === "cleanup"
                 ? ["routing", "cleanup"]
                 : ["activation", "routing", "cleanup"];
-        const at = "routedAt" in release ? release.routedAt : null;
-        if (
-          (release.state === "routing" || release.state === "cleanup") &&
-          at !== null &&
-          !freshReleaseRoute(at, now)
-        )
-          return answer("stale-route", ["release-owner"], ["routing", "cleanup"], at);
+        if (stale && release.state !== "disconnected")
+          return answer("stale-route", ["release-owner"], effects, at);
         return answer(release.state, ["release-owner"], effects, at);
       }
       if (call.op === "files.publish") {
