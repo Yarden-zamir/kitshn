@@ -1,4 +1,6 @@
-import { PRIVATE_ROOM_ID, workerScriptProblem, type CardId } from "@kitshn/core";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { releasePrincipal } from "../src/v3/kernel/site-drop.ts";
+import { type MemberId, PRIVATE_ROOM_ID, workerScriptProblem, type CardId } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
@@ -366,6 +368,12 @@ it.each(["migration", "purge", "version", "private", "direct"])(
       });
       expect(await call("release.upload", { ...ref, path: "index.html" }, html)).toMatchObject({ ok: true });
       expect(await call("release.missing", ref)).toMatchObject({ ok: true, data: { count: 0 } });
+      provider.accountId = "other";
+      expect(await call("release.activate", { ...ref, manifest })).toMatchObject({ ok: false });
+      expect(assignment(sql, cardId)).toBeNull();
+      expect(provider.writes).toHaveLength(0);
+      provider.accountId = account;
+      expect(await readiness()).toMatchObject({ data: { reason: "staging" } });
       deleteWire(sql, "public");
       expect(await call("release.activate", { ...ref, manifest })).toMatchObject({ ok: false });
       expect(assignment(sql, cardId)).toBeNull();
@@ -519,13 +527,25 @@ it.each(["migration", "purge", "version", "private", "direct"])(
         });
         expect(await call("release.retire_address", retire)).toMatchObject({
           ok: false,
+          error: { code: "refused" },
+        });
+        const digest = sql
+          .exec<{ manifest: string }>("SELECT manifest FROM site_releases WHERE revision=?", nextRef.revision)
+          .one().manifest;
+        sql.exec(
+          "UPDATE site_releases SET caller='editor',plan=json_set(plan,'$.principal',?) WHERE revision=?",
+          releasePrincipal(loadGraph(sql), "editor" as MemberId, digest),
+          nextRef.revision,
+        );
+        expect(await call("release.retire_address", retire)).toMatchObject({
+          ok: false,
           error: { code: "passkey" },
         });
         token = owner;
         expect(await call("release.address", { roomId, cardId })).toMatchObject({
           data: { closed: { automatic, revision: nextRef.revision } },
         });
-        sql.exec("UPDATE site_releases SET caller='editor' WHERE revision=?", nextRef.revision);
+        deleteWire(sql, "editor-room");
         provider.lose = "delete";
         expect(await call("release.retire_address", retire)).toMatchObject({ ok: false });
         expect(assignment(sql, cardId)?.state).toBe("retiring");

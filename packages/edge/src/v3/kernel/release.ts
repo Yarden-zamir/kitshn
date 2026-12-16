@@ -762,6 +762,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     return rules;
   }
+  function checkAccount(plan: Plan) {
+    if (plan.automatic && config.addressApi()?.accountId !== plan.automatic.account) changed();
+  }
   async function activate(caller: PluginCaller, input: Ref, manifest: Manifest) {
     const row = rowOf(input);
     const { graph, card, plan } = verify(caller, row);
@@ -773,6 +776,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const current = rowOf(input);
       if (current.state !== "staging" && current.state !== "activating") changed();
       const fresh = verify(caller, current);
+      checkAccount(plan);
       requireNoRetirement(card.id);
       if (
         snapshot(fresh.graph, fresh.card) !== before ||
@@ -1166,7 +1170,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           config.validateHostnames?.(card.id, plan.hostnames);
           if (plan.automatic) {
             if (!bucket) return { state: "storage" };
-            if (config.addressApi()?.accountId !== plan.automatic.account) return { state: "changed" };
+            checkAccount(plan);
             const current = checkAddress(sql, card.id, plan.automatic);
             if (row.current && current?.desired !== row.revision) return { state: "changed" };
           }
@@ -1286,6 +1290,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                 caller.preview
               )
                 changed();
+              if (everyoneViews(effectiveAudience(graph, cardTarget(cardId), now))) {
+                if (!host || !plan.hostnames.includes(host) || row.state !== "confirmed") changed();
+                releaseOwner(caller, row);
+              } else {
+                if (host !== undefined || input.observed !== undefined) changed();
+                // A permanent owner may clean up an already closed origin after the publisher leaves.
+                const owners = checkK105(graph, now);
+                if (!owners.ok || !owners.owners.includes(caller.memberId)) releaseOwner(caller, row);
+              }
               const verdict = evaluateRule(
                 graph,
                 {
@@ -1298,15 +1311,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
                 throw new PluginError("passkey", "Confirm with your passkey.");
               if (verdict.verdict !== "run") changed();
-              if (everyoneViews(effectiveAudience(graph, cardTarget(cardId), now))) {
-                if (!host || !plan.hostnames.includes(host) || row.state !== "confirmed") changed();
-                verify(caller, row);
-              } else {
-                if (host !== undefined || input.observed !== undefined) changed();
-                // A permanent owner may clean up an already closed origin after the publisher leaves.
-                const owners = checkK105(graph, now);
-                if (!owners.ok || !owners.owners.includes(caller.memberId)) releaseOwner(caller, row);
-              }
+              if (host) verify(caller, row);
               const a = assignment(sql, cardId);
               if (
                 a &&
