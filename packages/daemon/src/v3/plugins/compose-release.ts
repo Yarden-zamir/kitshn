@@ -982,7 +982,10 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     mkdirSync(folder, { recursive: true });
     writeFileSync(
       join(folder, "compose.yaml"),
-      JSON.stringify(releaseSettings(kept, cardId, release, new Set(services)), null, 2),
+      JSON.stringify(releaseSettings(kept, cardId, release, new Set(services)), null, 2)
+        .replace(/\u0085/g, "\\u0085")
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029"),
     );
     writeJson(join(folder, "meta.json"), {
       releaseTag: release,

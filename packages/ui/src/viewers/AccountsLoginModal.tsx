@@ -240,7 +240,7 @@ export default function AccountsLoginModal({
           !("askId" in result) &&
           (result.error.code === "not-found" ||
             (result.error.code !== "passkey" &&
-              /no custom domain|no zone|opens no remote|no domain/i.test(result.error.message)));
+              /no custom domain|no zone|opens no remote|no domain|no session/i.test(result.error.message)));
         setPhase({
           kind: "failed",
           text:
