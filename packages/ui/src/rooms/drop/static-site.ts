@@ -63,6 +63,7 @@ export function dataOf<T>(reply: PluginOpResult): T {
 export const inspect = async (ops: Pick<DropOps, "plugin">, query: { requestId?: string; cardId?: CardId }) =>
   dataOf<ReleaseProgress[]>(await ops.plugin("release.inspect", query));
 export type Missing = { count: number; files: SiteDrop["files"] };
+type SiteResult = DropResult & { missing?: Missing };
 const missing = async (ops: Pick<DropOps, "plugin">, cardId: CardId, revision: string) =>
   dataOf<Missing>(await ops.plugin("release.missing", { cardId, revision }));
 
@@ -124,7 +125,11 @@ export async function reviseSite(
 }
 
 /** Every continuation starts with the server row, even if an old Ask still says retryExact. */
-export async function resumeSite(ops: SiteOps, previous: ReleaseProgress, pages?: Map<string, Blob>) {
+export async function resumeSite(
+  ops: SiteOps,
+  previous: ReleaseProgress,
+  pages?: Map<string, Blob>,
+): Promise<SiteResult> {
   const [row] = await inspect(ops, {
     requestId: previous.requestId,
     ...(previous.cardId ? { cardId: previous.cardId } : {}),
@@ -195,7 +200,7 @@ export async function sendSite(
   draft: Draft,
   pages?: Map<string, Blob>,
   row?: ReleaseProgress,
-): Promise<DropResult & { missing?: Missing }> {
+): Promise<SiteResult> {
   const { requestId } = draft.siteDrop;
   const manifest = dropManifest(draft.siteDrop);
   let cardId = row?.cardId;
