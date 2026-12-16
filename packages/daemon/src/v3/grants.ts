@@ -45,6 +45,7 @@ export class GrantTable {
   policyTime = () => Date.now();
   /** Worker time of the snapshot itself. Local wall time cannot prove that a change was observed. */
   policyIssuedAt = 0;
+  policyRevision = 0;
   validUntil = Infinity;
   #tables = new Map<CardId, PlacedGrants>();
   #clients = new Map<CardId, ClientGrants>();
@@ -65,6 +66,7 @@ export class GrantTable {
     places: readonly PlaceClient[] = [],
     validUntil = Infinity,
     issuedAt = 0,
+    revision = 0,
   ): readonly CardId[] {
     const next = new Map<CardId, PlacedGrants>();
     const clients = new Map<CardId, ClientGrants>();
@@ -75,6 +77,7 @@ export class GrantTable {
     if (next.size !== tables.length) throw new Error("the grant table names a card twice");
     this.validUntil = validUntil;
     this.policyIssuedAt = issuedAt;
+    this.policyRevision = revision;
     const before = JSON.stringify([...this.#places]);
     this.#places = new Map(places.map((place) => [place.clientId, place.placeId]));
     const remapped = before !== JSON.stringify([...this.#places]);

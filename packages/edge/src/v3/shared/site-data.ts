@@ -368,7 +368,9 @@ export class SiteData {
   }
 
   /** Pin both policies until the authority confirms which one survived the switch. */
-  prepareShapes(change: ShapeChange, observed = Date.now()): string | null {
+  prepareShapes(change: ShapeChange): string | null {
+    // The deadline and the start of the next validation share the kernel clock.
+    const observed = change.startedAt;
     const prior = this.#policy;
     if (
       prior?.deadline &&
@@ -400,7 +402,7 @@ export class SiteData {
   }
 
   settleShapes(pending: ShapeChange, actual: Record<string, RowShape>, observed: number) {
-    if (this.#policy !== pending || observed <= pending.startedAt) return;
+    if (this.#policy !== pending) return;
     if (canonicalJson(actual) !== canonicalJson(pending.after) && observed < pending.deadline) return;
     this.#savePolicy({ siteId: pending.siteId, after: actual, before: {}, startedAt: observed, deadline: 0 });
   }

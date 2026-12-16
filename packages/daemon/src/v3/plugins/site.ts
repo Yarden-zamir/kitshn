@@ -283,7 +283,8 @@ export function sitePlugin({
     const pending = backend.data.pendingShapes;
     if (!pending) return;
     const latest = activeConfigOfGrants(grants, cardId);
-    if (latest) backend.data.settleShapes(pending, rowShapes(latest), grants.policyIssuedAt);
+    if (latest && pending.policyRevision !== undefined && grants.policyRevision > pending.policyRevision)
+      backend.data.settleShapes(pending, rowShapes(latest), grants.policyIssuedAt);
   }
   const backendOf = (cardId: CardId) => {
     let backend = backends.get(cardId);
@@ -293,7 +294,7 @@ export function sitePlugin({
         const pending = pendingEmpty(cardId);
         if (pending) {
           // Persist the guard before unlinking. Repeating the transfer on restart is safe.
-          const problem = backend.data.prepareShapes(pending, pending.startedAt);
+          const problem = backend.data.prepareShapes(pending);
           if (problem) throw new Error(problem);
           rmSync(pendingFile(cardId), { force: true });
         }
@@ -573,6 +574,7 @@ export function sitePlugin({
               siteId: Schema.String,
               before: shapes,
               after: shapes,
+              policyRevision: Schema.Int,
               startedAt: Schema.Int,
               deadline: Schema.Int,
             }),
@@ -581,7 +583,8 @@ export function sitePlugin({
           if (
             request.siteId !== cardId ||
             request.deadline <= request.startedAt ||
-            request.deadline <= grants.policyIssuedAt
+            request.policyRevision <= 0 ||
+            grants.policyRevision > request.policyRevision
           )
             throw new Error("Invalid Site validation request.");
           const change = request;
@@ -599,7 +602,7 @@ export function sitePlugin({
           }
           const existing = backends.has(cardId);
           try {
-            return { problem: backendOf(cardId).data.prepareShapes(change, change.startedAt) };
+            return { problem: backendOf(cardId).data.prepareShapes(change) };
           } finally {
             if (!existing) closeBackend(cardId);
           }

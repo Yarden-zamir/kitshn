@@ -1009,6 +1009,8 @@ export function rowShapes(active: ActiveConfig): Record<string, RowShape> {
 }
 
 export interface ShapeChange {
+  /** Last policy sent before machine validation. Edge storage queries the authority directly. */
+  policyRevision?: number;
   startedAt: number;
   siteId: string;
   before: Record<string, RowShape>;

@@ -75,12 +75,12 @@ describe("the site plugin (a site on a machine)", () => {
       },
     };
     const shape = { tasks: { fields: { title: { type: "string" } } } };
-    grants.replace([old], "first", [], Infinity, start - 1);
+    grants.replace([old], "first", [], Infinity, start + 5, 10);
     const prepare = (host: PluginHost, before: object, after: object, at: number) =>
       host.call("site.check_shapes", {
         cardId,
         caller: owner,
-        input: { siteId: cardId, before, after, startedAt: at, deadline: at + 30000 },
+        input: { siteId: cardId, before, after, policyRevision: 10, startedAt: at, deadline: at + 30000 },
       });
     const original = new PluginHost([staticSite(data, { grants })]);
     expect(await prepare(original, {}, shape, start)).toEqual({ problem: null });
@@ -107,7 +107,7 @@ describe("the site plugin (a site on a machine)", () => {
     expect(await submit()).toBe(400);
     expect(await prepare(host, shape, {}, start + 1)).toEqual({ problem: null });
     expect(await submit()).toBe(400);
-    grants.replace([old], "after", [], Infinity, start + 2);
+    grants.replace([old], "after", [], Infinity, start + 1, 11);
     expect(await submit()).toBe(201);
     await remove();
     expect(existsSync(join(siteFolderOf(data, cardId), "pending-shapes.json"))).toBe(false);
@@ -128,6 +128,7 @@ describe("the site plugin (a site on a machine)", () => {
           siteId: cardId,
           before: {},
           after: { tasks: { fields: { title: { type: "string" } } } },
+          policyRevision: 1,
           startedAt: Date.now(),
           deadline: Date.now() + 30000,
         },

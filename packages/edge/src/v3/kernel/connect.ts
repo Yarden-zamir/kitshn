@@ -1527,6 +1527,10 @@ export class ConnectBridge {
   }
 
   /** The accepted v3 socket of a place, or null when its machine is not connected that way. */
+  policyRevision(placeId: CardId) {
+    return this.socketOf(placeId)?.attachment.revision;
+  }
+
   private socketOf(placeId: CardId): { socket: WebSocket; attachment: Attachment } | null {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const attachment = attachmentOf(socket);

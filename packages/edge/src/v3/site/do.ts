@@ -141,7 +141,7 @@ const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
 
 /** The kernel calls of the alarm: where a hook goes now, and what a cron sends now, read fresh from the map. */
 interface HookResolver {
-  siteRowShapes(id: string): Promise<Record<string, RowShape>>;
+  siteRowShapes(id: string): Promise<{ shapes: Record<string, RowShape>; observed: number }>;
   publishSiteSubmission(event: SiteSubmission): Promise<SubmissionReply>;
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
   resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
@@ -295,9 +295,8 @@ export class SiteDO extends DurableObject {
   private async resolveShapes() {
     const pending = this.data.pendingShapes;
     if (!pending) return;
-    const observed = Date.now();
-    const current = await this.resolver().siteRowShapes(pending.siteId);
-    this.data.settleShapes(pending, current, observed);
+    const { shapes, observed } = await this.resolver().siteRowShapes(pending.siteId);
+    this.data.settleShapes(pending, shapes, observed);
   }
 
   async importSite(snapshot: SiteImport): Promise<{ readonly problem: string } | null> {

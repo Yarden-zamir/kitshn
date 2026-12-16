@@ -2352,7 +2352,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
-  siteRowShapes(id: string): Record<string, RowShape> {
+  siteRowShapes(id: string) {
+    return { shapes: this.currentRowShapes(id), observed: Date.now() };
+  }
+  private currentRowShapes(id: string): Record<string, RowShape> {
     return rowShapes(this.siteConfig(id) ?? {});
   }
   protected async checkEdgeShapes(_id: CardId, _shapes: ShapeChange): Promise<string | null> {
@@ -2360,11 +2363,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   private async checkSiteShapes(cardId: CardId, place: CardId, member: MemberId, active: ActiveConfig) {
-    const before = this.siteRowShapes(cardId);
+    const before = this.currentRowShapes(cardId);
     const after = rowShapes(active);
     if (canonicalJson(before) === canonicalJson(after)) return Infinity;
     const startedAt = Date.now();
-    const shapes = { siteId: cardId, before, after, startedAt, deadline: startedAt + 30_000 };
+    const shapes = {
+      siteId: cardId,
+      before,
+      after,
+      startedAt,
+      deadline: startedAt + 30_000,
+      ...(place === PLACE_EDGE_ID ? {} : { policyRevision: this.bridge()?.policyRevision(place) ?? 0 }),
+    };
     const result =
       place === PLACE_EDGE_ID
         ? { problem: await this.checkEdgeShapes(cardId, shapes) }
@@ -2396,7 +2406,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     let predecessor: string | undefined;
     if (
       Object.values(active.collections ?? {}).some((c) => c.shape) ||
-      Object.keys(this.siteRowShapes(cardId)).length
+      Object.keys(this.currentRowShapes(cardId)).length
     ) {
       const before = store.getCard(sql, cardId);
       if (!before?.placeId) throw new PluginError("invalid", "The Site has no placement.");

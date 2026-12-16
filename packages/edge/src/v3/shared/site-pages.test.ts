@@ -65,9 +65,9 @@ function board() {
 it("holds both shapes across restart, rejects stale writers and ignores late confirmations", () => {
   const { data, add, reopen } = board();
   add("initial", 1);
-  const deadline = Date.now() + 30000;
+  const deadline = 31000; // The storage host clock may already be past the kernel deadline.
   const after = { work: { fields: { rank: { type: "number" as const } }, allowExtra: true } };
-  const first = { siteId: "board", startedAt: Date.now(), before: {}, after, deadline };
+  const first = { siteId: "board", startedAt: 1000, before: {}, after, deadline };
   expect(data.prepareShapes(first)).toBeNull();
   expect(() => add("bad", "string")).toThrow("invalid");
   expect(data.runQuery("SELECT * FROM site_shapes", {})).toHaveProperty("problem");
@@ -86,7 +86,7 @@ it("holds both shapes across restart, rejects stale writers and ignores late con
   expect(stable.prepareShapes({ ...first, before: after, after: {} })).toBeNull();
   stable.settleShapes(pending, {}, deadline + 1);
   expect(stable.importSite(invalid)).toHaveProperty("problem");
-  stable.settleShapes(stable.pendingShapes!, {}, deadline - 1);
+  stable.settleShapes(stable.pendingShapes!, {}, first.startedAt);
   expect(stable.importSite(invalid)).toBeNull();
 });
 
