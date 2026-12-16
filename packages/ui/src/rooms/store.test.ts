@@ -1,6 +1,7 @@
 import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { getJson } from "../lib/kernel.ts";
 import { OpTransportError } from "../lib/op.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -23,6 +24,28 @@ function held<T>() {
 }
 
 describe("useRooms", () => {
+  it("follows a winning refresh and distinguishes a same-origin Access redirect", async () => {
+    const { source, hook } = await mountDemo();
+    const first = held<RoomsSnapshot>();
+    const winner = await source.load();
+    const load = vi.spyOn(source, "load").mockReturnValueOnce(first.promise).mockResolvedValueOnce(winner);
+    await act(async () => {
+      const check = hook.result.current.refresh();
+      await hook.result.current.refresh();
+      first.release({ ...winner, connections: {} });
+      expect(await check).toBe(winner);
+    });
+    vi.stubGlobal("fetch", async () => ({ type: "opaqueredirect", status: 0 }));
+    try {
+      load.mockImplementationOnce(async () => {
+        await getJson("/api/state");
+        return winner;
+      });
+      expect(await hook.result.current.refresh()).toBe("login");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("draws every room that one batch creates as pending, and shows none of them before the Worker answers", async () => {
     const { source, hook } = await mountDemo();
     const gate = held<void>();

@@ -2,6 +2,7 @@
 import {
   EVERYONE_MEMBER_ID,
   canCheckRoute,
+  visibleConnection,
   KITSHN_ROOM_ID,
   LEVELS,
   callerLeaves,
@@ -110,11 +111,11 @@ export const servableOps = <Op extends { readonly mode: string }>(ops: readonly 
 export const ownAccepts = (plugin: MachineReport["plugins"][number]) =>
   (plugin.accepts ?? []).filter((accept) => acceptProblem(plugin.plugin, plugin.ops, accept) === null);
 
-function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type {
+function machineInfo(card: Card, report: MachineReport, checkAllowed: boolean): typeof MachineInfo.Type {
   return {
     placeId: card.id,
     name: cardTitle(card),
-    ...(report.connection ? { connection: report.connection } : {}),
+    ...(report.connection ? { connection: visibleConnection(report.connection, checkAllowed) } : {}),
     connected: report.protocol !== "offline",
     protocol: report.protocol,
     version: report.version,
@@ -130,7 +131,12 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
   };
 }
 
-export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList {
+export function listPlugins(
+  source: IntrospectSource,
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+): PluginsList {
   const registry = source.registry();
   const kernel: typeof EdgePlugin.Type = {
     name: "kernel",
@@ -156,7 +162,7 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
   }));
   const machines = [...graph.cards.values()]
     .filter((card) => isMachineCard(card))
-    .map((card) => machineInfo(card, source.machine(card.id)));
+    .map((card) => machineInfo(card, source.machine(card.id), canCheckRoute(graph, viewer, card.id, now)));
   const deployment = source.deployment();
   return {
     edgePlugins: [kernel, ...edgePlugins, ...off],
@@ -324,10 +330,10 @@ export function readStateSummary(
     cards: visible.cards.map((card) => cardView(registry, scope, card)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
-      .map((card) => ({
-        ...machineInfo(card, source.machine(card.id)),
-        checkAllowed: canCheckRoute(graph, viewer, card.id, now),
-      })),
+      .map((card) => {
+        const checkAllowed = canCheckRoute(graph, viewer, card.id, now);
+        return { ...machineInfo(card, source.machine(card.id), checkAllowed), checkAllowed };
+      }),
     members: visible.members.map((member) => ({
       id: member.id,
       kind: member.kind,
@@ -587,7 +593,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
     machine:
       place === undefined || !visible.cards.some((item) => item.id === place.id)
         ? null
-        : machineInfo(place, source.machine(place.id)),
+        : machineInfo(place, source.machine(place.id), canCheckRoute(graph, viewer, place.id, now)),
     changes: full
       ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
           changeView,
@@ -606,7 +612,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function diagnoseSystem(source: IntrospectSource, graph: Graph, now: number) {
+function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
   const counts: Record<string, number> = {};
   for (const row of sql.exec<{ kind: string; n: number }>(
@@ -615,7 +621,7 @@ function diagnoseSystem(source: IntrospectSource, graph: Graph, now: number) {
     counts[row.kind] = row.n;
   return {
     scope: "system" as const,
-    plugins: listPlugins(source, graph),
+    plugins: listPlugins(source, graph, viewer, now),
     pauseMode: pauseModeOf(sql),
     counts: {
       rooms: graph.rooms.size,
@@ -665,7 +671,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           level: "view",
           read: "rule",
           requires: onTopRoom,
-          run: async () => listPlugins(source, loadGraph(sql)),
+          run: async (context) => listPlugins(source, loadGraph(sql), context.caller.memberId, context.now),
         }),
       },
     },
@@ -752,7 +758,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
             const graph = loadGraph(sql);
             return cardId === null
               ? sampleSql(sql, "diagnostics.system", (measured) =>
-                  diagnoseSystem({ ...source, sql: measured }, graph, context.now),
+                  diagnoseSystem({ ...source, sql: measured }, graph, context.caller.memberId, context.now),
                 )
               : diagnoseCard(source, graph, context.caller.memberId, cardId, context.now);
           },

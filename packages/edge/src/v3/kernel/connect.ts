@@ -445,6 +445,7 @@ function evidence(a: Attachment): MachineConnection {
     agent: a.phase === "v3" ? "connected" : "legacy",
     generation: a.generation ?? null,
     tunnel: a.tunnel ?? null,
+    ...(a.tunnel ? { tunnelAgeMs: Math.max(0, Date.now() - a.tunnel.observedAt) } : {}),
     lastSeen: a.lastSeen ?? null,
   };
 }
@@ -842,12 +843,12 @@ export class ConnectBridge {
       case "session-health": {
         if (this.socketOf(attachment.placeId)?.socket !== socket || !attachment.generation) return;
         const now = Date.now();
-        if (
-          message.sample.observedAt > now + 5000 ||
-          message.sample.observedAt <= (attachment.tunnel?.observedAt ?? 0)
-        )
-          return;
-        const next = { ...attachment, lastSeen: now, tunnel: message.sample };
+        // The accepted socket orders frames even when the daemon clock steps back.
+        const next = {
+          ...attachment,
+          lastSeen: now,
+          tunnel: { state: message.sample.state, observedAt: now },
+        };
         socket.serializeAttachment(next);
         this.publishConnection(next);
         return;

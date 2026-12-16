@@ -179,6 +179,8 @@ describe("card panel site preview", () => {
     expect(screen.queryByLabelText(/^Live preview of/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Try live" }));
     expect(frame()).toBeTruthy();
+    fireEvent.load(frame());
+    expect(screen.getByText(/App route unknown · Preview attempted at/)).toBeTruthy();
   });
 
   it("loads no frame and offers no link for an address that is no web URL", async () => {

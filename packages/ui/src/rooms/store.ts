@@ -3,6 +3,7 @@
 // and the live socket. Every map change reloads the snapshot, so the Worker stays the source of truth.
 import {
   buildGraph,
+  localConnection,
   isGraphGated,
   type Card,
   type CardId,
@@ -14,7 +15,7 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
-import { LAYOUT_SCOPE } from "../lib/kernel.ts";
+import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -265,6 +266,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const batchSeq = useRef(0);
   /** The number of the last snapshot load that started. A load that ends after a newer one started is stale. */
   const loadSeq = useRef(0);
+  const latestLoad = useRef<ReturnType<typeof loadLatest> | null>(null);
   /**
    * Change ids from this tab's `runBatch`, keyed by lifecycle so a matching `graph.changed` socket echo skips a
    * second load when the post-batch load succeeds, while still triggering a retry if a consumed echo's load fails.
@@ -297,11 +299,15 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     return seq === loadSeq.current ? { status: "ok", snapshot: next, seq } : { status: "stale" };
   };
 
+  const startLoad = () => (latestLoad.current = loadLatest());
   const refresh = async (initial = false) => {
-    const result = await loadLatest();
+    let result = await startLoad();
+    while (!initial && result.status === "stale" && latestLoad.current) result = await latestLoad.current;
     if (result.status === "stale") return;
     if (result.status === "error") {
       if (initial) setLoad({ status: "failed", message: String(result.error) });
+      else if (result.error instanceof KernelReadError && result.error.status === 401)
+        return "login" as const;
       else setNotice("Could not refresh the agent status. Try again when the map reconnects.");
       return;
     }
@@ -405,7 +411,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             (last && missed.current);
           if (last) missed.current = false;
           const landedSeq = loadSeq.current;
-          const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
+          const loaded = stale ? await startLoad() : ({ status: "stale" } as const);
           if (loaded.status === "error") {
             for (const id of batchChangeIds) {
               if (seenChanges.current.get(id) === "swallowed") missed.current = true;
@@ -482,7 +488,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             current.connections?.[event.placeId]?.generation !== event.connection.generation)
         )
           return current;
-        return { ...current, connections: { ...current.connections, [event.placeId]: event.connection } };
+        return {
+          ...current,
+          connections: { ...current.connections, [event.placeId]: localConnection(event.connection) },
+        };
       });
       return;
     }
