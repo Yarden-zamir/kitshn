@@ -779,6 +779,38 @@ describe("moveCards", () => {
 });
 
 describe("card health", () => {
+  it("accepts tunnel samples for the current generation without polling or reviving a disconnected agent", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {};
+    const source: RoomsSource = {
+      ...demo,
+      load: vi.fn(demo.load),
+      subscribe(onEvent) {
+        push = onEvent;
+        return () => {};
+      },
+    };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    const current = () => hook.result.current.snapshot?.connections?.studio;
+    await waitFor(() => expect(current()?.generation).toBe("demo"));
+    const loads = vi.mocked(source.load).mock.calls.length;
+    const connection = {
+      agent: "connected",
+      generation: "demo",
+      lastSeen: 500,
+      tunnel: { state: "down", observedAt: 500 },
+    } as const;
+    const event = { type: "place.connection", placeId: "studio", connection } as const;
+    act(() => push(event));
+    expect(current()).toEqual(connection);
+    act(() => push({ ...event, connection: { ...connection, generation: "old" } }));
+    expect(current()).toEqual(connection);
+    act(() => push({ type: "place.status", placeId: "studio", status: null }));
+    act(() => push(event));
+    expect(current()).toMatchObject({ agent: "disconnected", lastSeen: 500, tunnel: null });
+    expect(source.load).toHaveBeenCalledTimes(loads);
+  });
+
   it("patches the badge of a card on card.health with no reload, and drops it when the card is healthy", async () => {
     const demo = demoRoomsSource({ latencyMs: 0, live: false });
     let push: (event: LiveEvent) => void = () => {};

@@ -39,6 +39,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Connections } from "../panels/Connection.tsx";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
@@ -662,6 +663,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             pauseMode: snapshot.pauseMode,
             cardHealth: snapshot.cardHealth,
             cardAlerts: snapshot.cardAlerts,
+            connections: snapshot.connections,
             liveMachines: snapshot.liveMachines,
             machines: null,
             diagnostics: null,
@@ -956,7 +958,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     onInspectMember: inspectMember,
   };
 
-  return (
+  const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
@@ -1556,6 +1558,16 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
       </div>
     </RoomColors>
+  );
+  return (
+    <Connections
+      snapshot={snapshot}
+      source={source}
+      refresh={store.refresh}
+      live={demo || store.live === "open"}
+    >
+      {shell}
+    </Connections>
   );
 }
 

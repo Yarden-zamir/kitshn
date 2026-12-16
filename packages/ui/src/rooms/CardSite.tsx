@@ -2,6 +2,7 @@
 // settings of its tile (`ui_layout`).
 import type { Card, Graph } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
+import { useConnection } from "../panels/Connection.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
@@ -43,6 +44,9 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
   const livePreview = display?.livePreview ?? "auto";
   const liveAllowed = canTryLive(address, meta, livePreview);
   const src = frameSrc(address, meta);
+  const connection = useConnection(card.placeId ?? card.id);
+  const app =
+    src && card.placeId && !/[?#]/.test(src) ? connection?.app(JSON.stringify([card.id, src])) : undefined;
 
   const refreshButton = (
     <Tooltip content={REFRESH_TIP}>
@@ -69,6 +73,7 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
         src={src}
         title={title}
         variant="detail"
+        onAttempt={app?.observe}
         actions={
           <>
             {refreshButton}
@@ -114,6 +119,12 @@ export function CardSitePreview({ card, address, siteMeta, display, onNotice }: 
     <section className="card-site" aria-label={`Site of ${title}`}>
       <div className="label">Site</div>
       {body}
+      {app?.attempt && liveAllowed && !summary && (
+        <p className="ops-meta muted">
+          App route unknown · Preview attempted at {new Date(app.attempt).toLocaleTimeString()}. The browser
+          hides the response.
+        </p>
+      )}
     </section>
   );
 }

@@ -1,6 +1,7 @@
 // Machines (admin): the `place` cards with their daemon LED, version and cards, `+ Add machine` (JoinDialog.tsx, which
 // the app owns), and per machine its details (MachineDetail.tsx): labels, plugins, cards, Reset key and Remove.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
+import { useConnection, useConnections } from "./Connection.tsx";
 import { useState } from "react";
 import type { StatsRead } from "../lib/passive.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -34,6 +35,7 @@ export function MachinesPanel({
   statsRead,
   onClose,
 }: MachinesPanelProps) {
+  const connection = useConnections();
   const { state, reload } = useLoad(source.machines);
   const plugins = useLoad(source.plugins).state;
   return (
@@ -42,7 +44,12 @@ export function MachinesPanel({
         <div className="ops-row">
           <span className="grow muted ops-meta">
             {state.status === "ready" &&
-              `${state.data.filter((machine) => machine.online).length} of ${state.data.length} online`}
+              `${
+                state.data.filter((machine) => {
+                  const info = connection(machine.id)?.info;
+                  return info ? info.agent !== "disconnected" : machine.online;
+                }).length
+              } of ${state.data.length} agents connected`}
           </span>
           <Button size="sm" variant="primary" onClick={onAdd}>
             + Add machine
@@ -104,11 +111,12 @@ function MachineItem({
   const card = graph?.cards.get(machine.id);
   const room = graph?.rooms.get(machine.roomId as RoomId);
   const hosted = hostedCards(graph, machine.id).length;
-  const status = machine.online ? "online" : "offline";
+  const detail = useConnection(machine.id);
+  const status = detail?.label ?? (machine.online ? "Agent connected" : "Agent disconnected");
   return (
     <li className="ops-item ops-item-wide" aria-label={machine.name}>
       <div className="ops-row">
-        <Dot state={status} label={status} />
+        <Dot state={detail?.dot ?? (machine.online ? "unknown" : "offline")} label={status} />
         <div className="ops-item-main">
           {card ? <CardChip card={card} nav={nav} /> : <strong className="clip">{machine.name}</strong>}
           <span className="muted ops-meta">

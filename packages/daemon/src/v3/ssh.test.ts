@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { sessionProblem } from "./session-health.ts";
+import { sessionProblem, tunnelStatus } from "./session-health.ts";
 import {
   type SshTrustIo,
   caFileOf,
@@ -243,6 +243,10 @@ describe("sessionProblem", () => {
 
   it("names the first reason why a client cannot open a Session here", () => {
     expect(sessionProblem(ready)).toBeNull();
+    expect(tunnelStatus({ ...ready, ssh: "ssh unavailable" })).toBe("ready");
+    expect(tunnelStatus({ ...ready, tunnel: "stopped" })).toBe("stopped");
+    expect(tunnelStatus({ ...ready, hostname: null })).toBe("no-host");
+    expect(tunnelStatus({ ...ready, exposure: null })).toBe("unconfirmed");
     expect(sessionProblem({ ...ready, hostname: null, zone: null })).toContain("no zone yet");
     expect(sessionProblem({ ...ready, tunnel: "stopped" })).toContain("does not run");
     expect(sessionProblem({ ...ready, tunnel: "down", edge: false })).toContain("port 7844 looks blocked");

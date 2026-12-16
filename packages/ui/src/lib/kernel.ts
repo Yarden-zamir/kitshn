@@ -53,6 +53,7 @@ export interface KernelState {
   /** The recipe `needs` between visible cards (app card → the cards that it needs). */
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem; a missing card is healthy. */
+  readonly connections?: Readonly<Record<string, import("@kitshn/core/client").MachineConnection>>;
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
   /** The cards with expiring or expired keys or failing checks; a missing card has none. */
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;

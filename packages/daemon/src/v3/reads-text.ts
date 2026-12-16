@@ -31,6 +31,18 @@ function machineText(machine: Machine): string {
   return [
     nameWithId(machine.name, machine.placeId),
     state,
+    ...(machine.connection
+      ? [
+          "Agent " + machine.connection.agent,
+          machine.connection.tunnel
+            ? "Tunnel " +
+              machine.connection.tunnel.state +
+              " at " +
+              time(machine.connection.tunnel.observedAt)
+            : "Tunnel not checked",
+          "Session route not checked",
+        ]
+      : []),
     ...(plugins.length > 0 ? [plugins.join(", ")] : []),
   ].join("  ");
 }

@@ -7,6 +7,11 @@ import type { Job } from "../db/store.ts";
 import type { JobKind, JobState } from "../db/schema.ts";
 
 export type LiveEvent =
+  | {
+      readonly type: "place.connection";
+      readonly placeId: string;
+      readonly connection: import("@kitshn/core").MachineConnection;
+    }
   /** `changeId: null` for a change outside History: a Pause or a Wire that expired. */
   | { readonly type: "graph.changed"; readonly changeId: ChangeId | null }
   /** A `ui_layout` scope changed. It never changes access. */

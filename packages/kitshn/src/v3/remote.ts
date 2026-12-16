@@ -1,6 +1,7 @@
 // The remote commands of the CLI: `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
 // `asks`, `login` and the Session of `logs --live`. Each calls one op, and a Pass in its answer opens a Session
 // (session.ts). A machine name resolves to its place card through `state.read`.
+import { observeDial, rememberConnections } from "./route-activity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { SessionGrant } from "@kitshn/core/client";
@@ -134,6 +135,8 @@ export function githubMasked(client: OpClient, io: CliIo): OpClient {
 // ── Machines and cards ──────────────────────────────────────────────────────
 
 export interface Place {
+  readonly connection?: import("@kitshn/core/client").MachineConnection;
+  readonly checkAllowed?: boolean;
   readonly placeId: string;
   readonly name: string;
   readonly connected: boolean;
@@ -188,9 +191,10 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
       approverName: text(ask["approverName"]),
     }));
   const viewer = isRecord(state["viewer"]) ? state["viewer"] : {};
-  return {
+  const summary = {
     /** The Member id of the caller, or empty when the answer names none. */
     viewerId: text(viewer["memberId"]),
+    lockdown: state["pauseMode"] === "lockdown",
     viewerName: text(viewer["name"]),
     wireViews: list(state["cards"]).flatMap((card) =>
       list(card["wires"]).filter((wire) => wire["targetKind"] === "card" && wire["targetId"] === card["id"]),
@@ -200,6 +204,12 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
       placeId: text(place["placeId"]),
       name: text(place["name"]),
       connected: place["connected"] === true,
+      ...(isRecord(place["connection"])
+        ? {
+            connection: place["connection"] as unknown as import("@kitshn/core/client").MachineConnection,
+            checkAllowed: place["checkAllowed"] === true,
+          }
+        : {}),
       protocol: text(place["protocol"]),
       os: typeof place["os"] === "string" ? place["os"] : null,
     })),
@@ -222,6 +232,8 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
     /** The zone of the session hosts, which every member reads. */
     zone: typeof state["zone"] === "string" ? state["zone"] : null,
   };
+  rememberConnections(client, summary.viewerId, summary.places);
+  return summary;
 }
 
 /** The place card of `target`: its id, or the name of the machine (exact, then in any case). */
@@ -330,7 +342,9 @@ export function openSession(
   grant: SessionGrant,
   key: SessionKey,
   route: SessionRoute,
+  operation: "session" | "transfer" = "session",
 ): Promise<Session> {
+  const observe = observeDial(remote.client, route, grant.placeId, grant.direct, operation);
   return Session.open(grant, key, route, remote.io.openSocket ?? webSocket, async (failure) => {
     switch (route.kind) {
       case "direct":
@@ -343,7 +357,21 @@ export function openSession(
       case "link":
         return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
     }
-  });
+  }).then(
+    (session) => {
+      observe?.({ outcome: "reached" });
+      if (observe)
+        void session.ended.then(({ code }) => {
+          if (code === 1006) observe({ outcome: "unknown" });
+          else if (code === SESSION_CLOSE.revoked) observe({ outcome: "refused" });
+        });
+      return session;
+    },
+    (error: unknown) => {
+      observe?.({ outcome: "unknown" });
+      throw error;
+    },
+  );
 }
 
 const decoder = () => new TextDecoder();
@@ -1009,7 +1037,7 @@ export async function cp(remote: Remote, from: string, to: string) {
   try {
     const open = async (side: typeof reading) => {
       if (side === null) return null;
-      const session = await openSession(remote, side.grant, side.key, route);
+      const session = await openSession(remote, side.grant, side.key, route, "transfer");
       sessions.push(session);
       return session;
     };
