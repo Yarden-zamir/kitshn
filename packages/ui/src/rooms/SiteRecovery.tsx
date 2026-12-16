@@ -246,7 +246,9 @@ function ReleaseRow({
   async function complete(result: DropResult) {
     if (result.route && !result.route.confirmed && (await checkSiteLink(ops, result.route)))
       return done("Release confirmed.");
-    done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
+    if (result.releaseState === "routing" || result.releaseState === "cleanup")
+      done(result.releaseState === state ? headline + "." : "", true);
+    else done(result.notice ?? "");
   }
   async function act(files?: File[], cancel = false) {
     if (busy) return;
