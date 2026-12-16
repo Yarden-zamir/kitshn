@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,6 +58,70 @@ afterEach(() => {
 const headersOf = (index: number) => calls[index]!.init.headers as Record<string, string>;
 
 describe("the Active Site client module", () => {
+  it("keeps recovery IDs out of URLs and uses a dedicated endpoint that older servers refuse", async () => {
+    const collection = sdk.default.collection as (name: string) => {
+      prepareAdd(): Promise<{ id: string }>;
+      submit(data: object, action: { id: string }, opts?: { id: string }): Promise<unknown>;
+      addStatus(id: string): Promise<unknown>;
+    };
+    const tasks = collection("tasks");
+    answer = () => Response.json({ id: "action", expires: 1 });
+    const action = await tasks.prepareAdd();
+    answer = () => Response.json({ status: "committed", id: "row" });
+    await tasks.submit({ title: "hello" }, action, { id: "row" });
+    expect(await tasks.addStatus(action.id)).toEqual({ status: "committed", id: "row" });
+    expect(calls.map((c) => c.url)).toEqual([
+      "/_kitshn/recovery/init",
+      "/_kitshn/recovery/create/tasks?id=row",
+      "/_kitshn/recovery/status",
+    ]);
+    expect(headersOf(1)["x-kitshn-request-id"]).toBe("action");
+    expect(calls[2]!.init.body).toBe(JSON.stringify({ collection: "tasks", id: "action" }));
+  });
+  it("runs the documented lost-reply example across a refusal, uncertainty and retry", async () => {
+    const guide = readFileSync(join(import.meta.dirname, "../../../../../docs/user/active-sites.md"), "utf8");
+    const example = guide
+      .split("#### Check a submission after a lost reply")[1]!
+      .split("\x60\x60\x60js")[1]!
+      .split("\x60\x60\x60")[0]!;
+    const file = join(mkdtempSync(join(tmpdir(), "kitshn-retry-")), "example.mjs");
+    writeFileSync(
+      file,
+      "export function setup(kitshn,sessionStorage){const todos=kitshn.collection('todos');\n" +
+        example +
+        "\nreturn {submitTask,checkSubmission};}",
+    );
+    const { setup } = await import(/* @vite-ignore */ pathToFileURL(file).href);
+    const values = new Map<string, string>();
+    const { submitTask, checkSubmission } = setup(sdk.default, {
+      getItem: values.get.bind(values),
+      setItem: values.set.bind(values),
+      removeItem: values.delete.bind(values),
+    });
+    const data = { title: "private" };
+    const refuse = () => Response.json({ error: { code: "rate-limited" } }, { status: 429 });
+    const init = () => Response.json({ id: "handle" });
+    answer = (url) => (url.endsWith("init") ? init() : refuse());
+    await expect(submitTask(data)).rejects.toMatchObject({ status: 429 });
+    expect(values.size).toBe(0);
+    answer = (url) => {
+      if (url.endsWith("init")) return init();
+      throw Error("lost");
+    };
+    const first = submitTask(data);
+    await expect(submitTask(data)).rejects.toThrow("Already sending");
+    await expect(first).rejects.toThrow("lost");
+    expect([...values.values()]).toEqual([JSON.stringify({ id: "handle" })]);
+    answer = () => Response.json({ status: "unknown" });
+    expect(await checkSubmission()).toEqual({ status: "unknown" });
+    answer = refuse;
+    await expect(submitTask(data, true)).rejects.toMatchObject({ status: 429 });
+    expect(values.size).toBe(1);
+    answer = () => Response.json({ status: "committed", id: "row" });
+    expect(await submitTask(data, true)).toBe("row");
+    expect(values.size).toBe(0);
+    expect(calls.filter((c) => c.url.endsWith("init"))).toHaveLength(2);
+  });
   it("requests a collection total only when selected", async () => {
     const collection = sdk.default.collection as (name: string) => { list(opts?: object): Promise<unknown> };
     const tasks = collection("tasks");

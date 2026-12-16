@@ -1,6 +1,6 @@
 // One behavior suite for the Worker, Bun and local try. The host supplies the identity and transport.
-import type { ActiveConfig } from "@kitshn/core/active-site";
-import { expect } from "vitest";
+import type { ActiveConfig, RowWrite, RowWriteResult } from "@kitshn/core/active-site";
+import { expect, vi } from "vitest";
 import type { SiteData } from "../src/v3/shared/site-data.ts";
 
 /** Recreate the previous storage layout before opening a database with the new adapter. */
@@ -11,7 +11,11 @@ export function removeUsageSchema(run: (statement: string) => void) {
 }
 
 export async function checkDiskQuotas(
-  open: () => Promise<{ data: SiteData; close(): Promise<void> | void }>,
+  open: () => Promise<{
+    data: SiteData;
+    writeRow(write: RowWrite): Promise<RowWriteResult>;
+    close(): Promise<void> | void;
+  }>,
 ) {
   const legacy = await open();
   try {
@@ -58,6 +62,23 @@ export async function checkDiskQuotas(
       reason: "invalid",
     });
     expect(count()).toBe(2);
+    const scope = { collection: "items", site: "board", origin: "https://board.example.com", actor: "a" };
+    const request = { scope, id: data.issueRequest(scope).id };
+    const write = { ...base, request, change: { kind: "create", id: "third", data: {} } } as const;
+    const broadcast = vi.spyOn(data, "rowCreated");
+    data.sql.all(
+      "CREATE TRIGGER fail_receipt BEFORE INSERT ON site_receipts BEGIN SELECT RAISE(ABORT,'receipt failed'); END",
+    );
+    await expect(db.writeRow(write)).rejects.toThrow("receipt failed");
+    expect(data.getRow("items", "third")).toBeNull();
+    expect(count()).toBe(2);
+    expect(broadcast).not.toHaveBeenCalled();
+    data.sql.all("DROP TRIGGER fail_receipt");
+    expect(await db.writeRow(write)).toMatchObject({ ok: true, row: { id: "third" } });
+    expect(await db.writeRow(write)).toMatchObject({ ok: true, replayId: "third" });
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    broadcast.mockRestore();
+    expect(data.writeRow({ ...base, change: { kind: "delete", id: "third" } }).ok).toBe(true);
     expect(data.writeRow({ ...base, change: { kind: "delete", id: "second" } }).ok).toBe(true);
     expect(count()).toBe(1);
     expect(data.recordUpload({ ...data.getUpload("file")!, id: "second" }, 9)).toBe("quota");
@@ -127,7 +148,7 @@ export async function checkSite(
   const { identity, level, denied } = scenario;
   const owner = level === "control";
   const use = owner || level === "use";
-  const call = async (path: string, status: number, method = "GET", body = "{}") => {
+  const call = async (path: string, status: number, method = "GET", body = "{}", action?: string) => {
     const response = await send(
       "/_kitshn/" + path,
       method === "GET"
@@ -136,6 +157,7 @@ export async function checkSite(
             method,
             headers: {
               "x-kitshn-requested": "1",
+              ...(action ? { "x-kitshn-request-id": action } : {}),
               "content-type": "application/json",
               "content-length": String(new TextEncoder().encode(body).length),
             },
@@ -155,6 +177,23 @@ export async function checkSite(
   await call("state", use ? 200 : denied, "PUT");
   await call("kv/me/draft", use ? 200 : denied, "PUT");
   await call("data/notes", owner ? 201 : denied, "POST");
+  const action = (await call(
+    "recovery/init",
+    owner ? 200 : denied,
+    "POST",
+    JSON.stringify({ collection: "notes" }),
+  )) as { id: string };
+  if (owner) {
+    const ack = await call("recovery/create/notes", 201, "POST", "{}", action.id);
+    expect(await call("recovery/create/notes", 200, "POST", "{}", action.id)).toEqual(ack);
+    expect(
+      await call("recovery/status", 200, "POST", JSON.stringify({ id: action.id, collection: "notes" })),
+    ).toEqual(ack);
+  }
+  if (!owner) {
+    await call("recovery/status", denied, "POST", JSON.stringify({ collection: "notes", id: "unknown" }));
+    await call("recovery/create/notes", denied, "POST", "{}", "invalid!");
+  }
   // The create rule must still refuse the second request before the one-attempt limit applies.
   for (let i = 0; i < 2; i++) await call("data/locked", denied, "POST");
   if (identity === "anonymous") {

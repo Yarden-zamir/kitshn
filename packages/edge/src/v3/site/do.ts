@@ -27,6 +27,7 @@ import {
   type SiteImport,
   type RowShape,
   type ShapeChange,
+  type ReceiptScope,
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
@@ -243,6 +244,13 @@ export class SiteDO extends DurableObject {
     return this.data.listRows(query);
   }
 
+  async issueRequest(scope: ReceiptScope) {
+    return this.data.issueRequest(scope);
+  }
+  async createdRow(scope: ReceiptScope, id: string, collection: string) {
+    return this.data.createdRow(scope, id, collection);
+  }
+
   async writeRow(write: RowWrite, siteId: string, cause: JobCause | null): Promise<RowWriteResult> {
     if (this.data.pendingShapes) await this.resolveShapes();
     if (write.change.kind !== "create") return this.data.writeRow(write);
@@ -250,7 +258,7 @@ export class SiteDO extends DurableObject {
     // SQLite-backed storage includes SQL and the alarm in the same transaction. A failed wake rolls back both rows.
     const result = await storage.transaction(async () => {
       const written = this.data.writeRow(write, (row) => recordSubmission(storage.sql, siteId, row, cause));
-      if (!written.ok) return written;
+      if (!written.ok || written.replayId) return written;
       const current = await storage.getAlarm();
       const due = nextSubmission(storage.sql);
       if (due === null) throw new Error("Missing site submission.");
@@ -800,6 +808,8 @@ export function cloudflareSiteBackend(
     | "getRow"
     | "listRows"
     | "writeRow"
+    | "issueRequest"
+    | "createdRow"
     | "runQuery"
     | "recordUpload"
     | "getUpload"
@@ -818,6 +828,8 @@ export function cloudflareSiteBackend(
     getRow: (collection, id) => stub.getRow(collection, id),
     listRows: (query) => stub.listRows(query),
     writeRow: (write, cause = null) => stub.writeRow(write, cardId, cause),
+    issueRequest: (scope) => stub.issueRequest(scope),
+    createdRow: (scope, id, collection) => stub.createdRow(scope, id, collection),
     runQuery: (sql, params) => stub.runQuery(sql, params),
     recordUpload: (upload, maxTotalBytes) => stub.recordUpload(upload, maxTotalBytes),
     getUpload: (id) => stub.getUpload(id),

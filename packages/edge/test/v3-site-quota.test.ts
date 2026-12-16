@@ -171,6 +171,52 @@ it("replaces only imported collections' accounting in the same transaction and r
   });
 });
 
+it("commits one create, receipt and submission together even if the first reply is lost", async () => {
+  const site = "recover-cost";
+  await runInDurableObject(env.SITE_DO!.getByName(site), async (instance, { storage }) => {
+    const scope = { site, origin: "https://test.invalid", actor: "writer", collection: "tasks" };
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60000);
+    const sql = storage.sql;
+    try {
+      const { id } = await instance.issueRequest(scope);
+      const write = { ...create("single"), request: { scope, id } };
+      sql.exec(
+        "CREATE TRIGGER stop_outbox BEFORE INSERT ON site_outbox BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+      );
+      await expect(instance.writeRow(write, site, null)).rejects.toThrow();
+      expect(await instance.createdRow(scope, id, "tasks")).toBeNull();
+      expect(await instance.getRow("tasks", "single")).toBeNull();
+      sql.exec("DROP TRIGGER stop_outbox");
+      const cursors: { rowsWritten: number }[] = [];
+      const exec = sql.exec.bind(sql);
+      const spy = vi.spyOn(sql, "exec").mockImplementation((statement, ...params) => {
+        const cursor = exec(statement, ...params);
+        cursors.push(cursor);
+        return cursor;
+      });
+      try {
+        expect(await instance.writeRow(write, site, null)).toMatchObject({ ok: true, row: { id: "single" } });
+        // Four row and index writes, one quota seed, three receipt writes and one outbox entry.
+        expect(cursors.reduce((n, c) => n + c.rowsWritten, 0)).toBe(9);
+        cursors.length = 0;
+        expect(await instance.writeRow(write, site, null)).toEqual({
+          ok: true,
+          row: null,
+          replayId: "single",
+        });
+        expect(await instance.createdRow(scope, id, "tasks")).toBe("single");
+        expect(cursors.reduce((n, c) => n + c.rowsWritten, 0)).toBe(0);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(sql.exec("SELECT event FROM site_outbox").toArray()).toHaveLength(1);
+      await drainSubmissions(sql, async () => "ack", 2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 it("accounts for the edge outbox and alarm separately from the collection", async () => {
   const sites = 10,
     perSite = 32;

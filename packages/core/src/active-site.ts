@@ -352,6 +352,8 @@ const FORBIDDEN_TEXT = [
   "site_usage",
   "site_import_epoch",
   "site_shapes",
+  "site_receipts",
+  "site_receipt_state",
   "cron_state",
   "sqlite_",
   "pragma",
@@ -1527,8 +1529,19 @@ export type RowChange =
   | { readonly kind: "patch"; readonly id: string; readonly patch: Json }
   | { readonly kind: "delete"; readonly id: string };
 
+export interface ReceiptScope {
+  collection: string;
+  site: string;
+  origin: string;
+  actor: string;
+}
 export interface RowWrite {
   readonly shape?: RowShape;
+  readonly request?: {
+    scope: ReceiptScope;
+    id: string;
+    limit?: { buckets: readonly { key: string; max: number }[]; windowSec: number };
+  };
   readonly collection: string;
   readonly change: RowChange;
   readonly ifMatch: IfMatch | null;
@@ -1537,7 +1550,8 @@ export interface RowWrite {
 }
 
 export type RowWriteResult =
-  | { readonly ok: true; readonly row: SiteRow | null }
+  | { readonly ok: false; readonly reason: "rate-limited"; readonly windowSec: number }
+  | { readonly ok: true; readonly row: SiteRow | null; readonly replayId?: string }
   | { readonly ok: false; readonly reason: "conflict"; readonly current: SiteRow | null }
   | { readonly ok: false; readonly reason: "refused" | "missing" | "exists" }
   | { readonly ok: false; readonly reason: "too-large" | "invalid" | "full"; readonly message: string };
@@ -1817,6 +1831,8 @@ export const receives = (viewer: Omit<LiveViewer, "level">, scope: string) =>
  * implements the same calls. The caller has checked access already: a backend trusts every call it gets.
  */
 export interface ActiveSiteBackend {
+  issueRequest(scope: ReceiptScope): Promise<{ id: string; expires: number }>;
+  createdRow(scope: ReceiptScope, id: string, collection: string): Promise<string | null>;
   read(scope: string, key: string): Promise<KvEntry | null>;
   /** Applies one change atomically and sends its `kv` event to the live sockets that may see it. */
   write(write: KvWrite): Promise<KvWriteResult>;

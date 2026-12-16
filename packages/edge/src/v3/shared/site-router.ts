@@ -4,8 +4,11 @@
 // queued calls, rows and queries to the backend and upload bytes to the bucket. It needs no Worker runtime, so the
 // daemon serves the same routes.
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
+import { REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
 import {
   ACTIVE_PREFIX,
+  DEFAULT_PUBLIC_RATE_LIMIT,
   queryLevel,
   ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
@@ -196,9 +199,13 @@ function refuse(site: Site, need: Level): Response {
   return fail(403, "refused", `This needs ${need} on the site.`);
 }
 
-function me(site: Site): Response {
+function me(site: Site, url: URL): Response {
   const { caller } = site;
   return json({
+    ...(Object.keys(site.config.collections ?? {}).length &&
+    (site.caller.signedIn || url.protocol === "https:")
+      ? { recovery: { version: 1, actions: ["row.create"], serverTime: Date.now() } }
+      : {}),
     signedIn: caller.signedIn,
     principalId: caller.principalId,
     leafId: caller.leafId,
@@ -508,6 +515,67 @@ function writeGuard(request: Request, url: URL, site: Site): Response | null {
 
 const rowResponse = (row: SiteRow, status = 200) => json(row, status, { etag: etagOf(row.version) });
 
+const RECOVERY_COOKIE = "__Host-kitshn-recovery";
+function browserContext(request: Request) {
+  return request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-kitshn-recovery=([a-f0-9]{32})(?:;|$)/)?.[1];
+}
+function recoveryScope(site: Site, url: URL, collection: string, context?: string) {
+  const actor = site.caller.signedIn
+    ? JSON.stringify([site.caller.leafId, site.caller.principalId])
+    : context
+      ? "guest-" + createHash("sha256").update(context).digest("hex")
+      : null;
+  return actor ? { site: site.cardId, origin: url.origin, actor, collection } : null;
+}
+async function recovery(
+  request: Request,
+  url: URL,
+  site: Site,
+  backend: ActiveSiteBackend | null,
+  init: boolean,
+) {
+  if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
+  if (!sameSiteWrite(request, url)) return fail(403, "csrf", "Use a same-origin Site request.");
+  if (init && site.paused) return fail(503, "paused", "The Site is paused.");
+
+  if (!backend) return noBackend();
+  const body = await readBody(request, 1024);
+  if (body instanceof Response) return body;
+  if (!isJsonObject(body.value) || typeof body.value["collection"] !== "string")
+    return fail(400, "invalid", "Name the collection.");
+  const name = body.value["collection"];
+  const collection = own(site.config.collections, name);
+  if (!collection) return fail(404, "not-found", "Unknown collection.");
+  if (!ruleAllows(rulesOf(collection).create, ruleCaller(site), undefined))
+    return refuseRule(site, "submit to this collection");
+  if (!site.caller.signedIn && url.protocol !== "https:")
+    return unsupported("Anonymous recovery requires HTTPS. Use an HTTPS Site or submit without recovery.");
+  const idInput = body.value["id"];
+  if (!init && (typeof idInput !== "string" || !REQUEST_ID.test(idInput)))
+    return fail(400, "invalid", "Supply the action ID.");
+  const limitedResponse = await limited(
+    backend,
+    `!recovery:${init ? "init" : "status"}:${name}`,
+    visitorOf(request, site),
+    DEFAULT_PUBLIC_RATE_LIMIT,
+  );
+  if (limitedResponse) return limitedResponse;
+  const context =
+    browserContext(request) ??
+    (init && !site.caller.signedIn ? crypto.randomUUID().replaceAll("-", "") : undefined);
+  const scope = recoveryScope(site, url, name, context);
+  if (!scope) return json({ status: "unknown" });
+  if (init) {
+    const headers: Record<string, string> = {};
+    if (!site.caller.signedIn)
+      headers["set-cookie"] =
+        `${RECOVERY_COOKIE}=${context}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${RECEIPT_TTL / 1000}`;
+    return json(await backend.issueRequest(scope), 200, headers);
+  }
+  const id = await backend.createdRow(scope, idInput as string, name);
+  return json(id === null ? { status: "unknown" } : { status: "committed", id });
+}
+
 const isScalar = (value: Json): value is SqlParam => value === null || typeof value !== "object";
 
 /** Parse one collection page and its optional matching total. */
@@ -611,6 +679,10 @@ async function data(
   const ifMatch = parseIfMatch(request.headers.get("if-match"));
   if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes "v<version>" or *.');
   let change: RowChange;
+  const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/create/")
+    ? (request.headers.get(REQUEST_HEADER) ?? "")
+    : null;
+  let scope: ReturnType<typeof recoveryScope> = null;
   let action: string;
   let allow: RowRule;
   if (method === "DELETE") {
@@ -628,9 +700,27 @@ async function data(
     allow = rules.create;
     const { createRateLimit, maxCreateBodyBytes } = collection;
     // Check the same rule as writeRow before a request can spend the collection's quota.
-    if ((createRateLimit || maxCreateBodyBytes !== undefined) && !ruleAllows(allow, caller, undefined))
+    if (
+      (requestId !== null || createRateLimit || maxCreateBodyBytes !== undefined) &&
+      !ruleAllows(allow, caller, undefined)
+    )
       return refuseRule(site, action);
-    if (createRateLimit) {
+    if (requestId !== null) {
+      if (!site.caller.signedIn && url.protocol !== "https:")
+        return unsupported(
+          "Anonymous recovery requires HTTPS. Use an HTTPS Site or submit without recovery.",
+        );
+      scope = recoveryScope(site, url, name, browserContext(request));
+      if (!scope || !REQUEST_ID.test(requestId))
+        return fail(400, "invalid", "Initialize a recoverable create before sending it.");
+      const refused = await limited(
+        backend,
+        `!recovery:create:${name}`,
+        visitorOf(request, site),
+        DEFAULT_PUBLIC_RATE_LIMIT,
+      );
+      if (refused) return refused;
+    } else if (createRateLimit) {
       const refused = await limited(backend, `!create:${name}`, visitorOf(request, site), createRateLimit);
       if (refused !== null) return refused;
     }
@@ -642,14 +732,27 @@ async function data(
     if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
     change = { kind: "create", id: chosen, data: body.value };
   }
+  const rate = collection.createRateLimit;
+  const limit =
+    rate && requestId !== null
+      ? {
+          buckets: rateBuckets(`!create:${name}`, visitorOf(request, site), rate.max),
+          windowSec: rate.windowSec,
+        }
+      : undefined;
   const result: RowWriteResult = await backend.writeRow({
     ...(collection.shape ? { shape: collection.shape } : {}),
+    ...(scope && requestId !== null
+      ? { request: { scope, id: requestId, ...(limit ? { limit } : {}) } }
+      : {}),
     collection: name,
     change,
     ifMatch,
     guard: { caller, allow, read: rules.read },
     indexes,
   });
+  if (result.ok && requestId !== null)
+    return json({ status: "committed", id: result.replayId ?? result.row!.id }, result.replayId ? 200 : 201);
   if (result.ok)
     return result.row === null
       ? new Response(null, { status: 204, headers: HEADERS })
@@ -663,6 +766,10 @@ async function data(
       return fail(409, "exists", `${name} already holds a row with that id.`);
     case "conflict":
       return fail(409, "conflict", "The row changed since that version.", { current: result.current });
+    case "rate-limited":
+      return json({ error: { code: "rate-limited", message: "Collection create limit reached." } }, 429, {
+        "retry-after": String(result.windowSec),
+      });
     case "full":
       return fail(409, "full", result.message);
     case "too-large":
@@ -897,16 +1004,19 @@ async function uploads(
  * flood one route past `HOOK_TOTAL_FACTOR` times its limit. A 429 when either is full, else null. Hook keys are slugs;
  * other routes start with `!`, which no slug holds.
  */
+function rateBuckets(key: string, visitor: string, max: number) {
+  return [
+    { key: `${key}\n${visitor}`, max },
+    { key: `${key}\n*`, max: max * HOOK_TOTAL_FACTOR },
+  ];
+}
 async function limited(
   backend: ActiveSiteBackend,
   key: string,
   visitor: string,
   limit: { readonly max: number; readonly windowSec: number },
 ): Promise<Response | null> {
-  const buckets = [
-    { key: `${key}\n${visitor}`, max: limit.max },
-    { key: `${key}\n*`, max: limit.max * HOOK_TOTAL_FACTOR },
-  ];
+  const buckets = rateBuckets(key, visitor, limit.max);
   if (await backend.rateLimit(buckets, limit.windowSec)) return null;
   return json(
     { error: { code: "rate-limited", message: `At most ${limit.max} calls in ${limit.windowSec} s.` } },
@@ -1173,6 +1283,8 @@ function logout(request: Request): Response {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
   const headers = new Headers({ ...HEADERS, location: ACCESS_LOGOUT_PATH });
   headers.append("set-cookie", passkeyCookie("", 0));
+  if (browserContext(request))
+    headers.append("set-cookie", `${RECOVERY_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
   headers.append(
     "set-cookie",
     `CF_Authorization=; Max-Age=0; Path=${LOGIN_PASSKEY_PATH}; Secure; HttpOnly; SameSite=Lax`,
@@ -1186,8 +1298,17 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const url = new URL(request.url);
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
   const { config } = site;
-  if (path === "me") return request.method === "GET" ? me(site) : fail(405, "invalid", "Use GET.");
+  if (path === "me") return request.method === "GET" ? me(site, url) : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
+  if (path === "recovery/init" || path === "recovery/status")
+    return recovery(request, url, site, backend(), path === "recovery/init");
+  // A rollback to a server without recovery must never turn a retry into an ordinary create.
+  if (path.startsWith("recovery/create/")) {
+    const name = path.slice("recovery/create/".length);
+    if (request.method !== "POST" || name.includes("/"))
+      return fail(400, "invalid", "Use POST with an initialized action ID.");
+    return data(request, url, site, name, backend());
+  }
   if (path.startsWith(OP_ROUTE)) return opButton(request, url, site, path.slice(OP_ROUTE.length), runtime);
   if (path.startsWith(ASK_ROUTE)) return askStatus(request, site, path.slice(ASK_ROUTE.length), runtime);
   if (path.startsWith(INBOUND_ROUTE))
