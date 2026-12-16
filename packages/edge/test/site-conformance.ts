@@ -29,6 +29,26 @@ export async function checkDiskQuotas(
     const base = { collection: "items", guard, ifMatch: null, indexes: [] };
     const count = () => data.sql.all("SELECT items FROM site_usage WHERE scope='items'")[0]?.["items"];
     expect(data.writeRow({ ...base, change: { kind: "create", id: "second", data: {} } }).ok).toBe(true);
+    const view = {
+      collection: "items",
+      principalId: "a",
+      scope: "own",
+      indexes: [],
+      where: [],
+      sort: { by: "updatedAt", dir: "asc" },
+      limit: 1,
+      includeTotal: true,
+    } as const;
+    const first = data.listRows({ ...view, cursor: null });
+    if ("problem" in first) throw Error(first.problem);
+    expect(first).toMatchObject({ rows: [{ id: "old" }], total: 2, cursor: expect.any(String) });
+    expect(data.listRows({ ...view, cursor: first.cursor })).toMatchObject({
+      rows: [{ id: "second" }],
+      total: 2,
+      cursor: null,
+    });
+    data.sql.all("UPDATE rows SET updated_at=2 WHERE id='old'");
+    expect(data.listRows({ ...view, cursor: first.cursor })).toHaveProperty("problem");
     expect(count()).toBe(2);
     expect(data.writeRow({ ...base, change: { kind: "delete", id: "second" } }).ok).toBe(true);
     expect(count()).toBe(1);

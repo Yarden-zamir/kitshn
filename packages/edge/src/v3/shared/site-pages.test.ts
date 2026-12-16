@@ -123,3 +123,15 @@ it("keeps short JSON values out of URLs and requires restart when the boundary m
   add("1", "zz");
   expect(() => list({ cursor })).toThrow(/restart/i);
 });
+
+it("issues site-specific cursors lazily and keeps the signing key private", () => {
+  const a = board(),
+    b = board();
+  for (const site of [a, b]) for (const id of ["1", "2", "3"]) site.add(id, 1);
+  const { cursor } = a.list();
+  expect(() => b.list({ cursor })).toThrow(/restart/i);
+  expect(b.data.sql.all("SELECT * FROM site_import_epoch")).toEqual([]);
+  expect(b.list().cursor).not.toBe(cursor);
+  expect(b.data.runQuery("SELECT * FROM site_import_epoch", {})).toHaveProperty("problem");
+  expect(a.list().cursor).toBe(cursor);
+});

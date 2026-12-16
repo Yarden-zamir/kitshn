@@ -87,7 +87,7 @@ export const ROWS_SCHEMA = `CREATE TABLE IF NOT EXISTS rows (
   PRIMARY KEY (collection, id)
 )`;
 const ROWS_INDEX =
-  "CREATE INDEX IF NOT EXISTS idx_rows_col_created ON rows (collection, created_at DESC, id)";
+  "CREATE INDEX IF NOT EXISTS idx_rows_col_created ON rows (collection, created_at DESC, id DESC)";
 
 /** The uploads of the site; the bytes live in the upload bucket (R2, or a folder on a machine). */
 export const UPLOADS_SCHEMA = `CREATE TABLE IF NOT EXISTS uploads (
@@ -347,7 +347,9 @@ export class SiteData {
     for (const field of fields) {
       if (this.#indexed.has(field)) continue;
       const name = [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
-      this.sql.all(`CREATE INDEX IF NOT EXISTS idx_rows_${name} ON rows (collection, ${fieldSql(field)})`);
+      this.sql.all(
+        `CREATE INDEX IF NOT EXISTS idx_rows_${name} ON rows (collection, ${fieldSql(field)}, id)`,
+      );
       this.#indexed.add(field);
     }
   }
@@ -375,8 +377,14 @@ export class SiteData {
     if (query.scope === "own" && query.principalId === null)
       return { rows: [], cursor: null, ...(query.includeTotal ? { total: 0 } : {}) };
     const page = rowPagination(query, {
-      epoch: () =>
-        this.sql.all<{ epoch: string }>("SELECT epoch FROM site_import_epoch WHERE id = 1")[0]?.epoch ?? "",
+      epoch: (issue) => {
+        const current = this.sql.all<{ epoch: string }>(
+          "SELECT epoch FROM site_import_epoch WHERE id = 1",
+        )[0];
+        if (current || !issue) return current?.epoch;
+        this.sql.all("INSERT OR IGNORE INTO site_import_epoch VALUES(1, ?)", crypto.randomUUID());
+        return this.sql.all<{ epoch: string }>("SELECT epoch FROM site_import_epoch WHERE id = 1")[0]!.epoch;
+      },
       lookup: (id) => this.getRow(query.collection, id),
     });
     if ("problem" in page) return page;
@@ -406,25 +414,27 @@ export class SiteData {
                 )[0]!.n,
         }
       : {};
-    if (page.after) where.push(page.after);
-    const records = this.sql.iterate(
-      `SELECT * FROM rows WHERE ${where.join(" AND ")} ORDER BY ${page.orderBy} LIMIT ?`,
-      ...bindings,
-      ...page.bindings,
-      query.limit + 1,
-    );
     const rows: SiteRow[] = [];
     let pageBytes = 0;
     let more = false;
-    for (const item of records) {
-      const record = item as RowRecord;
-      const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
-      if (rows.length === query.limit || (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES)) {
-        more = true;
-        break;
+    ranges: for (const range of page.ranges) {
+      const conditions = range.after ? [...where, range.after] : where;
+      const records = this.sql.iterate(
+        `SELECT * FROM rows WHERE ${conditions.join(" AND ")} ORDER BY ${range.orderBy} LIMIT ?`,
+        ...bindings,
+        ...range.bindings,
+        query.limit + 1 - rows.length,
+      );
+      for (const item of records) {
+        const record = item as RowRecord;
+        const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
+        if (rows.length === query.limit || (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES)) {
+          more = true;
+          break ranges;
+        }
+        pageBytes += entryBytes;
+        rows.push(rowOf(record));
       }
-      pageBytes += entryBytes;
-      rows.push(rowOf(record));
     }
     return { rows, cursor: more ? page.cursorFor(rows.at(-1)!) : null, ...summary };
   }

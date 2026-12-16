@@ -4,7 +4,7 @@ import type { JsonObject, RowListQuery, SiteRow } from "@kitshn/core/active-site
 import { DATA_SCHEMAS } from "./site-data.ts";
 import { rowPagination } from "./site-pagination.ts";
 
-const source = { epoch: () => "", lookup: () => null };
+const source = { epoch: () => "fixture", lookup: () => null };
 const query: RowListQuery = {
   collection: "tasks",
   scope: "all",
@@ -48,8 +48,10 @@ function fixture() {
       const row = db.prepare("SELECT * FROM rows WHERE id = ?").get(id);
       return row ? toRow(row) : null;
     });
-    const sql = `SELECT * FROM rows WHERE collection = ? ${p.after ? "AND " + p.after : ""} ORDER BY ${p.orderBy} LIMIT ?`;
-    const records = db.prepare(sql).all(q.collection, ...p.bindings, q.limit + 1);
+    const records = p.ranges.flatMap(({ after, bindings, orderBy }) => {
+      const sql = `SELECT * FROM rows WHERE collection = ? ${after ? "AND " + after : ""} ORDER BY ${orderBy} LIMIT ?`;
+      return db.prepare(sql).all(q.collection, ...bindings, q.limit + 1);
+    });
     const rows = records.slice(0, cap).map(toRow);
     return {
       ids: rows.map((r) => r.id),
@@ -68,7 +70,7 @@ for (const [by, column] of [
   for (const dir of ["asc", "desc"] as const) {
     it(`matches unpaged SQLite for ${column} ${dir} after insertions and deletions`, () => {
       const { db, add, read } = fixture();
-      const q = { ...query, sort: { by, dir } };
+      const q = { ...query, indexes: ["rank", "constructor"], sort: { by, dir } };
       const oracle = () =>
         db
           .prepare(`SELECT id FROM rows ORDER BY ${column} ${dir}, id ${dir}`)
@@ -97,17 +99,38 @@ for (const [by, column] of [
   }
 }
 
-it("uses a created_at range on the existing collection index", () => {
-  const { db, read } = fixture();
-  const p = page({ ...query, cursor: read(query).cursor });
-  const plan = db
-    .prepare(
-      `EXPLAIN QUERY PLAN SELECT * FROM rows WHERE collection = ? AND ${p.after} ORDER BY ${p.orderBy} LIMIT 2`,
-    )
-    .all(query.collection, ...p.bindings);
-  expect(plan[0]?.detail).toMatch(/SEARCH rows .*created_at.*>/);
-  db.close();
-});
+for (const dir of ["asc", "desc"] as const) {
+  it(`seeks into timestamp and JSON indexes in ${dir} order`, () => {
+    const { db, read } = fixture();
+    db.exec("CREATE INDEX rank_idx ON rows(collection,json_extract(data_json, '$.rank'),id)");
+    for (const by of ["createdAt", { field: "rank" }] as const) {
+      const q = { ...query, indexes: ["rank"], sort: { by, dir } };
+      const cursor = read({ ...q, limit: 6 }).cursor;
+      const p = page({ ...q, cursor }, (id) => {
+        const row = db.prepare("SELECT data_json FROM rows WHERE id=?").get(id)!;
+        return {
+          id,
+          collection: q.collection,
+          createdAt: 0,
+          updatedAt: 0,
+          version: 1,
+          createdBy: null,
+          data: JSON.parse(String(row.data_json)),
+        };
+      });
+      for (const { after, orderBy, bindings } of p.ranges) {
+        const plan = db
+          .prepare(
+            `EXPLAIN QUERY PLAN SELECT * FROM rows WHERE collection = ? AND ${after} ORDER BY ${orderBy} LIMIT 2`,
+          )
+          .all(query.collection, ...bindings);
+        expect(plan[0]?.detail).toMatch(/SEARCH rows .*collection=\? AND (\(created_at,id\)|<expr>)[<>=]/);
+        expect(plan).toHaveLength(1);
+      }
+    }
+    db.close();
+  });
+}
 
 it("binds cursor to the view, omits reader and filter data, and accepts reordered filters and new limits", () => {
   const where = [
@@ -125,10 +148,9 @@ it("binds cursor to the view, omits reader and filter data, and accepts reordere
     version: 1,
   });
   expect(Buffer.from(cursor, "base64url").toString()).not.toMatch(/private|reader|secret/);
-  expect(page({ ...q, cursor, where: [{ field: "done", value: 1 }, where[0]], limit: 50 }).bindings).toEqual([
-    42,
-    "r",
-  ]);
+  expect(
+    page({ ...q, cursor, where: [{ field: "done", value: 1 }, where[0]], limit: 50 }).ranges[0]!.bindings,
+  ).toEqual([42, "r"]);
   for (const change of [
     { collection: "other" },
     { scope: "own" },
