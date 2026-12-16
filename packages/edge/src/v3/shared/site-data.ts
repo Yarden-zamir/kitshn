@@ -100,8 +100,37 @@ export const UPLOADS_SCHEMA = `CREATE TABLE IF NOT EXISTS uploads (
   created_at   INTEGER NOT NULL
 )`;
 
-/** The tables of every Active Site database, in order. */
-export const DATA_SCHEMAS = [KV_SCHEMA, HOOK_SCHEMA, ROWS_SCHEMA, ROWS_INDEX, UPLOADS_SCHEMA] as const;
+// A collection slug is never empty. Reserve the empty scope for the site's upload quota.
+// Only initialized scopes have a row. Triggers also cover a rollback to an older writer.
+const USAGE_SCHEMAS = [
+  `CREATE TABLE IF NOT EXISTS site_usage (
+    scope TEXT PRIMARY KEY,
+    items INTEGER NOT NULL CHECK(items >= 0),
+    bytes INTEGER NOT NULL CHECK(bytes >= 0)
+  ) WITHOUT ROWID`,
+  `CREATE TRIGGER IF NOT EXISTS site_row_added AFTER INSERT ON rows BEGIN
+    UPDATE site_usage SET items = items + 1 WHERE scope = NEW.collection;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS site_row_removed AFTER DELETE ON rows BEGIN
+    UPDATE site_usage SET items = items - 1 WHERE scope = OLD.collection;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS site_upload_added AFTER INSERT ON uploads BEGIN
+    UPDATE site_usage SET items = items + 1, bytes = bytes + NEW.size_bytes WHERE scope = '';
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS site_upload_removed AFTER DELETE ON uploads BEGIN
+    UPDATE site_usage SET items = items - 1, bytes = bytes - OLD.size_bytes WHERE scope = '';
+  END`,
+];
+
+/** The tables and triggers of every Active Site database, in order. */
+export const DATA_SCHEMAS = [
+  KV_SCHEMA,
+  HOOK_SCHEMA,
+  ROWS_SCHEMA,
+  ROWS_INDEX,
+  UPLOADS_SCHEMA,
+  ...USAGE_SCHEMAS,
+] as const;
 
 /** A site holds at most this many uploads. */
 export const MAX_UPLOADS = 10_000;
@@ -311,6 +340,27 @@ export class SiteData {
 
   // ── Collections ────────────────────────────────────────────────────────────
 
+  /** An existing database pays for one scan on first use. Seeding and counting are one statement. */
+  #usage(scope: string) {
+    type Usage = { items: number; bytes: number };
+    const [known] = this.sql.all<Usage>("SELECT items, bytes FROM site_usage WHERE scope = ?", scope);
+    if (known) return known;
+    const [initial] =
+      scope === ""
+        ? this.sql.all<Usage>(
+            `INSERT INTO site_usage SELECT '', COUNT(*), COALESCE(SUM(size_bytes), 0) FROM uploads
+           RETURNING items, bytes`,
+          )
+        : this.sql.all<Usage>(
+            `INSERT INTO site_usage SELECT ?, COUNT(*), 0 FROM rows WHERE collection = ?
+           RETURNING items, bytes`,
+            scope,
+            scope,
+          );
+    if (!initial) throw new Error("Could not initialize Site usage.");
+    return initial;
+  }
+
   /**
    * One expression index per declared field, shared by every collection (`collection` leads it). Known limit: an index
    * that a config no longer declares stays until the site is purged; revisit if index storage matters.
@@ -400,11 +450,7 @@ export class SiteData {
       if (!ruleAllows(guard.allow, guard.caller, undefined)) return { ok: false, reason: "refused" };
       const id = change.id ?? crypto.randomUUID();
       if (this.getRow(collection, id) !== null) return { ok: false, reason: "exists" };
-      const [count] = this.sql.all<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM rows WHERE collection = ?",
-        collection,
-      );
-      if ((count?.count ?? 0) >= MAX_ROWS_PER_COLLECTION)
+      if (this.#usage(collection).items >= MAX_ROWS_PER_COLLECTION)
         return {
           ok: false,
           reason: "full",
@@ -583,10 +629,8 @@ export class SiteData {
   }
 
   uploadStats(): { readonly count: number; readonly totalBytes: number } {
-    const [stats] = this.sql.all<{ count: number; total: number }>(
-      "SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS total FROM uploads",
-    );
-    return { count: stats?.count ?? 0, totalBytes: stats?.total ?? 0 };
+    const { items, bytes } = this.#usage("");
+    return { count: items, totalBytes: bytes };
   }
 
   // ── Export and import ──────────────────────────────────────────────────────
@@ -644,6 +688,8 @@ export class SiteData {
           );
       }
       if (snapshot.rows !== undefined) {
+        // Rebuild once per collection instead of charging one tally write per deleted and inserted row.
+        this.sql.all("DELETE FROM site_usage WHERE scope <> ''");
         this.sql.all("DELETE FROM rows");
         for (const row of snapshot.rows)
           this.sql.all(
@@ -657,6 +703,7 @@ export class SiteData {
             row.createdAt,
             row.updatedAt,
           );
+        this.sql.all("INSERT INTO site_usage SELECT collection, COUNT(*), 0 FROM rows GROUP BY collection");
       }
     });
     // Close open live sockets with Service Restart so pages reconnect and re-read the imported data.
