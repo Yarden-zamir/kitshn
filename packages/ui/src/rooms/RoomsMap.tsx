@@ -559,9 +559,7 @@ export interface RoomsMapProps {
   /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
   readonly spotlight?: CardId | null;
   readonly now: number;
-  readonly store: {
-    readonly access?: ReturnType<typeof useRooms>["access"];
-  } & Pick<
+  readonly store: { readonly access?: ReturnType<typeof useRooms>["access"] } & Pick<
     ReturnType<typeof useRooms>,
     "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta" | "trackAction"
   >;

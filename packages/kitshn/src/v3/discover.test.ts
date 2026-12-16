@@ -172,6 +172,7 @@ describe("passive readiness", () => {
     };
     const refused = await cli("ready", "exec.run", "studio-2");
     expect(refused.code).toBe(EXIT.failed);
+    expect(refused.out.join("\n")).not.toMatch(/Requirements ·|Unconfirmed ·|Checked /);
     expect(refused.out.join("\n")).toContain("kitshn access studio-2 --server " + server.url);
     expect(refused.out.join("\n")).not.toMatch(/connection|passkey/);
   });

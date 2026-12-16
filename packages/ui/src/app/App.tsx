@@ -2012,9 +2012,9 @@ function CardPanel({
             </p>
           ) : site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
-          ) : site && snapshot.siteStorageBound === false ? null : (
+          ) : (
             <FileViewer
-              key={`upload:${card.id}`}
+              key={card.id}
               frontPage={site}
               onUpload={(file) => source.upload(card.id, file, site ? "index.html" : null)}
             />

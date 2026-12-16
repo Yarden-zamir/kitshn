@@ -124,13 +124,6 @@ export async function ready(
     }
     if (answer.approverName && answer.approverName !== answer.approverId)
       io.out("Approver · " + safeText(answer.approverName));
-    if (answer.requirements.length) io.out("Requirements · " + safeText(answer.requirements.join(", ")));
-    if (answer.unconfirmed.length) io.out("Unconfirmed · " + safeText(answer.unconfirmed.join(", ")));
-    io.out(
-      "Checked " +
-        new Date(answer.checkedAt).toISOString() +
-        (answer.observedAt === null ? "" : " · Route observed " + new Date(answer.observedAt).toISOString()),
-    );
   }
   return success ? EXIT.ok : EXIT.failed;
 }
