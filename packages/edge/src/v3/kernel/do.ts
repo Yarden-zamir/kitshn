@@ -2023,6 +2023,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
+      inspectRelease: (caller, input) => release.inspect(caller, input),
       fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey()),
       sql,
       registry: () => this.registry(),
@@ -2990,7 +2991,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mcpBody =
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
-    const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input));
+    const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
     const keepIdentity =
@@ -3609,7 +3610,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     body: ReadableStream<Uint8Array> | null = null,
     requestId?: string,
   ): Promise<OpOutcome> {
-    if (requestsPassive(input))
+    if (requestsPassive(input, name))
       return runOp(this.ctx.storage, caller, name, input, Date.now(), {
         passive: true,
         registry: this.registry(),

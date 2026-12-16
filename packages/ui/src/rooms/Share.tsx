@@ -1,3 +1,4 @@
+import { ReadinessCheck, type CheckReadiness } from "./ReadinessCheck.tsx";
 import {
   canonicalJson,
   EVERYONE_MEMBER_ID,
@@ -30,6 +31,7 @@ import {
   nameOf,
   reviewDiff,
   reviewAccess,
+  wireProposal,
   titleOf,
   saveShare,
   savedShare,
@@ -46,6 +48,7 @@ interface Props {
   snapshot: RoomsSnapshot;
   target: Target;
   read: ReadAccess;
+  readiness?: CheckReadiness | undefined;
   runCall: ReturnType<typeof useRooms>["runCall"];
   now: number;
   onClose: () => void;
@@ -453,6 +456,14 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
         review ? (
           <>
             <Review {...props} review={review} />
+            {props.readiness && !duplicate && !restrictedSet && !openAsk && (
+              <ReadinessCheck
+                key={snapshot.viewer}
+                label={proposal ? "Save access" : "Remove access"}
+                check={props.readiness}
+                call={{ ...wireProposal(intent.call), impactId: review.impactId }}
+              />
+            )}
             {review.approvalId && (
               <div className="share-note">
                 This removes only the selected Wire.{" "}

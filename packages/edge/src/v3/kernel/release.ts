@@ -1,6 +1,7 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation,
 // so the command record holds digests and resource identities, never hook inputs or header values.
 import {
+  fresh,
   askBinding,
   dropManifest,
   SiteDropSchema,
@@ -99,7 +100,8 @@ const Manifest = Schema.Struct({
   ),
 });
 type Manifest = typeof Manifest.Type;
-const ref = { cardId: CardIdSchema, revision: Schema.String.check(Schema.isPattern(RELEASE_TAG)) };
+export const releaseRevision = Schema.String.check(Schema.isPattern(RELEASE_TAG));
+const ref = { cardId: CardIdSchema, revision: releaseRevision };
 type Ref = typeof Ref.Type;
 const Ref = Schema.Struct(ref);
 type Retirement = RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string };
@@ -254,7 +256,17 @@ async function predecessor(
   return null;
 }
 
-export function releasePlugin(config: ReleaseConfig): Plugin {
+export const freshReleaseRoute = (at: number | null, now: number) => at !== null && fresh(at, now);
+
+export type InspectRelease = (
+  caller: PluginCaller,
+  input: Ref,
+) => Promise<
+  | { state: ReleaseRow["state"]; routedAt: number | null }
+  | { state: "busy" | "unavailable" | "changed" | "caller-proof" }
+>;
+
+export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: InspectRelease } {
   const { sql, storage, bridge, bucket } = config;
   const notify = () => config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
   function requireNoRetirement(id: CardId) {
@@ -323,7 +335,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
           : [...graph.cards.values()].filter((each) => previewOf(each) === card.id).map((each) => each.id),
     });
   }
-  function verify(caller: PluginCaller, row: ReleaseRow) {
+  function verify(caller: PluginCaller, row: ReleaseRow, inspectOnly = false) {
     const { graph, card } = getCard(caller, row.card_id);
     const plan = planOf(row);
     if (
@@ -349,7 +361,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     );
     if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
       throw new PluginError("passkey", "Confirm with your passkey.");
-    if (verdict.verdict === "refuse" || (verdict.verdict === "ask" && (!plan.approvalId || caller.noAsk)))
+    if (
+      verdict.verdict === "refuse" ||
+      (verdict.verdict === "ask" && (!plan.approvalId || (caller.noAsk && !inspectOnly)))
+    )
       changed();
     if (plan.approvalId) {
       const ask = store.getAsk(sql, plan.approvalId);
@@ -843,7 +858,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     }
     const { plan, card } = verify(caller, row);
     if (!row.current) changed();
-    const routed = (state: ReleaseRow) => state.routed_at !== null && Date.now() - state.routed_at < 60000;
+    const routed = (state: ReleaseRow) => freshReleaseRoute(state.routed_at, Date.now());
     if (!routed(row)) {
       if (!row.data_ready) {
         if (plan.managesData) await config.applyData(card.id, card.capabilities.data!.config as ActiveConfig);
@@ -983,6 +998,24 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
   const inFlight = new Set<CardId>();
   return {
     kind: "release",
+    async inspect(caller, input) {
+      const row = findRow(input.cardId, input.revision);
+      if (!row || row.caller !== caller.memberId) return { state: "unavailable" };
+      try {
+        // Reading the bound approval through the same verifier as resume never spends it.
+        const { graph, card, plan } = verify(caller, row, true);
+        if (row.state === "staging" || row.state === "activating") {
+          requireNoRetirement(input.cardId);
+          if ((await jobSpecHash(snapshot(graph, card))) !== plan.before) return { state: "changed" };
+        } else if (!row.current) return { state: "changed" };
+        if (inFlight.has(input.cardId)) return { state: "busy" };
+        return { state: row.state, routedAt: row.routed_at };
+      } catch (error) {
+        if (error instanceof PluginError)
+          return { state: error.code === "passkey" ? "caller-proof" : "changed" };
+        throw error;
+      }
+    },
     ops: {
       inspect: callOp({
         description:

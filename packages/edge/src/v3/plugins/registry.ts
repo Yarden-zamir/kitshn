@@ -155,8 +155,16 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       const { op } = registered;
       let input: unknown;
       try {
-        input = Schema.decodeUnknownSync(op.input as Schema.Decoder<unknown>)(rawInput);
+        input = Schema.decodeUnknownSync(
+          op.input as Schema.Decoder<unknown>,
+          name === "state.readiness" ? { onExcessProperty: "error" } : {},
+        )(rawInput);
       } catch (error) {
+        if (name === "state.readiness")
+          throw new PluginError(
+            "invalid",
+            "Use only the listed readiness fields. Never send credentials or command contents.",
+          );
         throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
       }
       const needs = op.requires(input);

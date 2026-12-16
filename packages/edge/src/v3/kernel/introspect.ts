@@ -1,3 +1,4 @@
+import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
   EVERYONE_MEMBER_ID,
@@ -80,6 +81,7 @@ export interface Deployment {
 
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
+  readonly inspectRelease?: import("./release.ts").InspectRelease;
   readonly fileDestination?: ReturnType<typeof import("./file-destination.ts").fileDestination>;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
@@ -733,6 +735,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
     {
       kind: "state",
       ops: {
+        readiness: readiness(source),
         file_destination: callOp({
           description: "Check whether an existing file supports verified replacement at its current address.",
           level: "view",
