@@ -48,11 +48,6 @@ const remaining = (sql: SqlStorage) =>
     LIMIT - sql.exec<{ n: number }>("SELECT count(*) AS n FROM plugin_kv WHERE plugin_kind=?", KIND).one().n,
   );
 const allocation: Requirement = { ...cardTarget(PLACE_EDGE_ID), level: "use", op: "release.address" };
-const publicGrant = (id: RoomId): Requirement => ({
-  ...roomTarget(id),
-  level: "control",
-  op: "release.deploy.public",
-});
 const refuse = () =>
   new PluginError("refused", "The Room, address or audience changed. Review the Site again.");
 type Key = Uint8Array<ArrayBuffer>;
@@ -89,7 +84,6 @@ export function addressOp(config: AddressConfig) {
     output: Schema.Struct({
       audience: Schema.String,
       public: Schema.Boolean,
-      canPublish: Schema.Boolean,
       automatic: Schema.NullOr(Schema.String),
       proposal: Schema.optionalKey(Schema.String),
       remaining: Schema.NullOr(Schema.Number),
@@ -128,8 +122,7 @@ export function addressOp(config: AddressConfig) {
       const key = await config.askKey();
       const audience = await audienceKey(key, caller.memberId, room, effective.grants);
       const isPublic = everyoneViews(effective);
-      const canPublish = !isPublic || allowed(publicGrant(room));
-      const base = { audience, public: isPublic, canPublish, automatic: null, remaining: null };
+      const base = { audience, public: isPublic, automatic: null, remaining: null };
       const current = cardId ? assignment(sql, cardId) : null;
       const owners = current && !isPublic ? checkK105(loadGraph(sql), Date.now()) : null;
       if (!isPublic)
@@ -142,7 +135,7 @@ export function addressOp(config: AddressConfig) {
             ? "Retire the closed automatic address with release.retire_address before updating this private Site."
             : "Private sign-in is unavailable on automatic addresses. Save without a link or use a custom domain.",
         };
-      if (!canPublish || (!current && !allowed(allocation)))
+      if (!current && !allowed(allocation))
         return { ...base, reason: "Ask the owner for permission to publish at an automatic address." };
       const api = config.addressApi();
       if (!api) return { ...base, reason: "Automatic addresses need Cloudflare Workers and Site storage." };
@@ -192,16 +185,11 @@ export async function addressPlan(
   if (review) {
     const effective = effectiveAudience(graph, cardTarget(card.id), Date.now());
     const key = await config.askKey();
-    if (
-      review.confirmedPublic !== everyoneViews(effective) ||
-      review.audience !== (await audienceKey(key, caller, card.roomId, effective.grants))
-    )
-      throw refuse();
-    if (review.confirmedPublic) requirements.push(publicGrant(card.roomId));
+    if (review.audience !== (await audienceKey(key, caller, card.roomId, effective.grants))) throw refuse();
     if (review.automatic) {
       const api = config.addressApi();
       if (
-        !review.confirmedPublic ||
+        !everyoneViews(effective) ||
         !api ||
         review.proposal !== (await proposal(key, review.audience, review.automatic, api.accountId)) ||
         (existing && existing.host !== review.automatic)

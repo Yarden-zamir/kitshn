@@ -2,6 +2,8 @@ import {
   cardTarget,
   roomTarget,
   evaluateRule,
+  effectiveAudience,
+  everyoneViews,
   PLACE_EDGE_ID,
   type AskId,
   type CardId,
@@ -147,6 +149,9 @@ export function inspectReleases(
       }
     }
     if (!input.requestId && (state === "confirmed" || state === "superseded")) return;
+    const destination = draft?.siteDrop.addressReview
+      ? { host: draft.siteDrop.addressReview.automatic ?? draft.siteDrop.hostname }
+      : plan?.automatic;
     result.push({
       cardId,
       requestId,
@@ -161,16 +166,14 @@ export function inspectReleases(
       routedAt: row?.routed_at ?? null,
       manifestDigest: row?.manifest ?? null,
       ...(input.requestId && draft ? { draft } : {}),
-      ...(draft?.siteDrop.addressReview
+      ...(destination
         ? {
             destination: {
-              public: draft.siteDrop.addressReview.confirmedPublic,
-              host: draft.siteDrop.addressReview.automatic ?? draft.siteDrop.hostname,
+              public: everyoneViews(effectiveAudience(graph, target, Date.now())),
+              host: destination.host,
             },
           }
-        : plan?.automatic
-          ? { destination: { public: true, host: plan.automatic.host } }
-          : {}),
+        : {}),
     });
   }
   for (const drop of sql.exec<DropRow>(

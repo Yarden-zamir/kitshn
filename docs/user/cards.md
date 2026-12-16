@@ -18,9 +18,9 @@ If **Review Site storage** appears, [check storage](infrastructure.md) and retur
 
 The local preview shows a static view of the front page with inline styles. Scripts and external resources stay off. A large page or a page that needs JavaScript may have no preview. Review the source before publishing.
 
-Open **Room** to browse Folders. The arrow expands a branch without selecting it. Check the audience after changing Rooms. Kitshn checks inherited access even if you cannot see every Wire. A public Room requires explicit confirmation. Choosing an address never adds a Wire.
+Open **Room** to browse Folders. The arrow expands a branch without selecting it. Check the audience after changing Rooms. Kitshn checks inherited access even if you cannot see every Wire. The audience beside **Publish Site** or **Save Site** comes from the Room’s Wires. Neither action changes access.
 
-- **Automatic** gives a public static Site its own Cloudflare `workers.dev` address. Drop HTML, Markdown or a folder with an `index.html` at its root or inside `dist`. Each Site uses one Worker, including while a deleted Site is recoverable. The counter shows this installation’s limit. Cloudflare account limits still apply.
+- **Automatic** gives a public static Site its own Cloudflare `workers.dev` address. Drop HTML, Markdown or a folder with an `index.html` at its root or inside `dist`. Each Site uses one Worker, including while a deleted Site is recoverable. Kitshn warns you when two or fewer automatic addresses remain. Cloudflare account limits still apply.
 - **Custom domain** uses a connected domain. You need permission to use its Zone Card. Kitshn checks the domain before creating the Card and again when you deploy. Choose this for private sign-in or an Active Site.
 - **Save without a link** keeps the Site on the map with the Room’s existing access. Use this for restricted content without a domain.
 

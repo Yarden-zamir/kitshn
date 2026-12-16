@@ -1048,7 +1048,6 @@ export type AdapterOperations = {
       readonly manifest?: {
         readonly addressReview?: {
           readonly audience: string;
-          readonly confirmedPublic: boolean;
           readonly automatic: string | null;
           readonly proposal?: string;
         };
@@ -1180,7 +1179,6 @@ export type AdapterOperations = {
     readonly output: {
       readonly audience: string;
       readonly public: boolean;
-      readonly canPublish: boolean;
       readonly automatic: string | null;
       readonly proposal?: string;
       readonly remaining: number | null;
@@ -1196,7 +1194,6 @@ export type AdapterOperations = {
       readonly manifest: {
         readonly addressReview?: {
           readonly audience: string;
-          readonly confirmedPublic: boolean;
           readonly automatic: string | null;
           readonly proposal?: string;
         };
@@ -1330,7 +1327,6 @@ export type AdapterOperations = {
       readonly manifest: {
         readonly addressReview?: {
           readonly audience: string;
-          readonly confirmedPublic: boolean;
           readonly automatic: string | null;
           readonly proposal?: string;
         };
@@ -1480,7 +1476,6 @@ export type AdapterOperations = {
       readonly siteDrop: {
         readonly addressReview?: {
           readonly audience: string;
-          readonly confirmedPublic: boolean;
           readonly automatic: string | null;
           readonly proposal?: string;
         };

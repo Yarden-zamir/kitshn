@@ -2,7 +2,6 @@ import { AddressText, checkSiteLink } from "../AutomaticLink.tsx";
 import type { BuiltinOutput, RoomId } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
 import { Button } from "../../primitives/Button.tsx";
-import { Checkbox } from "../../primitives/Toggle.tsx";
 import { CopyButton } from "../../primitives/CopyButton.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { pluginData } from "../../lib/plugin-op.ts";
@@ -10,7 +9,7 @@ import type { DropOps, DropResult } from "./types.ts";
 
 type Review = BuiltinOutput<"release.address">;
 type Mode = "automatic" | "custom" | "save";
-type Choice = { mode: Mode; host: string; confirmed: boolean };
+type Choice = { mode: Mode; host: string };
 
 export function useSiteAddress(
   ops: DropOps,
@@ -62,10 +61,9 @@ export function useSiteAddress(
       : {
           mode: preferred ? "custom" : !noIndex && review.automatic ? "automatic" : "save",
           host: preferred ?? "",
-          confirmed: false,
         };
   const update = (next: Partial<Choice>) => setChoice({ ...value, ...next, review });
-  const { mode, confirmed, host } = value;
+  const { mode, host } = value;
   const automatic = mode === "automatic" ? review.automatic : null;
   const hostname = mode === "custom" ? host.trim() : null;
   const controls = (
@@ -78,7 +76,7 @@ export function useSiteAddress(
             size="sm"
             pressed={mode === id}
             disabled={disabled || (id === "automatic" && (noIndex || !review.automatic))}
-            onClick={() => update({ mode: id, confirmed: false })}
+            onClick={() => update({ mode: id })}
           >
             {id === "automatic" ? "Automatic" : id === "custom" ? "Custom domain" : "Save without a link"}
           </Button>
@@ -89,50 +87,33 @@ export function useSiteAddress(
           <strong>
             <AddressText value={automatic} />
           </strong>
-          <p className="drop-description">
-            Uses one Cloudflare Worker · {review.remaining} automatic addresses left in this installation.
-          </p>
+          {review.remaining !== null && review.remaining <= 2 && (
+            <p className="drop-description">
+              {review.remaining} automatic {review.remaining === 1 ? "address" : "addresses"} left in this
+              installation.
+            </p>
+          )}
         </>
       )}
       {noIndex && <p className="drop-description">An automatic address needs index.html at the root.</p>}
       {review.reason && <p className="drop-description">{review.reason}</p>}
-      {!noIndex && review.public && !review.automatic && review.canPublish && (
+      {!noIndex && review.public && !review.automatic && (
         <Button size="sm" disabled={disabled} onClick={() => setRequest(request + 1)}>
           Check automatic address again
         </Button>
-      )}
-      <span className="label">Who can open it</span>
-      {review.public ? (
-        <>
-          <strong>Anyone can open this</strong>
-          {review.canPublish ? (
-            <Checkbox
-              disabled={disabled}
-              checked={confirmed}
-              onChange={(e) => update({ confirmed: e.target.checked })}
-              label={mode === "save" ? "Save in this public Room" : "Publish for everyone"}
-            />
-          ) : (
-            <p className="drop-note">Choose another Room or ask the owner to publish.</p>
-          )}
-        </>
-      ) : (
-        <p className="drop-description">
-          Only people with access through this Room. Saving keeps its current permissions.
-        </p>
       )}
     </section>
   );
   return {
     controls,
     refresh: () => setRequest(request + 1),
-    ready: review.canPublish && (!review.public || confirmed) && hostname !== "",
+    ready: hostname !== "",
+    audience: review.public ? "Anyone can open this" : "Only people with Room access",
     mode,
     hostname,
-    setHost: (host: string) => update({ host, confirmed: false }),
+    setHost: (host: string) => update({ host }),
     review: {
       audience: review.audience,
-      confirmedPublic: confirmed,
       automatic,
       ...(automatic && review.proposal ? { proposal: review.proposal } : {}),
     },

@@ -47,7 +47,6 @@ export const SiteArtifactFileSchema = Schema.Struct({
 });
 export const AddressReview = Schema.Struct({
   audience: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
-  confirmedPublic: Schema.Boolean,
   automatic: Schema.NullOr(Schema.String.check(Schema.isPattern(AUTOMATIC_SITE_HOST))),
   proposal: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 });

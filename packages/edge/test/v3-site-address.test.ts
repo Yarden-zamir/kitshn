@@ -1,6 +1,12 @@
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { releasePrincipal } from "../src/v3/kernel/site-drop.ts";
-import { type MemberId, PRIVATE_ROOM_ID, workerScriptProblem, type CardId } from "@kitshn/core";
+import {
+  type MemberId,
+  PLACE_EDGE_ID,
+  PRIVATE_ROOM_ID,
+  workerScriptProblem,
+  type CardId,
+} from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
@@ -214,7 +220,7 @@ it.each(["migration", "purge", "version", "private", "direct"])(
       token = await accessToken("admin-aud", { email: "editor@example.com" });
       expect(await call("release.address", { roomId })).toMatchObject({
         ok: true,
-        data: { canPublish: false, automatic: null, remaining: null },
+        data: { automatic: null, remaining: null },
       });
       expect((await call("release.address", { roomId: PRIVATE_ROOM_ID })).error).toEqual(
         (await call("release.address", { roomId: "absent" })).error,
@@ -222,15 +228,15 @@ it.each(["migration", "purge", "version", "private", "direct"])(
       putWire(sql, { ...publicWire, id: "editor-room", who: "editor", level: "control" });
       expect(await call("release.address", { roomId })).toMatchObject({
         ok: true,
-        data: { canPublish: true, automatic: null, remaining: null },
+        data: { automatic: null, remaining: null },
       });
       token = owner;
       const review = await call("release.address", { roomId });
-      expect(review).toMatchObject({ ok: true, data: { public: true, canPublish: true, remaining: 20 } });
+      expect(review).toMatchObject({ ok: true, data: { public: true, remaining: 20 } });
       const { automatic, audience, proposal } = review.data;
       expect(automatic).toMatch(/^ks-[a-f0-9]{20}\.sample-team\.workers\.dev$/);
       expect(workerScriptProblem(automatic!.split(".")[0])).toBeTruthy();
-      const addressReview = { automatic, audience, proposal, confirmedPublic: true };
+      const addressReview = { automatic, audience, proposal };
       const html = '<!doctype html><link rel="stylesheet" href="api/site.css"><h1>Lunch</h1>';
       const css = "h1 { color: green }";
       const files = [
@@ -266,11 +272,7 @@ it.each(["migration", "purge", "version", "private", "direct"])(
         placeId: null,
         capabilities: { workload: { driver: "site", hostname: null, name: "Lunch" } },
       };
-      for (const rejected of [
-        undefined,
-        { ...addressReview, confirmedPublic: false },
-        { ...addressReview, audience: "a".repeat(64) },
-      ]) {
+      for (const rejected of [undefined, { ...addressReview, audience: "a".repeat(64) }]) {
         const badId = crypto.randomUUID();
         expect(
           await call("card.create", {
@@ -306,8 +308,18 @@ it.each(["migration", "purge", "version", "private", "direct"])(
       });
       const privateManifest = {
         ...manifest,
-        addressReview: { audience: privateReview.data.audience, confirmedPublic: false, automatic: null },
+        addressReview: { audience: privateReview.data.audience, automatic: null },
       };
+      expect(
+        await call("release.deploy", {
+          cardId: saved.data.cardId,
+          requestId: "private-auto",
+          manifest: {
+            ...manifest,
+            addressReview: { ...addressReview, audience: privateReview.data.audience },
+          },
+        }),
+      ).toMatchObject({ ok: false });
       const draft = await call("release.deploy", {
         cardId: saved.data.cardId,
         requestId: "save",
@@ -322,11 +334,56 @@ it.each(["migration", "purge", "version", "private", "direct"])(
       });
       expect(assignment(sql, saved.data.cardId!)).toBeNull();
       expect(provider.writes).toEqual([]);
+      if (end === "direct") {
+        // A Card editor can deploy to its existing audience without Room or allocation rights.
+        const targetId = saved.data.cardId!;
+        const direct = { ...publicWire, targetKind: "card", targetId } as const;
+        putWire(sql, { ...direct, id: "direct-public" });
+        putWire(sql, {
+          ...direct,
+          id: "direct-editor",
+          who: "editor",
+          level: "control",
+          ops: ["release.deploy"],
+        });
+        token = await accessToken("admin-aud", { email: "editor@example.com" });
+        const visible = await call("release.address", { roomId: PRIVATE_ROOM_ID, cardId: targetId });
+        expect(visible).toMatchObject({ ok: true, data: { public: true, automatic: null } });
+        putWire(sql, {
+          ...direct,
+          id: "allocate",
+          targetId: PLACE_EDGE_ID,
+          who: "editor",
+          level: "use",
+          ops: ["release.address"],
+        });
+        const offered = await call("release.address", { roomId: PRIVATE_ROOM_ID, cardId: targetId });
+        expect(offered.data.automatic).toMatch(/^ks-/);
+        deleteWire(sql, "allocate");
+        const { automatic: host, proposal: proof, audience: digest } = offered.data;
+        expect(
+          await call("release.deploy", {
+            cardId: targetId,
+            requestId: "revoked",
+            manifest: { ...manifest, addressReview: { automatic: host, proposal: proof, audience: digest } },
+          }),
+        ).toMatchObject({ ok: false });
+        const update = {
+          cardId: targetId,
+          requestId: "editor",
+          manifest: { ...manifest, addressReview: { audience: visible.data.audience, automatic: null } },
+        };
+        putWire(sql, { ...direct, id: "extra-viewer", who: "editor" });
+        expect(await call("release.deploy", update)).toMatchObject({ ok: false });
+        deleteWire(sql, "extra-viewer");
+        expect(await call("release.deploy", update)).toMatchObject({ ok: true, data: { state: "staging" } });
+        token = owner;
+      }
       const request = { cardId, requestId, manifest };
       expect(
         await call("release.deploy", {
           ...request,
-          manifest: { ...manifest, addressReview: { ...addressReview, confirmedPublic: false } },
+          manifest: { ...manifest, addressReview: { ...addressReview, proposal: "b".repeat(64) } },
         }),
       ).toMatchObject({ ok: false });
       deleteWire(sql, "public");
@@ -513,7 +570,7 @@ it.each(["migration", "purge", "version", "private", "direct"])(
       if (end === "private") {
         const retire = { ...nextRef, automatic };
         expect((await call("release.inspect", { cardId, requestId: "replace" })).data).toMatchObject([
-          { ...nextRef, destination: { host: automatic } },
+          { ...nextRef, destination: { host: automatic, public: false } },
         ]);
         expect(await call("release.retire_address", { ...ref, automatic })).toMatchObject({ ok: false });
         token = await accessToken("admin-aud", { email: "editor@example.com" });
@@ -556,7 +613,7 @@ it.each(["migration", "purge", "version", "private", "direct"])(
         const current = await call("release.address", { roomId, cardId });
         const savedManifest = {
           ...manifest,
-          addressReview: { audience: current.data.audience, confirmedPublic: false, automatic: null },
+          addressReview: { audience: current.data.audience, automatic: null },
         };
         const update = await call("release.deploy", {
           cardId,

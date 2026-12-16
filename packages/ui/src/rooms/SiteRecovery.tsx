@@ -339,7 +339,7 @@ function ReleaseRow({
       <p>{explanation}</p>
       {row.destination && (
         <p>
-          Reviewed for {row.destination.public ? "everyone" : "restricted access"} ·{" "}
+          {row.destination.public ? "Anyone can view this Site" : "Restricted access"} ·{" "}
           <span className="mono">{row.destination.host ?? "No web link"}</span>
         </p>
       )}
@@ -392,7 +392,7 @@ function ReleaseRow({
             </ul>
             <div className="recovery-actions">
               <Button size="sm" variant="primary" disabled={busy} onClick={() => void act()}>
-                {row.destination?.public ? "Publish changes for everyone" : "Start new revision"}
+                Start new revision
               </Button>
               <Button size="sm" disabled={busy} onClick={() => setReview(undefined)}>
                 Keep original

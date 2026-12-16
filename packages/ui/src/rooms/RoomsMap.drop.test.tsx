@@ -65,7 +65,6 @@ function renderApp({ demo = true, source }: { readonly demo?: boolean; readonly 
 /** The Worker of the plugin ops: every `/op/<plugin op>` runs. */
 const addressReview = {
   public: false,
-  canPublish: true,
   audience: "a".repeat(64),
   automatic: null,
   remaining: 20,
@@ -229,7 +228,7 @@ describe("drops from outside the page", () => {
         capabilities: { workload: { driver: "site", hostname: null, name: "First App" } },
         siteDrop: expect.objectContaining({
           hostname,
-          addressReview: { audience: addressReview.audience, confirmedPublic: false, automatic: null },
+          addressReview: { audience: addressReview.audience, automatic: null },
           requestId: expect.any(String),
           files: [expect.objectContaining({ path: "index.html" })],
         }),

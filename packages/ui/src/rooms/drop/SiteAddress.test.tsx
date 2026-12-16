@@ -13,12 +13,11 @@ const roomId = "team" as RoomId;
 const review = {
   automatic,
   public: true,
-  canPublish: true,
   audience: "opaque",
   proposal: "proposal",
   remaining: 8,
 };
-function fixture(preferred?: string) {
+function fixture(preferred?: string, remaining = 8) {
   const run = vi.fn(async () => ({ cardIds: [] }));
   const choice: DropCandidate = {
     id: "files:site",
@@ -34,7 +33,9 @@ function fixture(preferred?: string) {
     priority: 1,
     run,
   };
-  const ops = { plugin: vi.fn(async () => ({ ok: true, data: { ...review } })) } as unknown as DropOps;
+  const ops = {
+    plugin: vi.fn(async () => ({ ok: true, data: { ...review, remaining } })),
+  } as unknown as DropOps;
   render(
     <DropDialog
       candidates={[choice]}
@@ -56,15 +57,29 @@ afterEach(() => vi.unstubAllGlobals());
 it("binds the full server audience even when the map sees no Room Wires", async () => {
   const { run, user } = fixture();
   await screen.findByText("Anyone can open this");
-  expect(button("Publish Site").disabled).toBe(true);
-  await user.click(screen.getByRole("checkbox"));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByText(/addresses left/)).toBeNull();
   await user.click(button("Publish Site"));
   expect(run).toHaveBeenCalledWith(
     expect.objectContaining({
       roomId,
       hostname: null,
-      addressReview: { automatic, audience: "opaque", confirmedPublic: true, proposal: "proposal" },
+      addressReview: { automatic, audience: "opaque", proposal: "proposal" },
     }),
+    expect.anything(),
+  );
+});
+
+it("shows low capacity only for automatic addresses and keeps the audience when saving", async () => {
+  const { run, user } = fixture(undefined, 2);
+  await screen.findByText(/2 automatic addresses left/);
+  await user.click(button("Save without a link"));
+  expect(screen.queryByText(/addresses left/)).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByText("Anyone can open this")).toBeTruthy();
+  await user.click(button("Save Site"));
+  expect(run).toHaveBeenCalledWith(
+    expect.objectContaining({ addressReview: { audience: "opaque", automatic: null } }),
     expect.anything(),
   );
 });
@@ -74,37 +89,34 @@ it("keeps the reviewed destination and checks the original Ask after publishing 
   const check = vi.fn(async () => ({ cardIds: ["lunch" as CardId] }));
   run.mockRejectedValueOnce(new DropApproval("Waiting for approval.", [], "existing", check));
   await screen.findByText("Anyone can open this");
-  await user.click(screen.getByRole("checkbox"));
   await user.click(button("Publish Site"));
   expect(screen.getByRole("link", { name: /Open the Ask/ }).getAttribute("href")).toContain("existing");
   expect(button("Custom domain").disabled).toBe(true);
-  expect(screen.getByRole("checkbox")).toHaveProperty("checked", true);
+  expect(screen.getByText("Anyone can open this")).toBeTruthy();
   await user.click(button("Check approval"));
   expect(check).toHaveBeenCalledOnce();
   expect(run).toHaveBeenCalledOnce();
 });
 
-it("prefers a visible domain and resets public confirmation when the destination changes", async () => {
+it("prefers a visible domain and validates the selected destination", async () => {
   const { user } = fixture("lunch.example.com");
   const field = (await screen.findByLabelText("Custom address")) as HTMLInputElement;
   expect(field.value).toBe("lunch.example.com");
-  await user.click(screen.getByRole("checkbox"));
   await user.clear(field);
   expect(button("Publish Site").disabled).toBe(true);
   await user.click(button("Automatic"));
-  expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+  expect(screen.getByText("Anyone can open this")).toBeTruthy();
 });
 
-it("keeps a typed domain across Room reviews but asks for public confirmation again", async () => {
+it("keeps a typed domain across Room reviews without changing the audience", async () => {
   const { user } = fixture();
   await screen.findByText("Anyone can open this");
   await user.click(button("Custom domain"));
   await user.type(screen.getByLabelText("Custom address"), "typed.example.org");
-  await user.click(screen.getByRole("checkbox"));
   await user.click(button("Team"));
   await user.click(button("Open"));
   expect(await screen.findByLabelText("Custom address")).toHaveProperty("value", "typed.example.org");
-  expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+  expect(screen.getByText("Anyone can open this")).toBeTruthy();
 });
 
 it("checks only the existing revision and never copies stale or redirected results", async () => {

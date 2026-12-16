@@ -679,7 +679,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               },
             }
           : {}),
-        text: `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${[...hostnames, ...(automatic ? [automatic.host] : [])].join(", ")}. ${manifest.addressReview?.confirmedPublic ? "Anyone can open this Site. " : ""}${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
+        text: `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${[...hostnames, ...(automatic ? [automatic.host] : [])].join(", ")}. ${everyoneViews(effectiveAudience(graph, cardTarget(cardId), Date.now())) ? "Anyone can open this Site. " : ""}${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
         bind: { plan, digest, requestId: id ?? null },
         ...(repoRun ? { repoRun } : {}),
         ...(caller.noAsk ? { noAsk: true } : {}),

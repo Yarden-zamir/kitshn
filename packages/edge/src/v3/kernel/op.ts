@@ -667,6 +667,8 @@ async function run(
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
   const review = draft?.siteDrop?.addressReview;
+  const publicRoom =
+    draft && audience && everyoneViews({ target: roomTarget(draft.roomId), grants: audience.grants });
   const [hash, joinCode, reviewedAudience] = await Promise.all([
     askBinding(
       plugins.askKey,
@@ -687,9 +689,8 @@ async function run(
     audience &&
     (audience.hash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now()).hash ||
       (review && review.audience !== reviewedAudience) ||
-      (review?.confirmedPublic ?? false) !==
-        everyoneViews({ target: roomTarget(draft.roomId), grants: audience.grants }) ||
-      (review?.automatic && (!review.confirmedPublic || draft.siteDrop?.hostname !== null)))
+      (publicRoom && !review) ||
+      (review?.automatic && (!publicRoom || draft.siteDrop?.hostname !== null)))
   )
     throw invalid("The Room changed. Review this Site again.");
   const paused = isPaused(sql);

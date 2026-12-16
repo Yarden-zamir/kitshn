@@ -277,12 +277,18 @@ export function DropDialog({
       className="drop-dialog"
       footer={
         <>
+          {address.audience && (
+            <strong id="drop-site-audience" className="site-audience" role="status">
+              {address.audience}
+            </strong>
+          )}
           <Button onClick={onClose} disabled={sending}>
             {stuck ? "Close" : "Cancel"}
           </Button>
           <Button
             type="submit"
             form={FORM_ID}
+            aria-describedby={address.audience ? "drop-site-audience" : undefined}
             variant="primary"
             disabled={
               sending ||

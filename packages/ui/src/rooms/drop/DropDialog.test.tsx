@@ -262,7 +262,7 @@ it("returns from a storage test to the same Room, address, audience and name wit
   const site = choice({ id: "files:site", label: "Site", staticSite: true, optionalInput: ["hostname"] });
   const plugin = vi.fn<DropOps["plugin"]>(async () => ({
     ok: true,
-    data: { audience: "reviewed", public: true, canPublish: true, automatic: null },
+    data: { audience: "reviewed", public: true, automatic: null },
   }));
   const open = "open" as RoomId;
   const response = (storage: string) =>
@@ -308,15 +308,14 @@ it("returns from a storage test to the same Room, address, audience and name wit
   expect(plugin).toHaveBeenCalledWith("release.address", { roomId: open });
   expect(screen.getByLabelText("Custom address")).toHaveProperty("value", "lunch.garden.example");
   expect(site.run).not.toHaveBeenCalled();
-  expect(screen.getByText("Publish Site")).toHaveProperty("disabled", true);
-  await user.click(screen.getByRole("checkbox"));
+  expect(screen.queryByRole("checkbox")).toBeNull();
   await user.click(screen.getByText("Publish Site"));
   expect(site.run).toHaveBeenCalledWith(
     expect.objectContaining({
       title: "Lunch",
       roomId: open,
       hostname: "lunch.garden.example",
-      addressReview: { audience: "reviewed", confirmedPublic: true, automatic: null },
+      addressReview: { audience: "reviewed", automatic: null },
     }),
     expect.anything(),
   );

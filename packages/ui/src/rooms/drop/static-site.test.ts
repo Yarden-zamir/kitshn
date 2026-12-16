@@ -79,7 +79,6 @@ describe("resume the original static Site", () => {
       audience: "a".repeat(64),
       proposal: "b".repeat(64),
       automatic,
-      confirmedPublic: true,
     };
     const reviewed = { ...draft, siteDrop: { ...draft.siteDrop, addressReview } };
     const current = { ...row, draft: reviewed };

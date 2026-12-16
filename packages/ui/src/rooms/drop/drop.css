@@ -48,6 +48,10 @@
 .drop-dialog .panel-foot {
   flex-wrap: wrap;
 }
+.site-audience {
+  flex-basis: 100%;
+  font-size: 0.85rem;
+}
 .drop-dialog .form {
   gap: 8px;
 }
