@@ -1529,6 +1529,21 @@ describe("wire.set grant cap", () => {
     return { object, request, askId };
   };
 
+  it("cancels only the caller's unused one-time Wire approval", async () => {
+    const { object, request, askId } = await requestAccess();
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    expect((await op(object, "bob", "ask.cancel", { askId })).body.ok).toBe(false);
+    expect((await op(object, "agent", "ask.cancel", { askId })).body.ok).toBe(true);
+    expect((await op(object, "agent", "ask.read", { askId })).body.data).toMatchObject({
+      nextAction: { kind: "stop", reason: "withdrawn" },
+    });
+    const next = await request();
+    expect(next.status).toBe(202);
+    expect(next.body.askId).not.toBe(askId);
+    expect((await op(object, "ana", "ask.answer", { askId: next.body.askId, ...once })).body.ok).toBe(true);
+    expect((await request()).body.ok).toBe(true);
+    expect((await op(object, "agent", "ask.cancel", { askId: next.body.askId })).body.ok).toBe(false);
+  });
   it("lets an approver confer the exact new Wire once, without giving the agent delegation rights", async () => {
     const { object, request, askId } = await requestAccess();
     expect(await viewGrant(object, "ana", askId)).toMatchObject({
