@@ -901,6 +901,8 @@ export const ActiveConfigSchema = Schema.Struct({
   kv: Schema.optionalKey(Schema.Boolean),
   /** The WebSocket at `/_kitshn/live`: KV changes, presence and hook deliveries. */
   live: Schema.optionalKey(Schema.Boolean),
+  /** Allow viewers to share an ephemeral choice per socket in an isolated live table. */
+  visitorChoices: Schema.optionalKey(Schema.Boolean),
   /** Outgoing hooks at `/_kitshn/hook/<name>`. */
   hooks: Schema.optionalKey(
     Schema.Record(Schema.String, HookConfigSchema).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
@@ -947,7 +949,12 @@ export const ActiveConfigSchema = Schema.Struct({
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
-export const ACTIVE_FEATURES = ["state", "kv", "live"] as const satisfies readonly (keyof ActiveConfig)[];
+export const ACTIVE_FEATURES = [
+  "state",
+  "kv",
+  "live",
+  "visitorChoices",
+] as const satisfies readonly (keyof ActiveConfig)[];
 
 /**
  * The features that run in the kernel or on the `SiteDO` alarm, so only a site on place-edge has them. Known limit: a
@@ -981,6 +988,9 @@ export function machineDataProblem(config: Readonly<Record<string, unknown>>): s
   }
   return null;
 }
+
+export const hasSiteSockets = (config: Readonly<Record<string, unknown>> | null | undefined) =>
+  config?.["live"] === true || config?.["visitorChoices"] === true;
 
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
@@ -1663,6 +1673,14 @@ export function importProblem(snapshot: SiteImport): string | null {
 
 /** Who holds a live socket. The router proves it before the backend sees the socket. */
 export interface LiveViewer {
+  /** Server-owned state of a table socket. Only id and choice appear in snapshots. */
+  readonly player?: {
+    readonly table: string;
+    readonly id: string;
+    choice: number;
+    windowStart: number;
+    changes: number;
+  };
   /** null: an anonymous visitor, who gets shared events only. */
   readonly principalId: string | null;
   readonly name: string | null;

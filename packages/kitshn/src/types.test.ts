@@ -207,6 +207,7 @@ describe("recipe constructors (K-801, K-804)", () => {
       card: "board",
       state: true,
       live: true,
+      visitorChoices: true,
       collections: { todos: { rules: { update: "author" }, indexes: ["done"] } },
       hooks: { agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" } },
       crons: { nightly: { schedule: "0 3 * * *", hook: "agent" } },
@@ -219,6 +220,7 @@ describe("recipe constructors (K-801, K-804)", () => {
           active: {
             state: true,
             live: true,
+            visitorChoices: true,
             collections: { todos: { rules: { update: "author" }, indexes: ["done"] } },
             hooks: {
               agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" },

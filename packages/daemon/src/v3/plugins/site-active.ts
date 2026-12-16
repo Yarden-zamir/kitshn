@@ -116,21 +116,26 @@ export class MachineSiteBackend extends DiskSiteBackend {
   };
 
   opened(socket: SiteSocket): void {
+    if (this.data.admitProblem(socket.data.viewer) !== null) {
+      socket.close(1013, "too many connections");
+      return;
+    }
     this.#sockets.add(socket);
-    this.data.sendPresence();
+    this.data.rosterChanged(socket.data.viewer);
   }
 
   message(socket: SiteSocket, message: string | Buffer): void {
-    this.data.message(liveSocket(socket), message);
+    if (this.#sockets.has(socket)) this.data.message(liveSocket(socket), message);
   }
 
   closed(socket: SiteSocket): void {
-    if (this.#sockets.delete(socket)) this.data.sendPresence();
+    if (this.#sockets.delete(socket)) this.data.rosterChanged(socket.data.viewer);
   }
 
   /** A grant change can revoke a viewer, and a socket keeps the viewer it opened with, so every socket goes. */
   closeSockets(): void {
     this.data.closeSockets();
+    this.#sockets.clear();
   }
 
   /** Writes the WAL into `site.db`, so a copy of the folder holds every committed write. */
@@ -140,6 +145,7 @@ export class MachineSiteBackend extends DiskSiteBackend {
 
   close(): void {
     this.data.closeAll(1001, "site stopped");
+    this.#sockets.clear();
     this.#db.close();
   }
 }

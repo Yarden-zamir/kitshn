@@ -350,7 +350,12 @@ export function sitePlugin({
           return serveSite(current, currentOf(data, cardId), request);
         },
         websocket: {
-          open: (ws) => backends.get(cardId)?.opened(ws),
+          maxPayloadLength: 4096,
+          open: (ws) => {
+            const backend = backends.get(cardId);
+            if (backend) backend.opened(ws);
+            else ws.close(1008, "access changed");
+          },
           message: (ws, message) => backends.get(cardId)?.message(ws, message),
           close: (ws) => backends.get(cardId)?.closed(ws),
         },

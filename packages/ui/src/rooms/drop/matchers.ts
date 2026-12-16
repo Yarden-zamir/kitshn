@@ -161,13 +161,21 @@ const filesHandler: DropHandler = {
         run: (input, ops) => deployFiles([one], input, ops),
       });
       const ext = extOf(one.path);
-      if (ext === ".html" || ext === ".htm")
+      if (ext === ".html" || ext === ".htm") {
+        // One literal opt-in at the start of the document. Never interpret arbitrary configuration from HTML.
+        const head = await one.readTextHead(512).catch(() => "");
+        const choices =
+          /^\s*<!doctype html>\s*<html(?: lang="[a-zA-Z-]+")?>\s*<head>\s*<meta charset="utf-8" \/>\s*<meta name="kitshn" content="visitor-choices" \/>/.test(
+            head,
+          );
         out.push({
           plugin: "files",
           id: "files:site",
           cardLook: "site",
-          label: "Site",
-          description: "Use this page as the site’s index.html.",
+          label: choices ? "Active Site" : "Site",
+          description: choices
+            ? "Visitors with the same invite link share temporary picks. Requires control of the new card."
+            : "Use this page as the site’s index.html.",
           preview: { source: one },
           priority: 80,
           needsInput: [],
@@ -178,8 +186,10 @@ const filesHandler: DropHandler = {
               [{ path: "index.html", data: one.file, type: "text/html; charset=utf-8" }],
               input,
               ops,
+              choices,
             ),
         });
+      }
       if (ext === ".md" || ext === ".markdown")
         out.push({
           plugin: "files",

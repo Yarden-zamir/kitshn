@@ -144,6 +144,7 @@ import { projectionImpact } from "./projections.ts";
 import {
   DEFAULT_MAX_ATTEMPTS,
   activeConfigOf,
+  hasSiteSockets,
   cronPayload,
   grantReadsSecret,
   hookBody,
@@ -2024,7 +2025,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
       applyData: async (cardId, active) => {
-        if (!active.live) await this.closeSiteSockets(cardId, false);
+        if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
         await this.syncSiteCrons(
           cardId,
           Object.entries(active.crons ?? {}).map(([name, cron]) => ({ name, schedule: cron.schedule })),
@@ -3590,7 +3591,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Disconnects open `/_kitshn/live` sockets on active `site` cards after a graph or pause change so Lockdown and
-   * Wire revocations take effect immediately. Only touches cards with `live: true`, keeping plain sites lazy.
+   * Wire revocations take effect immediately. Only touches cards with socket features, keeping plain sites lazy.
    */
   private disconnectActiveSites(
     graph: Graph,
@@ -3603,7 +3604,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (
         (!affected || affected.has(card.id)) &&
         workloadDriver(card) === "site" &&
-        activeConfigOf(card)?.live === true
+        hasSiteSockets(activeConfigOf(card))
       )
         ids.add(card.id);
     if (!affected)

@@ -1023,6 +1023,7 @@ export type AdapterOperations = {
           readonly state?: boolean;
           readonly kv?: boolean;
           readonly live?: boolean;
+          readonly visitorChoices?: boolean;
           readonly hooks?: {
             readonly [x: string]: {
               readonly target:
@@ -1140,6 +1141,7 @@ export type AdapterOperations = {
           readonly state?: boolean;
           readonly kv?: boolean;
           readonly live?: boolean;
+          readonly visitorChoices?: boolean;
           readonly hooks?: {
             readonly [x: string]: {
               readonly target:
@@ -1256,6 +1258,7 @@ export type AdapterOperations = {
           readonly state?: boolean;
           readonly kv?: boolean;
           readonly live?: boolean;
+          readonly visitorChoices?: boolean;
           readonly hooks?: {
             readonly [x: string]: {
               readonly target:
@@ -1484,6 +1487,7 @@ export type AdapterOperations = {
         readonly state?: boolean;
         readonly kv?: boolean;
         readonly live?: boolean;
+        readonly visitorChoices?: boolean;
         readonly hooks?: {
           readonly [x: string]: {
             readonly target:

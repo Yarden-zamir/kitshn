@@ -215,8 +215,14 @@ function serveLive(site: ActiveTrySite, viewer: LiveViewer, socket: Socket, key:
       if (socket.writable) socket.write(frame(0x1, Buffer.from(text)));
     },
   };
+  const gone = () => {
+    if (!site.sockets.delete(live)) return;
+    site.data.rosterChanged(viewer);
+  };
+  socket.on("close", gone);
+  socket.on("error", gone);
   site.sockets.add(live);
-  site.data.sendPresence();
+  site.data.rosterChanged(viewer);
   let pending = Buffer.from(head);
   const read = (chunk: Buffer) => {
     pending = Buffer.concat([pending, chunk]);
@@ -246,6 +252,7 @@ function serveLive(site: ActiveTrySite, viewer: LiveViewer, socket: Socket, key:
       if (mask !== null) for (let i = 0; i < payload.length; i++) payload[i]! ^= mask[i % 4]!;
       pending = pending.subarray(end);
       if (opcode === 0x8) {
+        gone();
         socket.end(frame(0x8, Buffer.alloc(0)));
         return;
       }
@@ -255,12 +262,6 @@ function serveLive(site: ActiveTrySite, viewer: LiveViewer, socket: Socket, key:
   };
   socket.on("data", read);
   if (pending.length > 0) read(Buffer.alloc(0));
-  const gone = () => {
-    if (!site.sockets.delete(live)) return;
-    site.data.sendPresence();
-  };
-  socket.on("close", gone);
-  socket.on("error", gone);
 }
 
 /** A Web `Request` of a Node request, with its body as a stream. */
@@ -365,6 +366,7 @@ export async function startActiveTry(
       .then((response) => {
         const viewer = site.upgrades.get(response);
         if (viewer === undefined) return refuse(response.status, "Upgrade refused");
+        if (site.data.admitProblem(viewer) !== null) return refuse(429, "Too Many Requests");
         if (!socket.destroyed) serveLive(site, viewer, socket, key, head);
       })
       .catch(() => socket.destroy());

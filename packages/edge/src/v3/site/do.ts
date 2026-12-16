@@ -151,15 +151,12 @@ const NAME_MAX_CHARS = 80;
 const LEVELS: readonly unknown[] = ["view", "use", "control"] satisfies Level[];
 const levelOf = (value: unknown): Level | null => (LEVELS.includes(value) ? (value as Level) : null);
 
-function boundedViewer(viewer: LiveViewer): LiveViewer {
+function boundedViewer(viewer: LiveViewer): LiveViewer | null {
   const bounded = {
-    principalId: viewer.principalId,
+    ...viewer,
     name: viewer.name?.slice(0, NAME_MAX_CHARS) ?? null,
-    level: viewer.level,
   };
-  return JSON.stringify(bounded).length * 2 <= ATTACHMENT_MAX_BYTES
-    ? bounded
-    : { principalId: null, name: null, level: null };
+  return JSON.stringify(bounded).length * 2 <= ATTACHMENT_MAX_BYTES ? bounded : null;
 }
 
 function viewerOf(socket: WebSocket): LiveViewer {
@@ -168,6 +165,7 @@ function viewerOf(socket: WebSocket): LiveViewer {
     principalId: typeof attached?.principalId === "string" ? attached.principalId : null,
     name: typeof attached?.name === "string" ? attached.name : null,
     level: levelOf(attached?.level),
+    ...(attached?.player && { player: attached.player }),
   };
 }
 
@@ -178,7 +176,27 @@ function parseViewer(header: string | null): LiveViewer | null {
     if (parsed.principalId !== null && typeof parsed.principalId !== "string") return null;
     if (parsed.name !== null && typeof parsed.name !== "string") return null;
     if (parsed.level !== null && levelOf(parsed.level) === null) return null;
-    return { principalId: parsed.principalId, name: parsed.name, level: parsed.level ?? null };
+    const player = parsed.player;
+    if (
+      player !== undefined &&
+      (!player ||
+        typeof player.table !== "string" ||
+        !/^[0-9a-f]{32}$/.test(player.table) ||
+        typeof player.id !== "string" ||
+        !Number.isInteger(player.choice) ||
+        player.choice < 0 ||
+        player.choice > 255 ||
+        !Number.isFinite(player.windowStart) ||
+        !Number.isInteger(player.changes) ||
+        player.changes < 0)
+    )
+      return null;
+    return boundedViewer({
+      principalId: parsed.principalId,
+      name: parsed.name,
+      level: parsed.level ?? null,
+      ...(parsed.player && { player: parsed.player }),
+    });
   } catch {
     return null;
   }
@@ -200,7 +218,7 @@ export class SiteDO extends DurableObject {
         iterate: (text, ...params) => ctx.storage.sql.exec(text, ...params),
         transaction: (body) => ctx.storage.transactionSync(body),
       },
-      () => ctx.getWebSockets().map(liveSocket),
+      (table) => ctx.getWebSockets(table).map(liveSocket),
     );
     // Plain `"ping"` keepalives answer `"pong"` without waking a hibernated DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -704,13 +722,12 @@ export class SiteDO extends DurableObject {
     const refused = this.data.admitProblem(viewer);
     if (refused !== null) return new Response(refused, { status: 429 });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server);
-    server.serializeAttachment(boundedViewer(viewer));
-    this.data.sendPresence();
+    this.ctx.acceptWebSocket(server, viewer.player ? [viewer.player.table] : []);
+    server.serializeAttachment(viewer);
+    this.data.rosterChanged(viewer);
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** `{"type":"ping"}` answers the sender with the presence; nothing else from a client counts. */
   override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     this.data.message(liveSocket(socket), data);
   }
@@ -725,7 +742,8 @@ export class SiteDO extends DurableObject {
 
   /** Presence lives in the socket attachments only, so it costs no SQLite write and survives hibernation. */
   private left(socket: WebSocket): void {
-    this.data.sendPresence(
+    this.data.rosterChanged(
+      viewerOf(socket),
       this.ctx
         .getWebSockets()
         .filter((each) => each !== socket)
@@ -737,6 +755,7 @@ export class SiteDO extends DurableObject {
 /** A hibernating socket as the live socket of `SiteData`: its viewer is its attachment. */
 const liveSocket = (socket: WebSocket): LiveSocket => ({
   viewer: viewerOf(socket),
+  saveViewer: (viewer) => socket.serializeAttachment(viewer),
   send: (text) => socket.send(text),
   close: (code, reason) => {
     try {

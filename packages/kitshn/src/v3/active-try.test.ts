@@ -1,4 +1,4 @@
-import { testConfig, scenarios, checkSite } from "../../../edge/test/site-conformance.ts";
+import { testConfig, scenarios, checkSite, checkTable } from "../../../edge/test/site-conformance.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,6 +13,7 @@ const config = {
   state: true,
   kv: true,
   live: true,
+  visitorChoices: true,
   collections: { todos: { indexes: ["done"] }, events: { rules: { create: "none" } } },
   queries: { mine: { sql: "SELECT id FROM rows WHERE created_by = :me AND collection = :c", params: ["c"] } },
   uploads: { enabled: true, maxBytes: 1024 },
@@ -233,6 +234,14 @@ describe("kitshn try: the Active Site runtime", () => {
     });
   });
 
+  it("echoes visitor choices in the local preview", async () => {
+    await checkTable(
+      new WebSocket(base.replace("http", "ws") + "/_kitshn/live?table=" + "f".repeat(32), {
+        headers: { origin: base },
+      } as never),
+    );
+  });
+
   it("sends kv, row and presence events on /_kitshn/live", async () => {
     const events: { type: string }[] = [];
     const socket = new WebSocket(`${base.replace("http", "ws")}/_kitshn/live`, {
@@ -303,34 +312,46 @@ describe("local test identities", () => {
     }
   });
 
-  it("refuses a live upgrade without a grant or with a foreign origin", async () => {
-    const preview = await startActiveTry(options("expired"));
-    const origin = "http://127.0.0.1:" + preview.port;
-    try {
-      for (const [target, source] of [
-        [origin, origin],
-        [base, "https://elsewhere.example"],
-      ] as const) {
-        const socket = new WebSocket(target.replace("http", "ws") + "/_kitshn/live", {
-          headers: { origin: source },
-        } as never);
-        const opened = await new Promise<boolean>((done) => {
-          socket.onopen = () => done(true);
-          socket.onerror = () => done(false);
-        });
-        socket.close();
-        expect(opened).toBe(false);
+  it.each(["", "?table=" + "b".repeat(32)])(
+    "refuses a live upgrade %s without a grant or with a foreign origin",
+    async (query) => {
+      const preview = await startActiveTry({ ...options("expired"), config });
+      const origin = "http://127.0.0.1:" + preview.port;
+      try {
+        for (const [target, source] of [
+          [origin, origin],
+          [base, "https://elsewhere.example"],
+        ] as const) {
+          const socket = new WebSocket(target.replace("http", "ws") + "/_kitshn/live" + query, {
+            headers: { origin: source },
+          } as never);
+          const opened = await new Promise<boolean>((done) => {
+            socket.onopen = () => done(true);
+            socket.onerror = () => done(false);
+          });
+          socket.close();
+          expect(opened).toBe(false);
+        }
+      } finally {
+        await preview.close();
       }
-    } finally {
-      await preview.close();
-    }
-  });
+    },
+  );
 
   it("keeps reads in Pause, refuses writes and rejects an unknown identity", async () => {
     await expect(startActiveTry(options("unknown"))).rejects.toThrow("KITSHN_TRY_AS");
-    const preview = await startActiveTry(options("paused"));
+    const preview = await startActiveTry({ ...options("paused"), config });
     const origin = "http://127.0.0.1:" + preview.port;
     try {
+      const socket = new WebSocket(origin.replace("http", "ws") + "/_kitshn/live?table=" + "a".repeat(32), {
+        headers: { origin },
+      } as never);
+      const opened = await new Promise<boolean>((resolve) => {
+        socket.onopen = () => resolve(true);
+        socket.onerror = () => resolve(false);
+      });
+      socket.close();
+      expect(opened).toBe(false);
       const state = origin + "/_kitshn/state";
       expect((await fetch(state)).status).toBe(200);
       expect(

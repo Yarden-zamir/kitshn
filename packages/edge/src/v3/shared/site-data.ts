@@ -111,6 +111,7 @@ export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 const MAX_RATE_WINDOWS = 10_000;
 /** Abuse caps of the live sockets of one site: in all, per principal, and anonymous. */
 const MAX_SOCKETS = 200;
+const MAX_TABLE_SIZE = 24;
 const MAX_SOCKETS_PER_PRINCIPAL = 10;
 const MAX_ANONYMOUS_SOCKETS = 100;
 const UTF8 = new TextEncoder();
@@ -132,6 +133,8 @@ export interface SiteSql {
 /** One open live socket of the site and the viewer that the router proved when it opened. */
 export interface LiveSocket {
   readonly viewer: LiveViewer;
+  /** Hibernating sockets must persist changed viewer state before broadcasting it. */
+  saveViewer?(viewer: LiveViewer): void;
   send(text: string): void;
   close(code: number, reason: string): void;
 }
@@ -208,7 +211,8 @@ function decodeCursor(cursor: string | null): number | null {
 const ROLLBACK = Symbol("rollback");
 
 /** Sends one event; a socket that closed meanwhile misses it, and its client reads fresh values when it connects. */
-function send(socket: LiveSocket, text: string): void {
+function send(socket: LiveSocket, text: string, table?: string): void {
+  if (socket.viewer.player?.table !== table) return;
   try {
     socket.send(text);
   } catch {
@@ -224,9 +228,9 @@ export class SiteData {
 
   readonly sql: SiteSql;
   /** Open live sockets at the time of each event. */
-  private readonly sockets: () => readonly LiveSocket[];
+  private readonly sockets: (table?: string) => readonly LiveSocket[];
 
-  constructor(sql: SiteSql, sockets: () => readonly LiveSocket[]) {
+  constructor(sql: SiteSql, sockets: (table?: string) => readonly LiveSocket[]) {
     this.sql = sql;
     this.sockets = sockets;
     for (const schema of DATA_SCHEMAS) sql.all(schema);
@@ -693,23 +697,50 @@ export class SiteData {
 
   // ── Live ───────────────────────────────────────────────────────────────────
 
-  /** Plain pings keep the connection open. A JSON ping asks for the current presence. */
+  /** Ordinary sockets can request presence. A table socket can only change its own pick. */
   message(socket: LiveSocket, message: unknown): void {
-    if (typeof message !== "string" || message.length > 1024) return;
-    if (message === "ping") return socket.send("pong");
-    let type: unknown;
+    const player = socket.viewer.player;
+    if (typeof message !== "string" || message.length > (player ? 64 : 1024)) return;
+    if (message === "ping") return send(socket, "pong", player?.table);
+    let event: { type?: unknown; choice?: unknown };
     try {
-      type = (JSON.parse(message) as { type?: unknown }).type;
+      event = JSON.parse(message);
     } catch {
       return;
     }
-    if (type === "ping") this.sendPresence(undefined, [socket]);
+    if (!player) {
+      if (event?.type === "ping") this.sendPresence(undefined, [socket]);
+      return;
+    }
+    if (event?.type !== "pick" || Object.keys(event).length !== 2) return;
+    const choice = event.choice;
+    if (
+      typeof choice !== "number" ||
+      !Number.isInteger(choice) ||
+      choice < 0 ||
+      choice > 255 ||
+      choice === player.choice
+    )
+      return;
+    const now = Date.now();
+    if (now < player.windowStart || now - player.windowStart >= 1000) {
+      player.windowStart = now;
+      player.changes = 0;
+    }
+    if (player.changes >= 8) return;
+    player.changes++;
+    player.choice = choice;
+    socket.saveViewer?.(socket.viewer);
+    this.sendTable(player.table);
   }
 
   /** Why a new socket of `viewer` may not open now (a 429 text), or null. */
   admitProblem(viewer: LiveViewer): string | null {
     const open = this.sockets();
     if (open.length >= MAX_SOCKETS) return "Too many live connections on this site.";
+    const table = viewer.player?.table;
+    if (table && open.filter((socket) => socket.viewer.player?.table === table).length >= MAX_TABLE_SIZE)
+      return "This table is full.";
     const same = open.filter((socket) => socket.viewer.principalId === viewer.principalId).length;
     const cap = viewer.principalId === null ? MAX_ANONYMOUS_SOCKETS : MAX_SOCKETS_PER_PRINCIPAL;
     return same >= cap ? "Too many live connections for this visitor." : null;
@@ -723,6 +754,7 @@ export class SiteData {
     const members = new Map<string, { principalId: string; name: string; sockets: number }>();
     let anonymous = 0;
     for (const { viewer } of roster) {
+      if (viewer.player) continue;
       if (viewer.principalId === null) {
         anonymous++;
         continue;
@@ -738,6 +770,25 @@ export class SiteData {
     }
     const sorted = [...members.values()].sort((a, b) => (a.principalId < b.principalId ? -1 : 1));
     return { type: "presence", members: sorted, anonymous };
+  }
+
+  /** A join or leave affects only the socket's own roster. */
+  rosterChanged(viewer: LiveViewer, roster?: readonly LiveSocket[]): void {
+    if (viewer.player) this.sendTable(viewer.player.table, roster);
+    else this.sendPresence(roster);
+  }
+
+  private sendTable(table: string, roster: readonly LiveSocket[] = this.sockets(table)): void {
+    const peers = roster.filter((socket) => socket.viewer.player?.table === table);
+    const players = peers.map(({ viewer }) => {
+      const { id, choice } = viewer.player!;
+      return { id, choice };
+    });
+    const list = JSON.stringify(players);
+    for (const socket of peers) {
+      const self = JSON.stringify(socket.viewer.player!.id);
+      send(socket, '{"type":"table","self":' + self + ',"players":' + list + "}", table);
+    }
   }
 
   /** Sends the presence of `roster` to `targets`: every socket of the roster, or the one that pinged. */
@@ -760,16 +811,16 @@ export class SiteData {
   /** Closes every socket, or only the anonymous ones; the sockets that stay get the new presence. */
   closeSockets(onlyAnonymous = false): void {
     const kept: LiveSocket[] = [];
-    let closedAny = false;
+    const changed = new Map<string | undefined, LiveViewer>();
     for (const socket of this.sockets()) {
       if (onlyAnonymous && socket.viewer.principalId !== null) {
         kept.push(socket);
         continue;
       }
-      closedAny = true;
+      changed.set(socket.viewer.player?.table, socket.viewer);
       socket.close(1008, "access changed");
     }
-    if (closedAny && kept.length > 0) this.sendPresence(kept);
+    if (kept.length) for (const viewer of changed.values()) this.rosterChanged(viewer, kept);
   }
 
   /** Closes every socket with `code`. */

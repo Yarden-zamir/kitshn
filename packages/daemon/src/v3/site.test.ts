@@ -1,3 +1,4 @@
+import { checkTable } from "../../../edge/test/site-conformance.ts";
 import { jobSpecHash } from "@kitshn/core/client";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -245,7 +246,7 @@ describe("the site plugin (a site on a machine)", () => {
             },
           ],
           activeSite: {
-            config: { state: true, kv: true, live: true, uploads: { enabled: true } },
+            config: { state: true, kv: true, live: true, visitorChoices: true, uploads: { enabled: true } },
             everyoneLevel: "view",
             paused: false,
           },
@@ -298,6 +299,12 @@ describe("the site plugin (a site on a machine)", () => {
     // Writing needs use: an anonymous visitor signs in, and a write from another page is refused.
     expect((await put("/_kitshn/state", { n: 1 }, write)).status).toBe(401);
     expect((await put("/_kitshn/state", { n: 1 }, { ...site, ...ann })).status).toBe(403);
+
+    await checkTable(
+      new WebSocket(`ws+unix://${siteSocketOf(data, C("board"))}:/_kitshn/live?table=${"f".repeat(32)}`, {
+        headers: { ...site, origin: "https://board.example.com" },
+      } as never),
+    );
 
     // Live: a socket of the site gets the presence, then each write.
     const socket = new WebSocket(`ws+unix://${siteSocketOf(data, C("board"))}:/_kitshn/live`, {

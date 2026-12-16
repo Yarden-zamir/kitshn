@@ -238,6 +238,11 @@ const FEATURES = [
     label: "Live updates",
     hint: "A WebSocket that sends every change and shows who is online.",
   },
+  {
+    key: "visitorChoices",
+    label: "Visitor choices",
+    hint: "Visitors with the same invite link can share temporary picks without sharing their names.",
+  },
 ] as const;
 
 const MB = 1024 * 1024;

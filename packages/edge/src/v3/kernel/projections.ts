@@ -1,3 +1,4 @@
+import { hasSiteSockets } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
 import { readChange } from "./changes.ts";
 import * as store from "../db/store.ts";
@@ -37,7 +38,7 @@ export function projectionImpact(sql: SqlStorage, changeId: string | null) {
       }
       case "card_capabilities":
         if (entry.capability === "place") return null;
-        if (entry.capability === "data" && entry.before?.config["live"] === true)
+        if (entry.capability === "data" && hasSiteSockets(entry.before?.config))
           previouslyLive.add(entry.cardId as CardId);
         grants = true;
         if (entry.capability === "data" || entry.capability === "workload") sites.add(entry.cardId as CardId);
