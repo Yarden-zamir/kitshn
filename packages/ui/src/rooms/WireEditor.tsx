@@ -13,6 +13,7 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
+import { duplicateNames, nameOf } from "./sharing.ts";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -152,6 +153,108 @@ export function OpsField({
   );
 }
 
+const PAGE = 6;
+function MemberChoices({
+  members,
+  selected,
+  choose,
+  label,
+  graph,
+  icon,
+}: {
+  members: readonly Member[];
+  selected: MemberId | null;
+  choose: (id: MemberId) => void;
+  label: string;
+  graph?: Graph;
+  icon?: (id: MemberId) => IconName;
+}) {
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(PAGE);
+  const crowded = members.length > PAGE;
+  const [collapsed, setCollapsed] = useState(false);
+  const select = (id: MemberId) => {
+    choose(id);
+    setCollapsed(true);
+  };
+  const needle = query.trim().toLowerCase();
+  const matches = members.filter((m) =>
+    [m.name, m.id, m.kind === "leaf" ? m.verifier : m.kind].some((value) =>
+      value.toLowerCase().includes(needle),
+    ),
+  );
+  const current = members.find((m) => m.id === selected);
+  const duplicates = duplicateNames(members);
+  const choice = (m: Member) => (
+    <Button
+      key={m.id}
+      size="sm"
+      className={graph && holdsEveryone(graph, m.id) ? "everyone" : undefined}
+      pressed={m.id === selected}
+      onClick={() => select(m.id)}
+    >
+      {icon && <Icon name={icon(m.id)} />}
+      <span>{m.name}</span>
+      {duplicates.has(m.name.trim().toLowerCase()) && (
+        <small className="mono">
+          {m.kind === "leaf" ? m.verifier : m.kind} · {m.id}
+        </small>
+      )}
+    </Button>
+  );
+  if (crowded && current && collapsed)
+    return (
+      <>
+        {choice(current)}
+        <Button size="sm" autoFocus onClick={() => setCollapsed(false)}>
+          Change {graph ? "recipient" : "approver"}
+        </Button>
+      </>
+    );
+  const page = matches.slice(0, limit);
+  return (
+    <>
+      {crowded && (
+        <div className="member-search">
+          <Field
+            type="search"
+            autoFocus={!!current}
+            label={label}
+            placeholder="Name, type or ID"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setLimit(PAGE);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.stopPropagation();
+                e.preventDefault();
+                setQuery("");
+                setLimit(PAGE);
+              }
+              if (e.key === "Enter" && matches.length === 1) {
+                e.preventDefault();
+                select(matches[0]!.id);
+              }
+            }}
+          />
+          <span role="status" className="matrix-note">
+            {matches.length ? matches.length + (matches.length === 1 ? " match" : " matches") : "No matches"}
+          </span>
+        </div>
+      )}
+      {current && !page.includes(current) && choice(current)}
+      {page.map(choice)}
+      {matches.length > limit && (
+        <Button size="sm" onClick={() => setLimit(limit + PAGE)}>
+          Show more ({matches.length - limit})
+        </Button>
+      )}
+    </>
+  );
+}
+
 /** Who approves each call of a Wire: nobody (it runs at once) or one Member. */
 export function AsksPicker({
   members,
@@ -169,17 +272,14 @@ export function AsksPicker({
         <Button size="sm" pressed={asks === null} onClick={() => onChange(null)}>
           Runs at once
         </Button>
-        {members.map((member) => (
-          <Button key={member.id} size="sm" pressed={member.id === asks} onClick={() => onChange(member.id)}>
-            {member.name}
-          </Button>
-        ))}
+        <MemberChoices members={members} selected={asks} choose={onChange} label="Find an approver" />
       </div>
     </>
   );
 }
 
 export interface WireEditorProps {
+  readonly canEdit?: boolean;
   readonly invite?: boolean;
   readonly canRemove?: boolean;
   readonly review?: boolean;
@@ -227,11 +327,11 @@ export function WireEditor(props: WireEditorProps) {
         (!props.invite || (member.kind === "leaf" && member.verifier === "person")),
     )
     .sort((a, b) => a.name.localeCompare(b.name));
-  const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
-  const passkeyOk = who !== null && passkeyHelps(graph, who);
+  const memberName = (id: MemberId) => nameOf(graph, id);
+  const passkeyOk = who !== null && graph.members.has(who) && passkeyHelps(graph, who);
 
   const save = () => {
-    if (who === null || invalidEnd) return;
+    if (who === null || invalidEnd || props.canEdit === false) return;
     const at = Date.now();
     if (end !== null && end <= at) {
       setCheckedAt(at);
@@ -248,13 +348,12 @@ export function WireEditor(props: WireEditorProps) {
         endsAt: end ?? endsAtOf(expiry, wire?.endsAt ?? null, Date.now()),
       }),
     });
-    props.onClose();
+    if (!props.review) props.onClose();
   };
   /** A quick change of the end time of the existing Wire, sent at once. */
   const setEnd = (endsAt: number | null) => {
     if (!wire) return;
     props.onSend({ name: "wire.set", input: wireSetInput(target, wire.id, { ...fieldsOf(wire), endsAt }) });
-    if (props.review) props.onClose();
   };
 
   const dismiss = (
@@ -265,10 +364,10 @@ export function WireEditor(props: WireEditorProps) {
           variant="danger"
           onClick={() => {
             props.onSend({ name: "wire.delete", input: { wireId: wire.id } });
-            props.onClose();
+            if (!props.review) props.onClose();
           }}
         >
-          Revoke
+          {props.review ? "Review removal" : "Revoke"}
         </Button>
       )}
       <Button size="sm" onClick={props.onClose}>
@@ -276,13 +375,15 @@ export function WireEditor(props: WireEditorProps) {
       </Button>
     </>
   );
-  if (wire && isConnectedApp(graph.members.get(wire.who))) {
+  if (wire && (props.canEdit === false || isConnectedApp(graph.members.get(wire.who)))) {
     return (
       <div className="wire-editor" role="group" aria-label={`Wire of ${memberName(wire.who)}`}>
-        <strong>{memberName(wire.who)}</strong>
-        <p className="matrix-note">
-          This app’s access comes from its connection. You can revoke this Wire here.
-        </p>
+        {!props.review && <strong>{memberName(wire.who)}</strong>}
+        {isConnectedApp(graph.members.get(wire.who)) && (
+          <p className="matrix-note">
+            This app’s access comes from its connection. Removing this Wire leaves its other Cards connected.
+          </p>
+        )}
         <div className="matrix-actions">{dismiss}</div>
       </div>
     );
@@ -303,17 +404,14 @@ export function WireEditor(props: WireEditorProps) {
         <>
           <span className="label">{props.invite ? "Invite someone" : "Who"}</span>
           <div className="pick" role="group" aria-label="Who">
-            {members.map((member) => (
-              <Button
-                key={member.id}
-                size="sm"
-                className={holdsEveryone(graph, member.id) ? "everyone" : undefined}
-                pressed={member.id === who}
-                onClick={() => setWho(member.id)}
-              >
-                <Icon name={props.memberIcon(member.id)} /> {member.name}
-              </Button>
-            ))}
+            <MemberChoices
+              graph={graph}
+              members={members}
+              selected={who}
+              choose={setWho}
+              label={props.invite ? "Find a person" : "Find a Member"}
+              icon={props.memberIcon}
+            />
             {props.onNewMember && (
               <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
                 + New Member…
@@ -322,9 +420,11 @@ export function WireEditor(props: WireEditorProps) {
           </div>
         </>
       ) : (
-        <strong className="wire-who">
-          <Icon name={props.memberIcon(wire.who)} /> {memberName(wire.who)}
-        </strong>
+        !props.review && (
+          <strong className="wire-who">
+            <Icon name={props.memberIcon(wire.who)} /> {memberName(wire.who)}
+          </strong>
+        )
       )}
 
       <span className="label">Level</span>
@@ -356,13 +456,11 @@ export function WireEditor(props: WireEditorProps) {
             <Button size="sm" onClick={() => setEnd(null)}>
               Make permanent
             </Button>
-            {props.canRemove !== false && (
+            {!props.review && props.canRemove !== false && (
               <Button
                 size="sm"
                 onClick={() => {
-                  if (!props.review) return setEnd(Date.now());
-                  props.onSend({ name: "wire.delete", input: { wireId: wire.id } });
-                  props.onClose();
+                  setEnd(Date.now());
                 }}
               >
                 End now
@@ -372,23 +470,35 @@ export function WireEditor(props: WireEditorProps) {
         )}
 
         {!props.invite && (
-          <>
-            <OpsField graph={graph} ops={ops} onChange={setOps} />
-            <AsksPicker members={members} asks={asks} onChange={setAsks} />
+          <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
+            <summary>Operations, approval and passkey</summary>
+            <div className="wire-options">
+              <OpsField graph={graph} ops={ops} onChange={setOps} />
+              <AsksPicker members={members} asks={asks} onChange={setAsks} />
 
-            <Checkbox
-              label="Needs a passkey"
-              checked={needsPasskey && passkeyOk}
-              disabled={!passkeyOk}
-              onChange={(event) => setNeedsPasskey(event.target.checked)}
-            />
-            {who !== null && !passkeyOk && <p className="matrix-note">Only a person can prove a passkey.</p>}
-          </>
+              <Checkbox
+                label="Needs a passkey"
+                checked={needsPasskey && passkeyOk}
+                disabled={!passkeyOk}
+                onChange={(event) => setNeedsPasskey(event.target.checked)}
+              />
+              {who !== null && !passkeyOk && (
+                <p className="matrix-note">Only a person can prove a passkey.</p>
+              )}
+            </div>
+          </details>
         )}
       </>
 
       <div className="matrix-actions">
-        <Button size="sm" variant="primary" disabled={who === null || invalidEnd} onClick={save}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={
+            who === null || invalidEnd || props.canEdit === false || !members.some((m) => m.id === who)
+          }
+          onClick={save}
+        >
           {props.review ? "Review access" : wire ? "Save" : "Add Wire"}
         </Button>
         {dismiss}

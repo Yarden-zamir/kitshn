@@ -1,11 +1,11 @@
 import { buildGraph, type AskId, type ChangeId, type OpOutput, type WireId } from "@kitshn/core/client";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import { M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
+import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "./demo.ts";
-import { Share } from "./Share.tsx";
+import { AccessMatrix } from "./AccessMatrix.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { httpRoomsSource } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
@@ -90,18 +90,20 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
   const runCall = vi.fn<ReturnType<typeof useRooms>["runCall"]>();
   const open = (localGraph = graph) =>
     render(
-      <Share
+      <AccessMatrix
+        dropTier={null}
+        highlight={null}
         graph={localGraph}
         snapshot={snapshot}
         target={target}
-        read={read}
+        store={{ access: read, run: vi.fn(), runBatch: vi.fn(), trackAction: vi.fn(), setNotice: vi.fn() }}
         runCall={runCall}
         now={now}
         onClose={() => {}}
       />,
     );
   const user = userEvent.setup();
-  const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
+  const click = async (name: string | RegExp) => user.click(await screen.findByRole("button", { name }));
   return { open, click, read, runCall, snapshot };
 }
 
@@ -127,7 +129,7 @@ it("offers the public link only after this browser reaches the active release", 
   }
 });
 
-it("opens the same passive sheet from the map and copies the address without a Wire", async () => {
+it("opens the inline Matrix from the map and copies the address without a Wire", async () => {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
   const { read } = fixture(false, false, (await source.load()).viewer);
   const call = vi.spyOn(source, "call");
@@ -136,9 +138,39 @@ it("opens the same passive sheet from the map and copies the address without a W
   await user.click(await screen.findByRole("button", { name: "Actions for riffle" }));
   await user.click(await screen.findByRole("menuitem", { name: "Share" }));
   expect(await screen.findByText("Who has access")).toBeTruthy();
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
   await user.click(await screen.findByRole("button", { name: "Copy address" }));
   expect(await navigator.clipboard.readText()).toMatch(/^https:\/\/riffle\.example\.com/);
   expect(read).toHaveBeenCalledWith({ _passive: true, cardId: "riffle" });
+  expect(call.mock.calls.filter(([name]) => name.startsWith("wire."))).toHaveLength(0);
+});
+
+it("reviews a Who drop on the Matrix before sending a public Wire", async () => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const { read } = fixture(false, false, (await source.load()).viewer);
+  const normal = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    if (!("targets" in result)) return result;
+    return { ...result, targets: result.targets.map((t) => ({ ...t, target: onCard("riffle") })) };
+  });
+  const call = vi.spyOn(source, "call");
+  const user = userEvent.setup();
+  render(<App demo source={{ ...source, access: read }} />);
+  await user.click(await screen.findByRole("button", { name: "Actions for riffle" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Share" }));
+  const tier = (await screen.findByRole("button", { name: "Add a Member at VIEW" })).closest(".tier");
+  await user.click(screen.getByRole("button", { name: "Who" }));
+  const everyone = await screen.findByRole("option", { name: /^Everyone/ });
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [tier] });
+  try {
+    fireEvent.pointerDown(everyone, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 400, clientY: 400 });
+    fireEvent.pointerUp(window, { clientX: 400, clientY: 400 });
+  } finally {
+    Reflect.deleteProperty(document, "elementsFromPoint");
+  }
+  expect(await screen.findByRole("button", { name: "Make public" })).toBeTruthy();
   expect(call.mock.calls.filter(([name]) => name.startsWith("wire."))).toHaveLength(0);
 });
 
@@ -148,15 +180,53 @@ it("shows visible sources, no write controls on partial view, and follows the in
   expect(await screen.findByText("Some access is hidden")).toBeTruthy();
   expect(screen.queryByText("Invite someone")).toBeNull();
   expect(screen.queryByText("Review removal")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Add a Member/ })).toBeNull();
+  await click(/^bob ends/);
+  expect(screen.queryByText("Review access")).toBeNull();
+  expect(screen.queryByText("Review removal")).toBeNull();
+  await click("Cancel");
+  await click(/team.*via work/);
   await click("Open work");
   expect(await screen.findByText(/Current and future Cards/)).toBeTruthy();
   expect(read).toHaveBeenLastCalledWith({ _passive: true, roomId: "work" });
   expect(runCall).not.toHaveBeenCalled();
 });
 
+it("keeps an unambiguous selection and draft through search, review, refusal and Back", async () => {
+  const { open, click, read, runCall } = fixture();
+  const agents = Array.from({ length: 40 }, (_, i) => ({ ...leaf("runner-" + i, "token"), name: "Builder" }));
+  open(buildGraph({ ...input, members: [...input.members, ...agents] }));
+  await click("Add a Member at USE");
+  const who = within(screen.getByRole("group", { name: "Who" }));
+  const user = userEvent.setup();
+  const field = who.getByRole("searchbox");
+  expect(document.activeElement).toBe(field);
+  expect(who.getAllByRole("button").length).toBeLessThan(10);
+  await user.click(who.getByRole("button", { name: /Show more/ }));
+  expect(who.getAllByRole("button").length).toBeGreaterThan(10);
+  await user.type(field, "missing");
+  expect(who.getByText("No matches")).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await user.type(field, "runner-39{Enter}");
+  await click("1h");
+  await click("Review access");
+  expect(await screen.findByText(/Builder · runner-39 · use/)).toBeTruthy();
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  await click("Back");
+  expect(screen.getByRole("button", { name: "1h" }).getAttribute("aria-pressed")).toBe("true");
+  await click("Change recipient");
+  expect(who.getByRole<HTMLInputElement>("searchbox").value).toBe("runner-39");
+  read.mockRejectedValueOnce(new Error("Offline"));
+  await click("Review access");
+  await click("Edit draft");
+  expect(who.getByRole("button", { name: /Builder.*runner-39/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(runCall).not.toHaveBeenCalled();
+});
+
 it("uses the server Wire when the local map missed a change", async () => {
   const { open, click, read } = fixture();
   open(buildGraph(world([team])));
+  await click(/^bob ends/);
   await click("Review removal");
   expect(await screen.findByText(/bob keeps view through team/)).toBeTruthy();
   expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ expectedWire: direct }));
@@ -222,13 +292,16 @@ it("shows surviving direct Card access when removing a Room group Wire", async (
     };
   });
   open();
+  await click(/team.*via work/);
   await click("Open work");
+  await click("team");
   await click("Review removal");
   expect(await screen.findByText(/bob keeps view directly on app/)).toBeTruthy();
 });
 it("reviews surviving access before removing an unchanged direct Wire and recovers a refusal", async () => {
   const { open, click, read, runCall } = fixture();
   open();
+  await click(/^bob ends/);
   await click("Review removal");
   expect(await screen.findByText(/bob keeps view through team on work/)).toBeTruthy();
   expect(read).toHaveBeenLastCalledWith({
@@ -259,8 +332,11 @@ it("requires explicit Everyone review. An ordinary invite lists only people", as
   await click("Invite someone");
   expect(screen.queryByRole("button", { name: "everyone" })).toBeNull();
   await click("Cancel");
-  await userEvent.click(await screen.findByText("Manage access"));
-  await click("Make public");
+  await click("Add a Member at VIEW");
+  await userEvent.click(
+    within(screen.getByRole("group", { name: "Who" })).getByRole("button", { name: "everyone" }),
+  );
+  await click("Review access");
   expect(await screen.findByText(/Anyone on the internet/)).toBeTruthy();
   expect(runCall).not.toHaveBeenCalled();
 });
