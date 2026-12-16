@@ -514,3 +514,21 @@ it("cancels the unused approval after a failed read without sending the Wire", a
   expect(sessionStorage.length).toBe(0);
   expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.set", "ask.read", "ask.cancel"]);
 });
+
+it("extends a timed Wire without losing a new level or leaving the draft", async () => {
+  const { open, click, read, runCall } = fixture();
+  open();
+  await click(/^bob ends/);
+  await click("USE");
+  await click("+15m");
+  expect(read).toHaveBeenCalledTimes(1);
+  await click("Review access");
+  expect(read).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      call: expect.objectContaining({
+        input: expect.objectContaining({ level: "use", endsAt: now + 4500000 }),
+      }),
+    }),
+  );
+  expect(runCall).not.toHaveBeenCalled();
+});
