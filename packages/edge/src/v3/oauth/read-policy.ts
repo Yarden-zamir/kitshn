@@ -1,4 +1,5 @@
 import {
+  MAX_SHARED_CARDS,
   REQUEST_ID,
   cardTarget,
   evaluateOAuthRule,
@@ -18,7 +19,6 @@ export type ReadConnection = {
 };
 
 // Bound per-call graph checks even when every selected Card has since lost authority.
-export const MAX_SHARED_CARDS = 100;
 export function currentSelection(connection: ReadConnection, now: number) {
   const { cardIds, revokedAt, expiresAt } = connection;
   return (
@@ -40,15 +40,35 @@ export function canReadCard(graph: Graph, connection: ReadConnection, cardId: Ca
   if (!currentSelection(connection, now) || !cardIds.includes(cardId) || !graph.cards.has(cardId))
     return false;
 
-  const grantor = graph.members.get(grantorId);
-  if (grantor?.kind !== "leaf" || grantor.verifier !== "person") return false;
-
   // Selection and a live direct Wire are independent limits. Everyone can never supply the app's read.
   const target = cardTarget(cardId);
   const read = { ...target, level: "view", op: "card.read" } as const;
   const app = { caller: memberId, passkey: false, requirements: [read] };
   if (evaluateOAuthRule(graph, app, now).verdict !== "run") return false;
 
+  return canShareCard(graph, grantorId, cardId, expiresAt, now);
+}
+
+/** Shared by the consent preview, approval, exchange and live read checks. */
+export function canShareCard(
+  graph: Graph,
+  grantorId: MemberId,
+  cardId: CardId,
+  expiresAt: number,
+  now: number,
+): boolean {
+  if (
+    !Number.isFinite(now) ||
+    now < 0 ||
+    !Number.isFinite(expiresAt) ||
+    expiresAt <= now ||
+    !graph.cards.has(cardId)
+  )
+    return false;
+  const grantor = graph.members.get(grantorId);
+  if (grantor?.kind !== "leaf" || grantor.verifier !== "person") return false;
+
+  const target = cardTarget(cardId);
   // As in client.grant, require control now and a delegable read through the connection's expiry.
   // An Ask or a passkey proved at consent cannot authorize an unattended call.
   const control = { ...target, level: "control", op: "client.grant" } as const;
@@ -59,7 +79,7 @@ export function canReadCard(graph: Graph, connection: ReadConnection, cardId: Ca
       graph,
       grantorId,
       false,
-      { ...target, level: read.level, ops: [read.op], asks: null, needsPasskey: false, endsAt: expiresAt },
+      { ...target, level: "view", ops: ["card.read"], asks: null, needsPasskey: false, endsAt: expiresAt },
       now,
     )
   );
