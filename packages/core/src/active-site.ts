@@ -352,6 +352,8 @@ const FORBIDDEN_TEXT = [
   "site_usage",
   "site_import_epoch",
   "site_shapes",
+  "site_receipts",
+  "site_receipt_state",
   "cron_state",
   "sqlite_",
   "pragma",

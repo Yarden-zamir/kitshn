@@ -45,6 +45,7 @@ import {
 } from "@kitshn/core/active-site";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
 import { canonicalJson } from "@kitshn/core/client";
+import { RECEIPT_SCHEMAS } from "./site-receipts.ts";
 
 export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   scope      TEXT NOT NULL,
@@ -135,6 +136,7 @@ export const DATA_SCHEMAS = [
   UPLOADS_SCHEMA,
   ...USAGE_SCHEMAS,
   "CREATE TABLE IF NOT EXISTS site_shapes (id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL)",
+  ...RECEIPT_SCHEMAS,
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
