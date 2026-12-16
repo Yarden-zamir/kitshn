@@ -87,7 +87,6 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
         }
       : { ...base, kind: "card", cardId: query.cardId, wires: [direct], inheritedWires: [team] };
   });
-  const readiness = vi.fn().mockRejectedValue(new Error("offline"));
   const runCall = vi.fn<ReturnType<typeof useRooms>["runCall"]>();
   const open = (localGraph = graph) =>
     render(
@@ -95,7 +94,6 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
         graph={localGraph}
         snapshot={snapshot}
         target={target}
-        readiness={readiness}
         read={read}
         runCall={runCall}
         now={now}
@@ -104,7 +102,7 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
     );
   const user = userEvent.setup();
   const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
-  return { open, click, read, runCall, snapshot, readiness };
+  return { open, click, read, runCall, snapshot };
 }
 
 it("offers the public link only after this browser reaches the active release", async () => {
@@ -330,20 +328,6 @@ it("sends the nested reviewed input and reads its receipt on a lost HTTP reply",
   } finally {
     fetch.mockRestore();
   }
-});
-
-it("checks the exact proposed removal and reviewed impact without committing it", async () => {
-  const { open, click, readiness, runCall } = fixture();
-  open();
-  await click("Review removal");
-  expect(readiness).not.toHaveBeenCalled();
-  await click("Check readiness");
-  expect(readiness).toHaveBeenCalledWith({
-    op: "wire.delete",
-    input: { wireId: direct.id },
-    impactId: "review",
-  });
-  expect(runCall).not.toHaveBeenCalled();
 });
 
 it("withholds the routing Site's address from the tile, metadata reader and Share", async () => {

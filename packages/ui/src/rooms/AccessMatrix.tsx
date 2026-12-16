@@ -827,7 +827,6 @@ export const AccessMatrix = memo(function AccessMatrix({
           now={now}
           runCall={runCall}
           read={store.access}
-          readiness={store.readiness}
           onNewMember={onNewMember}
           initial={sharing === "open" ? undefined : sharing}
           onClose={() => setSharing(null)}

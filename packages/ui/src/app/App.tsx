@@ -1,4 +1,3 @@
-import { ReadinessCheck } from "../rooms/ReadinessCheck.tsx";
 import { SiteReleases } from "../rooms/site-face.ts";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
@@ -1141,8 +1140,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 recovery={
                   source.release ? (
                     <SiteRecovery
-                      reviewStorage={snapshot.admin}
-                      readiness={source.readiness}
                       key={snapshot.viewer}
                       kernel={store.run}
                       plugin={source.release}
@@ -1842,8 +1839,6 @@ function CardPanel({
         </div>
         {site && source.release && (
           <SiteRecovery
-            reviewStorage={snapshot.admin}
-            readiness={source.readiness}
             key={snapshot.viewer}
             kernel={store.run}
             plugin={source.release}
@@ -1893,14 +1888,6 @@ function CardPanel({
             stats={source.panels.stats}
             health={health ?? null}
             read={statsRead(graph, snapshot.viewer, card.id, "compose.stats", now)}
-          />
-        )}
-        {source.readiness && machine && (
-          <ReadinessCheck
-            key={JSON.stringify([snapshot.viewer, snapshot.connections?.[card.id]?.generation])}
-            label="Run a command"
-            check={source.readiness}
-            call={{ op: "exec.run", input: { cardId: card.id } }}
           />
         )}
         <CardAbout
@@ -2016,22 +2003,6 @@ function CardPanel({
             startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
         )}
-        {source.readiness &&
-          site &&
-          !snapshot.reservedSites?.includes(card.id) &&
-          card.placeId === PLACE_EDGE_ID &&
-          !snapshot.siteReleases[card.id] && (
-            <ReadinessCheck
-              key={snapshot.viewer}
-              label="Publish front page"
-              check={source.readiness}
-              reviewStorage={snapshot.admin}
-              call={{
-                op: "files.publish",
-                input: { cardId: card.id, path: "index.html", contentType: "text/html; charset=utf-8" },
-              }}
-            />
-          )}
         {driver === "site" &&
           card.placeId === PLACE_EDGE_ID &&
           snapshot.pauseMode === "off" &&
@@ -2041,14 +2012,14 @@ function CardPanel({
           }).kind !== "deny" &&
           (site && snapshot.reservedSites?.includes(card.id) ? (
             <p className="muted">
-              This Site has no active release. Continue in Activity or deploy to this Card from the original
-              project. A new drop creates another Card.
+              This Site has no active release. Deploy to this Card from the original project. A new drop
+              creates another Card.
             </p>
           ) : site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
-          ) : site && snapshot.siteStorageBound === false ? null : (
+          ) : (
             <FileViewer
-              key={`upload:${card.id}`}
+              key={card.id}
               frontPage={site}
               onUpload={(file) => source.upload(card.id, file, site ? "index.html" : null)}
             />

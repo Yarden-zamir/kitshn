@@ -24,6 +24,7 @@ export function readinessResult(data: unknown): Readiness {
     !Object.hasOwn(readinessLabel, answer.decision) ||
     typeof answer.message !== "string" ||
     (answer.approverId !== undefined && typeof answer.approverId !== "string") ||
+    (answer.approverName !== undefined && typeof answer.approverName !== "string") ||
     typeof answer.reason !== "string" ||
     typeof answer.action !== "string" ||
     !Number.isFinite(answer.checkedAt) ||

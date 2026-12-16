@@ -60,7 +60,7 @@ function fixture(wires: Wire[] = [], pause = "off") {
     deployment: () => ({ host: "map.example.com", zone: "example.com", version: "test" }),
   } as unknown as IntrospectSource);
   registry = createRegistry([...plugins, files]);
-  async function check(call: object, viewer = "alice", now = 100) {
+  async function check(call: object, viewer = "alice", now = 100, passkey = false) {
     const outcome = await runOp(
       {
         sql,
@@ -68,7 +68,7 @@ function fixture(wires: Wire[] = [], pause = "off") {
           throw new Error("Unexpected write");
         },
       },
-      { memberId: M(viewer), passkey: false, preview: false, ask: NO_ASK_HINT, plugin: null },
+      { memberId: M(viewer), passkey, preview: false, ask: NO_ASK_HINT, plugin: null },
       "state.readiness",
       { _passive: true, call },
       now,
@@ -179,6 +179,34 @@ describe("state.readiness", () => {
       ),
     ).toMatchObject({ decision: "passkey" });
     expect(await fixture([], "pause").check(publish)).toMatchObject({ reason: "paused" });
+  });
+  it("offers proof only when the operation can proceed with that caller's proof", async () => {
+    const { check } = fixture([
+      wire("restricted", onCard("menu"), "bob", { level: "control", needsPasskey: true, asks: "alice" }),
+      wire("proof", onCard("box"), "bob", { level: "control", needsPasskey: true }),
+    ]);
+    for (const proof of [false, true])
+      expect(await check(publish, "bob", 100, proof)).toMatchObject({
+        decision: "refused",
+        reason: "direct-upload",
+      });
+    expect(await check(run, "bob")).toMatchObject({ decision: "passkey" });
+    expect(await check(run, "bob", 100, true)).toMatchObject({ reason: "check-unavailable" });
+    const direct = fixture([wire("proof", onCard("menu"), "bob", { level: "control", needsPasskey: true })]);
+    expect(await direct.check(publish, "bob")).toMatchObject({ decision: "passkey" });
+    expect(await direct.check(publish, "bob", 100, true)).toMatchObject({ decision: "ready" });
+  });
+  it("directs only an owner to manage storage", async () => {
+    const { check, disableStorage } = fixture([wire("publish", onCard("menu"), "ci", { level: "control" })]);
+    disableStorage();
+    expect(await check(publish)).toMatchObject({
+      decision: "owner",
+      message: expect.stringMatching(/^Open Settings/),
+    });
+    expect(await check(publish, "ci")).toMatchObject({
+      decision: "owner",
+      message: expect.stringMatching(/^Ask an owner/),
+    });
   });
   it("leaves library replacement to its byte-bound approval path", async () => {
     const { check } = fixture([wire("delegate", onCard("app"), "bob", { level: "control", asks: "alice" })]);

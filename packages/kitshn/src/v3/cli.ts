@@ -1836,7 +1836,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case "access":
         return await access(client, mcp, io, rest, values);
       case "ready":
-        return await ready(client, mcp, io, rest, values.json);
+        return await ready(client, mcp, io, rest, values);
       case "ls":
       case "show":
       case "whoami":
