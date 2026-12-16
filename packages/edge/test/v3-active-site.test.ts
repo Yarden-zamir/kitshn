@@ -1107,6 +1107,67 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const rows = (body: Record<string, unknown>) => body["rows"] as Array<Record<string, unknown>>;
 
 describe("an Active Site collection", () => {
+  it("returns one durable change ID across concurrent configuration retries", async () => {
+    const { cardId } = await board("config-retry", { collections: { tasks: {} } });
+    const requestId = "configure-once";
+    const input = {
+      cardId,
+      active: { collections: { tasks: { shape: { fields: { title: { type: "string" } } } } } },
+    };
+    const configure = async () =>
+      (await (
+        await dev("/op/site.configure", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-kitshn-request-id": requestId },
+          body: JSON.stringify(input),
+        })
+      ).json()) as OpBody;
+    const [a, b] = await Promise.all([configure(), configure()]);
+    expect(a.ok, JSON.stringify(a)).toBe(true);
+    expect(b).toEqual(a);
+    expect(await configure()).toEqual(a);
+    expect((await op("command.status", { requestId })).data).toMatchObject({
+      outcome: "confirmed",
+      result: a.data,
+    });
+  });
+  it("checks stored rows before tightening a shape and validates every writer", async () => {
+    const { host, cardId, emails } = await board("row-shape", { collections: { tasks: {} } });
+    const path = "/_kitshn/data/tasks";
+    const active = {
+      collections: {
+        tasks: {
+          shape: { fields: { title: { type: "string" }, done: { type: "boolean", optional: true } } },
+        },
+      },
+      inbound: { task: { auth: "wire", target: { kind: "collection", collection: "tasks" } } },
+    };
+    const configure = () => op("site.configure", { cardId, active });
+    expect((await write(host, path + "?id=old", emails.ana, "POST", { title: 42 })).status).toBe(201);
+    expect((await configure()).error?.message).toContain("data.title");
+    expect((await write(host, path + "/old", emails.ana, "PATCH", { title: "one" })).status).toBe(200);
+    const changed = await configure();
+    expect(changed.ok, JSON.stringify(changed)).toBe(true);
+    expect((await write(host, path, emails.ana, "POST", {})).status).toBe(400);
+    expect((await write(host, path + "/old", emails.ana, "PATCH", { done: true })).status).toBe(200);
+    expect((await write(host, path + "/old", emails.ana, "PATCH", { title: null })).status).toBe(400);
+    expect((await write(host, "/_kitshn/in/task", emails.ana, "POST", { title: false })).status).toBe(400);
+    const invalid = await op("site.rows_mutate", {
+      cardId,
+      collection: "tasks",
+      action: "create",
+      data: { title: "x", privatekey: "privatevalue" },
+    });
+    expect(invalid.error?.code).toBe("invalid");
+    expect(JSON.stringify(invalid)).not.toMatch(/privatekey|privatevalue/);
+    const row = (await json(await visit(host, path + "/old", emails.ana))).body;
+    const restore = await op("site.import", {
+      cardId,
+      snapshot: { version: 1, rows: [{ ...row, data: { title: 1 } }] },
+    });
+    expect(restore.error?.message).toContain("data.title");
+    expect((await json(await visit(host, path + "/old", emails.ana))).body).toEqual(row);
+  });
   it("limits creation per visitor and collection, while edits and other collections stay available", async () => {
     const requests = {
       rules: { create: "view" },

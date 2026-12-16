@@ -135,7 +135,14 @@ export class MachinePolicy {
       access.replace(policy.teamDomain, policy.cards);
       reach.replace(view.peers);
     }
-    grants.replace(tables, String(policy.revision), current.places, deadline);
+    grants.replace(
+      tables,
+      String(policy.revision),
+      current.places,
+      deadline,
+      policy.issuedAt,
+      policy.revision,
+    );
     if (!view) return;
     this.#revoked = view.revoked;
     if (view.revoked === null || view.revoked.length > 0) close(view.revoked, false);

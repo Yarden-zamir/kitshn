@@ -50,6 +50,14 @@ export async function checkDiskQuotas(
     data.sql.all("UPDATE rows SET updated_at=2 WHERE id='old'");
     expect(data.listRows({ ...view, cursor: first.cursor })).toHaveProperty("problem");
     expect(count()).toBe(2);
+    const shape = { fields: { title: { type: "string" } } } as const;
+    expect(data.checkShapes({ items: shape })).toContain("data.title");
+    expect(data.checkShapes({ other: shape })).toBeNull();
+    expect(data.writeRow({ ...base, shape, change: { kind: "create", id: "bad", data: {} } })).toMatchObject({
+      ok: false,
+      reason: "invalid",
+    });
+    expect(count()).toBe(2);
     expect(data.writeRow({ ...base, change: { kind: "delete", id: "second" } }).ok).toBe(true);
     expect(count()).toBe(1);
     expect(data.recordUpload({ ...data.getUpload("file")!, id: "second" }, 9)).toBe("quota");

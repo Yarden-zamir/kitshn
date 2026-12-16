@@ -29,6 +29,7 @@ import {
   uploadRulesOf,
   viewOf,
   type ActiveConfig,
+  rowShapeProblem,
   type ActiveSiteBackend,
   type IfMatch,
   type KvChange,
@@ -57,7 +58,12 @@ export interface SiteConfig {
   /** Whether a Member exists, for the recipients of `notify`. */
   readonly memberExists: (memberId: string) => boolean;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
-  readonly configure: (cardId: CardId, active: ActiveConfig, memberId: MemberId) => Promise<string>;
+  readonly configure: (
+    cardId: CardId,
+    active: ActiveConfig,
+    memberId: MemberId,
+    authorize: (commit: () => string) => string,
+  ) => Promise<string>;
 }
 
 /** `state` is the document of `/_kitshn/state`; any other key is a shared KV key. */
@@ -174,7 +180,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
     if (collections === undefined || !Object.hasOwn(collections, name))
       throw new PluginError("not-found", `The site ${cardId} has no collection ${name} (site.configure).`);
     const collection = collections[name]!;
-    return { rules: rulesOf(collection), indexes: collection.indexes ?? [] };
+    return { rules: rulesOf(collection), indexes: collection.indexes ?? [], shape: collection.shape };
   }
 
   /**
@@ -242,7 +248,16 @@ export function sitePlugin(config: SiteConfig): Plugin {
         async run(context, input) {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
           const active = withGrants(input.cardId, input.active, context.caller.memberId);
-          return { changeId: await config.configure(input.cardId, active, context.caller.memberId) };
+          return {
+            changeId: await config.configure(input.cardId, active, context.caller.memberId, (commit) => {
+              if (!context.authorizeSiteCommit)
+                throw new PluginError("refused", "Missing Site authorization.");
+              return context.authorizeSiteCommit(() => {
+                withGrants(input.cardId, input.active, context.caller.memberId);
+                return commit();
+              });
+            }),
+          };
         },
       }),
       deliveries: callOp({
@@ -380,7 +395,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("use"),
         ask: { text: "{action} a row of the collection {collection} of {card}" },
         async run(context, input) {
-          const { rules, indexes } = collectionOf(input.cardId, input.collection);
+          const { rules, indexes, shape } = collectionOf(input.cardId, input.collection);
           const change: RowChange =
             input.action === "create"
               ? { kind: "create", id: input.id ?? null, data: input.data }
@@ -392,6 +407,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
           const result = await backendOf(input.cardId).writeRow(
             {
+              ...(shape ? { shape } : {}),
               collection: input.collection,
               change,
               ifMatch: ifMatchOf(ifVersion),
@@ -516,7 +532,16 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("control"),
         ask: { text: "replace the data of {card} with an import" },
         async run(_context, input) {
-          activeOf(input.cardId);
+          const active = activeOf(input.cardId);
+          for (const row of input.snapshot.rows ?? []) {
+            const shape =
+              active.collections && Object.hasOwn(active.collections, row.collection)
+                ? active.collections[row.collection]?.shape
+                : undefined;
+            if (!shape) continue;
+            const problem = rowShapeProblem(shape, row.data);
+            if (problem) throw new PluginError("invalid", `Import into ${row.collection} failed. ${problem}`);
+          }
           const problem = await backendOf(input.cardId).importSite(input.snapshot);
           if (problem !== null) throw new PluginError("invalid", problem.problem);
           return { kv: input.snapshot.kv?.length ?? 0, rows: input.snapshot.rows?.length ?? 0 };

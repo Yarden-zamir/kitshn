@@ -6,7 +6,7 @@
 // Kept releases make `site.rollback` a swap of the link. A site with the `data` capability also answers `/_kitshn/*`
 // from its `site.db` (`site-active.ts`); a site without it opens no SQLite file.
 import { createHash } from "node:crypto";
-import { type CardId, jobSpecHash, RELEASE_TAG } from "@kitshn/core/client";
+import { type CardId, jobSpecHash, RELEASE_TAG, canonicalJson } from "@kitshn/core/client";
 import { Schema } from "effect";
 import {
   existsSync,
@@ -21,7 +21,14 @@ import {
   symlinkSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { ACTIVE_PREFIX } from "@kitshn/core/active-site";
+import {
+  ACTIVE_PREFIX,
+  RowShapeSchema,
+  SLUG_PATTERN,
+  MAX_COLLECTIONS,
+  rowShapes,
+  type ShapeChange,
+} from "@kitshn/core/active-site";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
@@ -269,10 +276,33 @@ export function sitePlugin({
   >();
   /** The open `site.db` of each site with `data`, opened at its first `/_kitshn/*` request. */
   const backends = new Map<CardId, MachineSiteBackend>();
+  // A preflight of a new static Site must not create an empty database or backup.
+  const pendingFile = (cardId: CardId) => join(siteFolderOf(data, cardId), "pending-shapes.json");
+  const pendingEmpty = (cardId: CardId) => readJson<ShapeChange | null>(pendingFile(cardId), null);
+  function settle(cardId: CardId, backend: MachineSiteBackend) {
+    const pending = backend.data.pendingShapes;
+    if (!pending) return;
+    const latest = activeConfigOfGrants(grants, cardId);
+    if (latest && pending.policyRevision !== undefined && grants.policyRevision > pending.policyRevision)
+      backend.data.settleShapes(pending, rowShapes(latest), grants.policyIssuedAt);
+  }
   const backendOf = (cardId: CardId) => {
     let backend = backends.get(cardId);
     if (backend === undefined) {
       backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId);
+      try {
+        const pending = pendingEmpty(cardId);
+        if (pending) {
+          // Persist the guard before unlinking. Repeating the transfer on restart is safe.
+          const problem = backend.data.prepareShapes(pending);
+          if (problem) throw new Error(problem);
+          rmSync(pendingFile(cardId), { force: true });
+        }
+        settle(cardId, backend);
+      } catch (error) {
+        backend.close();
+        throw error;
+      }
       backends.set(cardId, backend);
     }
     return backend;
@@ -291,7 +321,10 @@ export function sitePlugin({
       const backend = backends.get(cardId);
       if (backend === undefined) continue;
       if (activeConfigOfGrants(grants, cardId) === null) closeBackend(cardId);
-      else backend.closeSockets();
+      else {
+        settle(cardId, backend);
+        backend.closeSockets();
+      }
     }
   });
 
@@ -307,6 +340,7 @@ export function sitePlugin({
     const visit = await visitOf(grants, access, cardId, config, visible, keys);
     if (visit === null) return null;
     const backend = backendOf(cardId);
+    settle(cardId, backend);
     const response = await serveActive(visible, visit, backend);
     const viewer = upgradeOf(response);
     if (viewer === undefined) return response;
@@ -524,6 +558,54 @@ export function sitePlugin({
             return { code: 1, signal: null };
           }
           return deploy(cardId, input, io);
+        },
+      },
+      "site.check_shapes": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "site.check_shapes");
+          const shapes = Schema.Record(
+            Schema.String.check(Schema.isPattern(SLUG_PATTERN)),
+            RowShapeSchema,
+          ).check(Schema.isMaxProperties(MAX_COLLECTIONS));
+          const request = decode(
+            Schema.Struct({
+              siteId: Schema.String,
+              before: shapes,
+              after: shapes,
+              policyRevision: Schema.Int,
+              startedAt: Schema.Int,
+              deadline: Schema.Int,
+            }),
+            context.input,
+          );
+          if (
+            request.siteId !== cardId ||
+            request.deadline <= request.startedAt ||
+            request.policyRevision <= 0 ||
+            grants.policyRevision > request.policyRevision
+          )
+            throw new Error("Invalid Site validation request.");
+          const change = request;
+          if (!hasDatabase(siteDataOf(siteFolderOf(data, cardId)))) {
+            const prior = pendingEmpty(cardId);
+            if (
+              prior &&
+              prior.deadline > change.startedAt &&
+              canonicalJson(prior.after) !== canonicalJson(change.before) &&
+              canonicalJson(prior.after) !== canonicalJson(change.after)
+            )
+              return { problem: "Another row policy change is in progress." };
+            writeJson(pendingFile(cardId), change);
+            return { problem: null };
+          }
+          const existing = backends.has(cardId);
+          try {
+            return { problem: backendOf(cardId).data.prepareShapes(change) };
+          } finally {
+            if (!existing) closeBackend(cardId);
+          }
         },
       },
       "site.release_ready": {

@@ -1051,6 +1051,16 @@ export type AdapterOperations = {
           };
           readonly collections?: {
             readonly [x: string]: {
+              readonly shape?: {
+                readonly fields: {
+                  readonly [x: string]: {
+                    readonly type: "string" | "number" | "boolean";
+                    readonly optional?: boolean;
+                    readonly nullable?: boolean;
+                  };
+                };
+                readonly allowExtra?: boolean;
+              };
               readonly rules?: {
                 readonly read?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly create?: "view" | "use" | "control" | "none";
@@ -1169,6 +1179,16 @@ export type AdapterOperations = {
           };
           readonly collections?: {
             readonly [x: string]: {
+              readonly shape?: {
+                readonly fields: {
+                  readonly [x: string]: {
+                    readonly type: "string" | "number" | "boolean";
+                    readonly optional?: boolean;
+                    readonly nullable?: boolean;
+                  };
+                };
+                readonly allowExtra?: boolean;
+              };
               readonly rules?: {
                 readonly read?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly create?: "view" | "use" | "control" | "none";
@@ -1286,6 +1306,16 @@ export type AdapterOperations = {
           };
           readonly collections?: {
             readonly [x: string]: {
+              readonly shape?: {
+                readonly fields: {
+                  readonly [x: string]: {
+                    readonly type: "string" | "number" | "boolean";
+                    readonly optional?: boolean;
+                    readonly nullable?: boolean;
+                  };
+                };
+                readonly allowExtra?: boolean;
+              };
               readonly rules?: {
                 readonly read?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly create?: "view" | "use" | "control" | "none";
@@ -1515,6 +1545,16 @@ export type AdapterOperations = {
         };
         readonly collections?: {
           readonly [x: string]: {
+            readonly shape?: {
+              readonly fields: {
+                readonly [x: string]: {
+                  readonly type: "string" | "number" | "boolean";
+                  readonly optional?: boolean;
+                  readonly nullable?: boolean;
+                };
+              };
+              readonly allowExtra?: boolean;
+            };
             readonly rules?: {
               readonly read?: "view" | "use" | "control" | "author" | "author | control" | "none";
               readonly create?: "view" | "use" | "control" | "none";
