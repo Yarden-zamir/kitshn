@@ -203,7 +203,7 @@ export function WireEditor(props: WireEditorProps) {
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
   const [expiry, setExpiry] = useState<Expiry>(
     wire
-      ? wire.endsAt !== null && wire.endsAt <= now
+      ? props.review && wire.endsAt !== null && wire.endsAt <= now
         ? "custom"
         : "keep"
       : props.invite
@@ -252,8 +252,9 @@ export function WireEditor(props: WireEditorProps) {
   };
   /** A quick change of the end time of the existing Wire, sent at once. */
   const setEnd = (endsAt: number | null) => {
-    if (wire)
-      props.onSend({ name: "wire.set", input: wireSetInput(target, wire.id, { ...fieldsOf(wire), endsAt }) });
+    if (!wire) return;
+    props.onSend({ name: "wire.set", input: wireSetInput(target, wire.id, { ...fieldsOf(wire), endsAt }) });
+    if (props.review) props.onClose();
   };
 
   const dismiss = (
