@@ -32,17 +32,17 @@
   overflow-wrap: anywhere;
 }
 .drop-preview > div {
-  height: clamp(5rem, 15dvh, 9rem);
+  height: clamp(7rem, 16dvh, 9rem);
   overflow: hidden;
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
   background: white;
 }
 .drop-preview iframe {
-  width: 200%;
-  height: 200%;
+  width: 250%;
+  height: 250%;
   border: none;
-  transform: scale(0.5);
+  transform: scale(0.4);
   transform-origin: top left;
   pointer-events: none;
 }

@@ -5,7 +5,7 @@ import type { DropCandidate } from "./types.ts";
 type Preview = NonNullable<DropCandidate["preview"]>;
 const MAX_BYTES = 128 * 1024;
 const elements = new Set(
-  "style main header nav footer article aside section div span h1 h2 h3 h4 h5 h6 p a b strong i em small s u mark sub sup br hr ol ul li dl dt dd blockquote pre code figure figcaption table caption thead tbody tfoot tr th td button".split(
+  "style main header nav footer article aside section div span h1 h2 h3 h4 h5 h6 p a b strong i em small s u mark sub sup br hr ol ul li dl dt dd blockquote pre code figure figcaption table caption thead tbody tfoot tr th td output button".split(
     " ",
   ),
 );

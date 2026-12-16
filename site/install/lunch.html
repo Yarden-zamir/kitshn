@@ -42,14 +42,13 @@
   <body>
     <main>
       <h1>Where should we eat?</h1>
-      <output></output>
+      <output>Falafel</output>
       <button type="button">Pick another</button>
     </main>
     <script>
-      // Change these to your favorite places.
-      const choices = ["Falafel", "Tacos", "Noodles", "Pizza"];
       const result = document.querySelector("output");
-      result.textContent = choices[0];
+      // Edit the first choice above and the rest here.
+      const choices = [result.textContent, "Tacos", "Noodles", "Pizza"];
       document.querySelector("button").onclick = () => {
         const others = choices.filter((choice) => choice !== result.textContent);
         result.textContent = others[Math.floor(Math.random() * others.length)] ?? choices[0];

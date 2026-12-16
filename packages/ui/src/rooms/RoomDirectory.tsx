@@ -1,5 +1,5 @@
 import type { Room, RoomId } from "@kitshn/core/client";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { RoomSwatch } from "./EntityText.tsx";
 import { roomBranches, roomPath } from "../primitives/room-path.tsx";
@@ -90,6 +90,9 @@ export function RoomSelect({
   const [expanded, setOpen] = useState(false);
   const open = expanded && !disabled && rooms.length > 0;
   const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (open) trigger.current?.parentElement?.scrollIntoView({ block: "nearest" });
+  }, [open]);
   const byId = new Map(rooms.map((room) => [room.id, room]));
   const selected = value === null ? undefined : byId.get(value);
   const close = () => {
