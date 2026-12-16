@@ -41,7 +41,10 @@ function fixture(wires: Wire[] = [], pause = "off") {
   const machine = vi.fn<() => { connection?: import("@kitshn/core").MachineConnection }>(() => ({
     connection: { agent: "connected", generation: "g", lastSeen: null, tunnel: null },
   }));
-  const inspectRelease = vi.fn(() => ({ state: "routing" as const, routedAt: null as number | null }));
+  const inspectRelease = vi.fn<() => Awaited<ReturnType<import("./release.ts").InspectRelease>>>(() => ({
+    state: "routing",
+    routedAt: null,
+  }));
   const storage = vi.fn();
   const files = filesPlugin({
     cards: { get: (id) => snapshot.cards.get(id) ?? null },
@@ -176,6 +179,21 @@ describe("state.readiness", () => {
       ),
     ).toMatchObject({ decision: "passkey" });
     expect(await fixture([], "pause").check(publish)).toMatchObject({ reason: "paused" });
+  });
+  it("leaves library replacement to its byte-bound approval path", async () => {
+    const { check } = fixture([wire("delegate", onCard("app"), "bob", { level: "control", asks: "alice" })]);
+    expect(await check({ op: "files.publish", input: { cardId: "app" } }, "bob")).toMatchObject({
+      decision: "unknown",
+      reason: "unsupported",
+    });
+  });
+  it("never recommends a passkey to a token and distinguishes missing storage", async () => {
+    const { check, inspectRelease } = fixture([wire("read", onCard("menu"), "ci")]);
+    inspectRelease.mockReturnValue({ state: "caller-proof" });
+    expect(await check(release, "ci")).toMatchObject({ reason: "missing-access" });
+    expect(await check(release)).toMatchObject({ decision: "passkey" });
+    inspectRelease.mockReturnValue({ state: "storage" });
+    expect(await check(release)).toMatchObject({ decision: "owner", reason: "storage" });
   });
   it("keeps stale route evidence separate from request time", async () => {
     const { check, inspectRelease } = fixture();

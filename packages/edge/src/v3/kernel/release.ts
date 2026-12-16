@@ -263,7 +263,7 @@ export type InspectRelease = (
   input: Ref,
 ) => Promise<
   | { state: ReleaseRow["state"]; routedAt: number | null }
-  | { state: "busy" | "unavailable" | "changed" | "caller-proof" }
+  | { state: "busy" | "unavailable" | "changed" | "caller-proof" | "storage" }
 >;
 
 export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: InspectRelease } {
@@ -1009,6 +1009,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           if ((await jobSpecHash(snapshot(graph, card))) !== plan.before) return { state: "changed" };
         } else if (!row.current) return { state: "changed" };
         if (inFlight.has(input.cardId)) return { state: "busy" };
+        if (row.state !== "confirmed") {
+          config.validateHostnames?.(card.id, plan.hostnames);
+          if (row.state === "staging" || row.state === "activating") {
+            if (plan.placeId === PLACE_EDGE_ID && !bucket) return { state: "storage" };
+            if (plan.placeId !== PLACE_EDGE_ID && (!bridge || (plan.retire && !plan.tunnelId)))
+              return { state: "changed" };
+          }
+        }
         return { state: row.state, routedAt: row.routed_at };
       } catch (error) {
         if (error instanceof PluginError)

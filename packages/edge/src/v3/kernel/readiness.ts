@@ -151,7 +151,7 @@ const reasons = {
     "review-machine",
     "The agent is connected. A Session route check is unavailable for this Member or agent.",
   ],
-  "session-config": ["owner", "review-machine", "Ask the owner to check Session setup."],
+  "session-config": ["owner", "review-machine", "Ask the owner to check interactive Session setup."],
   "route-unknown": [
     "unknown",
     "check-route",
@@ -278,7 +278,11 @@ export const readiness = (source: IntrospectSource) =>
         if (!call.input.revision) return answer("revision");
         if (!source.inspectRelease) return answer("unsupported");
         const release = await source.inspectRelease(caller, { cardId, revision: call.input.revision });
-        if (release.state === "caller-proof") return answer("caller-proof", ["release-owner"]);
+        if (release.state === "caller-proof")
+          return answer(canUsePasskey(member.verifier) ? "caller-proof" : "missing-access", [
+            "release-owner",
+          ]);
+        if (release.state === "storage") return answer("storage", ["release-owner"]);
         if (release.state === "unavailable" || release.state === "changed" || release.state === "busy")
           return answer(release.state);
         const effects: typeof Output.Type.unconfirmed =
@@ -299,12 +303,13 @@ export const readiness = (source: IntrospectSource) =>
         return answer(release.state, ["release-owner"], effects, at);
       }
       if (call.op === "files.publish") {
+        // Single-file replacements have a separate byte-bound approval path.
+        if (siteFile(target) !== null) return answer("unsupported");
         const issue = access(
           publishGate.requires({ cardId }).map((need) => ({ ...need, op: call.op })),
           true,
         );
         if (issue) return issue;
-        if (siteFile(target) !== null) return answer("unsupported");
         if (workloadDriver(target) !== "site" || target.placeId !== PLACE_EDGE_ID)
           return answer("destination");
         if (!call.input.path) return answer("path");
