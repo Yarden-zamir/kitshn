@@ -22,6 +22,7 @@ import "./site-recovery.css";
 
 type Props = Pick<DropOps, "kernel"> & {
   plugin: typeof callPluginOpWithPasskey;
+  reviewStorage?: boolean;
   readiness?: CheckReadiness | undefined;
   viewer: string;
   cardId: CardId | null;
@@ -354,6 +355,7 @@ function ReleaseRow({
       {props.readiness && revision && cardId && !stopped && !review && (
         <ReadinessCheck
           label="Activate release"
+          reviewStorage={props.reviewStorage === true}
           check={props.readiness}
           call={{ op: "release.activate", input: { cardId, revision } }}
         />

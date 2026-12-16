@@ -260,7 +260,7 @@ export type InspectRelease = (
   input: Ref,
 ) => Promise<
   | { state: ReleaseRow["state"]; routedAt: number | null }
-  | { state: "busy" | "unavailable" | "changed" | "caller-proof" | "storage" }
+  | { state: "busy" | "unavailable" | "changed" | "caller-proof" | "storage" | "disconnected" }
 >;
 
 export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: InspectRelease } {
@@ -1040,8 +1040,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           config.validateHostnames?.(card.id, plan.hostnames);
           if (row.state === "staging" || row.state === "activating") {
             if (plan.placeId === PLACE_EDGE_ID && !bucket) return { state: "storage" };
-            if (plan.placeId !== PLACE_EDGE_ID && (!bridge || (plan.retire && !plan.tunnelId)))
-              return { state: "changed" };
+            if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
+              return { state: "disconnected" };
+            if (plan.placeId !== PLACE_EDGE_ID && plan.retire && !plan.tunnelId) return { state: "changed" };
           }
         }
         return { state: row.state, routedAt: row.routed_at };
