@@ -48,9 +48,15 @@ export interface JobsSource {
 
 export const httpJobs: JobsSource = {
   list: (cardId) => callExecOp("jobs.list", { cardId }),
-  output: (cardId, jobId, from, opts) => callExecOp("jobs.output", { cardId, jobId, from }, opts),
-  attach: (cardId, jobId, key, opts) => callExecOp("jobs.attach", { cardId, jobId, key }, opts),
-  stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, opts),
+  output: (cardId, jobId, from, opts) =>
+    callExecOp(
+      "jobs.output",
+      { cardId, jobId, from },
+      { ...opts, interactive: from.out === 0 && from.err === 0 },
+    ),
+  attach: (cardId, jobId, key, opts) =>
+    callExecOp("jobs.attach", { cardId, jobId, key }, { ...opts, interactive: true }),
+  stop: (cardId, jobId, opts) => callExecOp("jobs.stop", { cardId, jobId }, { ...opts, interactive: true }),
   sessions: httpSessions,
 };
 

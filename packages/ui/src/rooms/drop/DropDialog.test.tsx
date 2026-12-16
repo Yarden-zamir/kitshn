@@ -41,6 +41,22 @@ function setup(candidates: readonly DropCandidate[]) {
 }
 
 describe("DropDialog", () => {
+  it("keeps the address optional and offers all visible domains without deploying", async () => {
+    const site = choice({
+      id: "files:site",
+      label: "Site",
+      optionalInput: ["hostname"],
+      suggestHostnames: () => ["lunch.example.org", "lunch.example.net"],
+    });
+    const { user } = setup([site]);
+    const address = screen.getByLabelText("Address (optional)") as HTMLInputElement;
+    expect(address.value).toBe("");
+    await user.click(screen.getByText("Suggested addresses (2)"));
+    await user.click(screen.getByRole("button", { name: "Use lunch.example.net" }));
+    expect(address.value).toBe("lunch.example.net");
+    expect(document.activeElement).toBe(address);
+    expect(site.run).not.toHaveBeenCalled();
+  });
   it("omits missing address help on an unavailable Site", () => {
     setup([choice({ id: "files:site", optionalInput: ["hostname"], unavailable: "Too many files." })]);
     expect(screen.getByPlaceholderText("app.example.com").hasAttribute("aria-describedby")).toBe(false);
@@ -56,8 +72,8 @@ describe("DropDialog", () => {
           candidates={[candidate]}
           roomId={ROOM}
           rooms={[
-            { id: ROOM, name: "Team" },
-            { id: open, name: "Open" },
+            { id: ROOM, parentRoomId: null, name: "Team" },
+            { id: open, parentRoomId: null, name: "Open" },
           ]}
           publicRooms={new Set([open])}
           audienceComplete
@@ -67,6 +83,7 @@ describe("DropDialog", () => {
         />,
       );
       expect(screen.getByText(/inherits existing access/)).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Team" }));
       await user.click(screen.getByRole("button", { name: "Open" }));
       expect(screen.getByText(/Everyone can view/)).toBeTruthy();
       expect(candidate.run).not.toHaveBeenCalled();
@@ -79,7 +96,7 @@ describe("DropDialog", () => {
         <DropDialog
           candidates={[choice({ id })]}
           roomId={ROOM}
-          rooms={[{ id: ROOM, name: "Team" }]}
+          rooms={[{ id: ROOM, parentRoomId: null, name: "Team" }]}
           ops={ops}
           onDone={vi.fn()}
           onClose={vi.fn()}
@@ -205,4 +222,35 @@ describe("DropDialog", () => {
     expect(screen.getByText("Use a lower-case name such as app.example.com.")).toBeTruthy();
     expect(run).not.toHaveBeenCalled();
   });
+});
+
+it("explains alternatives without selecting on focus or hover and keeps a disabled tap passive", async () => {
+  const file = choice({});
+  const app = choice({
+    id: "app",
+    label: "App",
+    description: "Run on a machine.",
+    needsInput: ["machine", "hostname"],
+    machines: [machine("one"), machine("two")],
+  });
+  const blocked = choice({ id: "blocked", label: "Worker", unavailable: "Build first." });
+  const { user } = setup([file, app, blocked]);
+  const alternative = screen.getByRole("button", { name: /App Needs machine, address/ });
+  const visible = (text: string) => screen.getByText(text).closest("[hidden]") === null;
+  await user.hover(alternative);
+  expect(visible(app.description)).toBe(true);
+  await user.unhover(alternative);
+  expect(visible(app.description)).toBe(false);
+  await user.tab({ shift: true });
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(alternative);
+  expect(visible(app.description)).toBe(true);
+  const worker = screen.getByRole("button", { name: /Worker Unavailable/ });
+  await user.pointer({ keys: "[TouchA]", target: worker });
+  expect(visible("Build first.")).toBe(true);
+  await user.click(screen.getByLabelText("Name"));
+  expect(visible("Build first.")).toBe(false);
+  expect(screen.getByRole("button", { name: /File Available/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(file.run).not.toHaveBeenCalled();
+  expect(blocked.run).not.toHaveBeenCalled();
 });

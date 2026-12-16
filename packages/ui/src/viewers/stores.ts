@@ -152,7 +152,9 @@ export function decodeStoreList(value: unknown): StoreList {
 
 export const httpStores: StoresSource = {
   list: async (cardId) =>
-    decodeStoreList(pluginData(await callPluginOpWithPasskey("secrets.list", { cardId }))),
+    decodeStoreList(
+      pluginData(await callPluginOpWithPasskey("secrets.list", { cardId }, null, { interactive: false })),
+    ),
   async read(cardId, key) {
     // One key of either kind: `secrets.inject` reads it under the read op of that key.
     const data = pluginData(await callPluginOpWithPasskey("secrets.inject", { cardId, keys: [key] }));
@@ -189,6 +191,8 @@ export const httpStores: StoresSource = {
         await callPluginOpWithPasskey(
           "stores.consumers",
           candidate === undefined ? { cardId } : { cardId, candidate },
+          null,
+          { interactive: false },
         ),
       ),
     ),

@@ -57,7 +57,7 @@ describe("Big Red Button", () => {
 });
 
 describe("PauseDialog", () => {
-  it("offers the passkey route when the Worker asks for it, and closes once it lands", async () => {
+  it("retries once through the passkey route when the Worker asks for it, and closes once it lands", async () => {
     const answers: OpResult<"pause.set">[] = [
       { ok: false, error: { code: "passkey", message: "This op needs a passkey." } },
       { ok: true, data: { paused: false } },
@@ -66,8 +66,8 @@ describe("PauseDialog", () => {
     const onClose = vi.fn();
     render(<PauseDialog mode="pause" setPause={setPause} onClose={onClose} />);
     await userEvent.click(screen.getByRole("button", { name: "Resume" }));
-    expect(setPause).toHaveBeenLastCalledWith({ paused: false }, false);
-    await userEvent.click(await screen.findByRole("button", { name: "Retry with passkey" }));
+    expect(setPause).toHaveBeenNthCalledWith(1, { paused: false }, false);
+    expect(setPause).toHaveBeenCalledTimes(2);
     expect(setPause).toHaveBeenLastCalledWith({ paused: false }, true);
     expect(onClose).toHaveBeenCalled();
   });

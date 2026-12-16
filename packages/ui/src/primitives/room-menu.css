@@ -1,0 +1,14 @@
+.room-menu-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-inline-start: 2rem;
+  overflow-wrap: anywhere;
+}
+.menu-branch,
+.menu-branch > div {
+  display: grid;
+}
+.menu-branch > div {
+  grid-template-columns: 2rem minmax(0, 1fr);
+}

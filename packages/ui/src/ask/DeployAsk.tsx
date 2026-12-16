@@ -15,6 +15,7 @@ import { Field } from "../primitives/Field.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { cx } from "../primitives/cx.ts";
+import { selectedPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import { AskDoes, AskSays, CallerDetails } from "./AskParts.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
@@ -113,10 +114,10 @@ export function defaultRoom(deploy: DeployPart): RoomPick {
     : { kind: "pick", roomId: deploy.roomId };
 }
 
-const roomName = (deploy: DeployPart, room: RoomPick) =>
-  room.kind === "create"
-    ? room.name
-    : (deploy.rooms.find((each) => each.id === room.roomId)?.name ?? deploy.roomName);
+function roomName(deploy: DeployPart, room: RoomPick) {
+  if (room.kind === "create") return room.name;
+  return selectedPath(deploy.rooms, room.roomId) ?? deploy.roomName;
+}
 
 /** Light checks before the Worker decodes the new Member: one `@` with text around it, and `owner/name`. */
 const isEmail = (text: string) =>
@@ -363,7 +364,7 @@ function FirstDeployAsk(props: DeployAskProps) {
           },
         ]
       : []),
-    ...deploy.rooms.map((each) => ({
+    ...roomMenuItems(deploy.rooms, pickRoom?.id, (each) => ({
       id: each.id,
       label: each.name,
       disabled: !each.canPlace,

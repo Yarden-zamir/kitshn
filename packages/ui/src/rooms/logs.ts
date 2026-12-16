@@ -106,7 +106,7 @@ export interface LogsTransport {
 export type PasskeyOption = Pick<CallOpOptions, "passkey" | "intent">;
 
 export const httpTransport: LogsTransport = {
-  call: (name, input, opts) => callPluginOp(name, input, null, opts),
+  call: (name, input, opts) => callPluginOp(name, input, null, { ...opts, interactive: true }),
   sessions: httpSessions,
   socket: (url) => new WebSocket(url, "trace-v1"),
 };

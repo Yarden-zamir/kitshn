@@ -537,6 +537,7 @@ function deployView(
           return {
             id: room.id,
             name: room.name,
+            parentRoomId: room.parentRoomId,
             canPlace,
             inherited: canPlace ? inheritedAccess(graph, room.id, now) : [],
           };

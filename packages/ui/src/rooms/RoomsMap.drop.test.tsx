@@ -117,6 +117,7 @@ describe("drops from outside the page", () => {
       const picker = form.getByLabelText("Start from a file") as HTMLInputElement;
       const open = vi.spyOn(picker, "click");
       await userEvent.type(form.getByLabelText("Name"), "Today");
+      await userEvent.click(form.getByRole("button", { name: "Private" }));
       await userEvent.click(form.getByRole("button", { name: "Games" }));
       await userEvent.click(form.getByRole("button", { name: "Choose file" }));
       expect(open).toHaveBeenCalledTimes(1);
@@ -124,7 +125,7 @@ describe("drops from outside the page", () => {
       await screen.findByRole("button", { name: filename.endsWith(".html") ? "Deploy Site" : "Deploy File" });
       const dialog = within(screen.getByRole("dialog", { name: "New Card" }));
       expect((dialog.getByLabelText("Name") as HTMLInputElement).value).toBe("Today");
-      expect(dialog.getByRole("button", { name: "Games" }).getAttribute("aria-pressed")).toBe("true");
+      expect(dialog.getByRole("button", { name: "Games", expanded: false })).toBeTruthy();
       await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
       expect(call).not.toHaveBeenCalled();
     },
@@ -306,7 +307,8 @@ describe("drops from outside the page", () => {
     dragOver(media, dt);
     expect(pill()).toBe("Drop into Media");
     fireEvent.drop(media, { dataTransfer: dt });
-    expect(await screen.findByRole("dialog", { name: "Drop on the map" })).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "Drop on the map" });
+    expect(within(dialog).getByRole("button", { name: "Home lab / Media", expanded: false })).toBeTruthy();
   });
 
   it("does not pick the only writable Room when Private is missing from a partial map", async () => {
@@ -442,10 +444,11 @@ describe("drops from outside the page", () => {
     const dialog = await screen.findByRole("dialog", { name: "Drop on the map" });
     const choices = within(dialog).getByRole("group", { name: "Make it" });
     expect(
-      within(within(dialog).getByRole("group", { name: "Room" }))
-        .getByRole("button", { name: "Games" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
+      within(within(dialog).getByRole("group", { name: "Room" })).getByRole("button", {
+        name: "Games",
+        expanded: false,
+      }),
+    ).toBeTruthy();
     await userEvent.click(within(choices).getByRole("button", { name: /^File/ }));
     expect(within(dialog).queryByLabelText("Address (optional)")).toBeNull();
     expect(within(dialog).queryByText(/without a web link/)).toBeNull();

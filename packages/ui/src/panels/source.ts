@@ -216,11 +216,17 @@ export type StatsCallOptions = { readonly passkey?: boolean };
 export const httpStats: StatsSource = {
   compose: async (cardId, window, opts) =>
     pluginData(
-      await callPluginOpWithPasskey("compose.stats", { cardId, window }, null, opts),
+      await callPluginOpWithPasskey("compose.stats", { cardId, window }, null, {
+        ...opts,
+        interactive: opts?.passkey === true,
+      }),
     ) as StatsOpOutput<"compose.stats">,
   place: async (cardId, window, opts) =>
     pluginData(
-      await callPluginOpWithPasskey("place.stats", { cardId, window }, null, opts),
+      await callPluginOpWithPasskey("place.stats", { cardId, window }, null, {
+        ...opts,
+        interactive: opts?.passkey === true,
+      }),
     ) as StatsOpOutput<"place.stats">,
 };
 
@@ -417,6 +423,7 @@ async function act(method: "POST" | "DELETE", path: string, body?: unknown): Pro
           : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
       },
       path.startsWith("/op/passkey/"),
+      method === "POST",
     );
   } catch (error) {
     if (error instanceof OpTransportError) throw new ActRefused(error.message, null);

@@ -613,10 +613,11 @@ describe("topbar + menu", () => {
     const form = await dialog("Add a machine");
     // Even though the demo owner's kitshn Wire needs a passkey, Private stays selected by default.
     expect(
-      within(within(form).getByRole("group", { name: "Room" }))
-        .getByRole("button", { name: "Private" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
+      within(within(form).getByRole("group", { name: "Room" })).getByRole("button", {
+        name: "Private",
+        expanded: false,
+      }),
+    ).toBeTruthy();
     await userEvent.type(within(form).getByLabelText("Name (optional)"), "garage{Enter}");
     expect(call).toHaveBeenLastCalledWith("machine.join", { name: "garage" }, { passkey: true });
     expect((await within(form).findByLabelText("Join command")).textContent).toContain("kjt_demo0001");
@@ -625,6 +626,7 @@ describe("topbar + menu", () => {
 
     await openCreate("Add machine");
     const again = await dialog("Add a machine");
+    await userEvent.click(within(again).getByRole("button", { name: "Private" }));
     await userEvent.click(
       within(within(again).getByRole("group", { name: "Room" })).getByRole("button", { name: "Machines" }),
     );
@@ -674,14 +676,16 @@ describe("topbar + menu", () => {
     await openCreate("New Card");
     const form = await dialog("New Card");
     expect(
-      within(within(form).getByRole("group", { name: "Room" }))
-        .getByRole("button", { name: "Private" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
+      within(within(form).getByRole("group", { name: "Room" })).getByRole("button", {
+        name: "Private",
+        expanded: false,
+      }),
+    ).toBeTruthy();
     await userEvent.click(
       within(within(form).getByRole("group", { name: "Preset" })).getByRole("button", { name: "Vault" }),
     );
     await userEvent.type(within(form).getByLabelText("Name"), "flags");
+    await userEvent.click(within(form).getByRole("button", { name: "Private" }));
     await userEvent.click(
       within(within(form).getByRole("group", { name: "Room" })).getByRole("button", { name: "Games" }),
     );

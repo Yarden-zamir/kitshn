@@ -24,6 +24,8 @@ import {
 } from "@kitshn/core/client";
 import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
+import { RoomDirectory } from "./RoomDirectory.tsx";
+import { roomPath } from "../primitives/room-path.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -41,7 +43,7 @@ import { parseGithubRepo } from "./github-repo.ts";
 import { kernelGate, wireTargetDiff, worstGate, type Gate } from "./impact.ts";
 import { InviteShown } from "./InviteShown.tsx";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
-import { LEVEL_MARK, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
+import { LEVEL_MARK, cardsInside, mapRooms, memberRoomCounts, opsLabel } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore } from "./store.ts";
 import { reachedTargets, signInCandidates } from "./who-model.ts";
@@ -1124,8 +1126,7 @@ export function targetLabel(graph: Graph, target: Target): string {
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
     if (!room) return target.targetId;
-    const parent = room.parentRoomId === null ? undefined : graph.rooms.get(room.parentRoomId);
-    return parent ? `${parent.name} / ${room.name}` : room.name;
+    return roomPath(graph.rooms, room);
   }
   const card = graph.cards.get(target.targetId);
   return card ? cardFace(card).title : target.targetId;
@@ -1134,7 +1135,11 @@ export function targetLabel(graph: Graph, target: Target): string {
 export function TargetChip({ graph, target }: { readonly graph: Graph; readonly target: Target }) {
   if (target.targetKind === "room") {
     const room = graph.rooms.get(target.targetId);
-    return room ? <RoomChip room={room} /> : <span className="mono">{target.targetId}</span>;
+    return room ? (
+      <RoomChip room={room} label={roomPath(graph.rooms, room)} />
+    ) : (
+      <span className="mono">{target.targetId}</span>
+    );
   }
   const card = graph.cards.get(target.targetId);
   if (!card) return <span className="mono">{target.targetId}</span>;
@@ -1282,10 +1287,7 @@ export function TargetPicker(props: {
     }))
     .filter(({ label, target }) => matches(label) && !props.taken.has(targetKey(target)))
     .sort((a, b) => a.label.localeCompare(b.label));
-  const cardCount = (roomId: string) =>
-    [...graph.cards.values()].filter(
-      (card) => card.roomId === roomId || graph.rooms.get(card.roomId)?.parentRoomId === roomId,
-    ).length;
+  const listed = new Set(rooms.map(({ room }) => room.id));
   return (
     <div className="nmw-targets" role="group" aria-label="Add a target">
       <input
@@ -1301,14 +1303,18 @@ export function TargetPicker(props: {
         }}
       />
       <span className="label">Rooms & Folders</span>
-      <div className="pick">
-        {rooms.map(({ room, target, label }) => (
-          <Button key={room.id} size="sm" onClick={() => props.onPick(target)}>
-            {label} <span className="muted mono">{cardCount(room.id)}</span>
-          </Button>
-        ))}
-        {rooms.length === 0 && <span className="muted">No Room matches.</span>}
-      </div>
+      {rooms.length === 0 ? (
+        <span className="muted">No Room matches.</span>
+      ) : (
+        <RoomDirectory searching={needle !== ""} rooms={rooms.map(({ room }) => room)}>
+          {(room) => (
+            <Button size="sm" onClick={() => props.onPick(roomTarget(room.id))}>
+              {room.parentRoomId && !listed.has(room.parentRoomId) ? roomPath(graph.rooms, room) : room.name}{" "}
+              <span className="muted mono">{cardsInside(graph, room.id).length}</span>
+            </Button>
+          )}
+        </RoomDirectory>
+      )}
       <span className="label">Cards</span>
       <div className="pick">
         {cards.map(({ card, target, label }) => (

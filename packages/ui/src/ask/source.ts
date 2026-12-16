@@ -8,7 +8,7 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { KernelReadError, decodeAsk, getJson, isRecord, type KernelAsk } from "../lib/kernel.ts";
-import { callOp, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
+import { callOp, isPasskeyRefusal, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
 import {
   defaultChoice,
@@ -23,6 +23,14 @@ export interface AnswerOptions {
   readonly passkey: boolean;
   /** The page is closing: the request must outlive it. */
   readonly keepalive: boolean;
+}
+
+/** For direct gestures only. Delayed answers need another click before changing routes. */
+export async function answerAsk(source: AskSource, input: AskAnswer, options: AnswerOptions) {
+  const result = await source.answer(input, options);
+  if (!options.passkey && !options.keepalive && isPasskeyRefusal(result))
+    return source.answer(input, { passkey: true, keepalive: false });
+  return result;
 }
 
 export interface AskSource {
@@ -161,8 +169,9 @@ export const httpSource: AskSource = {
     const queue = one === null || pending.some((ask) => ask.id === askId) ? pending : [one, ...pending];
     return queue.map(toAskView);
   },
-  answer: (input, options) => callOp("ask.answer", input, options),
-  revoke: (askId, passkey = false) => callOp("ask.answer", { askId, answer: "revoke" }, { passkey }),
+  answer: (input, options) => callOp("ask.answer", input, { ...options, interactive: true }),
+  revoke: (askId, passkey = false) =>
+    callOp("ask.answer", { askId, answer: "revoke" }, { passkey, interactive: true }),
   probePasskey: () => void probePasskeySession(),
   preparePasskey: preparePasskeyOnClick,
   subscribe(onAsk, opened) {

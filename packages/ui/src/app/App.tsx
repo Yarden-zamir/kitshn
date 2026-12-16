@@ -101,7 +101,7 @@ import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
 import { cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
-import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
+import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
 import { moveCards, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
@@ -165,6 +165,7 @@ interface FilePick {
 
 /** A drop on the map that waits for the person to pick or settle its choice in the drop dialog. */
 interface DropChoice {
+  readonly formats: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
   readonly roomId: RoomId;
   readonly ops: DropOps;
@@ -390,6 +391,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
   const store = useRooms(source, dispatchEvent);
   const loginPrompt = useLoginPrompt();
+  // A silent cookie check lets the next gated action open Access on the original gesture.
+  useEffect(() => {
+    const probe = source.asks.probePasskey;
+    if (!probe) return;
+    probe();
+    window.addEventListener("focus", probe);
+    return () => window.removeEventListener("focus", probe);
+  }, [source]);
   const loadInbox = async (announce: string | null) => {
     // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
     source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
@@ -446,7 +455,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setTheme(next);
   };
   /**
-   * `pause.set` outside the store's batches: its answer may ask for the passkey route, which the dialog offers. The
+   * `pause.set` outside the store's batches: its answer may ask for the passkey route, which the dialog retries once. The
    * topbar shows it as pending until the reload after it lands.
    */
   const setPause: SetPause = (input, passkey) =>
@@ -718,7 +727,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       store.setNotice(null);
       const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
       if (picker) setNewCard(false);
-      setDropChoice({ candidates: plan.candidates, roomId, ops, fromPicker: !!picker });
+      setDropChoice({
+        candidates: plan.candidates,
+        formats: plan.formats,
+        roomId,
+        ops,
+        fromPicker: !!picker,
+      });
       return;
     }
     const { choice } = plan;
@@ -1346,9 +1361,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Suspense fallback={null}>
             <DropDialog
               candidates={dropChoice.candidates}
+              formats={dropChoice.formats}
               fromPicker={dropChoice.fromPicker}
               roomId={dropChoice.roomId}
-              rooms={mapRooms(ready).map((room) => ({ id: room.id, name: roomLabel(ready, room) }))}
+              rooms={mapRooms(ready)}
               publicRooms={publicRoomIds(ready, now)}
               audienceComplete={snapshot?.admin === true}
               ops={dropChoice.ops}

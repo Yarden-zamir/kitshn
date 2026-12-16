@@ -12,7 +12,7 @@ import {
 import { useState, type CSSProperties } from "react";
 import { AskDoes, AskSays, AskWho } from "../ask/AskParts.tsx";
 import { approveInput, defaultChoice } from "../ask/model.ts";
-import type { AskSource } from "../ask/source.ts";
+import { answerAsk, type AskSource } from "../ask/source.ts";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -352,6 +352,7 @@ export function PendingMoveDiff({
   return (
     <div className="pending-diff">
       <MoveHeadline
+        graph={graph}
         subject={
           subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
         }
@@ -462,7 +463,7 @@ export async function answerMove(source: AskSource, move: PendingMove, approve: 
   const login = passkey ? (source.preparePasskey?.() ?? null) : null;
   try {
     await login;
-    const result = await source.answer(input, { passkey, keepalive: false });
+    const result = await answerAsk(source, input, { passkey, keepalive: false });
     if (!result.ok) return resultNotice(result) ?? "The Ask was not answered.";
   } catch (error) {
     return `Could not answer the Ask: ${error instanceof Error ? error.message : String(error)}`;

@@ -36,12 +36,14 @@ export function decodeStoredRecipe(value: unknown): StoredRecipe {
 
 export const httpRecipes: RecipesSource = {
   async read(ref) {
-    const result = await callPluginOpWithPasskey("deploy.recipe_read", ref);
+    const result = await callPluginOpWithPasskey("deploy.recipe_read", ref, null, { interactive: false });
     if (!result.ok && "error" in result && result.error.code === "not-found") return null;
     return decodeStoredRecipe(pluginData(result));
   },
   async list() {
-    const data = pluginData(await callPluginOpWithPasskey("deploy.recipe_list", {}));
+    const data = pluginData(
+      await callPluginOpWithPasskey("deploy.recipe_list", {}, null, { interactive: false }),
+    );
     if (!isRecord(data) || !Array.isArray(data.recipes))
       throw new Error("deploy.recipe_list sent an answer that the map cannot read.");
     return data as unknown as RecipeList;

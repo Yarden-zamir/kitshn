@@ -68,7 +68,7 @@ import {
   rollup,
 } from "./model.ts";
 import { RequiresRow } from "./Impact.tsx";
-import { RoomLine, RoomPicker, movePreview } from "./MoveTo.tsx";
+import { RoomLine, RoomPicker, movePreview, roomLabel } from "./MoveTo.tsx";
 import type { PendingAction } from "./pending-actions.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
@@ -589,7 +589,7 @@ export const AccessMatrix = memo(function AccessMatrix({
     if (making)
       return (
         <>
-          <RoomChip room={cardRoomNow} className="struck" />
+          <RoomChip room={cardRoomNow} label={roomLabel(graph, cardRoomNow)} className="struck" />
           <span aria-hidden="true">→</span>
           <RoomChip room={making.room} />
           <span className="tag accent as-typed">new</span>
@@ -598,7 +598,7 @@ export const AccessMatrix = memo(function AccessMatrix({
     return (
       <>
         <span data-hoist-drop="" className={cx("hoist-drop", wireDrag?.overRoom && "over")}>
-          <RoomChip room={cardRoomNow} nav={nav} />
+          <RoomChip room={cardRoomNow} label={roomLabel(graph, cardRoomNow)} nav={nav} />
         </span>
         {hoisting?.items
           .filter((item) => !item.alreadyOnRoom)

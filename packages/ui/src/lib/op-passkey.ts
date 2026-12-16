@@ -11,11 +11,12 @@ export async function callPluginOpWithPasskey(
   name: PluginOpName,
   input: unknown,
   bytes: Blob | null = null,
-  opts: Pick<CallOpOptions, "intent" | "passkey"> = {},
+  opts: Pick<CallOpOptions, "intent" | "passkey" | "interactive"> = {},
 ): Promise<PluginOpResult> {
-  if (opts.passkey === true) return callPluginOp(name, input, bytes, opts);
+  const keyed = { interactive: true, ...opts, passkey: true };
+  if (opts.passkey === true) return callPluginOp(name, input, bytes, keyed);
   const first = await callPluginOp(name, input, bytes, opts);
   if (!first.ok && "error" in first && first.error.code === "passkey")
-    return callPluginOp(name, input, bytes, { ...opts, passkey: true });
+    return callPluginOp(name, input, bytes, keyed);
   return first;
 }

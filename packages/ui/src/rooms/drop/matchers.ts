@@ -33,6 +33,7 @@ import {
 import type {
   DropCandidate,
   DropField,
+  DropFormat,
   DropHandler,
   DropMachine,
   DroppedFile,
@@ -83,8 +84,8 @@ export function slug(title: string): string {
   return words.join("-").slice(0, 63).replace(/-+$/, "") || "app";
 }
 
-function hostnameFor(title: string, ctx: MatchContext) {
-  const zone = ctx.zones[0]?.toLowerCase();
+function hostnameFor(title: string, ctx: MatchContext, domain = ctx.zones[0]) {
+  const zone = domain?.toLowerCase();
   const label = slug(title);
   if (!zone || ["kitshn", "pages", "files"].includes(label) || label.startsWith(SESSION_HOST_PREFIX))
     return undefined;
@@ -118,48 +119,42 @@ const asText = async (file: DroppedFile) => file.file.text();
 // ── files ──────────────────────────────────────────────────────────────────
 
 const filesHandler: DropHandler = {
+  format: { label: "File or Site", input: "A file, HTML page, Markdown document or folder" },
   plugin: "files",
   async match(payload, ctx) {
     if (payload.files.length === 0) return [];
-    if (!edgeOn(ctx, "files")) {
-      const page = single(payload);
-      if (!page || !/\.html?$/i.test(page.path)) return [];
+    const one = single(payload);
+    const index = payload.isFolder
+      ? (atRoot(payload, ["index.html"]) ?? atRoot(payload, ["dist/index.html"]))
+      : undefined;
+    const out: DropCandidate[] = [];
+    const fileChoices = () => {
+      if (edgeOn(ctx, "files")) return out;
+      // A local preview still works when neither storage option can deploy.
+      if (!out.some((choice) => choice.preview)) return [];
       const unavailable =
         "Site storage is off. Ask the owner to enable R2 in Cloudflare and run setup again.";
-      return [
-        {
-          plugin: "files",
-          id: "files:site",
-          cardLook: "site",
-          label: "Site",
-          description: "Publish this HTML page on your domain.",
-          defaultTitle: stem(page.path),
-          priority: 80,
-          needsInput: [],
-          unavailable,
-          run: async () => {
-            throw new Error(unavailable);
-          },
-        },
-      ];
-    }
-    const out: DropCandidate[] = [];
+      return out.map((choice) => ({
+        ...choice,
+        unavailable,
+        run: () => Promise.reject(new Error(unavailable)),
+      }));
+    };
     const siteAddress = {
       optionalInput: ["hostname"],
-      suggestHostname: (title: string) => hostnameFor(title, ctx),
+      suggestHostnames: (title: string) => ctx.zones.flatMap((zone) => hostnameFor(title, ctx, zone) ?? []),
     } as const;
     const tooMany =
       payload.files.length > MAX_FILE_CARDS
         ? `A drop makes at most ${MAX_FILE_CARDS} file cards; this one has ${payload.files.length} files.`
         : undefined;
-    const one = single(payload);
     if (one !== null) {
       out.push({
         plugin: "files",
         id: "files:file",
         cardLook: "file",
         label: "File",
-        description: "Keep the file as a file card. Give it an address later to share it.",
+        description: "Keep the original file on a card. You can give it an address later.",
         priority: 60,
         needsInput: [],
         defaultTitle: baseName(one.path),
@@ -172,7 +167,8 @@ const filesHandler: DropHandler = {
           id: "files:site",
           cardLook: "site",
           label: "Site",
-          description: "Publish the page as the front page (index.html) of a site.",
+          description: "Use this page as the site’s index.html.",
+          preview: { source: one },
           priority: 80,
           needsInput: [],
           ...siteAddress,
@@ -191,6 +187,7 @@ const filesHandler: DropHandler = {
           cardLook: "site",
           label: "Site from markdown",
           description: "Turn the markdown into a styled page and publish it as a site.",
+          preview: { source: one, markdown: true },
           priority: 80,
           needsInput: [],
           ...siteAddress,
@@ -204,7 +201,7 @@ const filesHandler: DropHandler = {
             );
           },
         });
-      return out;
+      return fileChoices();
     }
     const name = payload.folderName ?? `${payload.files.length} files`;
     if (!payload.isFolder) {
@@ -220,14 +217,10 @@ const filesHandler: DropHandler = {
         ...(tooMany === undefined ? {} : { unavailable: tooMany }),
         run: (input, ops) => deployFiles(payload.files, input, ops),
       });
-      return out;
+      return fileChoices();
     }
-    const index = atRoot(payload, ["index.html"])
-      ? ""
-      : atRoot(payload, ["dist/index.html"])
-        ? "dist/"
-        : null;
-    const pages = sitePages(payload.files, index ?? "");
+    const root = index?.path === "dist/index.html" ? "dist/" : "";
+    const pages = sitePages(payload.files, root);
     const tooBig =
       pages.length > MAX_SITE_FILES
         ? `A site drop publishes at most ${MAX_SITE_FILES} files; this one has ${pages.length}. Run kitshn deploy.`
@@ -236,12 +229,12 @@ const filesHandler: DropHandler = {
       plugin: "files",
       id: "files:site",
       cardLook: "site",
-      label: index === null ? "Shared folder site" : "Static site",
-      description:
-        index === null
-          ? "Publish every file of the folder at its path, as a site to browse and download from."
-          : `Publish ${index === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`,
-      priority: index === null ? 40 : 100,
+      label: !index ? "Shared folder site" : "Static site",
+      description: !index
+        ? "Publish every file of the folder at its path, as a site to browse and download from."
+        : `Publish ${root === "" ? "the folder" : "dist/"} as a static site with index.html as its front page.`,
+      ...(index && { preview: { source: index } }),
+      priority: index ? 100 : 40,
       needsInput: [],
       ...siteAddress,
       defaultTitle: name,
@@ -260,13 +253,14 @@ const filesHandler: DropHandler = {
       ...(tooMany === undefined ? {} : { unavailable: tooMany }),
       run: (input, ops) => deployFiles(payload.files, input, ops, input.title.slice(0, 80)),
     });
-    return out;
+    return fileChoices();
   },
 };
 
 // ── stores ─────────────────────────────────────────────────────────────────
 
 const storesHandler: DropHandler = {
+  format: { label: "Secrets or Values", input: "An .env file or KEY=VALUE text" },
   plugin: "stores",
   async match(payload, ctx) {
     if (!edgeOn(ctx, "stores")) return [];
@@ -360,6 +354,11 @@ function composePortOf(text: string): { readonly port: number | null; readonly n
 }
 
 const composeHandler: DropHandler = {
+  format: {
+    label: "Compose or Docker app",
+    input: "A Compose file, Dockerfile or project folder",
+    machine: true,
+  },
   plugin: "compose",
   async match(payload, ctx) {
     if (payload.files.length === 0) return [];
@@ -488,6 +487,7 @@ function cfChoice(
 }
 
 const cfAppHandler: DropHandler = {
+  format: { label: "Cloudflare Worker", input: "A single JS module or built Wrangler project" },
   plugin: "cf-app",
   async match(payload, ctx) {
     if (!edgeOn(ctx, "cf-app") || payload.files.length === 0) return [];
@@ -564,6 +564,7 @@ const firstLocal = (payload: DroppedPayload) =>
   payload.files.length > 0 ? null : (payload.urls.map(localUrl).find((each) => each !== null) ?? null);
 
 const localhostHandler: DropHandler = {
+  format: { label: "Local server", input: "A localhost web URL with a port", machine: true },
   plugin: "localhost",
   match(payload, ctx) {
     const local = firstLocal(payload);
@@ -590,6 +591,7 @@ const localhostHandler: DropHandler = {
 };
 
 const portsHandler: DropHandler = {
+  format: { label: "Network port", input: "A local URL with a TCP or UDP port", machine: true },
   plugin: "ports",
   match(payload, ctx) {
     const local = firstLocal(payload);
@@ -619,6 +621,7 @@ const portsHandler: DropHandler = {
 // ── github ─────────────────────────────────────────────────────────────────
 
 const githubHandler: DropHandler = {
+  format: { label: "GitHub repo", input: "A GitHub repository URL and an installed GitHub App" },
   plugin: "github",
   match(payload, ctx) {
     if (!edgeOn(ctx, "github") || payload.files.length > 0) return [];
@@ -730,6 +733,41 @@ for (const handler of [
   githubHandler,
 ])
   registerDropHandler(handler);
+
+// Explain other inputs independently of execution. An example must never become a runnable choice.
+export function otherFormats(ctx: MatchContext, choices: readonly DropCandidate[]): DropFormat[] {
+  const matched = new Set(choices.map((c) => c.plugin));
+  const formats: DropFormat[] = [];
+  for (const { plugin, format } of handlers.values()) {
+    if (!format || matched.has(plugin)) continue;
+    const { label, input, machine } = format;
+    const enabled = machine ? machinesFor(ctx, plugin).length > 0 : edgeOn(ctx, plugin);
+    const status = !enabled
+      ? machine
+        ? "No online machine runs it"
+        : "Plugin off"
+      : ctx.edgePlugins === null
+        ? "Support unknown"
+        : machine
+          ? "Machine online"
+          : "Plugin on";
+    formats.push({ label, input, status });
+  }
+  const seen = new Set<string>();
+  for (const machine of ctx.machines) {
+    if (!machine.online) continue;
+    for (const { plugin, spec } of machine.accepts) {
+      const input = [...(spec.extensions ?? []), ...(spec.filenames ?? []), ...(spec.urlPatterns ?? [])].join(
+        ", ",
+      );
+      const key = JSON.stringify([plugin, spec.label, input]);
+      if (seen.has(key) || choices.some((c) => c.plugin === plugin && c.label === spec.label)) continue;
+      seen.add(key);
+      formats.push({ label: spec.label, input, status: "Machine online" });
+    }
+  }
+  return formats;
+}
 
 const RECIPE_NOTE =
   "This folder has a kitshn.recipe.ts. The drop deploys the plain folder; run kitshn deploy for its env, stores, previews and the rest of the recipe.";

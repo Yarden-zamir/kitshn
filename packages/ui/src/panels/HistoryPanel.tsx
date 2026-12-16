@@ -18,6 +18,7 @@ import {
   type HistoryStatus,
 } from "@kitshn/core/history";
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { roomPath, roomMenuItems } from "../primitives/room-path.tsx";
 import { useHistoryFeed } from "./useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -344,7 +345,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
   const targetLabel = scopeCard
     ? cardFace(scopeCard).title
     : scopeRoom
-      ? scopeRoom.name
+      ? roomPath(graph.rooms, scopeRoom)
       : (filter.cardId ?? filter.roomId ?? "All");
   const categories = HISTORY_CATEGORIES.filter((category) => category !== "map" || includeChanges);
   const counts = page?.counts ?? { running: 0, failed: 0 };
@@ -589,7 +590,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
     menu?.which === "target"
       ? [
           { id: "all", label: "All targets", onSelect: () => setScope({ cardId: null, roomId: null }) },
-          ...[...graph.rooms.values()].map((room) => ({
+          ...roomMenuItems([...graph.rooms.values()], scopeRoom?.id, (room) => ({
             id: `room ${room.id}`,
             label: (
               <span className="history-menu-room">

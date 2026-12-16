@@ -1,15 +1,18 @@
 // The choice for a drop on the map: shown when more than one plugin takes it, or when its choice needs a machine, a
 // hostname or a port. The highest-priority choice is picked first; Deploy runs it and shows its progress.
-import { HOSTNAME as PORT_HOSTNAME, type CardId, type RoomId } from "@kitshn/core/client";
+import { HOSTNAME as PORT_HOSTNAME, type CardId, type Room, type RoomId } from "@kitshn/core/client";
 import { useRef, useState } from "react";
 import { uploadNotice, type UploadNotice } from "../../lib/plugin-op.ts";
 import { UploadMessage } from "../../rooms/UploadMessage.tsx";
 import { Button } from "../../primitives/Button.tsx";
 import { Dialog } from "../../primitives/Dialog.tsx";
 import { Field } from "../../primitives/Field.tsx";
-import { Tag } from "../../primitives/Tag.tsx";
+import { DropPreview } from "./DropPreview.tsx";
+import "./make-it.css";
 import { DropApproval, DropFailed, DropReview } from "./deploy.ts";
-import type { DropCandidate, DropField, DropInput, DropOps, DropResult } from "./types.ts";
+import type { DropCandidate, DropField, DropFormat, DropInput, DropOps, DropResult } from "./types.ts";
+import { RoomSelect } from "../RoomDirectory.tsx";
+import { selectedPath } from "../../primitives/room-path.tsx";
 import "./drop.css";
 
 /** A hostname that a card can claim: lower-case DNS labels with at least one dot, and a top label that starts with a letter. */
@@ -18,12 +21,13 @@ const MAX_TITLE = 80;
 const FORM_ID = "drop-form";
 
 export interface DropDialogProps {
+  readonly formats?: readonly DropFormat[];
   readonly candidates: readonly DropCandidate[];
   readonly fromPicker?: boolean;
   /** The Room under the drop. */
   readonly roomId: RoomId;
   /** The Rooms the person may pick instead; none hides the picker. */
-  readonly rooms?: readonly { readonly id: RoomId; readonly name: string }[];
+  readonly rooms?: readonly Room[];
   readonly audienceComplete?: boolean;
   readonly publicRooms?: ReadonlySet<RoomId>;
   readonly ops: DropOps;
@@ -67,7 +71,16 @@ function problemsOf(choice: DropCandidate, draft: Draft): Partial<Record<DropFie
   return out;
 }
 
+const fieldNames: Record<DropField, string> = {
+  title: "name",
+  machine: "machine",
+  hostname: "address",
+  port: "port",
+  room: "Room",
+};
+
 export function DropDialog({
+  formats,
   candidates,
   roomId: dropRoomId,
   fromPicker,
@@ -80,6 +93,8 @@ export function DropDialog({
 }: DropDialogProps) {
   const first = candidates.find((choice) => choice.unavailable === undefined) ?? candidates[0];
   const [chosenId, setChosenId] = useState(first?.id ?? "");
+  const [hint, setHint] = useState<string>();
+  const [hover, setHover] = useState<string>();
   const [draft, setDraft] = useState<Draft>(() => draftOf(first));
   const addressField = useRef<HTMLInputElement>(null);
   const [roomId, setRoomId] = useState(dropRoomId);
@@ -106,15 +121,36 @@ export function DropDialog({
         ? "upload"
         : null;
   const unaddressed = draft.hostname.trim() === "";
-  const suggestion =
-    unaddressed && problems.title === undefined ? choice.suggestHostname?.(draft.title) : undefined;
+  const suggestions =
+    unaddressed && problems.title === undefined
+      ? (choice.suggestHostnames?.(draft.title).filter((host) => HOSTNAME.test(host)) ?? [])
+      : [];
+  const addresses = suggestions.map((host) => (
+    <Button
+      key={host}
+      size="sm"
+      className="drop-suggestion"
+      disabled={sending || stuck}
+      onClick={() => {
+        setDraft({ ...draft, hostname: host });
+        addressField.current?.focus();
+      }}
+    >
+      Use <span className="mono">{host}</span>
+    </Button>
+  ));
   const ready = choice.unavailable === undefined && Object.keys(problems).length === 0 && !sending && !stuck;
   const shown = (field: DropField) => (tried ? (problems[field] ?? null) : null);
 
+  const nextDraft = (next: DropCandidate) => ({
+    ...draftOf(next),
+    ...(titleEdited ? { title: draft.title } : {}),
+  });
   const choose = (next: DropCandidate) => {
+    if (next === choice) return;
     if (sending || stuck || next.unavailable !== undefined) return;
     setChosenId(next.id);
-    setDraft({ ...draftOf(next), ...(titleEdited ? { title: draft.title } : {}) });
+    setDraft(nextDraft(next));
     setAlert(null);
     setTried(false);
   };
@@ -185,36 +221,81 @@ export function DropDialog({
           void deploy();
         }}
       >
-        {candidates.length > 1 && (
-          <div className="drop-section">
-            <span className="label">Make it</span>
-            <div className="drop-choices" role="group" aria-label="Make it">
-              {candidates.map((each) => (
-                <button
-                  key={each.id}
-                  type="button"
-                  className="drop-choice"
-                  aria-pressed={each.id === choice.id}
-                  // Focusable with its reason, so a keyboard or a screen reader still learns why it cannot run.
-                  aria-disabled={each.unavailable !== undefined || stuck ? true : undefined}
-                  disabled={sending || stuck}
-                  onClick={() => choose(each)}
-                >
-                  <span className="drop-choice-head">
-                    <span className="drop-choice-label">{each.label}</span>
-                    <Tag tone={each.id === choice.id ? "plain" : "stone"}>{each.plugin}</Tag>
-                  </span>
-                  {each.unavailable !== undefined && (
-                    <span className="drop-choice-why">{each.unavailable}</span>
-                  )}
-                </button>
+        {formats?.length ? (
+          <details className="drop-formats">
+            <summary>
+              <span className="label">Make it</span> <span>Other formats ({formats.length})</span>
+            </summary>
+            <ul>
+              {formats.map(({ label, input, status }, i) => (
+                <li key={i}>
+                  <strong>{label}</strong>
+                  <span>{status}</span>
+                  <p>{input}</p>
+                </li>
               ))}
-            </div>
-          </div>
+            </ul>
+          </details>
+        ) : (
+          candidates.length > 1 && <span className="label">Make it</span>
         )}
-        <p className="drop-description">{choice.description}</p>
+        {candidates.length > 1 ? (
+          <div className="drop-section">
+            <div className="drop-choices" role="group" aria-label="Make it">
+              {candidates.map((each, index) => {
+                const selected = each === choice;
+                const issues = selected ? problems : problemsOf(each, nextDraft(each));
+                const fields = (Object.keys(issues) as DropField[]).map((field) => fieldNames[field]);
+                return (
+                  <Button
+                    key={each.id}
+                    pressed={selected}
+                    className="drop-choice"
+                    aria-disabled={each.unavailable !== undefined || undefined}
+                    aria-describedby={`drop-hint-${index}`}
+                    disabled={sending || stuck}
+                    onPointerEnter={(event) => {
+                      if (event.pointerType === "mouse") setHover(each.id);
+                    }}
+                    onPointerLeave={(event) => {
+                      if (event.pointerType === "mouse") setHover(undefined);
+                    }}
+                    onFocus={() => setHint(each.id)}
+                    onBlur={() => setHint(undefined)}
+                    onClick={(event) => {
+                      event.currentTarget.focus();
+                      choose(each);
+                    }}
+                  >
+                    {each.label}
+                    <small>
+                      {each.unavailable
+                        ? "Unavailable"
+                        : fields.length
+                          ? `Needs ${fields.join(", ")}`
+                          : "Available"}
+                    </small>
+                  </Button>
+                );
+              })}
+            </div>
+            {candidates.map((each, index) => (
+              <div key={each.id} id={`drop-hint-${index}`} hidden={(hover ?? hint ?? choice.id) !== each.id}>
+                <p className="drop-description">{each.description}</p>
+                {each.unavailable && each.unavailable !== choice.unavailable && (
+                  <p className="drop-description">{each.unavailable}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="drop-description">
+            <strong>{choice.label}</strong> · {choice.description}
+          </p>
+        )}
+        {choice.preview && <DropPreview preview={choice.preview} />}
         {choice.note !== undefined && <p className="drop-note">{choice.note}</p>}
-        {choice.unavailable !== undefined && candidates.length === 1 && (
+        {choice.unavailable !== undefined && (
           <p className="matrix-alert" role="alert">
             {choice.unavailable}
           </p>
@@ -268,18 +349,13 @@ export function DropDialog({
         )}
         {site && !choice.unavailable && (
           <>
-            {suggestion !== undefined && HOSTNAME.test(suggestion) && (
-              <Button
-                size="sm"
-                className="drop-suggestion"
-                disabled={sending || stuck}
-                onClick={() => {
-                  setDraft({ ...draft, hostname: suggestion });
-                  addressField.current?.focus();
-                }}
-              >
-                Use <span className="mono">{suggestion}</span>
-              </Button>
+            {addresses.length > 1 ? (
+              <details className="drop-domains">
+                <summary>Suggested addresses ({addresses.length})</summary>
+                <div className="drop-section">{addresses}</div>
+              </details>
+            ) : (
+              addresses
             )}
             <p className="drop-description" id="drop-site-address">
               {unaddressed
@@ -299,23 +375,10 @@ export function DropDialog({
             error={shown("port")}
           />
         )}
-        {rooms !== undefined && rooms.length > 1 && (
+        {rooms !== undefined && rooms.length > 0 && (
           <div className="drop-section">
             <span className="label">Room</span>
-            <div className="room-pills" role="group" aria-label="Room">
-              {rooms.map((room) => (
-                <button
-                  key={room.id}
-                  type="button"
-                  className="room-pill"
-                  aria-pressed={room.id === roomId}
-                  disabled={sending || stuck}
-                  onClick={() => setRoomId(room.id)}
-                >
-                  <span className="clip">{room.name}</span>
-                </button>
-              ))}
-            </div>
+            <RoomSelect rooms={rooms} value={roomId} onChange={setRoomId} disabled={sending || stuck} />
           </div>
         )}
         {upload && !choice.unavailable && rooms && (
@@ -324,7 +387,7 @@ export function DropDialog({
               ? `Public · Everyone can view this ${upload}.`
               : !audienceComplete
                 ? `This map cannot verify who can view this ${upload}. It may be public. Check Room access before deploying.`
-                : `In ${rooms.find((room) => room.id === roomId)?.name ?? "this Room"}, this ${upload} inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
+                : `In ${selectedPath(rooms, roomId) ?? "this Room"}, this ${upload} inherits existing access. To publish publicly, add Everyone at VIEW on the card.`}
           </p>
         )}
         {progress !== null && (

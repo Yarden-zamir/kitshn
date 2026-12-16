@@ -110,10 +110,12 @@ export interface DropCandidate {
   readonly needsInput: readonly DropField[];
   /** Fields the dialog also shows, that may stay empty. */
   readonly optionalInput?: readonly DropField[];
+  /** Local source of the front page, read only while previewing this choice. */
+  readonly preview?: { readonly source: DroppedFile; readonly markdown?: boolean };
   readonly defaultTitle: string;
   readonly defaultHostname?: string;
-  /** An optional address to offer in the dialog. Only an explicit choice puts it in the draft. */
-  readonly suggestHostname?: (title: string) => string | undefined;
+  /** Suggestions from visible zones. Selecting one is optional and never reserves the address. */
+  readonly suggestHostnames?: (title: string) => readonly string[];
   readonly defaultPort?: number;
   /** The machines that can run it, for the machine picker; empty for an edge choice. */
   readonly machines?: readonly DropMachine[];
@@ -124,7 +126,14 @@ export interface DropCandidate {
   readonly run: (input: DropInput, ops: DropOps) => Promise<DropResult>;
 }
 
+export interface DropFormat {
+  readonly label: string;
+  readonly input: string;
+  readonly status: string;
+}
+
 export interface DropHandler {
+  readonly format?: { label: string; input: string; machine?: boolean };
   readonly plugin: string;
   readonly match: (
     payload: DroppedPayload,

@@ -86,7 +86,6 @@ export function PauseBanner({ mode, onOpen }: { readonly mode: Paused; readonly 
 type Sent =
   | { readonly status: "idle" }
   | { readonly status: "sending" }
-  | { readonly status: "passkey"; readonly input: OpInput<"pause.set"> }
   | { readonly status: "failed"; readonly message: string };
 
 export function PauseDialog({
@@ -100,11 +99,13 @@ export function PauseDialog({
 }) {
   const [sent, setSent] = useState<Sent>({ status: "idle" });
 
-  const send = async (input: OpInput<"pause.set">, passkey: boolean) => {
+  const send = async (input: OpInput<"pause.set">) => {
     setSent({ status: "sending" });
     let result: Awaited<ReturnType<SetPause>>;
     try {
-      result = await setPause(input, passkey);
+      result = await setPause(input, false);
+      if (!result.ok && "error" in result && result.error.code === "passkey")
+        result = await setPause(input, true);
     } catch (error) {
       setSent({ status: "failed", message: messageOf(error) });
       return;
@@ -120,10 +121,6 @@ export function PauseDialog({
       });
       return;
     }
-    if (result.error.code === "passkey" && !passkey) {
-      setSent({ status: "passkey", input });
-      return;
-    }
     setSent({ status: "failed", message: result.error.message });
   };
   const busy = sent.status === "sending";
@@ -133,7 +130,7 @@ export function PauseDialog({
       <Button
         variant={danger ? "danger" : "default"}
         disabled={busy}
-        onClick={() => void send(MODES[next].input, false)}
+        onClick={() => void send(MODES[next].input)}
       >
         {MODES[next].name}
       </Button>
@@ -163,7 +160,7 @@ export function PauseDialog({
         ) : (
           <>
             <div className="pause-choice">
-              <Button variant="primary" disabled={busy} onClick={() => void send(RESUME, false)}>
+              <Button variant="primary" disabled={busy} onClick={() => void send(RESUME)}>
                 Resume
               </Button>
               <span className="muted">Changes, new Asks and public sites work again.</span>
@@ -172,14 +169,6 @@ export function PauseDialog({
           </>
         )}
         {sent.status === "sending" && <p className="label">Sending…</p>}
-        {sent.status === "passkey" && (
-          <div className="panel-note" role="alert">
-            <p>This needs a passkey.</p>
-            <Button size="sm" onClick={() => void send(sent.input, true)}>
-              Retry with passkey
-            </Button>
-          </div>
-        )}
         {sent.status === "failed" && (
           <p className="panel-note" role="alert">
             {sent.message}

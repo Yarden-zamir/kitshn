@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CardMark } from "./CardMark.tsx";
@@ -71,6 +71,41 @@ describe("card part tooltips setting", () => {
 });
 
 describe("card tile site display", () => {
+  it("keeps the glyph until the current image decodes, even when an older decode finishes late", async () => {
+    const card = demoGraph(0).cards.find((c) => c.id === "config")!;
+    const mark = (icon: string) => <CardMark card={{ ...card, icon }} />;
+    const view = render(mark("image:first"));
+    const image = () => view.container.querySelector("img")!;
+    const fallback = () => view.container.querySelector(".icon");
+    const first = Promise.withResolvers<void>();
+    expect(fallback()).toBeTruthy();
+    expect(image().hidden).toBe(true);
+    image().decode = () => first.promise;
+    fireEvent.load(image());
+    expect(fallback()).toBeTruthy();
+
+    view.rerender(mark("image:second"));
+    await act(async () => first.resolve());
+    expect(fallback()).toBeTruthy();
+    expect(image().hidden).toBe(true);
+    image().decode = async () => {};
+    await act(async () => {
+      fireEvent.load(image());
+    });
+    expect(fallback()).toBeNull();
+    expect(image().hidden).toBe(false);
+
+    view.rerender(mark("image:third"));
+    image().decode = async () => {
+      throw new Error("invalid image");
+    };
+    await act(async () => {
+      fireEvent.load(image());
+    });
+    expect(image()).toBeNull();
+    expect(fallback()).toBeTruthy();
+  });
+
   it("respects explicit choices with automatic favicons off and never calls fallback artwork a website icon", () => {
     const card = demoGraph(0).cards.find((c) => c.id === "config")!;
     writeUiPrefs({ favicons: false });

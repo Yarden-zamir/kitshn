@@ -12,6 +12,7 @@ import {
   subscribeLoginPrompt,
   type PendingLogin,
 } from "./op.ts";
+import { callPluginOpWithPasskey } from "./op-passkey.ts";
 import { callPluginOp } from "./plugin-op.ts";
 
 function mockFetch(body: unknown, status = 200) {
@@ -161,6 +162,121 @@ describe("login prompts", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("opens one popup immediately for concurrent gated actions and sends only after confirmation", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    const fetch = redirectingFetch(1);
+    await probePasskeySession();
+    const opts = { passkey: true, interactive: true };
+    const first = callOp("card.move", move, opts);
+    const second = callOp("pause.set", { paused: true }, opts);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(prompt()?.status).toBe("waiting");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await Promise.all([first, second]);
+    expect(prompt()).toBeNull();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/op/passkey/start?popup=1",
+      "/op/passkey/card.move",
+      "/op/passkey/pause.set",
+    ]);
+  });
+
+  it("opens one shared popup when a click joins a passive prompt", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    redirectingFetch(1);
+    const passive = callOp("card.move", move, { passkey: true, interactive: false });
+    await vi.waitFor(() => expect(prompt()?.status).toBe("ready"));
+    expect(open).not.toHaveBeenCalled();
+    const click = preparePasskeyOnClick();
+    const joined = preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(prompt()?.status).toBe("waiting");
+    await Promise.all([passive, click, joined]);
+    expect(prompt()).toBeNull();
+  });
+
+  it("retries on the next gesture after cancelling a blocked automatic popup", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    open.mockReturnValueOnce(null as never);
+    const fetch = redirectingFetch(1);
+    await probePasskeySession();
+    const first = callOp("card.move", move, { passkey: true, interactive: true });
+    expect(prompt()?.status).toBe("ready");
+    prompt()!.cancel();
+    await expect(first).rejects.toThrow("cancelled");
+    const next = preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await next;
+  });
+
+  it("ignores late probes after a newer probe or successful popup", async () => {
+    const { open } = popupWindow("kitshn:passkey-ready");
+    const fetch = redirectingFetch(2);
+    const older = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(older.promise);
+    const first = probePasskeySession();
+    await probePasskeySession();
+    older.resolve(new Response());
+    await first;
+    const stale = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(stale.promise);
+    const pending = probePasskeySession();
+    await preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(1);
+    stale.resolve(redirect());
+    await pending;
+    expect(preparePasskeyOnClick()).toBeNull();
+  });
+
+  it("keeps the exact request pending after a blocked automatic popup", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    open.mockReturnValueOnce(null as never);
+    const fetch = redirectingFetch(1);
+    const upload = callPluginOpWithPasskey("files.publish", { path: "one" }, new Blob(["bytes"]), {
+      passkey: true,
+      intent: "Publish one",
+    });
+    await vi.waitFor(() => expect(prompt()?.status).toBe("ready"));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    prompt()!.open();
+    await expect(upload).resolves.toMatchObject({ ok: true });
+    expect(fetch.mock.calls).toHaveLength(2);
+    expect(fetch.mock.calls[1]![1]).toBe(fetch.mock.calls[0]![1]);
+  });
+
+  it("never opens Access for a passive plugin read, even after a passkey refusal", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    redirectingFetch(2).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: { code: "passkey", message: "Sign in" },
+        }),
+      ),
+    );
+    const read = callPluginOpWithPasskey("secrets.list", {}, null, { interactive: false });
+    await vi.waitFor(() => expect(prompt()?.status).toBe("ready"));
+    expect(open).not.toHaveBeenCalled();
+    prompt()!.cancel();
+    await expect(read).rejects.toThrow("cancelled");
+  });
+
+  it("cancels the original action when an automatic popup closes without confirmation", async () => {
+    page();
+    popupWindow(null);
+    const fetch = redirectingFetch(1);
+    const result = callOp("card.move", move, { passkey: true, interactive: true });
+    await expect(result).rejects.toThrow("cancelled");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the passkey popup only on open(), then retries every waiting request once", async () => {
     const { prompt } = page();
     const { open } = popupWindow("kitshn:passkey-ready");
@@ -235,10 +351,10 @@ describe("login prompts", () => {
     );
     await probePasskeySession();
     const { open } = popupWindow(null);
-    await preparePasskeyOnClick();
+    await expect(preparePasskeyOnClick()).rejects.toThrow("cancelled");
     expect(open).toHaveBeenCalledTimes(1);
     // Closing without the ready message leaves state missing so a retry still opens the popup on click.
-    await preparePasskeyOnClick();
+    await expect(preparePasskeyOnClick()).rejects.toThrow("cancelled");
     expect(open).toHaveBeenCalledTimes(2);
 
     // If the popup is blocked, the state resets to unknown so the next click tries the op directly (e.g. after tab login).

@@ -1,0 +1,79 @@
+.room-select {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.room-select > .btn,
+.room-directory .btn {
+  justify-content: flex-start;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.room-select > .btn > :last-child {
+  margin-left: auto;
+}
+.room-directory,
+.room-directory ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.room-directory {
+  --branch: 2rem;
+  max-height: min(40dvh, 18rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--raised);
+}
+.room-directory-row {
+  display: grid;
+  grid-template-columns: var(--branch) minmax(0, 1fr);
+  align-items: center;
+}
+.room-directory-row > :last-child {
+  grid-column: 2;
+}
+.room-directory ul {
+  margin-left: calc(var(--branch) / 2);
+  padding-left: var(--branch);
+  border-left: var(--bw) solid var(--hairline);
+}
+.room-directory .btn {
+  width: 100%;
+  min-height: var(--branch);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.room-directory .btn.room-branch {
+  justify-content: center;
+  font-size: 1rem;
+  padding: 0;
+}
+.room-directory .btn:hover,
+.room-directory .btn.previewing {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.room-directory .btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.room-directory .blocked {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+@media (pointer: coarse) {
+  .room-directory {
+    --branch: 44px;
+  }
+  .room-select > .btn {
+    min-height: 44px;
+  }
+}

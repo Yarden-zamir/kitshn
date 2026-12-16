@@ -76,6 +76,7 @@ describe("new card dialog", () => {
           onClose={vi.fn()}
         />,
       );
+      await userEvent.click(screen.getByRole("button", { name: "Choose Room" }));
       await userEvent.click(screen.getByRole("button", { name: "Sites" }));
       await userEvent.type(screen.getByLabelText("Name"), "Lunch");
       for (const name of ["Choose file", "Create card"])
@@ -105,12 +106,14 @@ describe("new card dialog", () => {
       expect(fileInput.hasAttribute("disabled")).toBe(true);
       await userEvent.upload(fileInput, file);
       expect(onPick).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Choose Room" }));
+      await userEvent.click(screen.getByRole("button", { name: "Folders in Home lab" }));
       const room = screen.getByRole("button", { name: /Media/ });
       expect(room.getAttribute("aria-pressed")).toBe("false");
       await userEvent.click(room);
       expect(picker.disabled).toBe(pauseMode === "pause");
       if (pauseMode === "off") {
-        expect(room.getAttribute("aria-pressed")).toBe("true");
+        const current = screen.getByRole("button", { name: "Home lab / Media", expanded: false });
         await userEvent.upload(fileInput, file);
         expect(onPick).toHaveBeenCalledWith(
           file,
@@ -118,6 +121,7 @@ describe("new card dialog", () => {
           "",
           expect.any(Function),
         );
+        await userEvent.click(current);
         await userEvent.click(screen.getByRole("button", { name: "Private" }));
         expect(picker.disabled).toBe(true);
       }
@@ -138,8 +142,10 @@ describe("new card dialog", () => {
     );
     const dialog = screen.getByRole("dialog", { name: "New Card" });
     const rooms = within(dialog).getByRole("group", { name: "Room" });
+    await userEvent.click(within(rooms).getByRole("button", { name: "Private" }));
     await userEvent.click(within(rooms).getByRole("button", { name: /Web apps/ }));
     expect(within(dialog).getByRole("note").textContent).toContain("Everyone gains view");
+    await userEvent.click(within(rooms).getByRole("button", { name: /Web apps/ }));
     await userEvent.click(within(rooms).getByRole("button", { name: /Games/ }));
     expect(within(dialog).queryByText(/Everyone gains view/)).toBeNull();
   });

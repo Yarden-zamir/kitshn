@@ -19,7 +19,7 @@ const tipOf = (element: HTMLElement) =>
   document.getElementById(element.getAttribute("aria-describedby") ?? "")?.textContent;
 
 describe("MoveTo", () => {
-  it("shows one pill per Room with its gate, previews a move on hover and moves on click", async () => {
+  it("shows each Room with its gate, previews a move on hover and moves on click", async () => {
     const g = graph();
     const minecraft = g.cards.get("minecraft" as CardId)!;
     const onMove = vi.fn();

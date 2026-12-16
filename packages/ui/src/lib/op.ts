@@ -14,6 +14,8 @@ import {
 export interface CallOpOptions {
   /** Route through the passkey Access app (K-1723). */
   readonly passkey?: boolean;
+  /** A user action may open Access directly. Background reads leave this off. */
+  readonly interactive?: boolean;
   readonly requestId?: string;
   /**
    * Why the caller asks, in their own words (`INTENT_HEADER`, URI-encoded). Only an Ask reads it; a call that runs
@@ -79,22 +81,26 @@ const LOGINS = {
 
 /**
  * Opens an Access login handshake in a popup so Cloudflare Access can mint its cookie in a top-level navigation, not
- * a cross-origin fetch redirect. It resolves on the ready message of the start page, or when the popup closes, and
- * frees the requests that wait on the same login. `window.open` runs before this returns, so call it only on the
- * stack of a click: a browser blocks a popup that opens after an `await` or with no user gesture. `onOpen` gets the
+ * a cross-origin fetch redirect. It resolves on the ready message of the start page, or when a plain login popup closes.
+ * Open synchronously when possible. After a redirect the browser may require a new click. `onOpen` gets the
  * function that closes the popup.
  */
 function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => void): Promise<void> {
   const spec = LOGINS[kind];
-  let confirmed = false;
   return new Promise<void>((resolve, reject) => {
     const fail = (message: string, popupBlocked?: boolean) =>
       reject(new OpTransportError(401, message, popupBlocked));
     if (typeof window === "undefined" || typeof window.open !== "function") return fail(spec.unavailable);
-    const popup = window.open(`${spec.startPath}?popup=1`, spec.channel, "popup,width=520,height=680");
+    if (kind === "passkey") probeVersion++;
+    let popup: Window | null;
+    try {
+      popup = window.open(`${spec.startPath}?popup=1`, spec.channel, "popup,width=520,height=680");
+    } catch {
+      popup = null;
+    }
     if (popup === null) {
-      // A blocked popup leaves the user to sign in via a new tab, so let the next click try the op directly.
-      if (kind === "passkey") passkeyLogin = "unknown";
+      // Only a standalone failure directs the user to another tab. A queued prompt can retry on click.
+      if (kind === "passkey" && !onOpen) resetPasskeySession();
       return fail(spec.blocked, true);
     }
     let settled = false;
@@ -126,47 +132,44 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
       finish(message);
     };
     const isReady = (data: unknown) => isRecord(data) && data["type"] === spec.readyMessage;
-    const ready = () => {
-      confirmed = true;
-      finish();
-    };
     const onMessage = (event: MessageEvent) => {
-      if (event.origin === window.location.origin && isReady(event.data)) ready();
+      if (event.origin === window.location.origin && isReady(event.data)) finish();
     };
-    if (channel !== null) channel.onmessage = (event: MessageEvent) => isReady(event.data) && ready();
+    if (channel !== null) channel.onmessage = (event: MessageEvent) => isReady(event.data) && finish();
     window.addEventListener("message", onMessage);
     const poll = setInterval(() => {
       if (popup.closed && closeGrace === null) {
-        // Give a final postMessage one short tick to arrive before retrying the op.
-        closeGrace = setTimeout(() => finish(), 150);
+        // Give a final postMessage one short tick to arrive before treating a closed passkey popup as cancellation.
+        closeGrace = setTimeout(() => finish(kind === "passkey" ? spec.cancelled : undefined), 150);
       }
     }, 250);
     const timeout = setTimeout(() => shut(spec.timedOut), LOGIN_TIMEOUT_MS);
     onOpen?.(() => shut(spec.cancelled));
-  }).then(
-    () => {
-      if (kind === "passkey" && confirmed) passkeyLogin = "fresh";
-      settleWaiting(kind, null);
-    },
-    (error: Error) => {
-      settleWaiting(kind, error);
-      throw error;
-    },
-  );
+  }).then(() => {
+    if (kind === "passkey") recordPasskey("fresh");
+  });
 }
 
-/** The passkey Access login for a direct click handler: it opens the popup at once (`openLoginPopup`). */
-export const promptPasskeyLogin = () => openLoginPopup("passkey");
+/** A direct click joins the same cancellable login as requests that reached Access first. */
+export const promptPasskeyLogin = () =>
+  listeners.size ? waitForLogin("passkey", null, "click") : openLoginPopup("passkey");
 
 /**
  * What the page last saw of the passkey Access cookie: `fresh` (a passkey route answered), `missing` (it redirected
- * to the passkey login), or `unknown`. Only `preparePasskeyOnClick` reads it.
+ * to the passkey login), or `unknown`.
  */
 let passkeyLogin: "fresh" | "missing" | "unknown" = "unknown";
 
+// An older background response cannot supersede a newer check, popup or route response.
+let probeVersion = 0;
+function recordPasskey(state: typeof passkeyLogin) {
+  probeVersion++;
+  passkeyLogin = state;
+}
+
 /** Clears the cached passkey check state (tests). */
 export const resetPasskeySession = () => {
-  passkeyLogin = "unknown";
+  recordPasskey("unknown");
 };
 
 /**
@@ -174,11 +177,13 @@ export const resetPasskeySession = () => {
  * the login popup. It never opens a popup or prompt, and a failed check leaves the state as it was.
  */
 export async function probePasskeySession(): Promise<void> {
+  const version = ++probeVersion;
   try {
     const response = await fetch(`${PASSKEY_START_PATH}?popup=1`, {
       credentials: "same-origin",
       redirect: "manual",
     });
+    if (version !== probeVersion) return;
     if (isRedirectResponse(response)) passkeyLogin = "missing";
     else if (response.ok) passkeyLogin = "fresh";
   } catch {
@@ -192,7 +197,11 @@ export async function probePasskeySession(): Promise<void> {
  * and the action runs with no popup. A cookie that expired since the check still meets the page's prompt.
  */
 export const preparePasskeyOnClick = (): Promise<void> | null =>
-  passkeyLogin === "missing" ? promptPasskeyLogin() : null;
+  passkeyLogin !== "missing"
+    ? null
+    : listeners.size
+      ? waitForLogin("passkey", null, "auto")
+      : openLoginPopup("passkey");
 
 /**
  * A login that requests wait on until the user acts. `open` opens the popup, so call it only in a click handler;
@@ -208,6 +217,7 @@ export interface PendingLogin {
 
 interface Waiting {
   prompt: PendingLogin;
+  readonly open: (automatic: boolean) => void;
   readonly done: Promise<void>;
   readonly settle: (error: Error | null) => void;
   readonly readyTimer: ReturnType<typeof setTimeout>;
@@ -250,30 +260,45 @@ export function subscribeLoginPrompt(listener: (prompt: PendingLogin | null) => 
 }
 
 /** Waits until the user finishes the login of `kind` through the page's prompt, respecting `signal`. */
-function waitForLogin(kind: LoginPromptKind, signal?: AbortSignal | null): Promise<void> {
+function waitForLogin(
+  kind: LoginPromptKind,
+  signal?: AbortSignal | null,
+  mode: "manual" | "click" | "auto" = "manual",
+): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
   const spec = LOGINS[kind];
   if (listeners.size === 0) return Promise.reject(new OpTransportError(401, spec.unavailable));
   let entry = waiting.get(kind);
+  const isNew = entry === undefined;
   if (entry === undefined) {
     let settle: Waiting["settle"] = () => {};
     const done = new Promise<void>((resolve, reject) => {
       settle = (error) => (error === null ? resolve() : reject(error));
     });
+    const open = (automatic: boolean) => {
+      if (waiting.get(kind) !== created || created.close) return;
+      openLoginPopup(kind, (close) => {
+        clearTimeout(created.readyTimer);
+        created.close = close;
+        created.prompt = prompt("waiting");
+        emit();
+      }).then(
+        () => {
+          if (waiting.get(kind) === created) settleWaiting(kind, null);
+        },
+        (error: Error) => {
+          if (waiting.get(kind) !== created) return;
+          // Keep the original request and timeout while the user supplies a fresh gesture.
+          if (automatic && error instanceof OpTransportError && error.popupBlocked) return;
+          settleWaiting(kind, error);
+        },
+      );
+    };
     const prompt = (status: PendingLogin["status"]): PendingLogin => ({
       kind,
       startPath: spec.startPath,
       status,
-      open: () => {
-        if (waiting.get(kind) !== created || created.close) return;
-        clearTimeout(created.readyTimer);
-        // A blocked popup fails the waiting requests through `settleWaiting`; a later click asks again.
-        openLoginPopup(kind, (close) => {
-          created.close = close;
-          created.prompt = prompt("waiting");
-          emit();
-        }).catch(() => {});
-      },
+      open: () => open(false),
       cancel: () => {
         if (waiting.get(kind) !== created) return;
         created.close?.();
@@ -282,6 +307,7 @@ function waitForLogin(kind: LoginPromptKind, signal?: AbortSignal | null): Promi
     });
     const created: Waiting = {
       prompt: prompt("ready"),
+      open,
       done,
       settle: (error) => settle(error),
       readyTimer: setTimeout(
@@ -292,9 +318,11 @@ function waitForLogin(kind: LoginPromptKind, signal?: AbortSignal | null): Promi
     };
     waiting.set(kind, created);
     entry = created;
-    emit();
   }
   entry.waiters += 1;
+  if (mode === "auto" && shown() === entry.prompt && !globalThis.document?.hidden) entry.open(true);
+  if (mode === "click") entry.prompt.open();
+  if (isNew && !entry.close) emit();
   if (!signal) return entry.done;
   const active = entry;
   return new Promise<void>((resolve, reject) => {
@@ -323,21 +351,25 @@ function waitForLogin(kind: LoginPromptKind, signal?: AbortSignal | null): Promi
 /**
  * Runs a same-origin `fetch` with `redirect: "manual"` so an expired Cloudflare Access cookie never follows a
  * cross-origin 302 into a CORS `TypeError: Failed to fetch`. On that redirect it waits for the user to finish the
- * login of the route (passkey or plain) through the page's prompt, then retries once. It never opens a popup itself:
- * by then the click that started the request is gone, so the browser would block it.
+ * login of the route, then retries once. Only an explicit passkey action tries the popup without a second click.
  */
 export async function fetchWithAuthRedirect(
   url: string,
   init: RequestInit,
   passkey = false,
+  interactive = false,
 ): Promise<Response> {
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
+  const automatic = passkey && interactive && !init.keepalive;
+  const prepared = automatic && passkeyLogin === "missing" && listeners.size > 0;
+  if (prepared) await waitForLogin("passkey", init.signal, "auto");
   const first = await fetch(url, requestInit);
-  if (passkey) passkeyLogin = isRedirectResponse(first) ? "missing" : "fresh";
+  if (passkey) recordPasskey(isRedirectResponse(first) ? "missing" : "fresh");
   if (!isRedirectResponse(first)) return first;
-  await waitForLogin(passkey ? "passkey" : "session", requestInit.signal);
+  if (prepared) throw new OpTransportError(401, "Passkey confirmation did not finish. Try again.");
+  await waitForLogin(passkey ? "passkey" : "session", requestInit.signal, automatic ? "auto" : "manual");
   const second = await fetch(url, requestInit);
-  if (passkey) passkeyLogin = isRedirectResponse(second) ? "missing" : "fresh";
+  if (passkey) recordPasskey(isRedirectResponse(second) ? "missing" : "fresh");
   if (isRedirectResponse(second)) {
     throw new OpTransportError(
       401,
@@ -369,6 +401,9 @@ export type PluginOpName = `${string}.${string}`;
 export type PluginOpResult =
   Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
 
+export const isPasskeyRefusal = (result: PluginOpResult) =>
+  !result.ok && "error" in result && result.error.code === "passkey";
+
 /** The headers of a call: those of `init`, plus the intent when there is one. */
 function headersOf(init: RequestInit, intent: string | undefined, requestId: string): Headers {
   const headers = new Headers(init.headers);
@@ -389,6 +424,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
       signal: opts.signal ?? null,
     },
     opts.passkey === true,
+    opts.interactive,
   );
 
 /** Posts an op and checks the outer shape of its answer. */

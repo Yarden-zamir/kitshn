@@ -85,10 +85,12 @@ export function RoomSwatch({ room }: { readonly room: Room }) {
 
 export function RoomChip({
   room,
+  label = room.name,
   nav,
   className,
 }: {
   readonly room: Room;
+  readonly label?: string;
   readonly nav?: EntityNav | undefined;
   readonly className?: string | undefined;
 }) {
@@ -96,7 +98,7 @@ export function RoomChip({
   const content = (
     <>
       <RoomSwatch room={room} />
-      <span className="clip">{room.name}</span>
+      <span className="clip">{label}</span>
     </>
   );
   if (nav?.onFocusRoom) {

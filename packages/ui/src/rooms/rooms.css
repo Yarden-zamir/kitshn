@@ -789,13 +789,13 @@
   border: var(--bw) solid var(--border);
 }
 /* Favicons supply their own artwork. Keep just one rounded silhouette at every tile size. */
-:is(.tile-icon, .art-icon):has(> .favicon) {
+:is(.tile-icon, .art-icon):has(> .favicon:not([hidden])) {
   overflow: hidden;
   border: none;
   background: transparent;
   box-shadow: none;
 }
-.favicon {
+.favicon:not([hidden]) {
   display: block;
   width: 100%;
   height: 100%;
@@ -3040,13 +3040,13 @@ button.card-heading-icon:is(:hover, :focus-visible) {
   background: var(--accent);
   border-radius: inherit;
 }
-.entity-chip-icon:has(> :is(.card-symbol, .favicon)) {
+.entity-chip-icon:has(> :is(.card-symbol, .favicon:not([hidden]))) {
   width: 16px;
   height: 16px;
   border-radius: 3px;
   overflow: hidden;
 }
-:is(.group-icon, .palette-icon, .card-heading-icon):has(> .favicon) {
+:is(.group-icon, .palette-icon, .card-heading-icon):has(> .favicon:not([hidden])) {
   overflow: hidden;
   border: none;
   background: transparent;
