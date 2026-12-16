@@ -404,6 +404,23 @@ const releaseFields = (compose: NonNullable<App["compose"]>, commit: string | un
   ...(commit === undefined ? {} : { commit }),
 });
 
+/**
+ * The proxy and host-access fields of a Compose deploy. `proxies` is always sent, so a proxy that the recipe drops is
+ * unlinked too. `proxyAliases` comes only from the `{ alias: cardId }` form, for `KITSHN_MESH_PROXY_<ALIAS>`, and
+ * `hostAccess` (K-818: the exact risky settings that the deploy asks the machine owner to allow) only when declared.
+ */
+export const composeAccessFields = (compose: Pick<NonNullable<App["compose"]>, "proxies" | "hostAccess">) => {
+  const bindings = normalizeComposeProxies(compose.proxies);
+  const aliased = bindings.flatMap((each) =>
+    each.alias === null ? [] : [[each.alias, each.cardId] as const],
+  );
+  return {
+    proxies: bindings.map((each) => each.cardId),
+    ...(aliased.length === 0 ? {} : { proxyAliases: Object.fromEntries(aliased) }),
+    ...(compose.hostAccess === undefined ? {} : { hostAccess: [...compose.hostAccess] }),
+  };
+};
+
 /** Prepares an assets folder from a build artifact (when passed by the workflow) before upload. */
 function prepareArtifact(
   dir: string,
@@ -476,7 +493,7 @@ async function deployComposeBundle(
       ...releaseFields(compose, commit),
     },
     actions,
-    proxies: normalizeComposeProxies(compose.proxies).map((entry) => entry.cardId),
+    ...composeAccessFields(compose),
     ...previewLimits,
   })) as { machine?: unknown };
   await openBundleSession(target, cardId, dir, started, sessionKey, env);
@@ -881,8 +898,7 @@ async function deployApp(
         port: compose.port ?? null,
         dump,
         actions,
-        // Always sent, so a proxy that the recipe drops is unlinked too.
-        proxies: normalizeComposeProxies(compose.proxies).map((entry) => entry.cardId),
+        ...composeAccessFields(compose),
         ...previewLimits,
         ...releaseFields(compose, commit),
       });

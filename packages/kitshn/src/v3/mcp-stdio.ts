@@ -1,9 +1,20 @@
 // `kitshn mcp`: the one local stdio MCP server for agents on a machine. Its catalog is the tools of kitshn (`/mcp`, with
-// the credentials of the CLI) and the tools of this machine (`LOCAL_TOOLS`: the cards that the loopback mesh reaches,
-// and a request to one of them), so an agent needs one server. Each JSON-RPC line of stdin goes to kitshn unless it
-// calls or lists a local tool, and each answer goes to stdout as one line. stdout carries JSON-RPC only, so every
-// diagnostic goes to stderr.
+// the credentials of the CLI) and the tools of this machine (`LOCAL_TOOLS`: the cards that this machine reaches, and a
+// request to one of them), so an agent needs one server. Each JSON-RPC line of stdin goes to kitshn unless it calls or
+// lists a local tool, and each answer goes to stdout as one line. stdout carries JSON-RPC only, so every diagnostic
+// goes to stderr.
+//
+// K-701 containment: an attested caller (`KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`) gets no local tools. Both local
+// routes add the machine's token for a peer on another machine, so a thread that the daemon narrowed to its own
+// identity must reach neither. Any other caller prefers the link socket of the daemon (`link.sock`, 0600), which works
+// when the map turns the loopback mesh off, and falls back to the loopback mesh port.
+import { statSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { connect } from "node:net";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { errorText } from "../cli-error.ts";
+import { machineDataDir } from "./cloudflared.ts";
 import { EXIT, isRecord, usage, type CliIo } from "./common.ts";
 import type { Fetch } from "./client.ts";
 import { postMcp, type McpTarget } from "./tool.ts";
@@ -56,18 +67,54 @@ export function meshPortOf(env: Readonly<Record<string, string | undefined>>): n
   return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
 }
 
+/** Whether the caller acts under an attestation of the daemon, which narrows it below the machine (K-701). */
+export const isAttested = (env: Readonly<Record<string, string | undefined>>): boolean =>
+  Boolean(env["KITSHN_ATTEST"]?.trim() || env["KITSHN_ATTEST_FILE"]?.trim());
+
+/** How the local tools reach the cards of this machine. */
+export type LocalRoute =
+  | { readonly kind: "link"; readonly socket: string; readonly pluginSocket: string }
+  | { readonly kind: "mesh"; readonly port: number };
+
+const isSocket = (path: string) => {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isSocket() === true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The route of the local tools, or null when they are off: always for an attested caller, else when neither the link
+ * socket (`io.linkSocket`, else `link.sock` in the data folder of the daemon) nor the loopback mesh port is there. The
+ * link socket on Windows is a named pipe that this check cannot see, so Windows uses the mesh.
+ */
+export function localRouteOf(io: Pick<CliIo, "env" | "linkSocket">): LocalRoute | null {
+  if (isAttested(io.env)) return null;
+  const socket =
+    io.linkSocket ?? (process.platform === "win32" ? null : join(machineDataDir(io.env), "link.sock"));
+  if (socket !== null && isSocket(socket))
+    return {
+      kind: "link",
+      socket,
+      pluginSocket: io.env["KITSHN_PLUGINS_SOCKET"]?.trim() || join(dirname(socket), "plugins.sock"),
+    };
+  const port = meshPortOf(io.env);
+  return port === null ? null : { kind: "mesh", port };
+}
+
 /** The tools of this machine, which the catalog of kitshn has not. */
 export const LOCAL_TOOLS = [
   {
     name: "local_mesh_list",
     description:
-      "List the cards that this machine reaches on its loopback mesh: each one's http://<card>.kitshn.localhost URL, card id and capabilities. A card of this machine is reached directly, a card of another machine through Cloudflare with the machine's credentials.",
+      "List the cards that this machine reaches through its daemon: each one's mesh name, card id, address and capabilities. A card of another machine is reached through Cloudflare with the machine's credentials.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "local_mesh_fetch",
     description:
-      "Send one HTTP request to a card through the loopback mesh of this machine, and answer its status and text. card is the mesh name of local_mesh_list.",
+      "Send one HTTP request to a card that this machine reaches, and answer its status and text. card is a mesh name or card id of local_mesh_list.",
     inputSchema: {
       type: "object",
       properties: {
@@ -83,8 +130,12 @@ export const LOCAL_TOOLS = [
 ] as const;
 
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+/** A card id or mesh name that the link socket takes as its first path segment. */
+const LINK_CARD = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 /** The most bytes of an answer of `local_mesh_fetch` that it reads, so one page never floods the context of an agent. */
 const FETCH_TEXT_MAX = 64 * 1024;
+/** How long `local_mesh_list` waits for the status of the daemon. */
+const STATUS_TIMEOUT_MS = 3000;
 /** The methods that the input schema of `local_mesh_fetch` names. */
 const FETCH_METHODS: readonly string[] = (() => {
   const tool = LOCAL_TOOLS.find((each) => each.name === "local_mesh_fetch");
@@ -113,34 +164,165 @@ async function headText(body: ReadableStream<Uint8Array> | null): Promise<string
   }
 }
 
-/** Runs one local tool, as the `result` of `tools/call`. */
-async function callLocal(
+/** One request on the link socket of the daemon, which takes `/<cardId>/<path>` to that card. */
+function linkRequest(
+  socket: string,
+  path: string,
+  init: { readonly method: string; readonly body?: string; readonly signal: AbortSignal },
+): Promise<{ readonly status: number; readonly body: ReadableStream<Uint8Array> }> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      { socketPath: socket, path, method: init.method, headers: { host: "link" }, signal: init.signal },
+      (response) =>
+        resolve({
+          status: response.statusCode ?? 502,
+          body: Readable.toWeb(response) as ReadableStream<Uint8Array>,
+        }),
+    );
+    request.on("error", reject);
+    request.end(init.body);
+  });
+}
+
+/** A card that the daemon reaches, as its status names it (`MeshRoute` of the daemon protocol). */
+interface DaemonRoute {
+  readonly slug: string;
+  readonly cardId: string;
+  readonly address: string;
+  readonly capabilities: readonly string[];
+  readonly ambiguous?: true;
+}
+
+const isDaemonRoute = (value: unknown): value is DaemonRoute =>
+  isRecord(value) &&
+  typeof value["slug"] === "string" &&
+  typeof value["cardId"] === "string" &&
+  typeof value["address"] === "string" &&
+  Array.isArray(value["capabilities"]);
+
+/** The routes in the status of the daemon on its plugin socket, or null when no daemon answers. */
+function daemonRoutes(pluginSocket: string, signal: AbortSignal): Promise<readonly DaemonRoute[] | null> {
+  return new Promise((resolve) => {
+    const client = connect(pluginSocket);
+    let buffer = "";
+    const done = (value: readonly DaemonRoute[] | null) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      client.destroy();
+      resolve(value);
+    };
+    const abort = () => done(null);
+    const timer = setTimeout(abort, STATUS_TIMEOUT_MS);
+    signal.addEventListener("abort", abort);
+    client.setEncoding("utf8");
+    client.on("connect", () => client.write(`${JSON.stringify({ type: "status", id: "status" })}\n`));
+    client.on("error", abort);
+    client.on("close", abort);
+    client.on("data", (chunk: string) => {
+      buffer += chunk;
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      try {
+        const reply: unknown = JSON.parse(buffer.slice(0, newline));
+        const mesh = isRecord(reply) && isRecord(reply["data"]) ? reply["data"]["mesh"] : null;
+        const routes = isRecord(mesh) && Array.isArray(mesh["routes"]) ? mesh["routes"] : [];
+        done(routes.filter(isDaemonRoute));
+      } catch {
+        done(null);
+      }
+    });
+  });
+}
+
+type ToolResult = { readonly content: readonly { type: "text"; text: string }[]; readonly isError?: true };
+
+const text = (value: string, isError = false): ToolResult => ({
+  content: [{ type: "text" as const, text: value }],
+  ...(isError ? { isError: true as const } : {}),
+});
+
+/** The input of `local_mesh_fetch`, checked, or the error result. */
+function fetchInput(
+  args: unknown,
+):
+  | { readonly card: string; readonly path: string; readonly method: string; readonly body?: string }
+  | ToolResult {
+  const input = isRecord(args) ? args : {};
+  const card = typeof input["card"] === "string" ? input["card"] : "";
+  const path = typeof input["path"] === "string" ? input["path"] : "";
+  if (!LINK_CARD.test(card)) return text(`${JSON.stringify(input["card"])} is no mesh name.`, true);
+  if (!path.startsWith("/")) return text("path starts with /.", true);
+  const method = input["method"] ?? "GET";
+  if (typeof method !== "string" || !FETCH_METHODS.includes(method))
+    return text(`method is one of ${FETCH_METHODS.join(", ")}.`, true);
+  return {
+    card,
+    path,
+    method,
+    ...(typeof input["body"] === "string" && method !== "GET" ? { body: input["body"] } : {}),
+  };
+}
+
+/** Runs one local tool on the loopback mesh port, as the `result` of `tools/call`. */
+async function callMesh(
   name: string,
   args: unknown,
   port: number,
   fetcher: Fetch,
   signal: AbortSignal,
-): Promise<{ readonly content: readonly { type: "text"; text: string }[]; readonly isError?: true }> {
-  const text = (value: string, isError = false) => ({
-    content: [{ type: "text" as const, text: value }],
-    ...(isError ? { isError: true as const } : {}),
-  });
+): Promise<ToolResult> {
   if (name === "local_mesh_list") {
     const answer = await fetcher(new URL(`http://kitshn.localhost:${port}/`), { signal });
     return text(await answer.text(), !answer.ok);
   }
-  const input = isRecord(args) ? args : {};
-  const card = typeof input["card"] === "string" ? input["card"].toLowerCase() : "";
-  const path = typeof input["path"] === "string" ? input["path"] : "";
-  if (!LABEL.test(card)) return text(`${JSON.stringify(input["card"])} is no mesh name.`, true);
-  if (!path.startsWith("/")) return text("path starts with /.", true);
-  const method = input["method"] ?? "GET";
-  if (typeof method !== "string" || !FETCH_METHODS.includes(method))
-    return text(`method is one of ${FETCH_METHODS.join(", ")}.`, true);
-  const answer = await fetcher(new URL(`http://${card}.kitshn.localhost:${port}${path}`), {
-    method,
+  const input = fetchInput(args);
+  if ("content" in input) return input;
+  const card = input.card.toLowerCase();
+  if (!LABEL.test(card)) return text(`${JSON.stringify(input.card)} is no mesh name.`, true);
+  const answer = await fetcher(new URL(`http://${card}.kitshn.localhost:${port}${input.path}`), {
+    method: input.method,
     signal,
-    ...(typeof input["body"] === "string" && method !== "GET" ? { body: input["body"] } : {}),
+    ...(input.body === undefined ? {} : { body: input.body }),
+  });
+  return text(`HTTP ${answer.status}\n${await headText(answer.body)}`, answer.status >= 400);
+}
+
+/**
+ * Runs one local tool on the link socket. The daemon status names the cards; a mesh name resolves to its card id, and
+ * anything else goes to the link socket as a card id, which refuses a card that this machine does not reach.
+ */
+async function callLink(
+  name: string,
+  args: unknown,
+  route: Extract<LocalRoute, { kind: "link" }>,
+  signal: AbortSignal,
+): Promise<ToolResult> {
+  if (name === "local_mesh_list") {
+    const routes = await daemonRoutes(route.pluginSocket, signal);
+    if (routes === null) return text(`no daemon answers on ${route.pluginSocket}.`, true);
+    return text(
+      JSON.stringify({
+        routes: routes.map((each) => ({
+          card: each.ambiguous === true ? each.cardId : each.slug,
+          cardId: each.cardId,
+          address: each.address,
+          capabilities: each.capabilities,
+        })),
+      }),
+    );
+  }
+  const input = fetchInput(args);
+  if ("content" in input) return input;
+  const lower = input.card.toLowerCase();
+  const routes = (await daemonRoutes(route.pluginSocket, signal)) ?? [];
+  const cardId =
+    routes.find((each) => each.ambiguous !== true && each.slug === lower)?.cardId ??
+    routes.find((each) => each.cardId === input.card)?.cardId ??
+    input.card;
+  const answer = await linkRequest(route.socket, `/${cardId}${input.path}`, {
+    method: input.method,
+    signal,
+    ...(input.body === undefined ? {} : { body: input.body }),
   });
   return text(`HTTP ${answer.status}\n${await headText(answer.body)}`, answer.status >= 400);
 }
@@ -165,18 +347,21 @@ async function forward(target: McpTarget, io: CliIo, line: string, signal: Abort
   }
   const notification = isNotification(message);
   const id = idOf(message);
-  const port = meshPortOf(io.env);
+  const route = localRouteOf(io);
   try {
-    const local = port === null ? null : localCall(message);
-    if (local !== null && port !== null) {
-      const result = await callLocal(local.name, local.args, port, io.fetch ?? fetch, signal);
+    const local = route === null ? null : localCall(message);
+    if (local !== null && route !== null) {
+      const result =
+        route.kind === "link"
+          ? await callLink(local.name, local.args, route, signal)
+          : await callMesh(local.name, local.args, route.port, io.fetch ?? fetch, signal);
       if (!notification) io.out(JSON.stringify({ jsonrpc: "2.0", id, result }));
       return;
     }
     let answer = await postMcp(target, message, signal);
     // One catalog: the tools of kitshn, then the tools of this machine.
     if (
-      port !== null &&
+      route !== null &&
       isRecord(message) &&
       message["method"] === "tools/list" &&
       isRecord(answer) &&

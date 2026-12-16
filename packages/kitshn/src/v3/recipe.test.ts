@@ -6,6 +6,7 @@ import {
   composeFileIssue,
   expiresInMs,
   memoryBytes,
+  normalizeComposeProxies,
   normalizePreviewLimits,
   pluginKindOf,
   validateRecipe,
@@ -13,6 +14,8 @@ import {
   type Apps,
   type CommandAction,
 } from "./recipe.ts";
+import { composeAccessFields } from "./cli.ts";
+import { composeAccessLines } from "./recipe-cli.ts";
 
 const valid = {
   web: {
@@ -616,5 +619,75 @@ describe("the subscriptions of a recipe (section 1.6)", () => {
     expect(
       validateRecipe(box({ login: { ...command, recipe: { repo: "r-1", name: "login" } } })).length,
     ).toBeGreaterThan(0);
+  });
+});
+
+describe("the proxies and host access of a Compose app", () => {
+  const web = (extra: Record<string, unknown>) => ({
+    web: { compose: { file: "compose.yaml", hostname: "web.example.com", ...extra } },
+  });
+
+  it("takes proxies as a list or an { alias: cardId } map, and normalizes both in order", () => {
+    expect(validateRecipe(web({ proxies: ["card-a", "card-b"] }))).toEqual([]);
+    expect(validateRecipe(web({ proxies: { anthropic: "card-a", open_ai: "card-b" } }))).toEqual([]);
+    expect(normalizeComposeProxies(["card-a", "card-b"])).toEqual([
+      { alias: null, cardId: "card-a" },
+      { alias: null, cardId: "card-b" },
+    ]);
+    expect(normalizeComposeProxies({ anthropic: "card-a", open_ai: "card-b" })).toEqual([
+      { alias: "anthropic", cardId: "card-a" },
+      { alias: "open_ai", cardId: "card-b" },
+    ]);
+    expect(normalizeComposeProxies(undefined)).toEqual([]);
+  });
+
+  it("refuses a repeated card, a bad or colliding alias and more than 10 proxies", () => {
+    expect(issuesOf(web({ proxies: ["card-a", "card-a"] }))).toEqual(["web.compose.proxies"]);
+    expect(issuesOf(web({ proxies: { a: "card-a", b: "card-a" } }))).toEqual(["web.compose.proxies"]);
+    expect(issuesOf(web({ proxies: { "1st": "card-a" } }))).toEqual(["web.compose.proxies"]);
+    expect(issuesOf(web({ proxies: { "my-api": "card-a" } }))).toEqual(["web.compose.proxies"]);
+    expect(issuesOf(web({ proxies: { api: "card-a", API: "card-b" } }))).toEqual(["web.compose.proxies"]);
+    const eleven = Array.from({ length: 11 }, (_, index) => `card-${index}`);
+    expect(issuesOf(web({ proxies: eleven }))).toEqual(["web.compose.proxies"]);
+    expect(
+      issuesOf(web({ proxies: Object.fromEntries(eleven.map((id, index) => [`p${index}`, id])) })),
+    ).toEqual(["web.compose.proxies"]);
+  });
+
+  it("takes hostAccess as unique exact settings", () => {
+    expect(validateRecipe(web({ hostAccess: ["devices", "bind:/data/media"] }))).toEqual([]);
+    expect(issuesOf(web({ hostAccess: ["devices", "devices"] }))).toEqual(["web.compose.hostAccess"]);
+    expect(issuesOf(web({ hostAccess: [""] }))).toEqual(["web.compose.hostAccess.0"]);
+  });
+
+  it("sends proxies always, proxyAliases only for a map and hostAccess only when declared", () => {
+    expect(composeAccessFields({})).toEqual({ proxies: [] });
+    expect(composeAccessFields({ proxies: ["card-a"] })).toEqual({ proxies: ["card-a"] });
+    expect(composeAccessFields({ proxies: { anthropic: "card-a" }, hostAccess: ["devices"] })).toEqual({
+      proxies: ["card-a"],
+      proxyAliases: { anthropic: "card-a" },
+      hostAccess: ["devices"],
+    });
+    expect(composeAccessFields({ hostAccess: [] })).toEqual({ proxies: [], hostAccess: [] });
+  });
+
+  it("shows each proxy, its env variable and each requested host-access setting in kitshn check", () => {
+    const app = (compose: Record<string, unknown>) =>
+      ({ compose: { file: "compose.yaml", hostname: "web.example.com", ...compose } }) as Apps[string];
+    expect(composeAccessLines("web", app({}))).toEqual([]);
+    expect(composeAccessLines("web", app({ proxies: ["card-a"] }))).toEqual([
+      "web.proxies: card-a (KITSHN_MESH_URL, by its slug or card id)",
+      "web.proxies: the deployer and the machine each need use with proxy.call, without an approval or passkey. Previews reach no proxy.",
+    ]);
+    const lines = composeAccessLines(
+      "web",
+      app({ proxies: { open_ai: "card-b" }, hostAccess: ["devices", "bind:/data/media"] }),
+    );
+    expect(lines[0]).toBe("web.proxies.open_ai: card-b (KITSHN_MESH_PROXY_OPEN_AI)");
+    expect(lines.slice(2)).toEqual([
+      "web.hostAccess: asks control on the machine to allow these 2 exact settings. Previews never get them:",
+      "  devices",
+      "  bind:/data/media",
+    ]);
   });
 });
