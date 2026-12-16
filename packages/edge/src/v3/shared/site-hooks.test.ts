@@ -15,6 +15,33 @@ function answering(response: () => Response) {
 }
 
 describe("deliver", () => {
+  it("distinguishes an exact fit from a clipped reply and preserves complete Unicode characters", async () => {
+    const read = (body: BodyInit) => deliver(dispatch, "{}", 0, answering(() => new Response(body)).fetcher);
+    const full = "x".repeat(2048);
+    expect(await read(full)).not.toHaveProperty("truncated");
+    expect(await read(full + "y")).toMatchObject({ body: full, truncated: true });
+    const prefix = full.slice(1);
+    expect(await read(prefix + "🌊")).toMatchObject({ body: prefix, truncated: true });
+    const split = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(full));
+        controller.enqueue(new Uint8Array([65]));
+        controller.close();
+      },
+    });
+    expect(await read(split)).toMatchObject({ body: full, truncated: true });
+  });
+
+  it("keeps the acknowledgment if the body breaks after the headers", async () => {
+    const broken = new ReadableStream({
+      start(controller) {
+        controller.error(new Error("lost reply"));
+      },
+    });
+    const result = await deliver(dispatch, "{}", 0, answering(() => new Response(broken)).fetcher);
+    expect(result).toMatchObject({ ok: true, retryable: false, status: 200, truncated: true });
+  });
+
   it("sends the body with the next hop count, never follows a redirect, and returns the answer", async () => {
     const { seen, fetcher } = answering(() => new Response("thanks", { status: 201 }));
     expect(await deliver(dispatch, '{"a":1}', 1, fetcher)).toEqual({

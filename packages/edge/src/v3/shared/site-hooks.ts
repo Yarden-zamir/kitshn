@@ -20,22 +20,32 @@ const retryableStatus = (status: number) =>
   status === 408 || status === 425 || status === 429 || status >= 500;
 
 /** The start of a body as text, read no further than needed. */
-async function answerText(response: Response): Promise<string> {
+async function answerText(response: Response): Promise<Pick<DeliveryOutcome, "body" | "truncated">> {
   const body = response.body;
-  if (body === null) return "";
+  if (body === null) return { body: "" };
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let text = "";
   try {
-    while (text.length < ANSWER_MAX_CHARS) {
+    while (text.length <= ANSWER_MAX_CHARS) {
       const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
+      if (done) {
+        text += decoder.decode();
+        if (text.length <= ANSWER_MAX_CHARS) return { body: text };
+        break;
+      }
+      // Even a single chunk can exceed the entire preview budget.
+      text += decoder.decode(value.subarray(0, 4 * (ANSWER_MAX_CHARS + 1)), { stream: true });
     }
+  } catch {
+    // A 2xx already acknowledged the delivery. A broken reply must not replay the action.
   } finally {
     await reader.cancel().catch(() => {});
   }
-  return text.slice(0, ANSWER_MAX_CHARS);
+  const end = /[\uD800-\uDBFF]/.test(text.charAt(ANSWER_MAX_CHARS - 1))
+    ? ANSWER_MAX_CHARS - 1
+    : ANSWER_MAX_CHARS;
+  return { body: text.slice(0, end), truncated: true };
 }
 
 /**
@@ -67,7 +77,7 @@ export async function deliver(
       body: "",
     };
   }
-  const text = await answerText(response);
+  const answer = await answerText(response);
   // A card target carrying a hook Access token may hit a 302/403 while Access is still applying the policy
   // (right after first configure or when Pause lifts); retry those instead of failing permanently.
   const hasAccessToken = Object.hasOwn(dispatch.headers, "cf-access-client-id");
@@ -79,13 +89,13 @@ export async function deliver(
       error: "The target answered with a redirect, which kitshn does not follow.",
       body: "",
     };
-  if (response.ok) return { ok: true, retryable: false, status: response.status, error: null, body: text };
+  if (response.ok) return { ok: true, retryable: false, status: response.status, error: null, ...answer };
   return {
     ok: false,
     retryable: retryableStatus(response.status) || (hasAccessToken && response.status === 403),
     status: response.status,
     error: `The target answered ${response.status}.`,
-    body: text,
+    ...answer,
   };
 }
 

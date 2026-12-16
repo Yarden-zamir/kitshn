@@ -765,6 +765,18 @@ const setPause = (mode: "pause" | "off") =>
   runInDurableObject(kernel(), (_, state) => putMeta(state.storage.sql, PAUSE_MODE_KEY, mode));
 
 describe("an Active Site hook", () => {
+  it("flags an incomplete sync reply even when its prefix parses as JSON", async () => {
+    await hookToken("app-long");
+    await appCard("app-long");
+    const prefix = '{"total":4}'.padEnd(2048);
+    targets(() => new Response(prefix + "more"));
+    const { host, emails } = await board("hook-long", { hooks: { calculate: toApp("app-long") as never } });
+    expect(await json(await call(host, "calculate", emails.ana))).toEqual({
+      status: 200,
+      body: { status: "delivered", upstreamStatus: 200, body: prefix, truncated: true },
+    });
+  });
+
   it("sends a private card only its own hook token, at its current address, and writes nothing", async () => {
     await hookToken("app-sync");
     await hookToken("app-other");

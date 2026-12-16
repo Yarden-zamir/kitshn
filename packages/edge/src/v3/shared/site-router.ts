@@ -502,7 +502,12 @@ async function hook(
   if (!resolution.ok) return fail(503, "hook-unavailable", "Hook target unavailable");
   const outcome = await deliver(resolution.dispatch, text, hop, send);
   return outcome.ok
-    ? json({ status: "delivered", upstreamStatus: outcome.status, body: outcome.body })
+    ? json({
+        status: "delivered",
+        upstreamStatus: outcome.status,
+        body: outcome.body,
+        truncated: outcome.truncated,
+      })
     : json({ status: "failed", upstreamStatus: outcome.status, error: "Hook delivery failed" }, 502);
 }
 

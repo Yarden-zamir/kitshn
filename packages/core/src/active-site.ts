@@ -1322,6 +1322,8 @@ export type HookResolution =
 
 /** The result of one attempt. `body` is the start of the answer, as text. */
 export interface DeliveryOutcome {
+  /** The upstream reply exceeded the text limit or ended before the body was complete. */
+  readonly truncated?: true;
   readonly ok: boolean;
   /** Retrying may help: a network error, a timeout, 408, 425, 429 or a 5xx. */
   readonly retryable: boolean;

@@ -117,6 +117,7 @@ kitshn.onEvent((message) => {});
 - Older clients can use `{ ifVersion: n }` with `If-Match: "v<n>"`. Numeric versions can repeat after replacement. Use `ifVersion: 0` to create a missing key. Supply only one condition.
 - `subscribe` requires `live: true`. It reads the value once the live socket connects, then calls back on each change and again after a reconnect (if subscribing after the socket is already open, call `get()` or `list()` for an immediate read).
 - A failed call throws `KitshnError` with `status`, `code` and `body`.
+- A successful sync hook returns `{ status: "delivered", upstreamStatus, body }`. The body is text, limited to 2,048 UTF-16 code units. If the reply exceeds that limit or stops early after a successful status, the result also includes `truncated: true`. Check that flag before parsing JSON. Verify the outcome with the receiver before repeating an action.
 
 ### Save a draft without racing a delete
 
