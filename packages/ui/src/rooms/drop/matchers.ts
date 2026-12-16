@@ -174,7 +174,7 @@ const filesHandler: DropHandler = {
           cardLook: "site",
           label: choices ? "Active Site" : "Site",
           description: choices
-            ? "Visitors with the same invite link share temporary picks. Requires control of the new card."
+            ? "Visitors at the same table share temporary picks. Requires control of the new card."
             : "Use this page as the site’s index.html.",
           preview: { source: one },
           priority: 80,

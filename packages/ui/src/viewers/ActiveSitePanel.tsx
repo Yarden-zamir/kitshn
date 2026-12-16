@@ -241,7 +241,7 @@ const FEATURES = [
   {
     key: "visitorChoices",
     label: "Visitor choices",
-    hint: "Visitors with the same invite link can share temporary picks without sharing their names.",
+    hint: "Visitors at the same table can share temporary picks without sharing their names.",
   },
 ] as const;
 
