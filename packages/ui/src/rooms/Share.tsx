@@ -386,7 +386,7 @@ export function useSharing(props: Props) {
         setRetry(false);
         if (error && pending) {
           setError("");
-          setVersion((v) => v + 1);
+          setReview(null);
         }
       }
     } catch {

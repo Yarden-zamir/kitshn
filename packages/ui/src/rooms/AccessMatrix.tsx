@@ -537,7 +537,7 @@ function MatrixBody({
   })();
 
   const shown = ((): Preview | null => {
-    if (!card) return null;
+    if (!card || share.active) return null;
     if (hoisting) {
       const wires = hoisting.items.map(
         ({ fields }) => `${memberName(fields.who)} ${LEVEL_MARK[fields.level]}`,

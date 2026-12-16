@@ -2533,8 +2533,9 @@ export function RoomsMap(props: RoomsMapProps) {
       }
     }
     if (event.key !== "Escape") return;
-    if (matrix !== null) setMatrix(null);
-    else if (openFolder !== null) setOpenFolder(null);
+    if (matrix !== null) {
+      if (matrixElRef.current?.getAttribute("aria-busy") !== "true") setMatrix(null);
+    } else if (openFolder !== null) setOpenFolder(null);
     // Clearing a Who pick goes back to the lens before it, or to the Access overview when it was picked in Access.
     else if (who !== null) setWho(null);
     else if (picking !== null) setPicking(null);

@@ -42,7 +42,7 @@ export const EXPIRY_PRESETS = [
   { value: "7d", label: "7d", ms: 7 * 24 * 60 * MINUTE },
 ] as const;
 /** `keep`: an edit leaves the end time of the Wire as it is. */
-type Expiry = (typeof EXPIRY_PRESETS)[number]["value"] | "keep" | "custom";
+type Expiry = (typeof EXPIRY_PRESETS)[number]["value"] | "keep" | "custom" | (typeof EXTEND)[number]["label"];
 
 const EXTEND = [
   { label: "+15m", ms: 15 * MINUTE },
@@ -71,6 +71,8 @@ export const passkeyHelps = (graph: Graph, who: MemberId) =>
 
 const endsAtOf = (expiry: Expiry, current: number | null, now: number): number | null => {
   if (expiry === "keep") return current;
+  const extension = EXTEND.find((item) => item.label === expiry);
+  if (extension) return Math.max(now, current ?? now) + extension.ms;
   const ms = EXPIRY_PRESETS.find((preset) => preset.value === expiry)?.ms ?? null;
   return ms === null ? null : now + ms;
 };
@@ -172,7 +174,7 @@ function MemberChoices({
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE);
   const crowded = members.length > PAGE;
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(selected !== null);
   const select = (id: MemberId) => {
     choose(id);
     setCollapsed(true);
@@ -206,7 +208,7 @@ function MemberChoices({
     return (
       <>
         {choice(current)}
-        <Button size="sm" autoFocus onClick={() => setCollapsed(false)}>
+        <Button size="sm" onClick={() => setCollapsed(false)}>
           Change {graph ? "recipient" : "approver"}
         </Button>
       </>
@@ -244,7 +246,7 @@ function MemberChoices({
           </span>
         </div>
       )}
-      {current && !page.includes(current) && choice(current)}
+      {current && !needle && !page.includes(current) && choice(current)}
       {page.map(choice)}
       {matches.length > limit && (
         <Button size="sm" onClick={() => setLimit(limit + PAGE)}>
@@ -391,6 +393,7 @@ export function WireEditor(props: WireEditorProps) {
   const expiryOptions = [
     ...(wire ? [{ value: "keep" as const, label: "Keep" }] : []),
     ...EXPIRY_PRESETS.map(({ value, label }) => ({ value, label })),
+    ...(props.review && wire?.endsAt != null ? EXTEND.map(({ label }) => ({ value: label, label })) : []),
     ...(props.review ? [{ value: "custom" as const, label: "Until…" }] : []),
   ];
 
@@ -446,17 +449,21 @@ export function WireEditor(props: WireEditorProps) {
             error={deadline && invalidEnd ? "Choose a future time." : null}
           />
         )}
-        {wire?.endsAt != null && (
+        {!props.review && wire?.endsAt != null && (
           <div className="matrix-actions" role="group" aria-label="Timer">
             {EXTEND.map(({ label, ms }) => (
-              <Button key={label} size="sm" onClick={() => setEnd(Math.max(now, wire.endsAt ?? now) + ms)}>
+              <Button
+                key={label}
+                size="sm"
+                onClick={() => setEnd(Math.max(Date.now(), wire.endsAt ?? now) + ms)}
+              >
                 {label}
               </Button>
             ))}
             <Button size="sm" onClick={() => setEnd(null)}>
               Make permanent
             </Button>
-            {!props.review && props.canRemove !== false && (
+            {props.canRemove !== false && (
               <Button
                 size="sm"
                 onClick={() => {
