@@ -1,4 +1,4 @@
-import { LEASE_MS, type JobId } from "@kitshn/core/client";
+import { LEASE_MS, type JobId, type PlaceMeshMode } from "@kitshn/core/client";
 import type { AccessTable, GrantTable } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
@@ -24,6 +24,8 @@ export class MachinePolicy {
   #timer?: ReturnType<typeof setTimeout>;
   #index = 0;
   #application: Promise<void> = Promise.resolve();
+  /** K-701: the loopback mesh mode of the place in the lease (protocol 4.5), or null when no lease names one. */
+  #mesh: PlaceMeshMode | null = null;
 
   constructor(
     private readonly targets: Targets,
@@ -51,6 +53,15 @@ export class MachinePolicy {
   fresh(): boolean {
     if (this.#policy !== null && this.#now() >= this.#next) this.#advance();
     return this.#policy !== null;
+  }
+
+  /**
+   * K-701: the loopback mesh mode that the lease of this place asks for now (`place.mesh`), or null when no lease named
+   * one (a Worker before protocol 4.5, or no lease yet). Local `KITSHN_MESH_PORT=off` wins over it (daemon.ts).
+   */
+  mesh(): PlaceMeshMode | null {
+    this.fresh();
+    return this.#mesh;
   }
 
   allowsSession(id: JobId | null) {
@@ -123,6 +134,8 @@ export class MachinePolicy {
       return { ...table, clientGrants: { ...table.clientGrants, grants } };
     });
     this.#view = { ...current, tables };
+    // A transition names the mode at its time; a view with none keeps the mode of the lease.
+    this.#mesh = current.mesh ?? policy.mesh ?? null;
     this.#timer = setTimeout(() => this.#advance(), Math.ceil(this.#next - now));
     this.#timer.unref?.();
     const { grants, access, reach, close } = this.targets;
@@ -153,6 +166,7 @@ export class MachinePolicy {
     clearTimeout(this.#timer);
     this.#policy = null;
     this.#view = null;
+    this.#mesh = null;
     const { grants, access, reach, close } = this.targets;
     access.replace(null, []);
     reach.replace([]);

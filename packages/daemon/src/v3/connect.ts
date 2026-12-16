@@ -8,7 +8,14 @@
 //    and connects again.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
-import type { CardHealth, CardId, DaemonGrants, JobId } from "@kitshn/core/client";
+import type {
+  CardHealth,
+  CardId,
+  DaemonGrants,
+  JobId,
+  PlaceMeshMode,
+  UidCheckMode,
+} from "@kitshn/core/client";
 import type { MachinePolicy } from "./policy.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -259,6 +266,15 @@ export interface ConnectionDeps {
   };
   /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
   readonly drops?: { ready(): void };
+  /**
+   * Protocol 4.5: the effective containment of this machine for `status`: the loopback mesh after `KITSHN_MESH_PORT`,
+   * its OS-user check (K-701), and whether Compose deploys run the guard (K-818). Missing: `status` names none.
+   */
+  readonly containment?: () => {
+    readonly mesh: PlaceMeshMode;
+    readonly uidCheck: UidCheckMode;
+    readonly composeGuard: boolean;
+  };
   /** The `docker` and `gpu` facts for `status`; null before the first probe ends, so `status` names none. */
   readonly facts?: () => { readonly docker: boolean; readonly gpu: boolean } | null;
   /** Protocol 4.3: the `events` message (subscribed types and offline triggers). Missing: the daemon ignores it. */
@@ -464,10 +480,11 @@ export class Connection {
       ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
       ...(sshProblem === undefined ? {} : { sshProblem }),
       ...(facts === null ? {} : { facts: { docker: facts.docker, gpu: facts.gpu } }),
+      ...(this.deps.containment === undefined ? {} : this.deps.containment()),
     });
   }
 
-  /** Sends `status` again, after `sessionProblem`, `sshProblem` or a fact changed. */
+  /** Sends `status` again, after `sessionProblem`, `sshProblem`, a fact or the containment changed. */
   refreshStatus() {
     if (this.#phase === "accepted") this.#sendStatus();
   }

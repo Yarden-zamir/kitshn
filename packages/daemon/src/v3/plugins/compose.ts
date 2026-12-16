@@ -180,6 +180,8 @@ function sourceOf(
 ): Source {
   return {
     ...where,
+    // K-818: the guard reads the raw file for `include`, `extends` and merge keys (compose-guard.ts).
+    file: resolve(where.cwd, file),
     async config(project, env) {
       const config = await readConfig(runner, project, file, where.cwd, env, true);
       const settings = pinVolumes(withAppEnv(config, { fromEnv: kitshnNames(env) }), cardId, project);
@@ -214,6 +216,7 @@ function planOf(
     readonly healthcheck?: AppRecord["healthcheck"] | undefined;
     readonly commit?: string | null | undefined;
     readonly preview: PreviewPlan | null;
+    readonly previewGroup?: CardId | undefined;
   },
 ): RolloutPlan {
   const defaultSocket = join(folders.sockets, APP_SOCKET);
@@ -227,6 +230,7 @@ function planOf(
     healthcheck: input.healthcheck,
     port: input.port,
     commit: input.commit ?? null,
+    previewGroup: input.previewGroup ?? null,
     record: {
       cardId,
       hostname: input.hostnames[0]!,

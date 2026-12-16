@@ -8,6 +8,12 @@
 // - a loopback port app: the daemon listens on the recipe port and forwards to the port of the active slot.
 // Each deploy that succeeds keeps a release: its images tagged `kitshn-rel/<cardId>:<release>-<service>` and its Compose
 // settings with `${VAR}` lines left as they are, so no value lands on disk. A rollback starts a kept release again.
+//
+// K-818: every rollout (deploy, bundle deploy and rollback) runs the Compose guard (compose-guard.ts) before anything
+// starts, and refuses every risk that the owner did not approve exactly (`hostAccess` of the signed grant table; a
+// preview gets none, K-830). A card with proxies gets its proxy bridge (mesh.ts) in its env: the `kitshn-mesh` sidecar
+// on Linux, the card's loopback port on Docker Desktop. Neither lands in the kept settings of the release.
+import { createSecretScrubber, type SecretScrubber } from "@kitshn/core";
 import {
   APP_SOCKET,
   MESH_CONTAINER_DIR,
@@ -22,6 +28,7 @@ import {
   type CardId,
   type DeploySlot,
   type DeployStrategy,
+  type MeshProxyTarget,
 } from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
 import {
@@ -29,6 +36,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   readlinkSync,
   renameSync,
@@ -39,10 +47,22 @@ import {
 import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import { PROXY_SOCKET, type BridgeInfo } from "../mesh.ts";
 import type { PreviewPlan } from "../preview-limits.ts";
 import type { DeployReport, Healthcheck, Service } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { readJson, writeJson } from "./common.ts";
+import {
+  MESH_SIDECAR,
+  type Roots,
+  composeRisks,
+  envFileRisks,
+  rawRisks,
+  assertNotForbidden,
+  realpathOnDisk,
+  sourceRisks,
+  unapproved,
+} from "./compose-guard.ts";
 
 /** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
 /** The image repository of the kept releases of a card. */
@@ -71,6 +91,8 @@ export interface AppRecord {
   readonly releases?: readonly string[];
   /** K-906: the shared cap that the last deploy of this preview applied. */
   readonly preview?: PreviewPlan;
+  /** K-830: the app card of a preview, so a rollback of a preview gets no host access either. */
+  readonly previewGroup?: CardId;
 }
 
 /** `apps/<cardId>/pending.json`: a blue/green slot that started and did not take over yet. */
@@ -117,6 +139,183 @@ export function withMeshMount(settings: string, folder: string): string {
     if (!taken) service.volumes = [...volumes, mount];
   }
   return JSON.stringify(config);
+}
+
+// ── K-818: containment ───────────────────────────────────────────────────────
+
+/** What the daemon tells the rollouts of a data folder: the signed approvals and the proxy bridge of each card. */
+export interface ComposeContainment {
+  /** The exact risk strings that the owner approved for the card (`grants.get(cardId)?.hostAccess ?? []`). */
+  readonly hostAccess: (cardId: CardId) => readonly string[];
+  /** The proxies of the card (`meshProxies` of its grant table), for `KITSHN_MESH_PROXY_<ALIAS>`. */
+  readonly meshProxies: (cardId: CardId) => readonly (CardId | MeshProxyTarget)[];
+  /** How the containers of the card reach its proxies (`CardMeshSockets.bridgeInfo`). */
+  readonly bridge: (cardId: CardId) => BridgeInfo | null;
+  /** The OS of the Docker host; `process.platform` when missing (tests). */
+  readonly platform?: NodeJS.Platform;
+}
+
+const containments = new Map<string, ComposeContainment>();
+
+/**
+ * Gives the rollouts of `data` the approvals and bridges of the daemon (daemon.ts). Without it a rollout approves no
+ * risk and injects no bridge (fail closed). Returns the function that takes it back.
+ */
+export function setComposeContainment(data: string, containment: ComposeContainment): () => void {
+  containments.set(data, containment);
+  return () => {
+    if (containments.get(data) === containment) containments.delete(data);
+  };
+}
+
+/** The pinned image of the `kitshn-mesh` sidecar: the socat of `kitshn try` (`SOCAT_IMAGE` of packages/kitshn). */
+export const SOCAT_IMAGE =
+  "alpine/socat:1.8.1.1@sha256:7f9a06753033f2b7de18edc2353f2c15153413d95a039163c6db270fc7a6c3b0";
+/** The port of the sidecar on the networks of the app: `http://kitshn-mesh:4783`. */
+export const MESH_SIDECAR_PORT = 4783;
+
+/** The name of a proxy in `KITSHN_MESH_PROXY_<ALIAS>`: its slug, else its card id, in capitals, `_` for the rest. */
+export const proxyAlias = (slugOrId: string) => slugOrId.toUpperCase().replace(/[^A-Z0-9]/g, "_");
+
+/**
+ * The env of a card's proxy bridge: `KITSHN_MESH_URL` and one `KITSHN_MESH_PROXY_<ALIAS>` per proxy, below `base`. Two
+ * proxies whose alias collides get their card ids in place of their slugs; one that still collides gets none.
+ */
+export function meshProxyEnv(
+  base: string,
+  proxies: readonly (CardId | MeshProxyTarget)[],
+): Record<string, string> {
+  const env: Record<string, string> = { KITSHN_MESH_URL: base };
+  const entries = proxies.map((entry) =>
+    typeof entry === "string" ? { cardId: entry, slug: null } : { cardId: entry.cardId, slug: entry.slug },
+  );
+  const bySlug = new Map<string, number>();
+  for (const { cardId, slug } of entries) {
+    const alias = proxyAlias(slug ?? cardId);
+    bySlug.set(alias, (bySlug.get(alias) ?? 0) + 1);
+  }
+  for (const { cardId, slug } of entries) {
+    const preferred = proxyAlias(slug ?? cardId);
+    const alias = (bySlug.get(preferred) ?? 0) > 1 ? proxyAlias(cardId) : preferred;
+    const name = `KITSHN_MESH_PROXY_${alias}`;
+    if (name in env) continue;
+    env[name] = `${base}/${cardId}`;
+  }
+  return env;
+}
+
+type Json = Record<string, unknown>;
+const recordOf = (value: unknown): Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
+
+/**
+ * The networks of a config that are the app's own (never `external`), and that its services use: the sidecar joins each,
+ * so every service can reach `kitshn-mesh`.
+ */
+export function internalNetworks(config: unknown): string[] {
+  const top = recordOf(config);
+  const declared = recordOf(top["networks"]);
+  const used = new Set<string>();
+  for (const [name, service] of Object.entries(recordOf(top["services"]))) {
+    if (name === MESH_SIDECAR) continue;
+    const s = recordOf(service);
+    if (s["network_mode"] !== undefined) continue;
+    const networks = Array.isArray(s["networks"]) ? s["networks"] : Object.keys(recordOf(s["networks"]));
+    if (networks.length === 0) used.add("default");
+    for (const network of networks) if (typeof network === "string") used.add(network);
+  }
+  const own = [...used].filter((name) => recordOf(declared[name])["external"] !== true).sort();
+  return own.length > 0 || used.size > 0 ? own : ["default"];
+}
+
+/**
+ * The settings of `up` (JSON) with the env of the card's proxy bridge in every service, and on Linux the `kitshn-mesh`
+ * sidecar: the pinned socat, on every own network of the app, that forwards HTTP to `/run/kitshn/proxy.sock`. It
+ * mounts only the card's mesh folder, read-only, and runs with no capability. Never on disk: `up` reads it on stdin.
+ */
+export function withMeshBridge(
+  settings: string,
+  bridge: {
+    readonly env: Readonly<Record<string, string>>;
+    readonly sidecar: { readonly folder: string } | null;
+  },
+): string {
+  const config = JSON.parse(settings) as Json;
+  const services = recordOf(config["services"]);
+  for (const [name, service] of Object.entries(services)) {
+    const s = recordOf(service);
+    services[name] = { ...s, environment: { ...recordOf(s["environment"]), ...bridge.env } };
+  }
+  if (bridge.sidecar !== null)
+    services[MESH_SIDECAR] = {
+      image: SOCAT_IMAGE,
+      pull_policy: "missing",
+      command: [
+        `TCP-LISTEN:${MESH_SIDECAR_PORT},fork,reuseaddr`,
+        `UNIX-CONNECT:${MESH_CONTAINER_DIR}/${PROXY_SOCKET}`,
+      ],
+      restart: "unless-stopped",
+      read_only: true,
+      cap_drop: ["ALL"],
+      security_opt: ["no-new-privileges:true"],
+      networks: Object.fromEntries(internalNetworks(config).map((network) => [network, null])),
+      volumes: [{ type: "bind", source: bridge.sidecar.folder, target: MESH_CONTAINER_DIR, read_only: true }],
+    };
+  return JSON.stringify({ ...config, services });
+}
+
+/** Why a rollout may not start, with the exact risks that no approval lets through. */
+export class ContainmentRefused extends Error {
+  constructor(
+    readonly cardId: CardId,
+    readonly risks: readonly string[],
+    preview: boolean,
+  ) {
+    super(
+      preview
+        ? `kitshn refused to start ${cardId}: a pull request preview never gets host access (K-830), and its Compose settings need ${risks.join(", ")}.`
+        : `kitshn refused to start ${cardId}: its Compose settings need host access that the owner did not approve (K-818): ${risks.join(", ")}. Approve these exact settings on the card, or remove them from the Compose file.`,
+    );
+  }
+}
+
+/** What the guard of one rollout reads. */
+export interface GuardInput {
+  readonly cardId: CardId;
+  /** The project of the slot, then the project of the card. */
+  readonly projects: readonly [string, ...string[]];
+  /** The raw Compose file (YAML or the JSON of a kept release). */
+  readonly rawText: string;
+  /** `docker compose config --no-interpolate`. */
+  readonly uninterpolated: unknown;
+  /** `docker compose config`, interpolated, before kitshn adds its own mounts and sidecar. */
+  readonly interpolated: unknown;
+  readonly roots: Roots;
+  /** The kitshn variables of the slot, which alone fill a `$` in the path of an env file. */
+  readonly kitshnVars: Readonly<Record<string, string>>;
+  /** Env files outside the source that the app may read: its params file. */
+  readonly allowedFiles: readonly string[];
+  /** The loopback port of the slot, which the app publishes with no allowance. */
+  readonly ownPorts?: readonly number[];
+  readonly real?: (path: string) => string;
+}
+
+/** K-818: every risk of a rollout, from the raw file, the env files and the interpolated settings. Throws on a forbidden one. */
+export function containmentRisks(input: GuardInput): string[] {
+  const real = input.real ?? realpathOnDisk;
+  assertNotForbidden(input.interpolated);
+  return [
+    ...new Set([
+      ...rawRisks(input.rawText),
+      ...envFileRisks(input.uninterpolated, input.roots, real, {
+        kitshnVars: input.kitshnVars,
+        allowedFiles: input.allowedFiles,
+      }),
+      ...composeRisks(input.interpolated, input.projects, input.roots, real, {
+        ownPorts: input.ownPorts ?? [],
+      }),
+    ]),
+  ].sort();
 }
 
 /** A Compose project name: Docker takes only lowercase, so a card id with uppercase is refused, never folded. */
@@ -373,6 +572,11 @@ export interface Source {
   readonly build: boolean;
   /** A rollback: the kept release that runs again. Null: a new release. */
   readonly release: string | null;
+  /**
+   * K-818: the raw Compose file that `config` reads, for the guard of `include`, `extends` and merge keys. Missing:
+   * `<projectDir>/compose.yaml`, and a rollout with neither is refused.
+   */
+  readonly file?: string;
 }
 
 export interface RolloutPlan {
@@ -384,6 +588,8 @@ export interface RolloutPlan {
   readonly healthcheck: Healthcheck | undefined;
   readonly port: number | null;
   readonly commit: string | null;
+  /** K-830: the app card of a preview deploy. A preview gets no host access; a rollback reads it from the record. */
+  readonly previewGroup?: CardId | null;
   /** The parts of the record that a deploy sets: hostnames, service, dump, recipe. */
   readonly record: Omit<
     AppRecord,
@@ -420,7 +626,8 @@ async function imagesOf(runner: Runner, project: string): Promise<Map<string, st
   const images = new Map<string, string>();
   for (const line of listed.split("\n")) {
     const [service, image] = line.trim().split(" ");
-    if (service && image) images.set(service, image);
+    // The sidecar is kitshn's own: no release tag, no digest of the app.
+    if (service && image && service !== MESH_SIDECAR) images.set(service, image);
   }
   return images;
 }
@@ -435,9 +642,17 @@ async function down(runner: Runner, project: string, emit: (text: string) => voi
  * proxy as they were, and removes the new slot (never its volumes).
  */
 export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Source): Promise<DeployReport> {
-  const { data, runner, emit } = deps;
+  const { data, runner } = deps;
   const { cardId, sockets, strategy } = plan;
   const previous = readRecord(data, cardId);
+  const containment = containments.get(data);
+  const platform = containment?.platform ?? process.platform;
+  // The secret of a loopback bridge is in the env of every service: it never shows in the output of a Job.
+  let scrubber: SecretScrubber | null = null;
+  const emit = (text: string) => deps.emit(scrubber === null ? text : scrubber.push(text));
+  const flush = () => {
+    if (scrubber !== null) deps.emit(scrubber.flush());
+  };
   const fromSlot = previous?.activeSlot ?? null;
   const blueGreen = strategy === "blue-green";
   const slot = blueGreen ? nextSlot(fromSlot) : fromSlot;
@@ -458,8 +673,61 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   };
   const release = source.release ?? newReleaseTag(new Date(), plan.commit);
   const settings = await source.config(project, env);
-  const config = meshFolder === null ? settings : withMeshMount(settings, meshFolder);
   const kept = await source.keep(project);
+
+  // K-818: the guard, before anything of this rollout starts or stops.
+  const previewGroup =
+    source.release === null
+      ? (plan.previewGroup ?? plan.record.preview?.group ?? null)
+      : (previous?.previewGroup ?? plan.previewGroup ?? plan.record.preview?.group ?? null);
+  const allowed = previewGroup !== null ? [] : (containment?.hostAccess(cardId) ?? []);
+  const rawFile = source.file ?? join(source.projectDir, "compose.yaml");
+  if (!existsSync(rawFile))
+    throw new Error(`kitshn cannot check the Compose file of ${cardId}: ${rawFile} is missing (K-818).`);
+  const rawText = readFileSync(rawFile, "utf8");
+  const interpolated = withoutPreviewParent(JSON.parse(settings) as unknown, plan.record.preview ?? null);
+  const appFolder = appFolderOf(data, cardId);
+  const roots: Roots =
+    source.release === null
+      ? [source.cwd, join(appFolder, "data"), join(appFolder, "logs"), sockets]
+      : [appFolder, sockets];
+  const kitshnVars: Record<string, string> = Object.fromEntries(
+    Object.entries(env).filter(([name]) => name.startsWith("KITSHN_")),
+  );
+  const risks = containmentRisks({
+    cardId,
+    projects: [project, projectOf(cardId)],
+    rawText,
+    uninterpolated: kept ?? (Bun.YAML.parse(rawText) as unknown),
+    interpolated,
+    roots,
+    kitshnVars,
+    allowedFiles: kitshnVars["KITSHN_PARAMS_FILE"] === undefined ? [] : [kitshnVars["KITSHN_PARAMS_FILE"]],
+    ownPorts: slotPort === null ? [] : [slotPort],
+  });
+  const refused = unapproved(risks, allowed);
+  if (refused.length > 0) throw new ContainmentRefused(cardId, refused, previewGroup !== null);
+
+  // The proxy bridge of the card (mesh.ts), in memory only.
+  const proxies = containment?.meshProxies(cardId) ?? [];
+  const bridge = proxies.length === 0 ? null : (containment?.bridge(cardId) ?? null);
+  let bridged = settings;
+  if (proxies.length > 0 && platform === "linux" && meshFolder !== null) {
+    bridged = withMeshBridge(settings, {
+      env: meshProxyEnv(`http://${MESH_SIDECAR}:${MESH_SIDECAR_PORT}`, proxies),
+      sidecar: { folder: meshFolder },
+    });
+  } else if (bridge?.mode === "loopback") {
+    scrubber = createSecretScrubber([bridge.secret]);
+    bridged = withMeshBridge(settings, {
+      env: meshProxyEnv(`http://host.docker.internal:${bridge.port}/${bridge.secret}`, proxies),
+      sidecar: null,
+    });
+  } else if (proxies.length > 0)
+    emit(
+      `kitshn: warning: the proxies of ${cardId} have no bridge on this machine yet; deploy again once it serves.\n`,
+    );
+  const config = meshFolder === null ? bridged : withMeshMount(bridged, meshFolder);
   const pendingFile = pendingFileOf(data, cardId);
   if (blueGreen) writeJson(pendingFile, { slot: slot!, fromSlot, release, port: slotPort } satisfies Pending);
   const clearPending = () => rmSync(pendingFile, { force: true });
@@ -467,6 +735,12 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   const timeoutSeconds = Math.ceil(
     (plan.healthcheck?.timeoutMs ?? HEALTHCHECK_LIMITS.timeoutMs.default) / 1000,
   );
+  // K-818: the bind and file sources once more, right before `up`: a link that changed since the guard is refused.
+  const late = unapproved(sourceRisks(interpolated, roots, realpathOnDisk), allowed);
+  if (late.length > 0) {
+    clearPending();
+    throw new ContainmentRefused(cardId, late, previewGroup !== null);
+  }
   if (!blueGreen) stopProxy(data, cardId);
   emit(`kitshn: starting ${cardId} release ${release} in ${project} (${strategy})...\n`);
   const decoder = new TextDecoder();
@@ -483,6 +757,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   );
   const tail = decoder.decode();
   if (tail) emit(tail);
+  flush();
 
   const fail = async (why: string): Promise<never> => {
     if (blueGreen) {
@@ -560,6 +835,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     activePort: blueGreen ? slotPort : null,
     commit: source.release === null ? plan.commit : (keptMeta()?.commit ?? null),
     releases: retained,
+    ...(previewGroup === null ? {} : { previewGroup }),
   } satisfies AppRecord);
   clearPending();
   deps.onRecord?.();
@@ -577,6 +853,22 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     strategy,
     slot,
     retainedReleases: retained,
+  };
+}
+
+/** The settings without the `cgroup_parent` that kitshn itself set for a preview cap (K-906), for the guard. */
+function withoutPreviewParent(config: unknown, preview: PreviewPlan | null): unknown {
+  const parent = preview?.cgroupParent ?? null;
+  if (parent === null) return config;
+  const top = recordOf(config);
+  return {
+    ...top,
+    services: Object.fromEntries(
+      Object.entries(recordOf(top["services"])).map(([name, service]) => {
+        const { cgroup_parent: own, ...rest } = recordOf(service);
+        return [name, own === parent || own === undefined ? rest : { ...rest, cgroup_parent: own }];
+      }),
+    ),
   };
 }
 

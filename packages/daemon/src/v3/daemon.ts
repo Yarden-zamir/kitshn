@@ -1,7 +1,7 @@
 // Daemon v3 wiring: the tables, the plugin host with the six built-in plugins, the link proxy, the plugin socket, the
 // session endpoint and the Jobs, the backup engine, the events and deliveries, and the `/connect` loop. `main.ts` loads this file after the
 // start gate.
-import type { CardId } from "@kitshn/core/client";
+import type { CardId, PlaceMeshMode, UidCheckMode } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { MachinePolicy } from "./policy.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
@@ -55,7 +55,7 @@ import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.
 import { PluginHost } from "./plugin.ts";
 import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
 import { appSocketFolder } from "./apphost.ts";
-import { recoverReleases } from "./plugins/compose-release.ts";
+import { recoverReleases, setComposeContainment } from "./plugins/compose-release.ts";
 import { sitePlugin } from "./plugins/site.ts";
 import { servicePlugin } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
@@ -720,8 +720,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     audit: (cardId: CardId, name: string, status: number) => current?.linkAudit(cardId, name, status),
   };
   const links = await serveLinks(linkSocket, linkOptions, pluginAccess);
-  /** Set once the plugin socket serves; `status` cannot run before. */
+  /** Set once the plugin socket serves; `status` cannot run before. Null while the mesh is off. */
   let mesh: MeshServer | null = null;
+  /** K-701: the effective mesh (it listens), its OS-user check, and the Compose guard (K-818) of this daemon. */
+  const containment = (): { mesh: PlaceMeshMode; uidCheck: UidCheckMode; composeGuard: boolean } => {
+    const on = mesh !== null && mesh.port !== null;
+    return { mesh: on ? "loopback" : "off", uidCheck: on ? mesh!.uidCheck : "off", composeGuard: true };
+  };
   let plugins: Awaited<ReturnType<typeof servePlugins>>;
   try {
     plugins = await servePlugins(
@@ -759,7 +764,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             sessionProblem: problems.session,
             sshProblem: checks.sshProblem,
             linkSocket,
-            mesh: { port: mesh?.port ?? null, routes: mesh?.routes() ?? [] },
+            mesh: {
+              port: mesh?.port ?? null,
+              mode: containment().mesh,
+              uidCheck: containment().uidCheck,
+              routes: mesh?.routes() ?? [],
+            },
+            composeGuard: true,
             lanDoors: lanDoors.list(),
           };
         },
@@ -778,11 +789,39 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   } catch (error) {
     log(`the loopback mesh is off: ${errorText(error)}`);
   }
-  mesh =
-    meshPort === null
-      ? null
-      : await serveMesh(meshPort, { ...linkOptions, localTargets: (cardId) => host.localService(cardId) });
-  if (mesh?.port != null) log(`the loopback mesh serves http://<card>.kitshn.localhost:${mesh.port}`);
+  // K-701: the place turns the mesh on (`loopback`, the default) or `off` on the map; `KITSHN_MESH_PORT=off` wins. A
+  // lease that names no mode (a Worker before protocol 4.5, or no lease yet) keeps the last one.
+  let meshMode: PlaceMeshMode = "loopback";
+  let meshStopped = false;
+  let meshSwitch: Promise<void> = Promise.resolve();
+  const syncMesh = (): Promise<void> => {
+    meshSwitch = meshSwitch
+      .then(async () => {
+        meshMode = policy?.mesh() ?? meshMode;
+        const wanted = !meshStopped && meshPort !== null && meshMode === "loopback";
+        if (wanted && mesh === null) {
+          mesh = await serveMesh(meshPort!, {
+            ...linkOptions,
+            localTargets: (cardId) => host.localService(cardId),
+          });
+          if (meshStopped) {
+            mesh.stop();
+            mesh = null;
+            return;
+          }
+          if (mesh.port !== null) log(`the loopback mesh serves http://<card>.kitshn.localhost:${mesh.port}`);
+          current?.refreshStatus();
+        } else if (!wanted && mesh !== null) {
+          mesh.stop();
+          mesh = null;
+          if (!meshStopped) log("the loopback mesh is off: the place turned it off on the map");
+          current?.refreshStatus();
+        }
+      })
+      .catch((error: unknown) => log(`the loopback mesh did not switch: ${errorText(error)}`));
+    return meshSwitch;
+  };
+  await syncMesh();
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
@@ -815,7 +854,20 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // Apart from KITSHN_MESH_PORT: each socket is in the private data folder, reaches only the proxies of its card, and
   // sends the signals of its app as events of that card.
   const appEvents = new AppEvents({ ops, takes: () => localEvents.takes("app.event"), log });
-  const cardMesh = new CardMeshSockets({ ...linkOptions, data, grants, appEvents });
+  const cardMesh = new CardMeshSockets({
+    ...linkOptions,
+    data,
+    grants,
+    appEvents,
+    // Each forward of a card names it to the proxy, signed by this machine, so the machine needs no Wire on the proxy.
+    cardCall: { placeId, key: () => identity.attestKey() },
+  });
+  // K-818: the rollouts of this data folder read the signed approvals and the proxy bridge of each card.
+  const dropContainment = setComposeContainment(data, {
+    hostAccess: (cardId) => grants.get(cardId)?.hostAccess ?? [],
+    meshProxies: (cardId) => grants.get(cardId)?.meshProxies ?? [],
+    bridge: (cardId) => cardMesh.bridgeInfo(cardId),
+  });
   const gateFile = join(data, "gate-port");
   const oldPort = existsSync(gateFile) ? Number(readFileSync(gateFile, "utf8")) : 0;
   const gate = await tunnelGate(
@@ -857,7 +909,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       ),
     async sync() {
       const wanted = wantedDoors(grants.all());
-      await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors()]);
+      await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
       if (
         process.platform !== "win32" &&
@@ -866,6 +918,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
           .some((table) => table.meshProxies !== undefined && !cardMesh.cards().includes(table.cardId))
       )
         throw new Error("A mesh socket did not open.");
+      if (
+        process.platform !== "linux" &&
+        grants
+          .all()
+          .some((table) => (table.meshProxies ?? []).length > 0 && !cardMesh.bridges().includes(table.cardId))
+      )
+        throw new Error("A proxy bridge did not open.");
     },
   });
   policy.clear();
@@ -920,6 +979,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       sshProblem: () => problems.ssh,
       drops,
       facts: () => facts,
+      containment,
       events: (message) => {
         triggers.replace(message.triggers);
         localEvents.online(message.subscribed);
@@ -961,9 +1021,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     localEvents.stop();
     deliveries.stop();
     links.stop();
+    meshStopped = true;
+    await meshSwitch;
     mesh?.stop();
+    mesh = null;
     gate.stop();
     cardMesh.stop();
+    dropContainment();
     lanDoors.stop();
     plugins.stop();
     stopSessions();

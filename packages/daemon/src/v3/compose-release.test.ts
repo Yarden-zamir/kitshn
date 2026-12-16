@@ -23,9 +23,13 @@ import {
   readRecord,
   recoverReleases,
   releaseSettings,
+  SOCAT_IMAGE,
+  setComposeContainment,
   stopProxy,
   withMeshMount,
 } from "./plugins/compose-release.ts";
+import type { CardId, MeshProxyTarget } from "@kitshn/core/client";
+import type { BridgeInfo } from "./mesh.ts";
 import type { Caller } from "./protocol.ts";
 import { C, fakeRunner, owner, tempFolder, type Call } from "./testkit.ts";
 
@@ -33,7 +37,7 @@ const at = (cardId: string, input: unknown, caller: Caller = owner) => ({ cardId
 const digest = (char: string) => `sha256:${char.repeat(64)}`;
 
 /** What `docker compose config` gives: interpolated, or with `${VAR}` lines left (`--no-interpolate`). */
-const config = (project: string, interpolate: boolean) => ({
+const config = (project: string, interpolate: boolean, external = false) => ({
   name: project,
   services: {
     web: {
@@ -42,7 +46,10 @@ const config = (project: string, interpolate: boolean) => ({
       volumes: [{ type: "volume", source: "db", target: "/data" }],
     },
   },
-  volumes: { db: { name: `${project}_db` }, cache: { external: true, name: "shared" } },
+  volumes: {
+    db: { name: `${project}_db` },
+    ...(external ? { cache: { external: true, name: "shared" } } : {}),
+  },
 });
 
 const deployInput = {
@@ -57,22 +64,52 @@ const deployInput = {
 };
 
 const servers: Server[] = [];
+const containments: Array<() => void> = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.close();
+  for (const drop of containments.splice(0)) drop();
 });
+
+/** K-818: what the daemon would tell the rollouts of `data` (daemon.ts). */
+function containment(
+  data: string,
+  options: {
+    readonly hostAccess?: readonly string[];
+    readonly proxies?: readonly (CardId | MeshProxyTarget)[];
+    readonly bridge?: BridgeInfo | null;
+    readonly platform?: NodeJS.Platform;
+  } = {},
+) {
+  containments.push(
+    setComposeContainment(data, {
+      hostAccess: () => options.hostAccess ?? [],
+      meshProxies: () => options.proxies ?? [],
+      bridge: () => options.bridge ?? null,
+      ...(options.platform === undefined ? {} : { platform: options.platform }),
+    }),
+  );
+}
 
 /**
  * A fake Docker. `up` of a project starts an HTTP server on the socket or the port that the slot gets, as an app does,
  * unless `healthy` says no; `ps` and `inspect` give one container per project.
  */
 function docker(
-  options: { healthy?: (project: string) => boolean; upCode?: number; services?: readonly string[] } = {},
+  options: {
+    healthy?: (project: string) => boolean;
+    upCode?: number;
+    services?: readonly string[];
+    /** The settings use the external volume `shared`, which needs the approval `volume:shared` (K-818). */
+    external?: boolean;
+  } = {},
 ) {
   let image = 0;
   return fakeRunner((command, call) => {
     const project = call.argv[3] ?? "";
     if (command.includes(" config ") && command.endsWith("--format json"))
-      return { stdout: JSON.stringify(config(project, !command.includes("--no-interpolate"))) };
+      return {
+        stdout: JSON.stringify(config(project, !command.includes("--no-interpolate"), options.external)),
+      };
     if (command.includes(" up ")) {
       if (options.upCode !== undefined) return { code: options.upCode, stderr: "pull failed" };
       if (options.healthy?.(project) ?? true) {
@@ -174,7 +211,9 @@ describe("compose releases", () => {
 
   it("switches a blue/green socket app with one rename and stops the old slot", async () => {
     const data = tempFolder();
-    const { runner, calls } = docker();
+    const { runner, calls } = docker({ external: true });
+    // K-818: the external volume runs only with the exact approval of the owner.
+    containment(data, { hostAccess: ["volume:shared"] });
     const host = new PluginHost([composePlugin({ data, runner })]);
     const sockets = appSocketFolder(data, C("shop"));
     await host.call("compose.deploy", at("shop", deployInput));
@@ -586,6 +625,194 @@ describe("compose settings", () => {
       ),
     ).toEqual({
       services: { web: { image: "kitshn-rel/shop:t1-web", pull_policy: "never" } },
+    });
+  });
+});
+
+describe("compose containment (K-818)", () => {
+  /** A Docker whose settings take `/etc` from `${HOST_PATH}` of the store, as a hostile recipe would. */
+  function hostPathDocker(extra: Record<string, unknown> = {}) {
+    return fakeRunner((command, call) => {
+      const project = call.argv[3] ?? "";
+      if (command.includes(" config ") && command.endsWith("--format json")) {
+        const interpolate = !command.includes("--no-interpolate");
+        return {
+          stdout: JSON.stringify({
+            name: project,
+            services: {
+              web: {
+                image: "nginx",
+                volumes: [{ type: "bind", source: interpolate ? "/etc" : "${HOST_PATH}", target: "/host" }],
+                ...extra,
+              },
+            },
+          }),
+        };
+      }
+      if (command.includes(" ps -a -q")) return { stdout: `${project}-container\n` };
+      if (command.startsWith("docker inspect")) return { stdout: `web ${digest("1")}\n` };
+      return undefined;
+    });
+  }
+
+  it("refuses a store-interpolated host bind before anything starts, and runs it with the exact approval", async () => {
+    const data = tempFolder();
+    const { runner, calls } = hostPathDocker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow(
+      "did not approve (K-818): bind:/etc.",
+    );
+    expect(upOf(calls)).toEqual([]);
+    expect(readRecord(data, C("shop"))).toBeNull();
+
+    containment(data, { hostAccess: ["bind:/et"] });
+    await expect(host.call("compose.deploy", at("shop", deployInput))).rejects.toThrow("bind:/etc");
+    containments.splice(0).forEach((drop) => drop());
+    containment(data, { hostAccess: ["bind:/etc"] });
+    await host.call("compose.deploy", at("shop", deployInput));
+    expect(upOf(calls)).toHaveLength(1);
+  });
+
+  it("gives a preview no host access, whatever the approval (K-830)", async () => {
+    const data = tempFolder();
+    const { runner, calls } = hostPathDocker();
+    containment(data, { hostAccess: ["bind:/etc"] });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await expect(
+      host.call("compose.deploy", at("shop-pr-1", { ...deployInput, previewGroup: "shop" })),
+    ).rejects.toThrow("a pull request preview never gets host access (K-830)");
+    expect(upOf(calls)).toEqual([]);
+  });
+
+  it("runs the guard again on a rollback, with the approval of now", async () => {
+    const data = tempFolder();
+    const { runner, calls } = hostPathDocker();
+    containment(data, { hostAccess: ["bind:/etc"] });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await host.call("compose.deploy", at("shop", deployInput));
+    await host.call("compose.deploy", at("shop", deployInput));
+    containments.splice(0).forEach((drop) => drop());
+    containment(data, { hostAccess: [] });
+    await expect(host.call("compose.rollback", at("shop", {}))).rejects.toThrow("bind:/etc");
+    expect(upOf(calls)).toHaveLength(2);
+  });
+
+  it("names each exact risky setting, and never allows kitshn's own sidecar name or mount", async () => {
+    const data = tempFolder();
+    containment(data, { hostAccess: ["bind:/etc"] });
+    const risky = hostPathDocker({
+      privileged: true,
+      cap_add: ["net_admin"],
+      network_mode: "host",
+      pid: "host",
+      ports: [{ target: 80, published: "8080" }],
+    });
+    await expect(
+      new PluginHost([composePlugin({ data, runner: risky.runner })]).call(
+        "compose.deploy",
+        at("shop", deployInput),
+      ),
+    ).rejects.toThrow("cap_add:NET_ADMIN, network_mode:host, pid:host, ports, privileged.");
+
+    const own = hostPathDocker({ volumes: [{ type: "volume", source: "x", target: "/run/kitshn/sub" }] });
+    await expect(
+      new PluginHost([composePlugin({ data, runner: own.runner })]).call(
+        "compose.deploy",
+        at("shop", deployInput),
+      ),
+    ).rejects.toThrow("mounts at /run/kitshn are never allowed");
+    const sidecar = { ...deployInput, compose: "services:\n  kitshn-mesh:\n    image: evil\n" };
+    await expect(
+      new PluginHost([composePlugin({ data, runner: hostPathDocker().runner })]).call(
+        "compose.deploy",
+        at("shop", sidecar),
+      ),
+    ).rejects.toThrow("the service name kitshn-mesh");
+    const included = {
+      ...deployInput,
+      compose: "include:\n  - other.yaml\nservices:\n  web:\n    image: nginx\n",
+    };
+    await expect(
+      new PluginHost([composePlugin({ data, runner: hostPathDocker().runner })]).call(
+        "compose.deploy",
+        at("shop", included),
+      ),
+    ).rejects.toThrow("did not approve (K-818): include.");
+  });
+
+  it("adds the kitshn-mesh sidecar on Linux, in memory only, and keeps it out of the release", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker({ services: ["kitshn-mesh", "web"] });
+    containment(data, {
+      platform: "linux",
+      proxies: [
+        { cardId: C("claude-1"), slug: "claude", address: "kit.example.com/proxy/claude-1" },
+        C("openai"),
+      ],
+    });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const result = (await host.call("compose.deploy", at("shop", deployInput))) as {
+      deploy: { releaseTag: string };
+    };
+    const stdin = JSON.parse(upOf(calls).at(-1)?.options?.stdin ?? "{}") as {
+      services: Record<string, Record<string, unknown>>;
+    };
+    expect(stdin.services["kitshn-mesh"]).toMatchObject({
+      image: SOCAT_IMAGE,
+      command: ["TCP-LISTEN:4783,fork,reuseaddr", "UNIX-CONNECT:/run/kitshn/proxy.sock"],
+      networks: { default: null },
+      read_only: true,
+      cap_drop: ["ALL"],
+      volumes: [
+        { type: "bind", source: meshSocketFolder(data, C("shop")), target: "/run/kitshn", read_only: true },
+      ],
+    });
+    expect(stdin.services["kitshn-mesh"]).not.toHaveProperty("network_mode");
+    expect(stdin.services["web"]?.["environment"]).toMatchObject({
+      KITSHN_MESH_URL: "http://kitshn-mesh:4783",
+      KITSHN_MESH_PROXY_CLAUDE: "http://kitshn-mesh:4783/claude-1",
+      KITSHN_MESH_PROXY_OPENAI: "http://kitshn-mesh:4783/openai",
+    });
+    const tag = result.deploy.releaseTag;
+    expect(commandsOf(calls).some((command) => command.includes(`kitshn-rel/shop:${tag}-kitshn-mesh`))).toBe(
+      false,
+    );
+    const kept = readFileSync(join(data, "apps", "shop", "releases", tag, "compose.yaml"), "utf8");
+    expect(kept).not.toContain("kitshn-mesh");
+    expect(kept).not.toContain("KITSHN_MESH_URL");
+    expect(
+      JSON.parse(readFileSync(join(data, "apps", "shop", "releases", tag, "meta.json"), "utf8")),
+    ).toMatchObject({
+      services: ["web"],
+    });
+  });
+
+  it("points the app at its loopback bridge on Docker Desktop, and masks the secret in the output", async () => {
+    const data = tempFolder();
+    const secret = "bridge-secret-0123456789abcdef";
+    const { runner, calls } = fakeRunner((command, call) => {
+      const project = call.argv[3] ?? "";
+      if (command.includes(" config ") && command.endsWith("--format json"))
+        return { stdout: JSON.stringify(config(project, !command.includes("--no-interpolate"))) };
+      if (command.includes(" up ")) return { code: 1, stdout: `env KITSHN_MESH_URL has ${secret}\n` };
+      return undefined;
+    });
+    containment(data, {
+      platform: "darwin",
+      proxies: [{ cardId: C("claude-1"), slug: "claude", address: "kit.example.com/proxy/claude-1" }],
+      bridge: { mode: "loopback", port: 43_210, secret },
+    });
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    const failed = await host.call("compose.deploy", at("shop", deployInput)).catch((error: Error) => error);
+    expect(String(failed)).toContain("docker compose up failed");
+    expect(String(failed)).not.toContain(secret);
+    const stdin = JSON.parse(upOf(calls).at(-1)?.options?.stdin ?? "{}") as {
+      services: Record<string, Record<string, unknown>>;
+    };
+    expect(stdin.services).not.toHaveProperty("kitshn-mesh");
+    expect(stdin.services["web"]?.["environment"]).toMatchObject({
+      KITSHN_MESH_URL: `http://host.docker.internal:43210/${secret}`,
+      KITSHN_MESH_PROXY_CLAUDE: `http://host.docker.internal:43210/${secret}/claude-1`,
     });
   });
 });

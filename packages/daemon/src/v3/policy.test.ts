@@ -55,6 +55,21 @@ function setup(sync = async () => {}) {
   return { grants, access, reach, policy, initial, snapshot, closed, clock };
 }
 describe("machine policy", () => {
+  it("follows the loopback mesh mode of the lease and of its transitions, and names none without a lease (K-701)", async () => {
+    const { policy, initial, snapshot, clock } = setup();
+    expect(policy.mesh()).toBeNull();
+    // A Worker before protocol 4.5 names no mode.
+    expect(await policy.apply(snapshot, initial)).toBe(true);
+    expect(policy.mesh()).toBeNull();
+    const transitions = [{ at: clock.now + 60000, value: { ...view("control"), mesh: "loopback" as const } }];
+    expect(await policy.apply({ ...snapshot, revision: 2, mesh: "off", transitions }, initial)).toBe(true);
+    expect(policy.mesh()).toBe("off");
+    clock.now += 60000;
+    expect(policy.mesh()).toBe("loopback");
+    policy.clear();
+    expect(policy.mesh()).toBeNull();
+  });
+
   it("notifies idle plugins at client and Wire boundaries without a Worker connection", async () => {
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());
