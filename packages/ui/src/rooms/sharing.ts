@@ -104,25 +104,27 @@ export async function reviewAccess(
 }
 
 // Keep only this tab's exact, non-secret Wire request. Restored requests must pass a new passive review.
-export function savedShare(key: string): PendingShare | null {
+export function savedShares(key: string): PendingShare[] {
   try {
-    const item = JSON.parse(sessionStorage.getItem(key) ?? "null") as PendingShare | null;
-    return item?.askId &&
-      item.impactId &&
-      item.requestId &&
-      (item.call?.name === "wire.set" || item.call?.name === "wire.delete")
-      ? item
-      : null;
+    const items: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    if (!Array.isArray(items)) return [];
+    return items.filter(
+      (item: PendingShare) =>
+        item?.askId &&
+        item.impactId &&
+        item.requestId &&
+        (item.call?.name === "wire.set" || item.call?.name === "wire.delete"),
+    );
   } catch {
-    return null;
+    return [];
   }
 }
-export function saveShare(key: string, item: PendingShare | null) {
+export function saveShares(key: string, items: PendingShare[]) {
   try {
-    if (item) sessionStorage.setItem(key, JSON.stringify(item));
+    if (items.length) sessionStorage.setItem(key, JSON.stringify(items));
     else sessionStorage.removeItem(key);
   } catch {
-    /* The in-memory Ask remains available in this sheet. */
+    /* Keep the in-memory list available even when storage is disabled. */
   }
 }
 
