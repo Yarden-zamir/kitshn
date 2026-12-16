@@ -3,6 +3,7 @@ import {
   askBinding,
   cardTarget,
   canUsePasskey,
+  checkK105,
   effectiveAudience,
   everyoneViews,
   evaluateRule,
@@ -92,6 +93,7 @@ export function addressOp(config: AddressConfig) {
       automatic: Schema.NullOr(Schema.String),
       proposal: Schema.optionalKey(Schema.String),
       remaining: Schema.NullOr(Schema.Number),
+      closed: Schema.optionalKey(Schema.Struct({ revision: Schema.String, automatic: Schema.String })),
       reason: Schema.NullOr(Schema.String),
     }),
     read: "caller",
@@ -129,9 +131,13 @@ export function addressOp(config: AddressConfig) {
       const canPublish = !isPublic || allowed(publicGrant(room));
       const base = { audience, public: isPublic, canPublish, automatic: null, remaining: null };
       const current = cardId ? assignment(sql, cardId) : null;
+      const owners = current && !isPublic ? checkK105(loadGraph(sql), Date.now()) : null;
       if (!isPublic)
         return {
           ...base,
+          ...(current && owners?.ok && owners.owners.includes(caller.memberId)
+            ? { closed: { revision: current.desired, automatic: current.host } }
+            : {}),
           reason: current
             ? "Retire the closed automatic address with release.retire_address before updating this private Site."
             : "Private sign-in is unavailable on automatic addresses. Save without a link or use a custom domain.",
@@ -217,12 +223,10 @@ export async function addressPlan(
   return undefined;
 }
 
-// Called synchronously inside activation. A second staging request cannot take a slot
-// or replace a Card's recorded origin after its review.
-export function reserveAddress(
+// Shared read-only preflight. Activation repeats it in the head-switch transaction.
+export function checkAddress(
   sql: SqlStorage,
   id: CardId,
-  revision: string,
   plan: { host: string; account: string } | undefined,
 ) {
   const current = assignment(sql, id);
@@ -233,14 +237,26 @@ export function reserveAddress(
   if (current) {
     if (current.host !== plan.host || current.account !== plan.account || current.state === "retiring")
       throw refuse();
-    saveAddress(sql, id, { ...current, desired: revision });
-    return;
+    return current;
   }
   if (!remaining(sql) || store.getPluginKv(sql, CLAIM, plan.host))
     throw new PluginError(
       "refused",
       "Automatic address unavailable. Review capacity and choose another address.",
     );
+}
+export function reserveAddress(
+  sql: SqlStorage,
+  id: CardId,
+  revision: string,
+  plan: { host: string; account: string } | undefined,
+) {
+  const current = checkAddress(sql, id, plan);
+  if (!plan) return;
+  if (current) {
+    saveAddress(sql, id, { ...current, desired: revision });
+    return;
+  }
   store.putPluginKv(sql, CLAIM, plan.host, encode(id));
   saveAddress(sql, id, {
     ...plan,

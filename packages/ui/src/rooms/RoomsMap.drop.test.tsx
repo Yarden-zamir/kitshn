@@ -63,6 +63,13 @@ function renderApp({ demo = true, source }: { readonly demo?: boolean; readonly 
 }
 
 /** The Worker of the plugin ops: every `/op/<plugin op>` runs. */
+const addressReview = {
+  public: false,
+  canPublish: true,
+  audience: "a".repeat(64),
+  automatic: null,
+  remaining: 20,
+};
 function workerOps() {
   return vi
     .spyOn(globalThis, "fetch")
@@ -108,6 +115,7 @@ describe("drops from outside the page", () => {
   it.each(["lunch.html", "notes.txt"])(
     "reviews %s from New Card without creating anything on selection",
     async (filename) => {
+      workerOps().mockImplementation(async () => Response.json({ ok: true, data: addressReview }));
       const { call } = renderApp({ demo: false });
       await room("Private");
       await userEvent.click(screen.getByRole("button", { name: "New" }));
@@ -121,7 +129,9 @@ describe("drops from outside the page", () => {
       await userEvent.click(form.getByRole("button", { name: "Choose file" }));
       expect(open).toHaveBeenCalledTimes(1);
       await userEvent.upload(picker, new File(["Lunch"], filename));
-      await screen.findByRole("button", { name: filename.endsWith(".html") ? "Deploy Site" : "Deploy File" });
+      await screen.findByRole("button", {
+        name: filename.endsWith(".html") ? /^(Save|Publish) Site$/ : "Deploy File",
+      });
       const dialog = within(screen.getByRole("dialog", { name: "New Card" }));
       expect((dialog.getByLabelText("Name") as HTMLInputElement).value).toBe("Today");
       expect(dialog.getByRole("button", { name: "Games", expanded: false })).toBeTruthy();
@@ -168,10 +178,12 @@ describe("drops from outside the page", () => {
       const fetch = workerOps().mockImplementation(async (url) =>
         Response.json({
           ok: true,
-          data: {
-            state: String(url).includes("release.deploy") ? "staging" : "confirmed",
-            revision: "revision",
-          },
+          data: String(url).includes("release.address")
+            ? addressReview
+            : {
+                state: String(url).includes("release.deploy") ? "staging" : "confirmed",
+                revision: "revision",
+              },
         }),
       );
       const source = demoRoomsSource({ latencyMs: 0, live: false });
@@ -203,19 +215,12 @@ describe("drops from outside the page", () => {
       expect(pill()).toBe("Drop into Private");
       fireEvent.drop(map(), { dataTransfer: dt });
       const dialog = within(await screen.findByRole("dialog", { name: "Drop on the map" }));
-      const field = dialog.getByLabelText("Address (optional)") as HTMLInputElement;
-      expect(field.value).toBe("");
-      expect(dialog.getByText(/without a web link/i)).toBeTruthy();
-      const suggestion = dialog.getByRole("button", { name: "Use first-app.example.com" });
-      if (address) {
-        await userEvent.click(suggestion);
-        expect(document.activeElement).toBe(field);
-        expect(dialog.getByText(/availability has not been checked/)).toBeTruthy();
-      }
+      const field = (await dialog.findByLabelText("Custom address")) as HTMLInputElement;
+      expect(field.value).toBe("first-app.example.com");
       const hostname = address ? "first-app.example.com" : null;
-      expect(field.value).toBe(hostname ?? "");
+      if (!address) await userEvent.click(dialog.getByRole("button", { name: "Save without a link" }));
       expect(call).not.toHaveBeenCalled();
-      await userEvent.click(dialog.getByRole("button", { name: "Deploy Site" }));
+      await userEvent.click(dialog.getByRole("button", { name: address ? "Publish Site" : "Save Site" }));
       expect(await screen.findByText("Release confirmed.")).toBeTruthy();
       expect(call).toHaveBeenCalledWith("card.create", {
         name: "First App",
@@ -224,12 +229,14 @@ describe("drops from outside the page", () => {
         capabilities: { workload: { driver: "site", hostname: null, name: "First App" } },
         siteDrop: expect.objectContaining({
           hostname,
+          addressReview: { audience: addressReview.audience, confirmedPublic: false, automatic: null },
           requestId: expect.any(String),
           files: [expect.objectContaining({ path: "index.html" })],
         }),
       });
       expect(call).toHaveBeenCalledTimes(1);
       expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+        "/op/release.address",
         "/op/release.deploy",
         "/op/release.upload",
         "/op/release.activate",
@@ -401,8 +408,10 @@ describe("drops from outside the page", () => {
   );
 
   it.each(["photo.png", "index.html"])("keeps the upload Ask link for a drop of %s", async (name) => {
-    const fetch = workerOps().mockImplementation(async () =>
-      Response.json({ ok: false, askId: "upload 1" }, { status: 202 }),
+    const fetch = workerOps().mockImplementation(async (url) =>
+      String(url).includes("release.address")
+        ? Response.json({ ok: true, data: addressReview })
+        : Response.json({ ok: false, askId: "upload 1" }, { status: 202 }),
     );
     const { call } = renderApp({ demo: false });
     const games = await room("Games");
@@ -411,7 +420,7 @@ describe("drops from outside the page", () => {
     dragOver(games, dt);
     fireEvent.drop(games, { dataTransfer: dt });
     if (name === "index.html")
-      await userEvent.click(await screen.findByRole("button", { name: "Deploy Site" }));
+      await userEvent.click(await screen.findByRole("button", { name: /^(Save|Publish) Site$/ }));
     const link = await screen.findByRole("link", { name: /Open the Ask/ });
     expect(link.getAttribute("href")).toBe("/ask/upload%201");
     if (name === "index.html") {

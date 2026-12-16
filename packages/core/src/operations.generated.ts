@@ -1184,6 +1184,7 @@ export type AdapterOperations = {
       readonly automatic: string | null;
       readonly proposal?: string;
       readonly remaining: number | null;
+      readonly closed?: { readonly revision: string; readonly automatic: string };
       readonly reason: string | null;
     };
   };

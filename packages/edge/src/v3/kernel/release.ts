@@ -2,6 +2,7 @@
 // so the command record holds digests and resource identities, never hook inputs or header values.
 import {
   fresh,
+  checkK105,
   askBinding,
   dropManifest,
   SiteHostnameSchema,
@@ -51,6 +52,7 @@ import {
   addressPlan,
   assignment,
   reserveAddress,
+  checkAddress,
   routeProof,
   checkReceipt,
   customProof,
@@ -1162,6 +1164,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         if (inFlight.has(input.cardId)) return { state: "busy" };
         if (row.state !== "confirmed") {
           config.validateHostnames?.(card.id, plan.hostnames);
+          if (plan.automatic) {
+            if (!bucket) return { state: "storage" };
+            if (config.addressApi()?.accountId !== plan.automatic.account) return { state: "changed" };
+            const current = checkAddress(sql, card.id, plan.automatic);
+            if (row.current && current?.desired !== row.revision) return { state: "changed" };
+          }
           if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
             return { state: "disconnected", phase: row.state, routedAt: row.routed_at };
           if (
@@ -1266,7 +1274,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
               const row = rowOf(input);
               // A revoked Wire or Room move invalidates the old deployment consent.
               // Closing a private address needs current control, never a new public grant.
-              const { graph, card, plan } = releaseOwner(caller, row);
+              const { graph, card } = getCard(caller, cardId);
+              const plan = planOf(row);
               const now = Date.now();
               if (
                 !row.current ||
@@ -1274,21 +1283,30 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
                 card.placeId !== PLACE_EDGE_ID ||
                 workloadDriver(card) !== "site" ||
                 plan.automatic?.host !== automatic ||
-                evaluateRule(
-                  graph,
-                  {
-                    caller: caller.memberId,
-                    passkey: caller.passkey ?? false,
-                    requirements: [{ ...cardTarget(cardId), level: "control", op: "release.retire_address" }],
-                  },
-                  now,
-                ).verdict !== "run"
+                caller.preview
               )
                 changed();
+              const verdict = evaluateRule(
+                graph,
+                {
+                  caller: caller.memberId,
+                  passkey: caller.passkey ?? false,
+                  requirements: [{ ...cardTarget(cardId), level: "control", op: "release.retire_address" }],
+                },
+                now,
+              );
+              if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
+                throw new PluginError("passkey", "Confirm with your passkey.");
+              if (verdict.verdict !== "run") changed();
               if (everyoneViews(effectiveAudience(graph, cardTarget(cardId), now))) {
                 if (!host || !plan.hostnames.includes(host) || row.state !== "confirmed") changed();
                 verify(caller, row);
-              } else if (host !== undefined || input.observed !== undefined) changed();
+              } else {
+                if (host !== undefined || input.observed !== undefined) changed();
+                // A permanent owner may clean up an already closed origin after the publisher leaves.
+                const owners = checkK105(graph, now);
+                if (!owners.ok || !owners.owners.includes(caller.memberId)) releaseOwner(caller, row);
+              }
               const a = assignment(sql, cardId);
               if (
                 a &&

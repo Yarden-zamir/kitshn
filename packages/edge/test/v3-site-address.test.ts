@@ -345,6 +345,14 @@ it.each(["migration", "purge", "version", "private", "direct"])(
       const staged = await call("release.deploy", request);
       expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
       const ref = { cardId, revision: staged.data.revision };
+      const readiness = () =>
+        call("state.readiness", { _passive: true, call: { op: "release.activate", input: ref } });
+      expect(await readiness()).toMatchObject({ data: { reason: "staging" } });
+      const account = provider.accountId;
+      provider.accountId = "other";
+      expect(await readiness()).toMatchObject({ data: { reason: "changed" } });
+      provider.accountId = account;
+      expect(assignment(sql, cardId)).toBeNull();
       expect(await call("release.upload", { ...ref, path: "api/site.css" }, css)).toMatchObject({
         ok: true,
       });
@@ -502,7 +510,22 @@ it.each(["migration", "purge", "version", "private", "direct"])(
         expect(await call("release.retire_address", { ...ref, automatic })).toMatchObject({ ok: false });
         token = await accessToken("admin-aud", { email: "editor@example.com" });
         expect(await call("release.retire_address", retire)).toMatchObject({ ok: false });
+        putWire(sql, {
+          ...publicWire,
+          id: "editor-room",
+          who: "editor",
+          level: "control",
+          needsPasskey: true,
+        });
+        expect(await call("release.retire_address", retire)).toMatchObject({
+          ok: false,
+          error: { code: "passkey" },
+        });
         token = owner;
+        expect(await call("release.address", { roomId, cardId })).toMatchObject({
+          data: { closed: { automatic, revision: nextRef.revision } },
+        });
+        sql.exec("UPDATE site_releases SET caller='editor' WHERE revision=?", nextRef.revision);
         provider.lose = "delete";
         expect(await call("release.retire_address", retire)).toMatchObject({ ok: false });
         expect(assignment(sql, cardId)?.state).toBe("retiring");
