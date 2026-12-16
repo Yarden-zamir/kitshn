@@ -856,10 +856,12 @@ kitshn op deliveries.replay '{"deliveryId":"<id>"}'
 
 ### Configure a proxy from the CLI
 
+`card.create` makes an empty proxy card: its `proxy` config is `{}`. Only `proxy.configure` writes the base URL and the key, because only it checks that you may read the key. A proxy card has no machine placement, so leave out `placeId`.
+
 Keep the key on the proxy card itself. After `card.create`, replace `<cardId>` with the id from the response.
 
 ```sh
-kitshn op card.create '{"name":"Anthropic API","roomId":"<roomId>","placeId":null,"capabilities":{"proxy":{"baseUrl":"https://api.anthropic.com"}}}'
+kitshn op card.create '{"name":"Anthropic API","roomId":"<roomId>","capabilities":{"proxy":{}}}'
 printf %s "$ANTHROPIC_API_KEY" | kitshn vault set '<cardId>' ANTHROPIC_API_KEY
 kitshn op proxy.configure '{
   "cardId": "<cardId>",
@@ -874,7 +876,7 @@ kitshn op proxy.configure '{
 
 To read the key from a shared vault card instead, add `"vaultId": "<vault cardId>"` next to `proxy`: kitshn links the proxy to that card with `uses`.
 
-`proxy.configure` needs `control` on the proxy card and `secrets.read.<KEY>` (or full `control`) on the card that holds the key. Leave out `auth` for an API with no key, and leave out `methods` to allow `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`.
+`proxy.configure` needs `control` on the proxy card and `secrets.read.<KEY>` (or full `control`) on the card that holds each key. Leave out `auth` for an API with no key, and leave out `methods` to allow `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`.
 
 ### Give access
 
@@ -884,23 +886,34 @@ To read the key from a shared vault card instead, add `"vaultId": "<vault cardId
 
 ### Call it from a Compose container
 
-Each Compose container gets `$KITSHN_MESH_SOCKET` at `/run/kitshn/mesh.sock`. Name up to ten proxy card ids.
+Name up to ten proxy cards in `proxies`, as a list or as a map from an alias to a card id:
 
 ```ts
 import { compose, defineApp } from "kitshn";
 
+// Call each proxy by its slug or card id.
 export default defineApp(compose({ proxies: ["card-7f3a1b"] }));
 ```
 
-Each deploy replaces the app’s proxy links (`uses`). The deployer and machine both need `use` with `proxy.call` without an approval or passkey. Previews get no proxies. A proxy card reserves `uses` for its vault.
+With a map, each alias also gets its own variable, `KITSHN_MESH_PROXY_<ALIAS>`:
 
-Call a linked proxy by slug or card id in the path or Host header.
+```ts
+export default defineApp(compose({ proxies: { anthropic: "card-7f3a1b", openai: "card-9c2d4e" } }));
+```
+
+An alias starts with a letter and uses letters, digits and `_`. Two aliases may not differ only in case. `kitshn check` lists each proxy and its variable.
+
+Each container gets these variables:
+
+| Variable | What it is |
+| --- | --- |
+| `KITSHN_MESH_URL` | An HTTP base URL. Call a proxy at `$KITSHN_MESH_URL/<slug or card id>/<path>`. |
+| `KITSHN_MESH_PROXY_<ALIAS>` | The base URL of one proxy of a map, such as `KITSHN_MESH_PROXY_ANTHROPIC`. |
+| `KITSHN_MESH_SOCKET` | The Unix socket `/run/kitshn/mesh.sock`, for proxies and [app events](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/events.md#signals-from-a-compose-app). |
 
 ```sh
-curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/anthropic-api-7f3a1b/v1/messages \
-  -H "content-type: application/json" -d @request.json
-curl --unix-socket "$KITSHN_MESH_SOCKET" http://anthropic-api-7f3a1b.kitshn.localhost/v1/messages \
+curl "$KITSHN_MESH_PROXY_ANTHROPIC/v1/messages" \
   -H "content-type: application/json" -d @request.json
 ```
 
-Send [app events](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/events.md#signals-from-a-compose-app) without secrets via `POST /_kitshn/event` on the same socket, even without a proxy. `GET /` lists available proxies. Missing links or access give `403` on the next call. Docker Desktop on macOS or Windows can block Unix sockets.
+Each deploy replaces the app’s proxy links (`uses`). The deployer and the machine both need `use` with `proxy.call` without an approval or passkey. Previews get no proxies. A proxy card reserves `uses` for its vault.

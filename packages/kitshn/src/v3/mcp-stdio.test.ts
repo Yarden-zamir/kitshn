@@ -386,7 +386,7 @@ describe("the containment lines of kitshn status (K-701, K-818)", () => {
       off: "Mesh off",
     });
     const enforced = containmentLines({
-      protocol: "4.5.0",
+      protocol: "4.6.0",
       mesh: { mode: "loopback", uidCheck: "enforced" },
       composeGuard: true,
     });
@@ -394,18 +394,18 @@ describe("the containment lines of kitshn status (K-701, K-818)", () => {
     expect(enforced[1]).toContain("Blocks other OS users. Processes of this OS user");
     expect(enforced[1]).toContain("K-1702");
     expect(enforced[2]).toMatch(/^compose {2}guarded/);
-    const open = containmentLines({ protocol: "4.5.0", mesh: { mode: "off", uidCheck: "unsupported" } });
+    const open = containmentLines({ protocol: "4.6.0", mesh: { mode: "off", uidCheck: "unsupported" } });
     expect(open[0]).toMatch(/^mesh map off/);
     expect(open[1]).toContain("Other OS users not checked");
     expect(open).toHaveLength(2);
-    expect(containmentLines({ protocol: "4.5.0", composeGuard: false })).toEqual([
+    expect(containmentLines({ protocol: "4.6.0", composeGuard: false })).toEqual([
       "compose  unguarded: this daemon runs any Compose file that a deploy sends",
     ]);
   });
 
-  it("shows a daemon before protocol 4.5 as unguarded", () => {
-    expect(containmentLines({ protocol: "4.4.0" })).toEqual([
-      "compose  unguarded: daemon protocol 4.4.0 runs any Compose file that a deploy sends. Update the daemon.",
+  it("shows a daemon before protocol 4.6 as unguarded", () => {
+    expect(containmentLines({ protocol: "4.5.0" })).toEqual([
+      "compose  unguarded: daemon protocol 4.5.0 runs any Compose file that a deploy sends. Update the daemon.",
     ]);
     expect(containmentLines({ protocol: "5.0.0" })).toEqual([]);
   });

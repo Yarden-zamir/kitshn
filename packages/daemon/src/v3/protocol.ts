@@ -64,13 +64,13 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.5.0";
+export const V3_PROTOCOL = "4.6.0";
 
 /** 4.4 sends grants, reach and Access as one lease and acknowledges terminal reports. */
 export const speaksPolicy = (protocol: string) => atLeast(protocol, 4, 4);
 
-/** 4.5 adds Compose containment (`hostAccess`), map-controlled `place.mesh`, `MeshProxyTarget`, and `card-issue`. */
-export const speaksContainment = (protocol: string) => atLeast(protocol, 4, 5);
+/** 4.6 adds Compose containment (`hostAccess`), map-controlled `place.mesh`, `MeshProxyTarget`, and `card-issue`. */
+export const speaksContainment = (protocol: string) => atLeast(protocol, 4, 6);
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -169,6 +169,7 @@ export const MeshProxyTargetSchema = Schema.Struct({
   cardId: CardId,
   slug: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/))),
   address: Text,
+  alias: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,39}$/))),
 });
 const _meshProxyMatchesCore: MeshProxyTarget = {} as typeof MeshProxyTargetSchema.Type;
 void _meshProxyMatchesCore;
@@ -882,7 +883,9 @@ export const ExternalManifest = Schema.Struct({
       conflictsWith: PluginCapability.fields.conflictsWith,
     }),
   ),
-  issues: Schema.optionalKey(Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD))),
+  issues: Schema.optionalKey(
+    Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
+  ),
   authOrigins: Schema.optionalKey(
     Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
   ),
@@ -898,7 +901,9 @@ export const PluginReport = Schema.Struct({
   recipe: Schema.optionalKey(PluginRecipe),
   accepts: Schema.optionalKey(DropAccepts),
   capability: Schema.optionalKey(PluginCapability),
-  issues: Schema.optionalKey(Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD))),
+  issues: Schema.optionalKey(
+    Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
+  ),
   authOrigins: Schema.optionalKey(
     Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
   ),

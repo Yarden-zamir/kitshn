@@ -660,9 +660,9 @@ describe("the proxies and host access of a Compose app", () => {
     expect(issuesOf(web({ hostAccess: [""] }))).toEqual(["web.compose.hostAccess.0"]);
   });
 
-  it("sends proxies always, proxyAliases only for a map and hostAccess only when declared", () => {
-    expect(composeAccessFields({})).toEqual({ proxies: [] });
-    expect(composeAccessFields({ proxies: ["card-a"] })).toEqual({ proxies: ["card-a"] });
+  it("sends proxies and hostAccess always (empty clears stale approvals), and proxyAliases only for a map", () => {
+    expect(composeAccessFields({})).toEqual({ proxies: [], hostAccess: [] });
+    expect(composeAccessFields({ proxies: ["card-a"] })).toEqual({ proxies: ["card-a"], hostAccess: [] });
     expect(composeAccessFields({ proxies: { anthropic: "card-a" }, hostAccess: ["devices"] })).toEqual({
       proxies: ["card-a"],
       proxyAliases: { anthropic: "card-a" },

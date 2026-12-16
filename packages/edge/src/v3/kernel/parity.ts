@@ -877,6 +877,9 @@ export type SendPushBatch = (
   options: { readonly urgency: "normal" | "high"; readonly event: string },
 ) => Promise<unknown>;
 
+/** Cap Web Push batches per issue report to stay well inside the K-406 subrequest budget. */
+export const MAX_ISSUE_PUSH_BATCHES = 8;
+
 /**
  * Pushes the issues of a card that show for the first time (`added` of `recordCardIssue` or `syncCardIssues`). A muted
  * issue pushes to no one who muted it. A critical issue goes with high urgency. Returns the batches that it sent.
@@ -891,6 +894,7 @@ export async function notifyCardIssues(
 ): Promise<number> {
   let sent = 0;
   for (const issue of added) {
+    if (sent >= MAX_ISSUE_PUSH_BATCHES) break;
     const batch = cardIssuePush(sql, graph, cardId, issue, now);
     if (batch === null) continue;
     await send(batch, {

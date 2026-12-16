@@ -1,7 +1,7 @@
 // Daemon v3 wiring: the tables, the plugin host with the six built-in plugins, the link proxy, the plugin socket, the
 // session endpoint and the Jobs, the backup engine, the events and deliveries, and the `/connect` loop. `main.ts` loads this file after the
 // start gate.
-import type { CardId, PlaceMeshMode, UidCheckMode } from "@kitshn/core/client";
+import type { CardId, CardIssue, PlaceMeshMode, UidCheckMode } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { MachinePolicy } from "./policy.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
@@ -722,6 +722,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const links = await serveLinks(linkSocket, linkOptions, pluginAccess);
   /** Set once the plugin socket serves; `status` cannot run before. Null while the mesh is off. */
   let mesh: MeshServer | null = null;
+  /** Active plugin-reported issues per card, synced on reconnect (`card-issue-sync`). */
+  const cardIssues = new Map<CardId, readonly CardIssue[]>();
   /** K-701: the effective mesh (it listens), its OS-user check, and the Compose guard (K-818) of this daemon. */
   const containment = (): { mesh: PlaceMeshMode; uidCheck: UidCheckMode; composeGuard: boolean } => {
     const on = mesh !== null && mesh.port !== null;
@@ -744,6 +746,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         identity,
         allowedPlugins: options.allowedPlugins,
         log,
+        onCardIssue: (cardId, issues) => {
+          if (issues.length === 0) cardIssues.delete(cardId);
+          else cardIssues.set(cardId, issues);
+          current?.cardIssue(cardId, issues);
+        },
         status: async () => {
           const checks = await liveChecks(
             async () => (await current?.ping(STATUS_PING_MS)) ?? null,
@@ -908,6 +915,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         expired ? "Machine policy expired." : "Access revoked.",
       ),
     async sync() {
+      const liveCards = new Set(grants.all().map((table) => table.cardId));
+      for (const cardId of cardIssues.keys()) {
+        if (!liveCards.has(cardId)) cardIssues.delete(cardId);
+      }
       const wanted = wantedDoors(grants.all());
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
@@ -980,6 +991,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       drops,
       facts: () => facts,
       containment,
+      cardIssues: () => Object.fromEntries(cardIssues) as Record<CardId, readonly CardIssue[]>,
       events: (message) => {
         triggers.replace(message.triggers);
         localEvents.online(message.subscribed);

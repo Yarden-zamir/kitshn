@@ -315,8 +315,8 @@ describe("proxy tokens on /join/proxy", () => {
       new RegExp(`^kitshn_proxy_grant_${memberId}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{43}$`),
     );
     const endsAt = Number(issued.data?.["endsAt"]);
-    expect(endsAt - Date.now()).toBeGreaterThan(89 * 24 * 3_600_000);
-    expect(endsAt - Date.now()).toBeLessThanOrEqual(90 * 24 * 3_600_000);
+    expect(endsAt - Date.now()).toBeGreaterThan(29 * 24 * 3_600_000);
+    expect(endsAt - Date.now()).toBeLessThanOrEqual(30 * 24 * 3_600_000);
     const seen = upstream(() => new Response(SSE, { headers: { "content-type": "text/event-stream" } }));
     for (const header of [
       { authorization: `Bearer ${token}` },
@@ -500,9 +500,7 @@ describe("proxy tokens on /join/proxy", () => {
     expect(await send("GET", "/v1/models/a;b")).toBe(403);
     const listed = await op("proxy.list_tokens", { cardId }, emails.erin);
     const tokens = (listed.data?.["tokens"] ?? []) as { rules: unknown }[];
-    expect(tokens[0]?.rules).toEqual([
-      { methods: ["GET", "POST"], path: "/v1/models/*" },
-    ]);
+    expect(tokens[0]?.rules).toEqual([{ methods: ["GET", "POST"], path: "/v1/models/*" }]);
     // Undo of an issue only takes the token away, so it runs.
     const undone = await op("change.undo", { changeId: issued.data?.["changeId"] });
     expect(undone.ok, JSON.stringify(undone)).toBe(true);

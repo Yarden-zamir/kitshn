@@ -133,7 +133,14 @@ async function setup() {
     grants.replace(tables, `h${Math.random()}`, [], validUntil, NOW, 1);
   const manager = async () => {
     const client = pluginClient(path);
-    client.send({ type: "register", id: "r", plugin: "claude-accounts", version: "1.0.0", ops: [] });
+    client.send({
+      type: "register",
+      id: "r",
+      plugin: "claude-accounts",
+      version: "1.0.0",
+      ops: [],
+      issues: [{ kind: "claude-accounts.quota_low", label: "Quota low", defaultSeverity: "warning" }],
+    });
     expect((await client.reply("r"))["ok"]).toBe(true);
     return client;
   };
@@ -375,6 +382,7 @@ describe("plugins.sock card-issue", () => {
         /reports issues only of cards with its capability/,
       ],
       ["7", C("nowhere"), [], /not placed on this machine/],
+      ["8", CARD, [issue("claude-accounts.undeclared")], /did not declare issue kind/],
     ];
     for (const [id, cardId, issues, reason] of refused)
       expect(await send(id, cardId, issues)).toMatchObject({

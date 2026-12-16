@@ -1504,13 +1504,13 @@ export const UID_CHECK_LABELS: Readonly<Record<UidCheckMode, string>> = {
 
 const speaksContainment = (protocol: string) => {
   const [major = 0, minor = 0] = protocol.split(".").map(Number);
-  return major > 4 || (major === 4 && minor >= 5);
+  return major > 4 || (major === 4 && minor >= 6);
 };
 
 /**
  * The containment lines of `kitshn status` and `kitshn mesh`, in the label column of `status`: the effective mesh mode
  * (after a local `KITSHN_MESH_PORT=off`), the peer-UID check and the Compose guard (K-818). A daemon before protocol
- * 4.5 reports none of them, so it shows as unguarded.
+ * 4.6 reports none of them, so it shows as unguarded.
  */
 export function containmentLines(status: ContainmentStatus): string[] {
   if (!speaksContainment(status.protocol))

@@ -142,6 +142,7 @@ export function cardIssueProblem(
   table: DaemonGrants | null,
   cardId: CardId,
   issues: readonly Pick<CardIssue, "kind">[],
+  declaredKinds?: ReadonlySet<string>,
 ): string | null {
   const problem = exposureProblem(plugin, table, cardId);
   if (problem !== null) return problem.replace("exposes only", "reports issues only of");
@@ -149,8 +150,11 @@ export function cardIssueProblem(
   for (const { kind } of issues) {
     if (kind.startsWith("accounts.")) {
       if (!accounts) return `the card ${cardId} keeps no accounts, so it has no ${kind} issue`;
-    } else if (!kind.startsWith(`${plugin}.`))
+    } else if (!kind.startsWith(`${plugin}.`)) {
       return `the plugin ${plugin} reports only accounts.* kinds or its own ${plugin}.<kind> kinds, not ${kind}`;
+    } else if (declaredKinds !== undefined && !declaredKinds.has(kind)) {
+      return `the plugin ${plugin} did not declare issue kind ${kind} in its manifest`;
+    }
   }
   return null;
 }
@@ -266,6 +270,7 @@ type Pending = { resolve: (data: unknown) => void; reject: (error: Error) => voi
 /** One connected plugin process. */
 class PluginSession {
   #name: string | null = null;
+  #declaredIssues: ReadonlySet<string> = new Set();
   #buffer = "";
   #nextId = 1;
   readonly #pending = new Map<string, Pending>();
@@ -353,6 +358,7 @@ class PluginSession {
             this.deps.grants.get(message.cardId),
             message.cardId,
             message.issues,
+            this.#declaredIssues,
           );
           if (problem !== null) throw new Error(problem);
           this.deps.onCardIssue?.(message.cardId, message.issues);
@@ -458,6 +464,7 @@ class PluginSession {
             return peer;
           });
     this.#name = name;
+    this.#declaredIssues = new Set((message.issues ?? []).map((entry) => entry.kind));
     const scope = externalCapability(name);
     const own = new Set(
       this.deps.grants

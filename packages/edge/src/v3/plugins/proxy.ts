@@ -310,7 +310,7 @@ export const ProxyTokenViewSchema = Schema.Struct({
 export type ProxyTokenView = typeof ProxyTokenViewSchema.Type;
 
 /** The lifetime of a new token: 1 to 365 days, 90 when the caller names none. No token lives forever. */
-export const PROXY_TOKEN_DEFAULT_DAYS = 90;
+export const PROXY_TOKEN_DEFAULT_DAYS = 30;
 export const PROXY_TOKEN_MAX_DAYS = 365;
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -378,7 +378,7 @@ const TokenName = Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}]{1,80}$/
 const IssueInput = Schema.Struct({
   cardId: CardIdSchema,
   name: TokenName,
-  /** Days until the token ends: 1 to 365, default 90. */
+  /** Days until the token ends: 1 to 365, default 30. */
   expiresInDays: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: PROXY_TOKEN_MAX_DAYS })),
   ),
@@ -457,7 +457,7 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
       }),
       issue_token: callOp({
         description:
-          "Issue a token for callers off the mesh: POST or GET /join/proxy/<cardId>/<path> with Authorization: Bearer <token>, x-api-key or x-goog-api-key. It ends after expiresInDays (1 to 365, default 90), may narrow the routes (rules), and is shown only in this answer. Needs control and use with proxy.call (no Ask or passkey) on the proxy.",
+          "Issue a token for callers off the mesh: POST or GET /join/proxy/<cardId>/<path> with Authorization: Bearer <token>, x-api-key or x-goog-api-key. It ends after expiresInDays (1 to 365, default 30), may narrow the routes (rules), and is shown only in this answer. Needs control and use with proxy.call (no Ask or passkey) on the proxy.",
         input: IssueInput,
         output: Schema.Struct({
           memberId: Schema.String,

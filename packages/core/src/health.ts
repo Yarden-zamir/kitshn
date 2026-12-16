@@ -85,13 +85,16 @@ export const issueMuteKey = (kind: string, cardId?: string | null): string =>
   cardId ? `${kind}@${cardId}` : kind;
 
 /** Parse a stored mute key into `{ kind, cardId }`, or null for malformed input. */
-export function parseIssueMuteKey(key: string): { readonly kind: string; readonly cardId: string | null } | null {
+export function parseIssueMuteKey(
+  key: string,
+): { readonly kind: string; readonly cardId: string | null } | null {
   const at = key.indexOf("@");
   if (at < 0) return ISSUE_KIND_PATTERN.test(key) ? { kind: key, cardId: null } : null;
   if (key.indexOf("@", at + 1) >= 0) return null;
   const kind = key.slice(0, at);
   const cardId = key.slice(at + 1);
-  if (!ISSUE_KIND_PATTERN.test(kind) || cardId.length < 1 || cardId.length > 160 || /\s/.test(cardId)) return null;
+  if (!ISSUE_KIND_PATTERN.test(kind) || cardId.length < 1 || cardId.length > 160 || /\s/.test(cardId))
+    return null;
   return { kind, cardId };
 }
 
@@ -102,7 +105,8 @@ export function isIssueMuted(
   cardId: string | null,
   now: number,
 ): boolean {
-  const active = (until: number | "forever" | undefined) => until === "forever" || (typeof until === "number" && until > now);
+  const active = (until: number | "forever" | undefined) =>
+    until === "forever" || (typeof until === "number" && until > now);
   if (active(mutes[kind])) return true;
   if (cardId !== null && active(mutes[issueMuteKey(kind, cardId)])) return true;
   return false;

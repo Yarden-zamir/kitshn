@@ -84,6 +84,7 @@ import {
   type Need,
 } from "../plugins/contract.ts";
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
+import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph, daemonCaller } from "./graph.ts";
@@ -212,6 +213,7 @@ export function syncProxyLinks(
   caller: { readonly memberId: MemberId; readonly passkey: boolean },
   now: number,
   checkOnly = false,
+  proxyAliases?: Readonly<Record<string, string>>,
 ): ChangeId | null {
   const sql = storage.sql;
   const graph = loadGraph(sql);
@@ -268,14 +270,22 @@ export function syncProxyLinks(
     const target = graph.cards.get(toCardId as CardId);
     return target !== undefined && hasCapability(target, "proxy");
   };
+  const aliasByCard = new Map<string, string>();
+  if (proxyAliases !== undefined) {
+    for (const [alias, targetId] of Object.entries(proxyAliases)) {
+      if (wanted.includes(targetId)) aliasByCard.set(targetId, alias);
+    }
+  }
   const linked = linksOf(card, "uses")
     .filter((link) => isProxy(link.toCardId))
     .map(
       (link) =>
-        `${link.toCardId}:${typeof link.config["grantedBy"] === "string" ? link.config["grantedBy"] : ""}`,
+        `${link.toCardId}:${typeof link.config["grantedBy"] === "string" ? link.config["grantedBy"] : ""}:${typeof link.config["alias"] === "string" ? link.config["alias"] : ""}`,
     )
     .sort();
-  const desired = wanted.map((toCardId) => `${toCardId}:${grantorOf(toCardId)}`);
+  const desired = wanted.map(
+    (toCardId) => `${toCardId}:${grantorOf(toCardId)}:${aliasByCard.get(toCardId) ?? ""}`,
+  );
   if (checkOnly || JSON.stringify(linked) === JSON.stringify(desired)) return null;
   return storage.transactionSync(() => {
     const row = store.getCard(sql, cardId);
@@ -285,11 +295,17 @@ export function syncProxyLinks(
       ...row,
       links: [
         ...row.links.filter((link) => !(link.relation === "uses" && isProxy(link.toCardId))),
-        ...wanted.map((toCardId) => ({
-          relation: "uses" as const,
-          toCardId,
-          config: { grantedBy: grantorOf(toCardId) },
-        })),
+        ...wanted.map((toCardId) => {
+          const alias = aliasByCard.get(toCardId);
+          return {
+            relation: "uses" as const,
+            toCardId,
+            config: {
+              grantedBy: grantorOf(toCardId),
+              ...(alias === undefined ? {} : { alias }),
+            },
+          };
+        }),
       ],
     });
     return commit(
@@ -1187,6 +1203,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           proxies: Schema.optionalKey(
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
           ),
+          /** Explicit alias -> proxyCardId map from `compose({ proxies: { alias: cardId } })`. */
+          proxyAliases: Schema.optionalKey(ProxyAliasesSchema),
           /** K-818: the exact host-access settings that the daemon's guard lets through. Missing keeps them. */
           hostAccess: Schema.optionalKey(HostAccessInput),
         }),
@@ -1251,7 +1269,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
           if (input.proxies !== undefined) {
-            syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now, true);
+            syncProxyLinks(
+              storage,
+              input.cardId,
+              input.proxies,
+              proxyCaller,
+              context.now,
+              true,
+              input.proxyAliases,
+            );
           }
           const op = "compose.deploy_bundle";
           // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
@@ -1287,7 +1313,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // After the Session opened (the machine is online), before the app starts: its mesh socket finds them.
           const proxiesChanged =
             input.proxies !== undefined &&
-            syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now) !== null;
+            syncProxyLinks(
+              storage,
+              input.cardId,
+              input.proxies,
+              proxyCaller,
+              context.now,
+              false,
+              input.proxyAliases,
+            ) !== null;
           // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
           // (extra zones too). The Actions of the recipe go to the `actions` capability.
           const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {

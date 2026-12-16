@@ -144,10 +144,8 @@ export function acceptProblem(
 
 /** Why an audience claim is not valid, or null: 1 to 128 characters, no whitespace or control character. */
 export function audProblem(aud: string): string | null {
-  if (aud.length < 1 || aud.length > MAX_SUBJECT)
-    return `an audience has 1 to ${MAX_SUBJECT} characters`;
-  if (hasWhitespace(aud) || hasControl(aud))
-    return "an audience has no whitespace or control character";
+  if (aud.length < 1 || aud.length > MAX_SUBJECT) return `an audience has 1 to ${MAX_SUBJECT} characters`;
+  if (hasWhitespace(aud) || hasControl(aud)) return "an audience has no whitespace or control character";
   return null;
 }
 

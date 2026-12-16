@@ -214,7 +214,8 @@ export const BUILT_IN_EVENTS = {
     payload: Schema.Struct({ cardId: CardId, slotId: Text, provider: Text }),
     level: "control",
     version: 1,
-    description: "A managed account slot on the card passed its stale threshold without a successful refresh.",
+    description:
+      "A managed account slot on the card passed its stale threshold without a successful refresh.",
     publishedBy: "place",
   }),
   "accounts.expiring": defineEvent({

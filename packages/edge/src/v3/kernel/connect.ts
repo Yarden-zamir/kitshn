@@ -22,6 +22,7 @@ import {
   runsOn,
   type Card,
   type CardId,
+  type CardIssue,
   type Graph,
   type JobId,
   type Level,
@@ -103,7 +104,14 @@ import {
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import { ComposeDeployFields } from "../plugins/machine-contracts.ts";
 import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
-import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
+import {
+  STATS_TIMEOUT_MS,
+  applyCardHealth,
+  applyCardHealthSync,
+  recordCardIssue,
+  syncCardIssues,
+  type StatsRuntime,
+} from "./stats.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
   dropRevokedGates,
@@ -368,16 +376,29 @@ const PLUGINS_ATTACHMENT_BYTES = 12 * 1024;
 const stripAccepts = (plugins: readonly PluginReport[]) =>
   plugins.map(({ accepts: _accepts, ...plugin }) => plugin);
 
+const stripPluginExtras = (plugins: readonly PluginReport[]) =>
+  plugins.map(({ accepts: _accepts, issues: _issues, authOrigins: _origins, ...plugin }) => plugin);
+
 /**
  * The plugins of a status as the socket attachment keeps them. Drop accepts are capped per plugin (protocol.ts), but
  * many external plugins — or non-Latin1 text, which V8 structured-clone stores at 2 bytes per UTF-16 code unit — can
- * still pass the 16 KiB limit; then accepts go, so the rest of the report still lands.
+ * still pass the 16 KiB limit; then accepts (and if still over, issue declarations and authOrigins) go, so the rest
+ * of the report still lands.
  */
 export function fitAttachment(plugins: readonly PluginReport[]): readonly PluginReport[] {
   if (JSON.stringify(plugins).length * 2 <= PLUGINS_ATTACHMENT_BYTES) return plugins;
-  if (!plugins.some((plugin) => plugin.accepts !== undefined)) return plugins;
-  console.warn("the drop accepts of a machine pass the socket attachment budget; the map gets none of them");
-  return stripAccepts(plugins);
+  const withoutAccepts = plugins.some((plugin) => plugin.accepts !== undefined)
+    ? stripAccepts(plugins)
+    : plugins;
+  if (JSON.stringify(withoutAccepts).length * 2 <= PLUGINS_ATTACHMENT_BYTES) {
+    if (withoutAccepts !== plugins)
+      console.warn(
+        "the drop accepts of a machine pass the socket attachment budget; the map gets none of them",
+      );
+    return withoutAccepts;
+  }
+  console.warn("plugin metadata of a machine passes the socket attachment budget; stripping optional fields");
+  return stripPluginExtras(withoutAccepts);
 }
 
 export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: null, plugins: [] };
@@ -574,6 +595,8 @@ export class ConnectBridge {
     private readonly startedDaemon: (placeId: CardId) => void = () => {},
     /** The event engine, for the `events` push of protocol 4.3; null pushes none. */
     private readonly events: EventEngine | null = null,
+    /** Protocol 4.6: newly shown card issues that should trigger lock-screen-safe Web Push (`notifyCardIssues`). */
+    private readonly onCardIssues: (cardId: CardId, added: readonly CardIssue[]) => void = () => {},
   ) {
     if (config.listAccessApps)
       this.machineAccess = new MachineAccess(this.ctx.storage.sql, config.listAccessApps, (read) => {
@@ -903,6 +926,46 @@ export class ConnectBridge {
             to: { card: cardId },
           })),
         );
+        return;
+      }
+      case "card-issue": {
+        const result = recordCardIssue(
+          this.ctx.storage.sql,
+          graph(),
+          attachment.placeId,
+          message.cardId,
+          message.issues,
+          Date.now(),
+        );
+        if (result.changed) {
+          this.publish([
+            {
+              event: { type: "card.issue", cardId: message.cardId, issues: result.issues },
+              to: { card: message.cardId },
+            },
+          ]);
+        }
+        if (result.added.length > 0) this.onCardIssues(message.cardId, result.added);
+        return;
+      }
+      case "card-issue-sync": {
+        const synced = syncCardIssues(
+          this.ctx.storage.sql,
+          graph(),
+          attachment.placeId,
+          message.cards,
+          Date.now(),
+        );
+        if (synced.changedCards.length > 0) {
+          this.publish(
+            synced.changedCards.map(({ cardId, issues }) => ({
+              event: { type: "card.issue", cardId, issues },
+              to: { card: cardId },
+            })),
+          );
+          for (const { cardId, added } of synced.changedCards)
+            if (added.length > 0) this.onCardIssues(cardId, added);
+        }
         return;
       }
       case "card-status":
@@ -1807,7 +1870,7 @@ export class ConnectBridge {
         "invalid",
         "The actions or preview limits of the deploy do not match the recipe.",
       );
-    const { actions, previewLimits, proxies } = decoded.value;
+    const { actions, previewLimits, proxies, proxyAliases } = decoded.value;
     const sql = this.ctx.storage.sql;
     // K-818: the exact host-access settings of the deploy. A new one needs `control` on the machine; a preview gets none.
     const rawHostAccess = isRecord(rawInput) ? rawInput["hostAccess"] : undefined;
@@ -1837,6 +1900,7 @@ export class ConnectBridge {
         "refused",
         `New host access (${addedHostAccess(before, hostAccess).join(", ")}) needs control of the machine ${placeId}.`,
       );
+    let policyUpdated = false;
     if (hostAccess !== undefined && hostAccess.join("\n") !== hostAccessOf(before).join("\n")) {
       const workload = before.capabilities.workload;
       if (
@@ -1845,14 +1909,29 @@ export class ConnectBridge {
           config: withHostAccess(workload.config, hostAccess),
           grantedBy: workload.grantedBy,
         })
-      )
+      ) {
+        policyUpdated = true;
         this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+      }
     }
     // Before the deploy, so the app finds its proxies on its mesh socket when it starts.
     if (proxies !== undefined) {
-      const changeId = syncProxyLinks(this.ctx.storage, cardId, proxies, caller, Date.now());
-      if (changeId !== null) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+      const changeId = syncProxyLinks(
+        this.ctx.storage,
+        cardId,
+        proxies,
+        caller,
+        Date.now(),
+        false,
+        proxyAliases,
+      );
+      if (changeId !== null) {
+        policyUpdated = true;
+        this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+      }
     }
+    // Ensure the daemon receives updated hostAccess & meshProxies on the WebSocket BEFORE compose.deploy arrives.
+    if (policyUpdated) await this.pushGrants(loadGraph(sql), Date.now());
     if (actions !== undefined) {
       const graph = loadGraph(sql);
       const target = graph.cards.get(cardId);
@@ -1867,6 +1946,7 @@ export class ConnectBridge {
       previewGroup: _group,
       previewLimits: _limits,
       proxies: _proxies,
+      proxyAliases: _proxyAliases,
       hostAccess: _hostAccess,
       ...rest
     } = isRecord(rawInput) ? rawInput : ({} as Record<string, unknown>);
@@ -1993,7 +2073,8 @@ export class ConnectBridge {
     });
   }
 
-  private call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
+  /** Sends a machine op to the connected daemon of `placeId` and waits for its JSON result. */
+  call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
     return this.request(placeId, (id) => ({ type: "op", id, ...message }), message.op);
   }
 
@@ -2346,10 +2427,13 @@ export function withMeshProxies(
             .filter((proxyId) => linkedProxyCalls(graph, card, proxyId, placeId, leaf, now))
             .map((proxyId) => {
               const proxy = graph.cards.get(proxyId)!;
+              const link = linksOf(card, "uses").find((each) => each.toCardId === proxyId);
+              const alias = typeof link?.config["alias"] === "string" ? link.config["alias"] : undefined;
               return {
                 cardId: proxyId,
                 slug: proxySlug(proxy.id, proxy.name),
                 address: `${adminHost}${proxyPath(proxyId)}`,
+                ...(alias === undefined ? {} : { alias }),
               };
             });
       return { ...table, meshProxies, hostAccess: previewOf(card) === null ? hostAccessOf(card) : [] };

@@ -16,10 +16,12 @@ import {
   isEventOpName,
   principalOf,
   proxySetupProblem,
+  type AccountsConfig,
   type AskId,
   type Card,
   type CardId,
   type Graph,
+  machinePlace,
   type MemberId,
   type Outcome,
   type Requirement,
@@ -200,6 +202,7 @@ import { removeCapability, setCapability, writeDeployedCapability } from "./capa
 import { capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { nextReceiptSweep, sweepReceipts } from "./commands.ts";
 import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
+import { accountsCardProblem, accountsPlugin } from "../plugins/accounts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
@@ -251,7 +254,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
+import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
@@ -293,6 +296,7 @@ import {
   deliveryPush,
   devicesOf,
   jobEndPush,
+  notifyCardIssues,
   jobPushes,
   keyExpiryPush,
   machinePush,
@@ -2108,8 +2112,66 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       webhookToken: (cardId, actionName, grantedBy, nonce) =>
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
+    const accounts = accountsPlugin({
+      cards: sqlCards(sql),
+      configure: (cardId, configured, memberId) => this.configureAccounts(cardId, configured, memberId),
+      paused: () => pauseModeOf(sql) !== "off",
+      pluginOp: (cardId, op) => {
+        const card = store.getCard(sql, cardId);
+        const placeId = card === null ? null : machinePlace(card);
+        if (placeId === null) return null;
+        const pluginName = op.slice(0, op.indexOf("."));
+        const plugin = this.bridge()
+          ?.report(placeId)
+          .plugins.find((each) => each.plugin === pluginName);
+        const spec = plugin?.ops.find((each) => each.name === op);
+        return spec === undefined ? null : { mode: spec.mode, level: spec.level };
+      },
+      pluginAuthOrigins: (cardId, pluginName) => {
+        const card = store.getCard(sql, cardId);
+        const placeId = card === null ? null : machinePlace(card);
+        if (placeId === null) return null;
+        const plugin = this.bridge()
+          ?.report(placeId)
+          .plugins.find((each) => each.plugin === pluginName);
+        return plugin?.authOrigins ?? null;
+      },
+      openLoginSession: async (cardId, loginOp, slotId, key, caller) => {
+        const bridge = this.bridge();
+        if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
+        const graph = loadGraph(sql);
+        const card = graph.cards.get(cardId);
+        const placeId = card === undefined ? null : machinePlace(card);
+        if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
+        const input = { cardId, slotId, key };
+        return bridge.sessionOp(placeId, cardId, loginOp, input, {
+          memberId: caller.memberId,
+          ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
+          preview: caller.preview,
+          passkey: true,
+          requirements: [{ ...cardTarget(cardId), level: "control", op: loginOp }],
+          spec: { kind: "op", op: loginOp, cardId, caller: daemonCaller(graph, caller.memberId), input },
+          ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
+          ...(caller.cause === undefined ? {} : { cause: caller.cause }),
+        });
+      },
+      logout: async (cardId, pluginName, slotId, caller) => {
+        const bridge = this.bridge();
+        if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
+        const graph = loadGraph(sql);
+        const card = graph.cards.get(cardId);
+        const placeId = card === undefined ? null : machinePlace(card);
+        if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
+        return bridge.call(placeId, {
+          op: `${pluginName}.logout`,
+          cardId,
+          caller: daemonCaller(graph, caller.memberId),
+          input: { cardId, slotId },
+        });
+      },
+    });
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, release, device, endpoint, clipboard, actions];
+    const kernel = [...introspection, deploy, release, device, endpoint, accounts, clipboard, actions];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 
@@ -2189,6 +2251,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               (placeId) => this.machineCameOnline(placeId),
               (placeId) => this.machineBooted(placeId),
               this.events(),
+              (cardId, added) => {
+                if (pauseModeOf(this.ctx.storage.sql) !== "off") return;
+                this.pushLater(`issues on ${cardId}`, async () => {
+                  const sql = this.ctx.storage.sql;
+                  await notifyCardIssues(sql, loadGraph(sql), cardId, added, Date.now(), (batch, options) =>
+                    this.deliverPush(batch.targets, batch.message, options),
+                  );
+                });
+              },
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -2540,6 +2611,28 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private reservedEndpointHosts(): readonly string[] {
     const host = this.deployment()?.host ?? null;
     return [...(host === null ? [] : [host]), ...(this.createConnect()?.hosts ?? [])];
+  }
+
+  private async configureAccounts(
+    cardId: CardId,
+    accounts: AccountsConfig,
+    memberId: MemberId,
+  ): Promise<string> {
+    const sql = this.ctx.storage.sql;
+    const changeId = this.ctx.storage.transactionSync(() => {
+      const card = store.getCard(sql, cardId);
+      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const problem = accountsCardProblem(card as Card);
+      if (problem !== null) throw new PluginError("invalid", problem);
+      const writer = new Writer(sql);
+      setCapability(sql, writer, cardId, "accounts", {
+        config: accounts as unknown as JsonObject,
+        grantedBy: memberId,
+      });
+      return commit(sql, writer, memberId, `accounts.configure ${cardId}`, Date.now(), null);
+    });
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    return changeId;
   }
 
   /**

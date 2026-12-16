@@ -168,11 +168,13 @@ export interface ClientGrants {
   readonly grants: readonly ClientGrant[];
 }
 
-/** One proxy card reachable from a Compose card's own proxy bridge (`protocol 4.5.0`, no host machine Wire needed). */
+/** One proxy card reachable from a Compose card's own proxy bridge (`protocol 4.6.0`, no host machine Wire needed). */
 export interface MeshProxyTarget {
   readonly cardId: CardId;
   readonly slug: string | null;
   readonly address: string;
+  /** Optional explicit recipe alias (`compose({ proxies: { anthropic: cardId } })`) for `KITSHN_MESH_PROXY_<ALIAS>`. */
+  readonly alias?: string;
 }
 
 /** One projection at one instant. Each effective change in the lease gets its own projection. */

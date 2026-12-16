@@ -32,6 +32,7 @@ import { deployPlugin } from "../src/v3/kernel/deploy.ts";
 import { devicePlugin } from "../src/v3/kernel/devices.ts";
 import { introspectionPlugins } from "../src/v3/kernel/introspect.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
+import { accountsPlugin } from "../src/v3/plugins/accounts.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { cfAccessPlugin } from "../src/v3/plugins/cf-access.ts";
 import { cfAppPlugin } from "../src/v3/plugins/cf-app.ts";
@@ -52,6 +53,7 @@ const registry = createRegistry([
   filesPlugin({ drops: {} } as never),
   sitePlugin(inert),
   proxyPlugin(inert),
+  accountsPlugin(inert),
   clipboardPlugin(inert),
   actionsPlugin(inert),
   backups(inert).plugin,

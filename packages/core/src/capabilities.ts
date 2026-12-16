@@ -46,7 +46,7 @@ const isHostAccessList = (value: unknown): boolean =>
   Array.isArray(value) &&
   value.length <= COMPOSE_HOST_ACCESS_MAX &&
   value.every(
-    (item) => typeof item === "string" && item.length >= 1 && item.length <= 512 && !/[\x00-\x1f\x7f]/u.test(item),
+    (item) => typeof item === "string" && item.length >= 1 && item.length <= 512 && !/\p{Cc}/u.test(item),
   ) &&
   new Set(value).size === value.length;
 

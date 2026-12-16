@@ -250,5 +250,5 @@ export const COMPOSE_HOST_ACCESS_MAX = 64;
 
 /** Off-mesh proxy grant token prefix and lifetime caps (`/join/proxy/<proxyCardId>/*`). */
 export const PROXY_TOKEN_PREFIX = "kitshn_proxy_grant_";
-export const PROXY_TOKEN_DEFAULT_TTL_MS = 90 * 24 * 60 * 60_000;
+export const PROXY_TOKEN_DEFAULT_TTL_MS = 30 * 24 * 60 * 60_000;
 export const PROXY_TOKEN_MAX_TTL_MS = 365 * 24 * 60 * 60_000;

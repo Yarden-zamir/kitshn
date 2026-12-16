@@ -11,6 +11,7 @@ import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@k
 import type {
   CardHealth,
   CardId,
+  CardIssue,
   DaemonGrants,
   JobId,
   PlaceMeshMode,
@@ -44,6 +45,7 @@ import {
   type JobCommand,
   type StateScope,
   V3_PROTOCOL,
+  speaksContainment,
   speaksDrops,
   speaksEvents,
   speaksPolicy,
@@ -266,8 +268,10 @@ export interface ConnectionDeps {
   };
   /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
   readonly drops?: { ready(): void };
+  /** Protocol 4.6: active plugin-reported card issues for `card-issue-sync` on reconnect. */
+  readonly cardIssues?: () => Record<CardId, readonly CardIssue[]>;
   /**
-   * Protocol 4.5: the effective containment of this machine for `status`: the loopback mesh after `KITSHN_MESH_PORT`,
+   * Protocol 4.6: the effective containment of this machine for `status`: the loopback mesh after `KITSHN_MESH_PORT`,
    * its OS-user check (K-701), and whether Compose deploys run the guard (K-818). Missing: `status` names none.
    */
   readonly containment?: () => {
@@ -428,6 +432,8 @@ export class Connection {
   #retryReportsAt = 0;
   /** The Worker of this connection reads `card-health` (protocol 4.1). */
   #workerStats = false;
+  /** The Worker of this connection reads `card-issue` / `card-issue-sync` (protocol 4.6). */
+  #workerContainment = false;
   /** A keepalive ping went out and nothing came back since. */
   #awaitingPong = false;
   readonly #unsubscribe: () => void;
@@ -538,6 +544,7 @@ export class Connection {
       this.#phase = "accepted";
       this.#workerPings = Number(message.protocol.split(".")[0]) >= 4;
       this.#workerStats = speaksStats(message.protocol);
+      this.#workerContainment = speaksContainment(message.protocol);
       this.#leased = speaksPolicy(message.protocol);
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
       this.#retryReportsAt = this.#refreshAt;
@@ -555,6 +562,9 @@ export class Connection {
       // Healthy cards are left out, so a reconnect of a healthy machine sends an empty map and the Worker writes nothing.
       if (this.#workerStats && this.deps.metrics !== undefined)
         this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
+      // Protocol 4.6: sync active plugin-reported card issues; identical syncs cost 0 DO writes.
+      if (this.#workerContainment && this.deps.cardIssues !== undefined)
+        this.#send({ type: "card-issue-sync", cards: this.deps.cardIssues() });
       // An older Worker serves no `/connect/drops`, so the daemon asks only a Worker of 4.2.
       if (speaksDrops(message.protocol)) this.deps.drops?.ready();
       // A Worker before 4.3 has no deliveries.
@@ -832,6 +842,12 @@ export class Connection {
   cardHealth(cardId: CardId, health: CardHealth | null) {
     if (this.#phase !== "accepted" || !this.#workerStats) return;
     this.#send({ type: "card-health", cardId, health });
+  }
+
+  /** Protocol 4.6: active issues of a card changed (empty clears). A Worker before 4.6 gets nothing. */
+  cardIssue(cardId: CardId, issues: readonly CardIssue[]) {
+    if (this.#phase !== "accepted" || !this.#workerContainment) return;
+    this.#send({ type: "card-issue", cardId, issues });
   }
 
   cardStatus(cardId: CardId, status: "online" | "offline") {

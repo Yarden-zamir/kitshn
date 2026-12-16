@@ -890,7 +890,9 @@ export function migrateV3(
       // Widen `card_capabilities` CHECK on existing Schema 17 databases to accept `accounts` without bumping
       // V3_SCHEMA_VERSION, preserving rollback compatibility on DBs that have not written `accounts` rows.
       const [capTable] = sql
-        .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'card_capabilities'")
+        .exec<{ sql: string }>(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'card_capabilities'",
+        )
         .toArray();
       if (capTable !== undefined && !capTable.sql.includes("'accounts'")) {
         sql.exec(cardCapabilitiesTable("card_capabilities_next"));

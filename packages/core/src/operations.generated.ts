@@ -2,6 +2,31 @@
 import type * as Schema from "effect/Schema";
 
 export type AdapterOperations = {
+  readonly "accounts.configure": {
+    readonly input: {
+      readonly cardId: string;
+      readonly accounts: {
+        readonly slots: globalThis.ReadonlyArray<{
+          readonly id: string;
+          readonly provider: string;
+          readonly label: string;
+          readonly required: boolean;
+          readonly staleAfterDays?: number;
+        }>;
+        readonly loginOp?: string;
+        readonly authOrigins?: globalThis.ReadonlyArray<string>;
+      };
+    };
+    readonly output: { readonly changeId: string };
+  };
+  readonly "accounts.login": {
+    readonly input: { readonly cardId: string; readonly slotId: string; readonly key: string };
+    readonly output: unknown;
+  };
+  readonly "accounts.logout": {
+    readonly input: { readonly cardId: string; readonly slotId: string };
+    readonly output: unknown;
+  };
   readonly "actions.configure": {
     readonly input: {
       readonly cardId: string;
@@ -285,6 +310,8 @@ export type AdapterOperations = {
         };
       };
       readonly proxies?: globalThis.ReadonlyArray<string>;
+      readonly proxyAliases?: { readonly [x: string]: string };
+      readonly hostAccess?: globalThis.ReadonlyArray<string>;
     };
     readonly output: {
       readonly service:
@@ -518,6 +545,8 @@ export type AdapterOperations = {
       };
       readonly previewLimits?: { readonly cpus?: number; readonly memory?: string };
       readonly proxies?: globalThis.ReadonlyArray<string>;
+      readonly proxyAliases?: { readonly [x: string]: string };
+      readonly hostAccess?: globalThis.ReadonlyArray<string>;
     };
     readonly output: {
       readonly kind: "session";
@@ -594,7 +623,7 @@ export type AdapterOperations = {
             readonly grants: globalThis.ReadonlyArray<{
               readonly leafId: string;
               readonly name: string;
-              readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth";
+              readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth" | "proxy_token";
               readonly level: "view" | "use" | "control";
               readonly ops: globalThis.ReadonlyArray<string> | null;
               readonly needsPasskey: boolean;
@@ -995,12 +1024,61 @@ export type AdapterOperations = {
       readonly cardId: string;
       readonly proxy: {
         readonly baseUrl: string;
-        readonly auth?: { readonly key: string; readonly header: string; readonly prefix?: string };
+        readonly auth?:
+          | { readonly key: string; readonly header: string; readonly prefix?: string }
+          | globalThis.ReadonlyArray<{
+              readonly key: string;
+              readonly header: string;
+              readonly prefix?: string;
+            }>;
         readonly headers?: { readonly [x: string]: string };
         readonly methods?: globalThis.ReadonlyArray<"GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE">;
+        readonly rules?: globalThis.ReadonlyArray<{
+          readonly methods: globalThis.ReadonlyArray<"GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE">;
+          readonly path: string;
+        }>;
+        readonly exposeHeaders?: globalThis.ReadonlyArray<string>;
       };
       readonly vaultId?: string;
     };
+    readonly output: { readonly changeId: string };
+  };
+  readonly "proxy.issue_token": {
+    readonly input: {
+      readonly cardId: string;
+      readonly name: string;
+      readonly expiresInDays?: number;
+      readonly rules?: globalThis.ReadonlyArray<{
+        readonly methods: globalThis.ReadonlyArray<"GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE">;
+        readonly path: string;
+      }>;
+    };
+    readonly output: {
+      readonly memberId: string;
+      readonly wireId: string;
+      readonly endsAt: number;
+      readonly token: string;
+      readonly changeId: string;
+    };
+  };
+  readonly "proxy.list_tokens": {
+    readonly input: { readonly cardId: string };
+    readonly output: {
+      readonly tokens: globalThis.ReadonlyArray<{
+        readonly memberId: string;
+        readonly name: string;
+        readonly issuedBy: string;
+        readonly endsAt: number | null;
+        readonly active: boolean;
+        readonly rules: globalThis.ReadonlyArray<{
+          readonly methods: globalThis.ReadonlyArray<"GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE">;
+          readonly path: string;
+        }> | null;
+      }>;
+    };
+  };
+  readonly "proxy.revoke_token": {
+    readonly input: { readonly cardId: string; readonly memberId: string };
     readonly output: { readonly changeId: string };
   };
   readonly "release.activate": {
@@ -2510,7 +2588,7 @@ export type AdapterOperations = {
         readonly grants: globalThis.ReadonlyArray<{
           readonly leafId: string;
           readonly name: string;
-          readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth";
+          readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth" | "proxy_token";
           readonly level: "view" | "use" | "control";
           readonly ops: globalThis.ReadonlyArray<string> | null;
           readonly needsPasskey: boolean;
@@ -2552,7 +2630,8 @@ export type AdapterOperations = {
         readonly id: string;
         readonly kind: "leaf" | "identity" | "set";
         readonly name: string;
-        readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth" | null;
+        readonly verifier:
+          "person" | "token" | "repo" | "place" | "everyone" | "oauth" | "proxy_token" | null;
         readonly externalId: string | null;
         readonly memberIds: globalThis.ReadonlyArray<string>;
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;

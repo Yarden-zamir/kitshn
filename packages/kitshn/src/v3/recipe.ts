@@ -528,7 +528,8 @@ const ComposeProxiesMap = Schema.Record(Schema.String, CardId).check(
   Schema.makeFilter((record: Readonly<Record<string, string>>) => {
     const aliases = Object.keys(record);
     const bad = aliases.find((alias) => !PROXY_ALIAS_PATTERN.test(alias));
-    if (bad !== undefined) return `proxy alias ${JSON.stringify(bad)} must start with a letter and use letters, digits or _`;
+    if (bad !== undefined)
+      return `proxy alias ${JSON.stringify(bad)} must start with a letter and use letters, digits or _`;
     const upper = new Set(aliases.map((alias) => alias.toUpperCase()));
     if (upper.size !== aliases.length) return "two proxy aliases collide when uppercased";
     const ids = Object.values(record);

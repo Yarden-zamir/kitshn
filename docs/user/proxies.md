@@ -170,7 +170,7 @@ The daemon mounts the socket folder read-only. It drops `cf-*`, `x-kitshn-*`, `a
 
 A service that cannot join kitshn, such as a hosted tool, can call a proxy with an issued token. The token works for that proxy only and cannot sign in or call other operations.
 
-1. Run `kitshn op proxy.issue_token` with the proxy card id and an end time. The end time is required: 90 days by default, at most 365 days. You can renew it.
+1. Run `kitshn op proxy.issue_token` with the proxy card id, a name, and an optional `expiresInDays` (30 days by default, at most 365 days; you can renew by issuing a replacement token).
 2. Copy the token from the answer. kitshn shows it once and never again.
 3. Call `https://<admin host>/join/proxy/<cardId>/<path>` with the token in `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`.
 

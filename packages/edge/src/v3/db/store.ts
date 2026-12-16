@@ -1283,12 +1283,12 @@ export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<stri
 
 const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 
-// An ordinary restore must not recreate a delegated identity or its grants, even after
+// An ordinary restore must not recreate a delegated identity (OAuth or proxy token) or its grants, even after
 // its connection disappears. Keep unrelated sets (NULL verifier) and ordinary Wires.
 const exportFilter: Partial<Record<ExportedTable, string>> = {
-  members: "WHERE verifier IS NOT 'oauth'",
-  wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier = 'oauth')
-    AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier = 'oauth'))`,
+  members: "WHERE verifier IS NULL OR verifier NOT IN ('oauth', 'proxy_token')",
+  wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token'))
+    AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token')))`,
   asks: "WHERE id NOT IN (SELECT ask_id FROM oauth_auth_requests WHERE ask_id IS NOT NULL)",
 };
 

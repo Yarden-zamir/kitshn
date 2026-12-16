@@ -417,7 +417,8 @@ export const composeAccessFields = (compose: Pick<NonNullable<App["compose"]>, "
   return {
     proxies: bindings.map((each) => each.cardId),
     ...(aliased.length === 0 ? {} : { proxyAliases: Object.fromEntries(aliased) }),
-    ...(compose.hostAccess === undefined ? {} : { hostAccess: [...compose.hostAccess] }),
+    // Always sent, so dropping hostAccess from a recipe clears previous approvals instead of keeping stale ones.
+    hostAccess: [...(compose.hostAccess ?? [])],
   };
 };
 

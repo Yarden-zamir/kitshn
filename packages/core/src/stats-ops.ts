@@ -74,7 +74,7 @@ export const CardIssueSchema = Schema.Struct({
     Schema.NullOr(
       Schema.String.check(
         Schema.isMaxLength(CARD_ISSUE_DETAIL_MAX),
-        Schema.makeFilter((text: string) => !/[\x00-\x1f\x7f]/u.test(text), {
+        Schema.makeFilter((text: string) => !/\p{Cc}/u.test(text), {
           expected: "plain text with no control characters",
         }),
       ),

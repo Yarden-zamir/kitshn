@@ -187,17 +187,19 @@ export function meshProxyEnv(
 ): Record<string, string> {
   const env: Record<string, string> = { KITSHN_MESH_URL: base };
   const entries = proxies.map((entry) =>
-    typeof entry === "string" ? { cardId: entry, slug: null } : { cardId: entry.cardId, slug: entry.slug },
+    typeof entry === "string"
+      ? { cardId: entry, slug: null, alias: undefined }
+      : { cardId: entry.cardId, slug: entry.slug, alias: entry.alias },
   );
-  const bySlug = new Map<string, number>();
-  for (const { cardId, slug } of entries) {
-    const alias = proxyAlias(slug ?? cardId);
-    bySlug.set(alias, (bySlug.get(alias) ?? 0) + 1);
+  const byName = new Map<string, number>();
+  for (const { cardId, slug, alias } of entries) {
+    const preferred = proxyAlias(alias ?? slug ?? cardId);
+    byName.set(preferred, (byName.get(preferred) ?? 0) + 1);
   }
-  for (const { cardId, slug } of entries) {
-    const preferred = proxyAlias(slug ?? cardId);
-    const alias = (bySlug.get(preferred) ?? 0) > 1 ? proxyAlias(cardId) : preferred;
-    const name = `KITSHN_MESH_PROXY_${alias}`;
+  for (const { cardId, slug, alias } of entries) {
+    const preferred = proxyAlias(alias ?? slug ?? cardId);
+    const resolved = (byName.get(preferred) ?? 0) > 1 ? proxyAlias(cardId) : preferred;
+    const name = `KITSHN_MESH_PROXY_${resolved}`;
     if (name in env) continue;
     env[name] = `${base}/${cardId}`;
   }
