@@ -1,3 +1,4 @@
+import { SiteReleases } from "../rooms/site-face.ts";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
@@ -39,6 +40,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Connections } from "../panels/Connection.tsx";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
@@ -126,6 +128,7 @@ import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
+import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
 import { healthIssues } from "../views/health.ts";
@@ -662,6 +665,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             pauseMode: snapshot.pauseMode,
             cardHealth: snapshot.cardHealth,
             cardAlerts: snapshot.cardAlerts,
+            connections: snapshot.connections,
             liveMachines: snapshot.liveMachines,
             machines: null,
             diagnostics: null,
@@ -708,24 +712,26 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       };
     const drop = await loadDrop().catch(failed("Could not load the drop code"));
     if (drop === null) return;
-    const context = drop.matchContextOf(graphNow, roomId, await plugins, window.location.hostname);
+    const listed = await plugins;
+    const context = {
+      ...drop.matchContextOf(graphNow, roomId, listed, window.location.hostname),
+      storageMissing: listed === null && snapshot?.siteStorageBound === false,
+    };
     const plan = await drop
       .planDrop(taken, context, !demo && !picker, picker?.title)
       .catch(failed("Could not read the drop"));
     if (plan === null) return;
     if (plan.kind === "none") {
       report(
-        (taken.looseFiles.length || taken.entries.length) && context.edgePlugins?.has("files") === false
-          ? "File storage is off. Ask the owner to enable R2 in Cloudflare and run setup again."
-          : picker
-            ? "No plugin on this map can use that file. Choose another file."
-            : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
+        picker
+          ? "No plugin on this map can use that file. Choose another file."
+          : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
       );
       return;
     }
     if (plan.kind === "choose") {
       store.setNotice(null);
-      const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
+      const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run, undefined, snapshot?.viewer);
       if (picker) setNewCard(false);
       setDropChoice({
         candidates: plan.candidates,
@@ -738,7 +744,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     }
     const { choice } = plan;
     store.setNotice(`Making ${choice.label}…`);
-    const ops = drop.httpDropOps(store.run, (text) => store.setNotice(`${choice.label}: ${text}`));
+    const ops = drop.httpDropOps(
+      store.run,
+      (text) => store.setNotice(`${choice.label}: ${text}`),
+      snapshot?.viewer,
+    );
     const result = await choice
       .run(drop.defaultInput(choice, roomId), ops)
       .catch(failed(`Could not make ${choice.label}`, drop.leftCardsOf));
@@ -956,7 +966,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     onInspectMember: inspectMember,
   };
 
-  return (
+  const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
@@ -1126,6 +1136,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             </div>
             {route.view === "activity" && (
               <ActivityView
+                recovery={
+                  source.release ? (
+                    <SiteRecovery
+                      key={snapshot.viewer}
+                      kernel={store.run}
+                      plugin={source.release}
+                      viewer={snapshot.viewer}
+                      cardId={route.cardId}
+                      liveTick={liveTick}
+                      onRelease={(cardId) => go({ view: "releases", cardId })}
+                    />
+                  ) : null
+                }
                 key={viewKey}
                 source={source.panels}
                 jobs={source.jobs}
@@ -1282,6 +1305,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
             {panel === "settings" && (
               <SettingsPanel
+                demo={demo}
                 source={source.panels}
                 admin={snapshot.admin}
                 now={now}
@@ -1315,6 +1339,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {card && (
               <CardPanel
+                liveTick={liveTick}
                 onChangeIcon={() => setIconTarget(card.id)}
                 // One panel per card: its matrix, editors and log stream start fresh for another card.
                 key={card.id}
@@ -1360,6 +1385,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         {ready && dropChoice && (
           <Suspense fallback={null}>
             <DropDialog
+              demo={demo}
+              graph={ready}
+              storageBound={snapshot?.siteStorageBound === true}
               candidates={dropChoice.candidates}
               formats={dropChoice.formats}
               fromPicker={dropChoice.fromPicker}
@@ -1557,6 +1585,16 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       </div>
     </RoomColors>
   );
+  return (
+    <Connections
+      snapshot={snapshot}
+      source={source}
+      refresh={store.refresh}
+      live={demo || store.live === "open"}
+    >
+      <SiteReleases value={snapshot?.siteReleases ?? {}}>{shell}</SiteReleases>
+    </Connections>
+  );
 }
 
 /**
@@ -1605,6 +1643,7 @@ function selectName(input: HTMLInputElement | null) {
 }
 
 interface CardPanelProps {
+  readonly liveTick: number;
   readonly onChangeIcon: () => void;
   readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
   readonly card: Card;
@@ -1632,6 +1671,7 @@ interface CardPanelProps {
  * machine, proxy and upload sections.
  */
 function CardPanel({
+  liveTick,
   onChangeIcon,
   card,
   graph,
@@ -1674,6 +1714,7 @@ function CardPanel({
   const driver = workloadDriver(card);
   // A site of many files has the Active Site tab; a site in single-file mode (`kitshn share`) has none.
   const site = driver === "site" && siteFile(card) === null;
+  const routing = site && snapshot.siteReleases[card.id]?.state === "routing";
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
@@ -1779,7 +1820,8 @@ function CardPanel({
         <div className="card-panel-row">
           <Tag>{lookName(lookOf(card))}</Tag>
           {/* A machine shows its live connection in its details below. */}
-          {!machine && (
+          {routing && <Tag tone="warning">Checking route</Tag>}
+          {!machine && !routing && (
             <>
               <Dot state={status} />
               <span className="muted">{DOT_TEXT[status]}</span>
@@ -1793,6 +1835,16 @@ function CardPanel({
             History
           </Button>
         </div>
+        {site && source.release && (
+          <SiteRecovery
+            key={snapshot.viewer}
+            kernel={store.run}
+            plugin={source.release}
+            viewer={snapshot.viewer}
+            cardId={card.id}
+            liveTick={liveTick}
+          />
+        )}
         {machine && (
           <PlaceDetail
             source={source.panels}
@@ -1808,8 +1860,8 @@ function CardPanel({
             }}
           />
         )}
-        {face.address !== null && <AddressPill address={face.address} status={status} />}
-        {face.address !== null && (
+        {!routing && face.address !== null && <AddressPill address={face.address} status={status} />}
+        {!routing && face.address !== null && (
           <CardSitePreview
             card={card}
             address={face.address}
@@ -1953,7 +2005,12 @@ function CardPanel({
             ...gateOpts,
             requireVisibleWire: true,
           }).kind !== "deny" &&
-          (site && snapshot.siteReleases[card.id] ? (
+          (site && snapshot.reservedSites?.includes(card.id) ? (
+            <p className="muted">
+              This Site has no active release. Deploy to this Card from the original project. A new drop
+              creates another Card.
+            </p>
+          ) : site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
           ) : (
             <FileViewer

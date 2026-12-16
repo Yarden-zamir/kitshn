@@ -5,9 +5,10 @@
 // Worker script, its KV namespaces or the Compose project retired.
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
+import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { claimSitePurge, SITE_RETENTION_MS } from "../src/v3/kernel/site-retention.ts";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { DEPLOY_SET_ID, DEPLOY_SET_NAME, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
@@ -59,7 +60,7 @@ async function call(object: string, who: Identity | null, path: string, init: Re
       headers: {
         ...init.headers,
         [TEST_OBJECT_HEADER]: object,
-        ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }) }),
+        ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...who }) }),
       },
     }),
     testEnv,
@@ -493,6 +494,14 @@ describe("moving a card to a site (release.deploy)", () => {
     const first = await op(object, ana, "release.deploy", input);
     expect(first.body).toMatchObject({ ok: true, data: { state: "staging" } });
     const ref = { cardId: "api", revision: first.body.data!["revision"] };
+    const inspect = async () =>
+      (
+        await op(object, ana, "state.readiness", {
+          _passive: true,
+          call: { op: "release.activate", input: ref },
+        })
+      ).body.data;
+    expect(await inspect()).toMatchObject({ decision: "needs-input", reason: "staging", observedAt: null });
     expect((await op(object, ana, "release.deploy", input)).body).toEqual(first.body);
     expect((await upload(object, ana, "api", ref.revision, "wrong")).ok).toBe(false);
     expect((await op(object, ana, "release.activate", { ...ref, manifest: input.manifest })).body.ok).toBe(
@@ -501,12 +510,26 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await driverOf(object, "api")).toBe("compose");
     expect((await instance(object)).machineCalls).toEqual([]);
     expect(await publish(object, ana, input)).toEqual(ref);
+    expect(await inspect()).toMatchObject({
+      reason: "disconnected",
+      unconfirmed: ["routing", "cleanup"],
+      message: expect.stringContaining("machine agent"),
+    });
     expect(await driverOf(object, "api")).toBe("site");
     expect((await instance(object)).machineCalls).toEqual([]);
     await routed(object, "api");
+    const progress = async () => (await op(object, ana, "release.inspect", { cardId: "api" })).body.data;
+    expect(await progress()).toMatchObject([{ ...ref, state: "routing" }]);
     expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("cleanup");
+    expect(await progress()).toMatchObject([{ ...ref, state: "cleanup" }]);
+    expect(await inspect()).toMatchObject({
+      reason: "disconnected",
+      observedAt: expect.any(Number),
+      unconfirmed: ["cleanup"],
+    });
     await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
     expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect(await inspect()).toMatchObject({ decision: "complete", reason: "confirmed", unconfirmed: [] });
     expect((await instance(object)).machineCalls).toEqual(
       Array(2).fill('box api compose.retire_release {"project":"api","release":"v1"}'),
     );
@@ -573,6 +596,20 @@ describe("moving a card to a site (release.deploy)", () => {
     return { activate, request, ref };
   }
 
+  it("reports a staged machine release offline without sending a command", async () => {
+    const object = await seed();
+    const { ref } = await stageMachineMove(object);
+    await runInDurableObject(stub(object), (machine) => {
+      machine.online.delete("box");
+    });
+    const before = [...(await instance(object)).machineCalls];
+    const result = await op(object, ana, "state.readiness", {
+      _passive: true,
+      call: { op: "release.activate", input: ref },
+    });
+    expect(result.body.data).toMatchObject({ reason: "disconnected" });
+    expect((await instance(object)).machineCalls).toEqual(before);
+  });
   it("rechecks eligibility after readiness and before the machine switches revisions", async () => {
     const object = await seed();
     const { activate } = await stageMachineMove(object);
@@ -1118,6 +1155,37 @@ describe("Site release recovery", () => {
     expect(await inDb(object, (sql) => sqlCfKv(sql).get("web" as never, "CACHE"))).toBe("new-id");
   });
 
+  it("only recommends proof while the staged audience and approval requirements still match", async () => {
+    const object = await seed();
+    const { cardId, manifest } = toSite("web", ["web.example.com"]);
+    await inDb(object, (sql) => putWire(sql, wire("w-owner", { needsPasskey: true })));
+    const staged = await call(object, { ...ana, passkeyApp: true }, "/op/passkey/release.deploy", {
+      method: "POST",
+      body: JSON.stringify({ cardId, manifest }),
+    });
+    const { data } = await staged.json<{ data: { revision: string } }>();
+    const input = { cardId, revision: data.revision };
+    const readiness = async () =>
+      (
+        await op(object, ana, "state.readiness", {
+          _passive: true,
+          call: { op: "release.activate", input },
+        })
+      ).body.data;
+    expect(await readiness()).toMatchObject({ reason: "caller-proof" });
+    expect((await op(object, ana, "release.activate", { ...input, manifest })).body.error?.code).toBe(
+      "passkey",
+    );
+    await inDb(object, (sql) => putWire(sql, wire("reader", { who: "repo:acme/other", level: "view" })));
+    expect(await readiness()).toMatchObject({ reason: "changed" });
+    await inDb(object, (sql) => {
+      deleteWire(sql, "reader");
+      putWire(sql, wire("w-owner", { needsPasskey: true, asks: "repo:acme/other" }));
+    });
+    expect(await readiness()).toMatchObject({ reason: "changed" });
+    expect(await deletes(object)).toEqual([]);
+  });
+
   it("replans an unchanged local artifact after the audience changes", async () => {
     const object = await seed();
     const { cardId, manifest } = toSite("web", ["web.example.com"]);
@@ -1143,4 +1211,428 @@ describe("Site release recovery", () => {
         .data?.["state"],
     ).toBe("routing");
   });
+});
+
+function staticInput(hostname: string | null = null) {
+  const requestId = crypto.randomUUID();
+  const name = "Lunch picker";
+  const files = toSite("unused", []).manifest.files;
+  return {
+    name,
+    roomId: "deployments",
+    placeId: null,
+    capabilities: { workload: { driver: "site", hostname: null, name } },
+    siteDrop: { requestId, source: "folder", hostname, files },
+  };
+}
+describe("map release recovery", () => {
+  it("recovers the same Card, files and activation after each lost reply", async () => {
+    const object = await seed();
+    const input = staticInput();
+    const { requestId, files } = input.siteDrop;
+    const created = await op(object, ana, "card.create", input);
+    expect(created.body).toMatchObject({ ok: true });
+    await evictDurableObject(stub(object));
+    expect((await op(object, ana, "card.create", input)).body).toEqual(created.body);
+    const cardId = created.body.data!["cardId"] as string;
+    const inspect = async () => (await op(object, ana, "release.inspect", { requestId })).body.data;
+    expect(await inspect()).toMatchObject([{ state: "deploy", cardId, draft: input }]);
+    expect((await op(object, shop, "release.inspect", { requestId })).body.data).toEqual([]);
+    const manifest = { key: "site", move: false, hostnames: [], files };
+    const start = () => op(object, ana, "release.deploy", { cardId, requestId, manifest });
+    const first = await start();
+    expect(first.body).toMatchObject({ ok: true, data: { state: "staging" } });
+    expect((await start()).body).toEqual(first.body);
+    const ref = { cardId, revision: first.body.data!["revision"] };
+    const missing = async () => (await op(object, ana, "release.missing", ref)).body;
+    expect(await missing()).toMatchObject({ ok: true, data: { count: 1, files } });
+    expect((await op(object, shop, "release.missing", ref)).body.ok).toBe(false);
+    const activate = () => op(object, ana, "release.activate", { ...ref, manifest });
+    expect((await activate()).body.error?.message).toContain("1 files");
+    const sent = await upload(object, ana, cardId, ref.revision);
+    expect(sent.status).toBe(200);
+    // Graceful eviction waits for the upload response stream to close.
+    await sent.text();
+    await evictDurableObject(stub(object));
+    expect(await missing()).toMatchObject({ data: { count: 0, files: [] } });
+    const tabs = await Promise.all([activate(), activate()]);
+    expect(tabs.some((x) => x.body.ok)).toBe(true);
+    await evictDurableObject(stub(object));
+    expect(await inspect()).toMatchObject([{ ...ref, state: "confirmed", routedAt: null }]);
+    expect((await op(object, ana, "release.activate", ref)).body.data).toMatchObject({ state: "confirmed" });
+    expect(await inspect()).toMatchObject([{ ...ref, state: "confirmed" }]);
+    expect((await op(object, ana, "release.cancel", { requestId })).body.ok).toBe(false);
+    expect(
+      await inDb(object, (sql) =>
+        sql
+          .exec(
+            "SELECT count(*) AS n FROM changes WHERE summary=?",
+            "release.deploy " + cardId + " " + ref.revision,
+          )
+          .one(),
+      ),
+    ).toMatchObject({ n: 1 });
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT count(*) AS n FROM site_releases WHERE card_id=?", cardId).one(),
+      ),
+    ).toMatchObject({ n: 1 });
+  });
+});
+
+it.each(["pending", "approved", "staged", "expired", "passkey"])(
+  "fences a %s release Ask on cancellation",
+  async (phase) => {
+    const object = await seed();
+    const keyed = phase === "passkey";
+    const guest = { verifier: "person", externalId: "guest@example.com" };
+    const request = (name: string, input: unknown) =>
+      op(object, { ...guest, passkeyApp: keyed }, keyed ? "passkey/" + name : name, input);
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "guest",
+        kind: "leaf",
+        verifier: "person",
+        externalId: guest.externalId,
+        body: { name: "Guest" },
+      });
+      putWire(
+        sql,
+        wire("ask-guest", { targetId: "deployments", who: "guest", asks: "ana", needsPasskey: keyed }),
+      );
+    });
+    const input = staticInput();
+    const { requestId, files } = input.siteDrop;
+    const inspect = async () => (await request("release.inspect", { requestId })).body.data;
+    const ask = await request("card.create", input);
+    expect(ask.body).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(await inspect()).toMatchObject([{ state: "create", askId: ask.body.askId }]);
+    expect((await op(object, guest, "command.status", { requestId })).body.data).toMatchObject({
+      outcome: "ask",
+      askId: ask.body.askId,
+    });
+    const approve = async (askId: string | undefined) => {
+      const answer = await op(object, ana, "ask.answer", {
+        askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      });
+      expect(answer.body).toMatchObject({ ok: true });
+    };
+    await approve(ask.body.askId);
+    const created = await request("card.create", input);
+    expect(created.body).toMatchObject({ ok: true });
+    const cardId = created.body.data!["cardId"] as string;
+    const manifest = { key: "site", move: false, hostnames: [], files };
+    const start = () =>
+      request("release.deploy", {
+        cardId,
+        requestId,
+        manifest,
+      });
+    const release = await start();
+    expect(release.body).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect((await start()).body.askId).toBe(release.body.askId);
+    await evictDurableObject(stub(object));
+    expect(await inspect()).toMatchObject([{ state: "deploy", askId: release.body.askId }]);
+    expect((await op(object, ana, "release.inspect", { requestId })).body.data).toEqual([]);
+    if (phase !== "pending") await approve(release.body.askId);
+    if (phase === "pending" || phase === "approved") {
+      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
+      expect((await op(object, guest, "ask.read", { askId: release.body.askId })).body.data).toMatchObject({
+        nextAction: { kind: "stop", reason: phase === "pending" ? "cancelled" : "withdrawn" },
+      });
+      expect(await inspect()).toEqual([]);
+      expect((await start()).body.ok).toBe(false);
+      return;
+    }
+    const staged = await start();
+    expect(staged.body).toMatchObject({ ok: true, data: { state: "staging" } });
+    const ref = { cardId, revision: staged.body.data!["revision"] };
+    expect(await inspect()).toMatchObject([{ ...ref, state: "staging" }]);
+    const readiness = async () =>
+      (
+        await op(object, guest, "state.readiness", {
+          _passive: true,
+          call: { op: "release.activate", input: ref },
+        })
+      ).body.data;
+    expect(await readiness()).toMatchObject({ reason: keyed ? "caller-proof" : "staging" });
+
+    expect((await op(object, guest, "ask.read", { askId: release.body.askId })).body.data).toMatchObject({
+      used: false,
+      nextAction: { kind: "verify" },
+    });
+    if (phase === "staged") {
+      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
+      expect((await op(object, guest, "ask.read", { askId: release.body.askId })).body.data).toMatchObject({
+        nextAction: { kind: "stop", reason: "withdrawn" },
+      });
+      expect((await op(object, guest, "release.missing", ref)).body.ok).toBe(false);
+      return;
+    }
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE asks SET expires_at=0 WHERE id=?", release.body.askId!);
+    });
+    expect(await inspect()).toMatchObject([{ state: "expired" }]);
+    expect(await readiness()).toMatchObject({ reason: "changed" });
+    expect((await upload(object, guest, cardId, ref.revision)).ok).toBe(false);
+    expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
+    expect(await inspect()).toEqual([]);
+    expect((await start()).body.ok).toBe(false);
+    expect(await inDb(object, (sql) => activeSiteRevision(sql, cardId))).toBe("");
+  },
+);
+
+it("keeps changed files off the approved revision, limits missing paths and prevents a reassigned login from recovering it", async () => {
+  const object = await seed();
+  const input = staticInput();
+  const { requestId } = input.siteDrop;
+  const base = input.siteDrop.files[0]!;
+  input.siteDrop.files = Array.from({ length: 105 }, (_, i) => ({
+    ...base,
+    path: "page-" + String(i).padStart(3, "0") + ".html",
+  }));
+  const cardId = (await op(object, ana, "card.create", input)).body.data!["cardId"] as string;
+  const manifest = { key: "site", move: false, hostnames: [], files: input.siteDrop.files };
+  const start = await op(object, ana, "release.deploy", { cardId, requestId, manifest });
+  const ref = { cardId, revision: start.body.data!["revision"] };
+  const remaining = (await op(object, ana, "release.missing", ref)).body.data!;
+  expect(remaining["count"]).toBe(105);
+  expect(remaining["files"]).toHaveLength(100);
+  expect(JSON.stringify((await op(object, ana, "release.inspect", {})).body.data)).not.toContain("page-");
+  const changed = { ...input.siteDrop, requestId: crypto.randomUUID(), files: [base] };
+  expect(
+    (await op(object, ana, "release.deploy", { cardId, requestId, manifest: { ...manifest, files: [base] } }))
+      .body.ok,
+  ).toBe(false);
+  const revise = () => op(object, ana, "release.revise", { requestId, siteDrop: changed });
+  expect((await revise()).body.ok).toBe(true);
+  expect((await revise()).body.ok).toBe(false);
+  expect((await op(object, ana, "release.missing", ref)).body.ok).toBe(false);
+  const next = await op(object, ana, "release.deploy", {
+    cardId,
+    requestId: changed.requestId,
+    manifest: { ...manifest, files: [base] },
+  });
+  expect(next.body).toMatchObject({ ok: true, data: { state: "staging" } });
+  expect(next.body.data!["revision"]).not.toBe(ref.revision);
+  const replacement = { verifier: "person", externalId: "another@example.com" };
+  await inDb(object, (sql) => {
+    sql.exec("UPDATE members SET external_id=? WHERE id='ana'", replacement.externalId);
+  });
+  expect((await op(object, replacement, "release.inspect", { cardId })).body.data).toEqual([]);
+  expect(
+    (await op(object, replacement, "release.missing", { cardId, revision: next.body.data!["revision"] })).body
+      .ok,
+  ).toBe(false);
+  expect((await op(object, replacement, "release.cancel", { requestId: changed.requestId })).body.ok).toBe(
+    false,
+  );
+});
+
+it("finds a repository Ask by the caller, target and explicit request without revealing the manifest", async () => {
+  const object = await seed();
+  const input = toSite("web", ["web.example.com"]);
+  const reply = await op(object, shop, "release.deploy", input);
+  const query = { cardId: input.cardId, requestId: input.requestId };
+  const answer = await op(object, shop, "release.inspect", query);
+  expect(answer.body.data).toMatchObject([
+    { ...query, askId: reply.body.askId, source: "workflow", state: "deploy" },
+  ]);
+  expect(JSON.stringify(answer.body.data)).not.toContain("index.html");
+  expect((await op(object, shop, "release.inspect", { ...query, requestId: "other" })).body.data).toEqual([]);
+  expect((await op(object, ana, "release.inspect", query)).body.data).toEqual([]);
+  await inDb(object, (sql) => {
+    sql.exec("UPDATE asks SET spec=json_set(spec,'$.superseded',json('true')) WHERE id=?", reply.body.askId!);
+  });
+  expect((await op(object, shop, "release.inspect", query)).body.data).toMatchObject([{ state: "changed" }]);
+  const reassigned = { ...shop, externalId: "acme/renamed" };
+  await inDb(object, (sql) => {
+    sql.exec("UPDATE members SET external_id=? WHERE id='repo:acme/shop'", reassigned.externalId);
+  });
+  expect((await op(object, reassigned, "release.inspect", query)).body.data).toEqual([]);
+});
+
+it("refuses a changed audience between Card creation and release without attaching an address", async () => {
+  const object = await seed();
+  const input = staticInput();
+  const { requestId, files } = input.siteDrop;
+  const cardId = (await op(object, ana, "card.create", input)).body.data!["cardId"] as string;
+  await inDb(object, (sql) => {
+    putWire(sql, wire("extra", { targetId: "deployments", who: "everyone", level: "view" }));
+  });
+  const manifest = { key: "site", move: false, hostnames: [], files };
+  expect((await op(object, ana, "release.deploy", { cardId, requestId, manifest })).body.ok).toBe(false);
+  expect((await op(object, ana, "release.inspect", { requestId })).body.data).toMatchObject([
+    { state: "changed" },
+  ]);
+  expect(
+    (
+      await op(object, ana, "release.revise", {
+        requestId,
+        siteDrop: { ...input.siteDrop, requestId: crypto.randomUUID() },
+      })
+    ).body.ok,
+  ).toBe(false);
+  expect(await inDb(object, (sql) => activeSiteRevision(sql, cardId))).toBe("");
+});
+
+it.each([null, "lunch.example.com"])(
+  "finishes a static drop without another activation for %s",
+  async (hostname) => {
+    const object = await seed(!hostname);
+    const input = staticInput(hostname);
+    const { requestId, files } = input.siteDrop;
+    const cardId = (await op(object, ana, "card.create", input)).body.data!["cardId"] as string;
+    const manifest = { key: "site", move: false, hostnames: hostname ? [hostname] : [], files };
+    const started = await op(object, ana, "release.deploy", { cardId, requestId, manifest });
+    const revision = started.body.data!["revision"];
+    await (await upload(object, ana, cardId, revision)).text();
+    const result = await op(object, ana, "release.activate", { cardId, revision, manifest });
+    expect(result.body.data).toMatchObject({ state: hostname ? "routing" : "confirmed" });
+    if (hostname) {
+      // Reproduce a new audience between activation and a fresh provider observation.
+      await inDb(object, (sql) => {
+        sql.exec(
+          "UPDATE site_releases SET state='routing',routed_at=NULL WHERE card_id=? AND current=1",
+          cardId,
+        );
+      });
+      const { id: _id, ...grant } = wire("added", {
+        targetKind: "card",
+        targetId: cardId,
+        who: "everyone",
+        level: "view",
+      });
+      expect((await op(object, ana, "wire.set", { ...grant, wireId: null })).body.ok).toBe(true);
+      await routed(object, cardId);
+    }
+    expect((await op(object, ana, "release.inspect", { requestId })).body.data).toMatchObject([
+      { state: "confirmed", routedAt: hostname ? expect.any(Number) : null },
+    ]);
+  },
+);
+it.each(["web.example.com", "bad host", "outside.org"])(
+  "rejects %s before reserving a Card",
+  async (hostname) => {
+    const object = await seed(true);
+    const input = staticInput(hostname);
+    expect((await op(object, ana, "card.create", input)).body.ok).toBe(false);
+    expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM site_drops").toArray())).toEqual([]);
+  },
+);
+
+it("requests passkey proof for revision, then refuses a changed Room without fencing the old draft", async () => {
+  const object = await seed();
+  const input = staticInput();
+  const { requestId } = input.siteDrop;
+  const cardId = (await op(object, ana, "card.create", input)).body.data!["cardId"];
+  await inDb(object, (sql) => putWire(sql, wire("w-owner", { needsPasskey: true })));
+  const body = { requestId, siteDrop: { ...input.siteDrop, requestId: crypto.randomUUID() } };
+  expect((await op(object, ana, "release.revise", body)).body.error?.code).toBe("passkey");
+  expect((await op(object, ana, "release.inspect", { cardId })).body.data).toMatchObject([
+    { state: "locked", cardId: null },
+  ]);
+  const response = await call(object, { ...ana, passkeyApp: true }, "/op/passkey/release.revise", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  expect(await response.json()).toMatchObject({ ok: false, error: { code: "refused" } });
+  await inDb(object, (sql) => putWire(sql, wire("w-owner", {})));
+  expect((await op(object, ana, "release.revise", body)).body.ok).toBe(true);
+});
+it("keeps cancellation available during Pause and retains only the empty head", async () => {
+  const object = await seed();
+  const input = staticInput();
+  const { requestId } = input.siteDrop;
+  const cardId = (await op(object, ana, "card.create", input)).body.data!["cardId"];
+  expect((await op(object, ana, "pause.set", { paused: true })).body.ok).toBe(true);
+  expect((await op(object, ana, "release.cancel", { requestId })).body.ok).toBe(true);
+  const state = await (await call(object, ana, "/api/state")).json();
+  expect(state).toMatchObject({ reservedSites: expect.arrayContaining([cardId]) });
+});
+
+it("requires domain access before creating a Card and reports a later address conflict", async () => {
+  const object = await seed(true);
+  const input = staticInput("lunch.example.com");
+  const guest = { verifier: "person", externalId: "guest@example.com" };
+  await inDb(object, (sql) => {
+    syncZoneCards(sql, ["example.com"]);
+    putMember(sql, {
+      id: "guest",
+      kind: "leaf",
+      verifier: "person",
+      externalId: guest.externalId,
+      body: { name: "Guest" },
+    });
+    putWire(sql, wire("guest-room", { targetId: "deployments", who: "guest" }));
+  });
+  expect((await op(object, guest, "card.create", input)).body.error?.code).toBe("refused");
+  expect((await op(object, ana, "card.create", input)).body.ok).toBe(true);
+  await inDb(object, (sql) =>
+    putCard(
+      sql,
+      card("other-site", {
+        roomId: "deployments",
+        placeId: PLACE_EDGE_ID,
+        capabilities: { workload: { driver: "site", hostname: "lunch.example.com" } },
+      }),
+    ),
+  );
+  const { requestId } = input.siteDrop;
+  expect((await op(object, ana, "release.inspect", { requestId })).body.data).toMatchObject([
+    { state: "changed" },
+  ]);
+  expect(
+    (
+      await op(object, ana, "release.revise", {
+        requestId,
+        siteDrop: { ...input.siteDrop, requestId: crypto.randomUUID() },
+      })
+    ).body.ok,
+  ).toBe(false);
+});
+
+it("revises with passkey proof when the reviewed Room still matches", async () => {
+  const object = await seed();
+  await inDb(object, (sql) => putWire(sql, wire("w-owner", { needsPasskey: true })));
+  const input = staticInput();
+  const keyed = async (name: string, body: unknown) =>
+    (
+      await call(object, { ...ana, passkeyApp: true }, "/op/passkey/" + name, {
+        method: "POST",
+        body: JSON.stringify(body),
+      })
+    ).json();
+  expect(await keyed("card.create", input)).toMatchObject({ ok: true });
+  const body = {
+    requestId: input.siteDrop.requestId,
+    siteDrop: { ...input.siteDrop, requestId: crypto.randomUUID() },
+  };
+  expect((await op(object, ana, "release.revise", body)).body.error?.code).toBe("passkey");
+  expect(await keyed("release.revise", body)).toMatchObject({ ok: true });
+  expect(await keyed("release.inspect", { requestId: body.siteDrop.requestId })).toMatchObject({
+    data: [{ state: "deploy" }],
+  });
+});
+
+it("does not create an unusable drop with only card.create permission", async () => {
+  const object = await seed();
+  const guest = { verifier: "person", externalId: "guest@example.com" };
+  await inDb(object, (sql) => {
+    putMember(sql, {
+      id: "guest",
+      kind: "leaf",
+      verifier: "person",
+      externalId: guest.externalId,
+      body: { name: "Guest" },
+    });
+    putWire(sql, wire("create-only", { targetId: "deployments", who: "guest", ops: ["card.create"] }));
+  });
+  const input = staticInput();
+  expect((await op(object, guest, "card.create", input)).body.error?.code).toBe("refused");
+  expect(await inDb(object, (sql) => sql.exec("SELECT 1 FROM site_drops").toArray())).toEqual([]);
 });

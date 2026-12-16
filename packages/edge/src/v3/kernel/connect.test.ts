@@ -257,6 +257,28 @@ describe("ConnectBridge requests", () => {
     }
   });
 
+  it("ignores a replaced socket's late close and keeps the successor's independent evidence", () => {
+    const placeId = id("vps");
+    const socket = (generation: string, readyState: number) =>
+      ({
+        readyState,
+        deserializeAttachment: () => ({ placeId, phase: "v3", generation, lastSeen: 123 }),
+      }) as unknown as WebSocket;
+    const old = socket("old", WebSocket.CLOSED),
+      current = socket("new", WebSocket.OPEN);
+    const ctx = { getWebSockets: () => [old, current] } as unknown as DurableObjectState;
+    const publish = vi.fn();
+    const bridge = new ConnectBridge(ctx, { hosts: [], release: "test" }, publish);
+    bridge.closed(old);
+    expect(bridge.connection(placeId)).toEqual({
+      agent: "connected",
+      generation: "new",
+      lastSeen: 123,
+      tunnel: null,
+    });
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it("leaves no timer and no waiting call behind when the send to the daemon throws", async () => {
     vi.useFakeTimers();
     try {

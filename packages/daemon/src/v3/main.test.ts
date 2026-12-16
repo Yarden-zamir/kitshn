@@ -1689,6 +1689,21 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
 });
 
 describe("help and completion of the daemon binary", () => {
+  it("lists readiness checks offline but requires an identity to check a target", async () => {
+    const m = joined();
+    const check = m.app(["ready", "exec.run", "box", "--json"]);
+    expect(await runMachineCommand(check, m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("not signed in");
+    rmSync(check.machineFile);
+    expect(await runMachineCommand(m.app(["ready"]), m.io)).toBe(0);
+    expect(m.out.at(-1)).toContain("exec.run");
+    expect(await runMachineCommand(m.app(["ready", "--json"]), m.io)).toBe(0);
+    expect(JSON.parse(m.out.at(-1)!)).toContain("exec.run");
+    expect(await runMachineCommand(check, m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("no identity");
+    expect(m.calls).toEqual([]);
+  });
+
   it("prints the help of an app command on a joined machine with no login, and calls nothing", async () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["vault", "--help"]), m.io)).toBe(0);

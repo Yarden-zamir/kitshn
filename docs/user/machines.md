@@ -30,7 +30,7 @@ For an existing installation, run `systemctl --user daemon-reload` and `kitshn s
 2. Select the target OS. Copy the command to a private terminal on the target. The code works once for one hour. Keep it out of chat, logs and saved shell history.
 3. Run the command as the account that will run the daemon. Use a normal PowerShell window on Windows. Leave the dialog open to follow progress. The installer downloads the daemon, checks its checksum, registers the machine, installs the daemon and tunnel services and installs the agent skill.
 4. On the target, run `kitshn status`. On Linux or macOS, use `~/.local/bin/kitshn` if the shell cannot find it. On Windows, open a new PowerShell window.
-5. Wait for **Online** on the map. This confirms the daemon connection. From an authorized client, test the tunnel separately with `kitshn run box -- whoami`. Replace `box` with the machine name or card ID. Check that the result names the expected OS account.
+5. Wait for **Agent connected**. Open the machine and select **Check again** to check the Session relay from this browser. For terminal access, run `kitshn connection box` from the intended client. Replace `box` with the machine name or Card ID.
 
 The map command includes all install steps. With an existing daemon binary, `kitshn join <code> --server <address>` only registers the machine. Then run `kitshn service install` and `kitshn skill install` as the same user.
 
@@ -83,12 +83,20 @@ If the phone closes, reopen the request while it remains valid. The consent wind
 
 Open the connection page to remove one destination or withdraw the whole connection. The original approver can also withdraw the grants from the Ask. A separate connection to the same app keeps its own access. Pause stops new work and forwarding. Lockdown also closes external access. Disconnected machines stop accepting delegated access when their local policy expires. Revocation does not undo completed work.
 
+## Check a Session route
+
+**Agent connected** confirms the control link. Metrics use that link. **Tunnel connected** reports the machine’s last local sample. The time shows when the Worker received the sample, adjusted to this device’s clock. A tunnel can still return HTTP 530 to a client. **Route reached** confirms that the Session endpoint answered from this client. The WebSocket upgrade and permission for a specific command remain separate checks.
+
+**Check again** refreshes the map and checks one Session address. It needs unconditional access to machine metrics (`place.stats`). It creates no Job, Pass or approval. A legacy agent must update before it can serve current Sessions. Older compatible agents can still serve Sessions without supporting the check.
+
+Route results stay in the current tab or CLI process. After 60 seconds, a reconnect or a network change, check again. A successful check through the browser relay says nothing about a terminal’s direct route, local agent link, CI relay or an application URL. Use the original identity and route. If the route is unreachable, check the tunnel service. If access was refused, review that identity’s access before retrying. The tunnel report and route check require access to machine metrics without approval or a passkey. If the browser asks you to sign in, use the same account. If the relay itself needs Access, ask the owner to check its settings.
+
 ## If setup stops
 
 - **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.
-- **You reset the machine key.** The map can show **Online** while `kitshn status` says `not connected`. Until the daemon proves its new key, it sends no status updates and receives no Jobs. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
+- **You reset the machine key.** The map can show **Legacy agent** while `kitshn status` says `not connected`. Until the daemon proves its new key, it sends no status updates and receives no Jobs. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
 - **Registered but offline.** Check `kitshn status` and `kitshn service logs` locally. If registration succeeded but service installation failed, run `kitshn service install` as the original user. Reuse the saved registration. A new join creates another machine.
-- **Online but commands fail.** Check the caller’s Wire, the Session details in `kitshn status` and the output of `kitshn service logs`. On Linux and macOS, also check `kitshn service logs --tunnel`. Windows keeps no tunnel log. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
+- **Agent connected but commands fail.** Check the caller’s Wire, the Session details in `kitshn status` and the output of `kitshn service logs`. On Linux and macOS, also check `kitshn service logs --tunnel`. Windows keeps no tunnel log. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
 - **The code expired or the reply was lost.** Check the map and local status before you request a new code. A machine card can exist even if the installer never received its credentials. Resolve any incomplete registration before you retry.
 
 ## Retire a machine

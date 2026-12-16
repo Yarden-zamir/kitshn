@@ -17,6 +17,17 @@ export function requestIdOf(name: string, input: unknown, supplied?: string): st
     typeof input.requestId === "string"
   )
     return input.requestId;
+  if (
+    name === "card.create" &&
+    input &&
+    typeof input === "object" &&
+    "siteDrop" in input &&
+    input.siteDrop &&
+    typeof input.siteDrop === "object" &&
+    "requestId" in input.siteDrop &&
+    typeof input.siteDrop.requestId === "string"
+  )
+    return input.siteDrop.requestId;
   return supplied ?? crypto.randomUUID();
 }
 

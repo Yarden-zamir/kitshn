@@ -1,5 +1,5 @@
 // Why direct Sessions to this machine do not work (`status.sessionProblem`, section 3). There is no relay
-// through the Durable Object, so `kitshn status` and the map say why: no session host, a tunnel with no connection to
+// through the Durable Object. Local diagnostics include no session host, a tunnel with no connection to
 // Cloudflare (often port 7844 blocked), a session host that kitshn did not accept, or an sshd that does not trust kitshn.
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -25,6 +25,18 @@ export interface SessionFacts {
   readonly exposure: ExposureOutcome | null;
   /** `sshProblem` of ssh.ts. */
   readonly ssh: string | null;
+}
+
+/** No hostnames, provider errors, SSH diagnostics or other raw machine data cross this boundary. */
+export function tunnelStatus({
+  hostname,
+  tunnel,
+  exposure,
+}: SessionFacts): import("@kitshn/core/client").TunnelReport["state"] {
+  if (!hostname) return "no-host";
+  if (tunnel === "down" || tunnel === "stopped") return tunnel;
+  if (exposure?.dropped.some((entry) => entry.hostname === hostname)) return "rejected";
+  return exposure?.accepted.some((entry) => entry.hostname === hostname) ? tunnel : "unconfirmed";
 }
 
 /** The first reason why a client cannot open a Session here, or null when nothing is known to be wrong. */

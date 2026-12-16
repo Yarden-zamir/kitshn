@@ -77,6 +77,7 @@ function endpoint(
   });
   const redeems: RedeemRequest[] = [];
   const server = new SessionServer({
+    generation: () => "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
     authorized,
     jobs,
     host,
@@ -231,6 +232,24 @@ describe("processOf", () => {
 });
 
 describe("the session endpoint", () => {
+  it("confirms only this connection while the lease is valid without redeeming a Pass", async () => {
+    let fresh = true;
+    const { port, redeems, reports } = endpoint(
+      () => new Error("never"),
+      undefined,
+      () => fresh,
+    );
+    const { probeSession } = await import("@kitshn/core/client");
+    const url = new URL("http://127.0.0.1:" + port + "/session");
+    const check = (generation = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee") =>
+      probeSession(fetch, url, {}, generation);
+    expect(await check()).toEqual({ outcome: "reached", http: 204 });
+    expect(await check(crypto.randomUUID())).toEqual({ outcome: "unknown", http: 404 });
+    fresh = false;
+    expect(await check()).toEqual({ outcome: "refused", http: 403 });
+    expect(redeems).toEqual([]);
+    expect(reports).toEqual([]);
+  });
   it("answers 401 and redeems nothing for a request with no Pass", async () => {
     const { port, redeems } = endpoint(() => new Error("never"));
     for (const path of ["/session", "/session?pass=short", "/session?pass="]) {

@@ -412,6 +412,7 @@ describe("selection", () => {
     await room("Sites");
     const group = await selectTwo(/^docs/, /^config/);
     await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
     );
@@ -447,6 +448,7 @@ describe("selection", () => {
     await room("Sites");
     const group = await selectTwo(/^docs/, /^config/);
     await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
     );
@@ -535,6 +537,7 @@ describe("selection", () => {
     fireEvent.keyDown(tile(/^docs/), { key: "Enter" });
     const panel = screen.getByRole("dialog", { name: "docs" });
     await userEvent.click(within(panel).getByRole("button", { name: "Add a Member at VIEW" }));
+    await userEvent.type(within(panel).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(panel).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
     );
@@ -631,6 +634,7 @@ describe("selection", () => {
     await room("Sites");
     const group = await selectTwo(/^docs/, /^config/);
     await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
     );
@@ -663,7 +667,7 @@ describe("selection", () => {
     const panel = screen.getByRole("dialog", { name: "docs" });
     await userEvent.click(within(panel).getByRole("button", { name: "Add a Member at VIEW" }));
     await userEvent.click(
-      within(within(panel).getByRole("group", { name: "Who" })).getByRole("button", { name: /dana/ }),
+      within(within(panel).getByRole("group", { name: "Who" })).getByRole("button", { name: /^dana person/ }),
     );
     await userEvent.click(within(panel).getByRole("button", { name: "Add Wire" }));
     const hoistAll = await within(panel).findByRole("button", { name: "↑ Hoist to Sites" });
@@ -688,6 +692,7 @@ describe("selection", () => {
     // Machines holds 2 cards (`studio` and `pi`); give both the same direct Wire for sam.
     const group = await selectTwo(/^studio/, /^pi/);
     await userEvent.click(within(group).getByRole("button", { name: "＋ Add a Wire to all" }));
+    await userEvent.type(within(group).getByRole("searchbox", { name: "Find a Member" }), "sam");
     await userEvent.click(
       within(within(group).getByRole("group", { name: "Who" })).getByRole("button", { name: /^sam/ }),
     );

@@ -98,6 +98,7 @@ import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
+import { listReadiness, ready } from "./ready.ts";
 import { discover, discoverySupport, supportsPassive } from "./discover.ts";
 import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
@@ -1782,6 +1783,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
     const { values, positionals } = parsed;
     const rest = positionals.slice(1);
+    if (command === "ready" && rest.length === 0) return listReadiness(io, values.json);
     if (command === "skill") {
       if (sub !== "show" || own.length !== 2 || tail.length) return usage("Use kitshn skill show.");
       await io.write(new TextEncoder().encode(skillText()));
@@ -1858,6 +1860,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     switch (command) {
       case "access":
         return await access(client, mcp, io, rest, values);
+      case "ready":
+        return await ready(client, mcp, io, rest, values);
       case "ls":
       case "show":
       case "whoami":
@@ -2018,6 +2022,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           stdin: values.stdin ?? false,
         });
       }
+      case "connection":
+        return await (
+          await import("./connection.ts")
+        ).connection(target, rest[0] ?? usage("connection needs a machine."), values.json ?? false);
       case "stats": {
         const name = rest[0] ?? usage("stats needs a machine or a Compose card.");
         const window = windowOf(values.window);

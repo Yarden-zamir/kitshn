@@ -3,6 +3,7 @@
 // and the live socket. Every map change reloads the snapshot, so the Worker stays the source of truth.
 import {
   buildGraph,
+  localConnection,
   isGraphGated,
   type Card,
   type CardId,
@@ -15,7 +16,7 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
-import { LAYOUT_SCOPE } from "../lib/kernel.ts";
+import { KernelReadError, LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
 import { resultNotice, type UploadNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
@@ -38,6 +39,7 @@ import {
   type Call,
   type LiveEvent,
   type RoomsSnapshot,
+  type ReviewedWire,
   type RoomsSource,
 } from "./source.ts";
 
@@ -51,7 +53,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Merges a reloaded snapshot with live `place.status` events that arrived after the load began, or keeps the
- * accumulated live map when an older Worker omits `liveMachines` from `/api/state`.
+ * accumulated live map when an older Worker omits `liveMachines` from `/api/state`. Switching viewers resets live
+ * machine state so nothing leaks across accounts.
  */
 const mergeLive =
   (
@@ -61,8 +64,11 @@ const mergeLive =
   ) =>
   (current: RoomsSnapshot | null): RoomsSnapshot => {
     if (next.liveMachines === undefined) {
-      return current?.liveMachines === undefined ? next : { ...next, liveMachines: current.liveMachines };
+      return current?.liveMachines === undefined || current.viewer !== next.viewer
+        ? next
+        : { ...next, liveMachines: current.liveMachines };
     }
+    if (current !== null && current.viewer !== next.viewer) return next;
     let merged: Record<string, PlaceLive> | null = null;
     for (const [placeId, entry] of liveEvents) {
       if (entry.seq <= startedLiveSeq) continue;
@@ -105,6 +111,7 @@ export type { Flight, FlightSlot, PendingAction, PendingStep } from "./pending-a
 
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
+  readonly sharing?: { readonly reviewedWire: ReviewedWire; readonly requestId: string };
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
   /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
@@ -138,7 +145,7 @@ export interface BatchOptions {
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent, passkey = false, click }: BatchOptions,
+  { intent, passkey = false, click, sharing }: BatchOptions,
   login: Promise<void> | null,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
@@ -154,6 +161,7 @@ async function sendCalls(
   }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = {
+      ...sharing,
       ...(click === false && { interactive: false }),
       ...(passkey && { passkey: true }),
       ...(intent && { intent }),
@@ -164,7 +172,7 @@ async function sendCalls(
         : source.call(call.name, call.input as never, options);
     return response.catch((error: unknown) => {
       if (
-        call.name !== "organize.createRoomAndMove" ||
+        (!sharing && call.name !== "organize.createRoomAndMove") ||
         (error instanceof OpTransportError && error.status === 401)
       )
         return unreached(error);
@@ -288,6 +296,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   /** Monotonic sequence of live `place.status` events so a mid-load event is not clobbered by `/api/state`. */
   const liveSeq = useRef(0);
   const liveEvents = useRef(new Map<string, { readonly seq: number; readonly status: PlaceLive | null }>());
+  const latestLoad = useRef<ReturnType<typeof loadLatest> | null>(null);
   /**
    * Change ids from this tab's `runBatch`, keyed by lifecycle so a matching `graph.changed` socket echo skips a
    * second load when the post-batch load succeeds, while still triggering a retry if a consumed echo's load fails.
@@ -328,11 +337,16 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       : { status: "stale" };
   };
 
-  const reload = async () => {
-    const result = await loadLatest();
+  const startLoad = () => (latestLoad.current = loadLatest());
+  const refresh = async (initial = false) => {
+    let result = await startLoad();
+    while (!initial && result.status === "stale" && latestLoad.current) result = await latestLoad.current;
     if (result.status === "stale") return;
     if (result.status === "error") {
-      setLoad({ status: "failed", message: String(result.error) });
+      if (initial) setLoad({ status: "failed", message: String(result.error) });
+      else if (result.error instanceof KernelReadError && result.error.status === 401)
+        return "login" as const;
+      else setNotice("Could not refresh the agent status. Try again when the map reconnects.");
       return;
     }
     startTransition(() => {
@@ -340,6 +354,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       pruneLanded(result.snapshot, result.seq);
       setLoad({ status: "ready" });
     });
+    return result.snapshot;
+  };
+  const reload = async () => {
+    await refresh(true);
   };
   // An approval allows one retry of this exact command, including its request id.
   const waiting = useRef(new Map<string, { call: Call; options: BatchOptions }>());
@@ -431,7 +449,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
             (last && missed.current);
           if (last) missed.current = false;
           const landedSeq = loadSeq.current;
-          const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
+          const loaded = stale ? await startLoad() : ({ status: "stale" } as const);
           if (loaded.status === "error") {
             for (const id of batchChangeIds) {
               if (seenChanges.current.get(id) === "swallowed") missed.current = true;
@@ -517,6 +535,21 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       onEvent(event);
       return;
     }
+    if (event.type === "place.connection") {
+      setSnapshot((current) => {
+        if (
+          !current ||
+          (event.connection.generation !== null &&
+            current.connections?.[event.placeId]?.generation !== event.connection.generation)
+        )
+          return current;
+        return {
+          ...current,
+          connections: { ...current.connections, [event.placeId]: localConnection(event.connection) },
+        };
+      });
+      return;
+    }
     if (event.type === "place.status") {
       liveSeq.current += 1;
       liveEvents.current.set(event.placeId, { seq: liveSeq.current, status: event.status });
@@ -557,7 +590,15 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     liveEvents.current.clear();
     liveSeq.current = 0;
     void reload();
-    return source.subscribe(handle, setLive);
+    let dropped = false;
+    return source.subscribe(handle, (status) => {
+      setLive(status);
+      if (status === "closed") dropped = true;
+      if (status === "open" && dropped) {
+        dropped = false;
+        void reload();
+      }
+    });
     // `reload` reads only `source`, so the effect depends on `source` alone.
   }, [source]);
 
@@ -663,11 +704,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   return {
     snapshot: view,
+    access: source.access,
     actions,
     flights,
     trackAction,
     load,
     live,
+    refresh,
     reload,
     run,
     runCall,
@@ -694,6 +737,7 @@ export type TrackAction = <T>(
 ) => Promise<T>;
 
 export interface RoomsStore {
+  readonly access?: RoomsSource["access"];
   readonly run: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
   /**
    * The snapshot that the store draws, for a part of the card panel that reads live state (machines, card issues).

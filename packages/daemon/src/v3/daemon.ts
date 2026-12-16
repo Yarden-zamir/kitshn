@@ -75,7 +75,7 @@ import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
-import { probeEdge, probeTunnel, sessionProblem } from "./session-health.ts";
+import { probeEdge, probeTunnel, sessionProblem, tunnelStatus } from "./session-health.ts";
 import { CALM, type TunnelWatch, serviceTunnelWatch, watchTunnel } from "./tunnel-watchdog.ts";
 import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
 import { keepCaKey, sshProblem } from "./ssh.ts";
@@ -612,6 +612,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   await jobs.recover();
   let policy: MachinePolicy | undefined;
   const sessions = new SessionServer({
+    generation: () => (current?.accepted ? current.generation : null),
     authorized: (id) => policy?.allowsSession(id) ?? false,
     jobs,
     host,
@@ -654,16 +655,19 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
     recheck.unref?.();
   };
+  let checkAfterAccept = false;
   const checkSessions = async () => {
     if (checking || stopping.signal.aborted) return;
     checking = true;
     try {
+      const connection = current;
       // A TCP probe of sshd shows in its log, so only `kitshn status` makes one (`status` below).
       const ssh = await sshProblem(data, PLATFORM, async () => true);
       const tunnel = await probeTunnel(data);
+      const observedAt = Date.now();
       const edge = tunnel === "down" || tunnel === "stopped" ? await edgeProbe() : null;
       const { zone } = machine.get();
-      const session = sessionProblem({
+      const factsForSession = {
         placeId,
         hostname: zone === null ? null : sessionHostname(placeId, zone),
         zone,
@@ -671,7 +675,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         edge,
         exposure: exposures.get(SESSION_EXPOSURE_PLUGIN),
         ssh,
-      });
+      };
+      const session = sessionProblem(factsForSession);
+      if (connection === current)
+        connection?.reportTunnel({ observedAt, state: tunnelStatus(factsForSession) });
       const changed = session !== problems.session || ssh !== problems.ssh;
       problems = { session, ssh };
       if (changed) current?.refreshStatus();
@@ -690,6 +697,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       }
     } finally {
       checking = false;
+      if (checkAfterAccept) {
+        checkAfterAccept = false;
+        void checkSessions();
+      }
     }
   };
   exposures.onChange((plugin) => {
@@ -1005,7 +1016,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         accepted = true;
         machine.accept(handshake);
         keepCaKey(data, handshake.sshCaPublicKey);
-        void checkSessions();
+        if (checking) checkAfterAccept = true;
+        else void checkSessions();
         void refreshVaultCache(identity, log);
         options.onAccepted?.();
       },

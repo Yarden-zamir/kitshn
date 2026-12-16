@@ -209,6 +209,7 @@ describe("/connect handshake (K-1704)", () => {
     expect(status.user).toBe("kitshn");
     // The Worker tells a restart of the daemon from a reconnect by this id.
     expect(status.bootId).toBe("boot-1");
+    expect(status.generation).toHaveLength(36);
     expect(status.plugins).toEqual([
       {
         plugin: "demo",
@@ -767,13 +768,18 @@ describe("/connect metrics and health (protocol 4.1)", () => {
     await worker.next("answer");
     worker.send({ type: "accepted", fingerprint: "fp", protocol: "4.0.0" });
     await worker.next("exposures");
+    connection().reportTunnel({ state: "ready", observedAt: 100 });
     connection().cardHealth(C("shop"), oom);
     connection().refreshStatus();
     await worker.next(
       "status",
       worker.texts.findIndex((message) => message.type === "exposures"),
     );
-    expect(worker.texts.some((message) => message.type.startsWith("card-health"))).toBe(false);
+    expect(
+      worker.texts.some(
+        (message) => message.type.startsWith("card-health") || message.type === "session-health",
+      ),
+    ).toBe(false);
   });
 });
 

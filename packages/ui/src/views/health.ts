@@ -145,6 +145,7 @@ export interface HealthInput {
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
   /** The active `card-issue` rows (`accounts.*`, `<plugin>.<kind>`). Missing: the Worker sends none (before 4.6). */
   readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>> | undefined;
+  readonly connections?: import("../rooms/source.ts").RoomsSnapshot["connections"];
   readonly liveMachines: Readonly<Record<string, PlaceLive>> | undefined;
   /** `GET /api/machines` for an owner; null for anyone else, who sees the machines of the map. */
   readonly machines: readonly Machine[] | null;
@@ -190,6 +191,11 @@ function machineIssues(input: HealthInput): Issue[] {
   // A viewer who is no owner: the machines of the map whose live state this tab heard, or whose card says offline.
   return [...graph.cards.values()].flatMap((card): Issue[] => {
     if (!isPlaceCard(card) || card.id === PLACE_EDGE_ID) return [];
+    const info = input.connections?.[card.id];
+    if (info)
+      return info.agent === "disconnected"
+        ? [offline(card.id, cardFace(card).title, "Ask the machine owner to reconnect the agent.")]
+        : [];
     const live = liveMachines !== undefined && Object.hasOwn(liveMachines, card.id);
     const status = cardFace(card).status;
     if (live || status !== "offline") return [];

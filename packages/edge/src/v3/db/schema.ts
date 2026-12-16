@@ -342,6 +342,11 @@ export const TABLES = {
   ) STRICT, WITHOUT ROWID`,
   // One row per accepted mutation. Do not persist the raw input, credentials or arbitrary driver output.
   // The active pointer survives Card deletion for Undo until the Site purge.
+  site_drops: `CREATE TABLE IF NOT EXISTS site_drops (
+    caller TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE, request_id TEXT NOT NULL, card_id TEXT, room TEXT NOT NULL,
+    audience TEXT NOT NULL, binding TEXT NOT NULL, principal TEXT NOT NULL, draft TEXT, ask_id TEXT, created INTEGER NOT NULL,
+    PRIMARY KEY(caller,request_id)
+  ) STRICT, WITHOUT ROWID`,
   site_heads: "CREATE TABLE IF NOT EXISTS site_heads(card_id TEXT PRIMARY KEY, revision TEXT NOT NULL)",
   site_releases: `CREATE TABLE IF NOT EXISTS site_releases (
     revision TEXT PRIMARY KEY,
@@ -464,6 +469,7 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "job_causes",
   "value_expiry_state",
   "command_receipts",
+  "site_drops",
   "site_releases",
   "site_heads",
 ] satisfies TableName[]);
@@ -871,6 +877,11 @@ export function migrateV3(
     // The previous Worker rejects a higher version. It ignores these private tables and
     // the guards are inert on its data, so install both without raising the version.
     if (target === V3_SCHEMA_VERSION) {
+      sql.exec(TABLES.site_drops);
+      sql.exec(
+        "CREATE INDEX IF NOT EXISTS pending_drops ON site_drops(caller,created DESC) WHERE draft IS NOT NULL",
+      );
+      sql.exec("CREATE INDEX IF NOT EXISTS caller_releases ON site_releases(caller,revision DESC)");
       for (const statement of Object.values(OAUTH_TABLES)) sql.exec(statement);
       for (const statement of OAUTH_INDEXES) sql.exec(statement);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges

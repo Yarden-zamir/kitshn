@@ -84,7 +84,7 @@ function dragOver(target: Element, dt: DataTransfer) {
 }
 
 describe("drops from outside the page", () => {
-  it("keeps the picker open during matching, reports missing storage inside it and lets the builder retry", async () => {
+  it("keeps the picker open during matching and takes the same file into storage repair", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const plugins = await source.panels.plugins();
     const pending = Promise.withResolvers<typeof plugins>();
@@ -100,10 +100,9 @@ describe("drops from outside the page", () => {
     expect(within(dialog).getByText("Reading file…")).toBeTruthy();
     expect(fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }))).toBe(false);
     pending.resolve({ ...plugins, edgePlugins: [] });
-    expect((await within(dialog).findByRole("alert")).classList.contains("matrix-alert")).toBe(true);
-    expect((await within(dialog).findByRole("alert")).textContent).toContain("enable R2");
-    await retry();
-    await screen.findByRole("button", { name: "Deploy File" });
+    expect((await screen.findByRole("alert")).textContent).toContain("enable R2");
+    expect(await screen.findByRole("button", { name: "Review Site storage" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Deploy File" })).hasAttribute("disabled")).toBe(true);
     expect(call).not.toHaveBeenCalled();
   });
   it.each(["lunch.html", "notes.txt"])(
@@ -166,7 +165,15 @@ describe("drops from outside the page", () => {
   it.each([true, false])(
     "drops HTML on a fresh owner's canvas and deploys Site (address %s)",
     async (address) => {
-      const fetch = workerOps();
+      const fetch = workerOps().mockImplementation(async (url) =>
+        Response.json({
+          ok: true,
+          data: {
+            state: String(url).includes("release.deploy") ? "staging" : "confirmed",
+            revision: "revision",
+          },
+        }),
+      );
       const source = demoRoomsSource({ latencyMs: 0, live: false });
       const snapshot = await source.load();
       const { graph, viewer } = snapshot;
@@ -209,15 +216,24 @@ describe("drops from outside the page", () => {
       expect(field.value).toBe(hostname ?? "");
       expect(call).not.toHaveBeenCalled();
       await userEvent.click(dialog.getByRole("button", { name: "Deploy Site" }));
-      expect(await screen.findByText("Made Site: 1 card on the map.")).toBeTruthy();
+      expect(await screen.findByText("Release confirmed.")).toBeTruthy();
       expect(call).toHaveBeenCalledWith("card.create", {
         name: "First App",
         roomId: PRIVATE_ROOM_ID,
         placeId: null,
-        capabilities: { workload: { driver: "site", hostname, name: "First App" } },
+        capabilities: { workload: { driver: "site", hostname: null, name: "First App" } },
+        siteDrop: expect.objectContaining({
+          hostname,
+          requestId: expect.any(String),
+          files: [expect.objectContaining({ path: "index.html" })],
+        }),
       });
       expect(call).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith(expect.stringContaining("files.publish"), expect.anything());
+      expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+        "/op/release.deploy",
+        "/op/release.upload",
+        "/op/release.activate",
+      ]);
     },
   );
 
@@ -398,6 +414,12 @@ describe("drops from outside the page", () => {
       await userEvent.click(await screen.findByRole("button", { name: "Deploy Site" }));
     const link = await screen.findByRole("link", { name: /Open the Ask/ });
     expect(link.getAttribute("href")).toBe("/ask/upload%201");
+    if (name === "index.html") {
+      expect(link.parentElement?.textContent).toContain("Continue in Activity");
+      expect(call).not.toHaveBeenCalledWith("card.delete", expect.anything());
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining("release.deploy"), expect.anything());
+      return;
+    }
     expect(link.parentElement?.textContent).toContain("Approval cannot upload this file");
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith("card.delete", expect.anything());

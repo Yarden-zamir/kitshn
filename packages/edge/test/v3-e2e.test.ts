@@ -722,6 +722,7 @@ describe("plugins.list and state.read on the production Worker", () => {
     ]);
     const vps = list.machines.find((machine) => machine.placeId === "vps-1");
     expect(vps).toEqual({
+      connection: { agent: "connected", generation: null, tunnel: null, lastSeen: expect.any(Number) },
       placeId: "vps-1",
       name: "vps-1",
       connected: true,
@@ -1589,6 +1590,8 @@ describe("first-owner bootstrap", () => {
       for (const [path, body] of [
         ["/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }],
         ["/op/state.read", { _passive: true }],
+        ["/op/state.readiness", {}],
+        ["/op/state.readiness", { _passive: true, call: { op: "exec.run", input: { cardId: "box" } } }],
         ["/op/secrets.names", { cardId: "vault", _passive: true }],
       ] as const) {
         const reply = await routeKernel(
@@ -1978,6 +1981,20 @@ describe("the Access tokens of a person (K-110, H2)", () => {
     await runInDurableObject(object, (_, durable) =>
       putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
     );
+    expect(
+      await object.checkRelay(
+        {
+          verifier: "person",
+          externalId: "owner@example.com",
+          passkey: false,
+          preview: false,
+          issuedAt: now - 120,
+        },
+        "vps-1" as never,
+        "owner" as never,
+        "old",
+      ),
+    ).toEqual({ outcome: "login", http: 401 });
     for (const [path, body] of [
       ["/op/room.create", room],
       ["/mcp", tools],
@@ -2467,7 +2484,9 @@ describe("hosts of the production Worker", () => {
     );
     expect(deployVersion.status).toBe(200);
     expect(deployVersion.headers.get("x-kitshn-passive-state")).toBe("1");
-    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe("state.access,state.file_destination");
+    expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe(
+      "state.access,state.file_destination,state.readiness",
+    );
     expect(await deployVersion.text()).toBe("abc123def456\n");
 
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
@@ -3994,7 +4013,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
           type: "policy-applied",
           revision: (message["policy"] as { revision: number }).revision,
         });
-      if (!["job-start", "job-stop", "job-output", "op"].includes(message.type)) return;
+      if (!["job-start", "job-stop", "job-output", "op", "stats"].includes(message.type)) return;
       const data = reply(message);
       daemon.send(
         data instanceof Error
@@ -4861,6 +4880,193 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(await inObject((sql) => getCard(sql, "groceries")?.capabilities.actions)).toBeUndefined();
     } finally {
       await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("projects only presence to a visible machine viewer without unconditional metrics access", async () => {
+    const daemon = await execDaemon();
+    await askingWires(["place.stats", "state.read", "diagnostics.read"]);
+    const socket = (await send("partner", "/ws", { headers: { upgrade: "websocket" } })).webSocket!;
+    socket.accept();
+    const events: Array<{ type: string }> = [];
+    socket.addEventListener("message", (event) => {
+      events.push(JSON.parse(String(event.data)));
+    });
+    try {
+      const generation = crypto.randomUUID();
+      daemon.send({ type: "status", generation, version: "3.0.0", os: "linux", plugins: [] });
+      daemon.send({ type: "session-health", sample: { state: "ready", observedAt: Date.now() } });
+      await until(() => events.some((e) => e.type === "place.connection"), "restricted connection");
+      const limited = { generation: null, tunnel: null, agent: "connected", checkAllowed: false };
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "place.status",
+            status: expect.objectContaining({ connection: expect.objectContaining(limited) }),
+          }),
+          expect.objectContaining({ type: "place.connection", connection: expect.objectContaining(limited) }),
+        ]),
+      );
+      expect(await state("partner")).toMatchObject({ connections: { "vps-1": limited } });
+      expect((await op("partner", "state.read", { _passive: true })).body.data).toMatchObject({
+        places: expect.arrayContaining([
+          expect.objectContaining({
+            placeId: "vps-1",
+            checkAllowed: false,
+            connection: expect.objectContaining(limited),
+          }),
+        ]),
+      });
+      expect(JSON.stringify(events)).not.toContain(generation);
+      // Diagnostics can be allowed even when metrics need consent.
+      await inObject((sql) =>
+        putWire(sql, {
+          id: "w-partner-store",
+          targetKind: "card",
+          targetId: "vps-1",
+          who: "partner",
+          level: "view",
+          ops: ["diagnostics.read"],
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+      const diagnostics = await op("partner", "diagnostics.read", { cardId: "vps-1" });
+      expect(diagnostics.body.data).toMatchObject({ machine: { connection: limited } });
+      expect(JSON.stringify(diagnostics.body)).not.toContain(generation);
+    } finally {
+      socket.close();
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("keeps stats connected through HTTP 530, a relay challenge, refusal and recovery without a Pass or Job", async () => {
+    const daemon = await execDaemon();
+    let http = 530;
+    const relayed: Request[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      relayed.push(new Request(input, init));
+      return new Response(null, {
+        status: http,
+        headers: {
+          location: "https://login.cloudflareaccess.com/cdn-cgi/access/login/test",
+          "x-kitshn-reply": relayed.at(-1)?.headers.get("x-kitshn-check") ?? "",
+        },
+      });
+    });
+    try {
+      await inObject(async (sql) =>
+        writeSecret(
+          sql,
+          await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
+          "session-relay-token",
+          JSON.stringify({ id: "st-relay", clientId: "relay.access", clientSecret: "relay-secret" }),
+        ),
+      );
+
+      const generation = crypto.randomUUID();
+      const sample = { state: "ready", observedAt: Date.now() + 120000 };
+      daemon.send({
+        type: "status",
+        generation,
+        version: "3.0.0",
+        os: "linux",
+        plugins: [],
+        sessionProblem: "DO NOT SHARE",
+      });
+      daemon.send({ type: "session-health", sample });
+
+      daemon.onRequest(() => ({ intervalMs: 30000, cpuCores: 4, memTotalBytes: 8e9, samples: [] }));
+      const stats = async () =>
+        expect((await op("owner", "place.stats", { cardId: "vps-1" })).status).toBe(200);
+      await stats();
+      const before = await op("owner", "state.read", { _passive: true });
+      expect(before.body.data).toMatchObject({
+        places: expect.arrayContaining([
+          expect.objectContaining({
+            placeId: "vps-1",
+            connected: true,
+            checkAllowed: true,
+            connection: expect.objectContaining({
+              generation,
+              tunnel: { state: "ready", observedAt: expect.any(Number) },
+              tunnelAgeMs: expect.any(Number),
+            }),
+          }),
+        ]),
+      });
+      daemon.send({ type: "session-health", sample: { state: "down", observedAt: Date.now() - 120000 } });
+      await stats();
+      expect((await op("owner", "state.read", { _passive: true })).body.data).toMatchObject({
+        places: expect.arrayContaining([
+          expect.objectContaining({
+            placeId: "vps-1",
+            connection: expect.objectContaining({ tunnel: expect.objectContaining({ state: "down" }) }),
+          }),
+        ]),
+      });
+      expect(JSON.stringify(before.body)).not.toContain("DO NOT SHARE");
+      expect(JSON.stringify((await op("partner", "state.read", { _passive: true })).body)).not.toContain(
+        generation,
+      );
+      const count = () =>
+        inObject((sql) =>
+          sql
+            .exec(
+              "SELECT (SELECT COUNT(*) FROM jobs) AS jobs,(SELECT COUNT(*) FROM asks) AS asks,(SELECT COUNT(*) FROM passes) AS passes,(SELECT COUNT(*) FROM wires) AS wires",
+            )
+            .one(),
+        );
+      const counts = await count();
+      const readiness = async () =>
+        (
+          await op("owner", "state.readiness", {
+            _passive: true,
+            call: { op: "exec.run", input: { cardId: "vps-1" } },
+          })
+        ).body.data;
+      expect(await readiness()).toMatchObject({
+        decision: "unknown",
+        action: "check-route",
+        routeScope: { viewer: "owner", generation },
+        observedAt: null,
+      });
+      const check = async (who: "owner" | "partner", id = "vps-1", key = generation) =>
+        await (
+          await send(who, "/session?check=" + id, {
+            method: "POST",
+            headers: { "x-kitshn-viewer": who, "x-kitshn-generation": key },
+          })
+        ).json();
+      expect(await check("partner")).toEqual(await check("partner", "missing"));
+      expect(await check("owner", "vps-1", "old")).toEqual({ outcome: "unavailable" });
+      expect(relayed).toHaveLength(0);
+      for (const [code, outcome] of [
+        [530, "unreachable"],
+        [302, "unavailable"],
+        [403, "refused"],
+        [204, "reached"],
+      ] as const) {
+        http = code;
+        expect(await check("owner")).toEqual({ outcome, http });
+        expect(await readiness()).toMatchObject({ decision: "unknown", observedAt: null });
+        await stats();
+      }
+      expect(relayed).toHaveLength(4);
+      for (const req of relayed) {
+        expect(req.url).toBe("https://kitshn-s-vps-1.example.com/session");
+        expect(req.method).toBe("HEAD");
+        expect(req.headers.has("upgrade")).toBe(false);
+        expect(req.headers.has("cookie")).toBe(false);
+        expect(req.headers.get("x-kitshn-generation")).toBe(generation);
+      }
+      expect(await count()).toEqual(counts);
+    } finally {
+      spy.mockRestore();
+      await inObject((sql) => sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'"));
       daemon.socket.close();
     }
   });
@@ -5835,7 +6041,14 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       {
         type: "place.status",
         placeId: "vps-1",
-        status: { version: "3.1.0", os: "linux x64", plugins: [], sshReady: true, protocol: V3_PROTOCOL },
+        status: {
+          version: "3.1.0",
+          os: "linux x64",
+          plugins: [],
+          sshReady: true,
+          protocol: V3_PROTOCOL,
+          connection: { agent: "connected", generation: null, tunnel: null, lastSeen: expect.any(Number) },
+        },
       },
     ]);
     // Protocol 4.5: the effective containment states of the daemon reach the tabs as it reports them.

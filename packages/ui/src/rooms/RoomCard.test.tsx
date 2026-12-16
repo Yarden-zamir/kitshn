@@ -32,7 +32,9 @@ describe("card tile tooltips", () => {
     expect(trekPill.classList.contains("public")).toBe(true);
     expect(tipOf(trekPill)).toBe(PUBLIC_WIRE_TIP);
     expect(tipOf(trek.querySelector(".knob"))).toBe(RESIZE_TIP);
-    expect(tipOf(within(tile(/^pi,/)).getByRole("img", { name: /pi is offline/ }))).toBe("Offline");
+    expect(tipOf(within(tile(/^pi,/)).getByRole("img", { name: /Agent disconnected/ }))).toBe(
+      "Agent disconnected",
+    );
     expect(tipOf(within(tile(/^config/)).getByRole("img", { name: /config is unknown/ }))).toBe(
       "Status unknown",
     );
@@ -147,8 +149,25 @@ describe("card tile site display", () => {
     return within(await screen.findByRole("region", { name: "Display" }));
   };
 
+  function confirmedTrek() {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const load = source.load;
+    return {
+      ...source,
+      load: async () => {
+        const current = await load();
+        return {
+          ...current,
+          siteReleases: {
+            ...current.siteReleases,
+            "trek-site": { ...current.siteReleases["trek-site"]!, state: "confirmed" as const },
+          },
+        };
+      },
+    };
+  }
   it("shows the favicon in the icon chip, falls back to the type icon, and keeps the type tooltip", async () => {
-    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    render(<App demo source={confirmedTrek()} />);
     await screen.findByRole("region", { name: "Room Sites" });
     const trek = tile(/^trek-site/);
     const favicon = await vi.waitFor(() => {
@@ -164,7 +183,7 @@ describe("card tile site display", () => {
   });
 
   it("follows the Icon setting of the card, and a preset size turns on the live preview", async () => {
-    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    render(<App demo source={confirmedTrek()} />);
     await screen.findByRole("region", { name: "Room Sites" });
     await vi.waitFor(() => expect(tile(/^trek-site/).querySelector("img.favicon")).not.toBeNull());
     const display = await openTrek();

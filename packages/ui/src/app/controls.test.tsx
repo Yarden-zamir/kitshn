@@ -152,9 +152,13 @@ describe("Wire editor", () => {
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at USE" }));
     const editor = within(matrix).getByRole("group", { name: "New Wire" });
     await userEvent.click(
-      within(within(editor).getByRole("group", { name: "Who" })).getByRole("button", { name: /dana/ }),
+      within(within(editor).getByRole("group", { name: "Who" })).getByRole("button", {
+        name: /^dana person/,
+      }),
     );
     await userEvent.click(within(editor).getByRole("button", { name: "1h" }));
+    await userEvent.click(within(editor).getByText("Operations, approval and passkey"));
+    await userEvent.type(within(editor).getByRole("searchbox", { name: "Find an approver" }), "you");
     await userEvent.click(within(editor).getByRole("button", { name: "+ exec.run" }));
     await userEvent.type(within(editor).getByRole("textbox", { name: "Add an op" }), "compose.logs{Enter}");
     await userEvent.click(
@@ -303,7 +307,7 @@ describe("App card tabs", () => {
     expect(await screen.findByText("example/Notes")).toBeTruthy();
   });
 
-  it.each(["editable", "staging", "view only", "nested set"] as const)(
+  it.each(["editable", "staging", "reserved", "routing", "view only", "nested set"] as const)(
     "shows replacement only on editable edge Sites (%s)",
     async (mode) => {
       const source = demoRoomsSource({ latencyMs: 0, live: false });
@@ -325,8 +329,13 @@ describe("App card tabs", () => {
         ...(mode === "view only" || mode === "nested set"
           ? { admin: false, viewer: snapshot.graph.members.find((m) => m.id === "dana")!.id }
           : {}),
+        reservedSites: mode === "reserved" ? ["trek-site"] : [],
         siteReleases:
-          mode === "staging" ? { "trek-site": { revision: "next", active: null, state: "staging" } } : {},
+          mode === "routing"
+            ? { "trek-site": { revision: "next", active: "next", state: "routing" } }
+            : mode === "staging"
+              ? { "trek-site": { revision: "next", active: null, state: "staging" } }
+              : {},
       });
       render(<App demo source={source} />);
       await room("Sites");
@@ -335,6 +344,7 @@ describe("App card tabs", () => {
       expect(Boolean(screen.queryByRole("region", { name: "File upload" }))).toBe(
         mode === "editable" || mode === "nested set",
       );
+      if (mode === "reserved") expect(screen.getByText(/no active release/)).toBeTruthy();
       if (mode === "staging") expect(screen.getByText(/This site uses releases/)).toBeTruthy();
     },
   );

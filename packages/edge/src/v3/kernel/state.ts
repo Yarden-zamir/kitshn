@@ -47,6 +47,9 @@ import { cardHealthOf, cardIssuesOf } from "./stats.ts";
  * holds a store value: those stay in `values` and leave only through the `stores` ops.
  */
 export interface V3State {
+  /** Available to map viewers without disclosing provider inventory. */
+  readonly siteStorageBound?: boolean;
+  readonly reservedSites: readonly CardId[];
   readonly siteReleases: Readonly<
     Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
   >;
@@ -283,8 +286,8 @@ export function visibleReleases(
   }>(`
     SELECT r.card_id,r.revision,r.state,NULLIF(h.revision,'') AS active
     FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
-    WHERE r.current=1 OR r.state IN ('staging','activating')
-    ORDER BY r.card_id,r.revision DESC`)) {
+    WHERE r.current=1 OR (r.state IN ('staging','activating') AND (NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL))
+    ORDER BY r.card_id,(r.current=1 AND r.state='routing') DESC,r.revision DESC`)) {
     if (!visible.has(row.card_id) || summaries.has(row.card_id)) continue;
     summaries.set(row.card_id, { revision: row.revision, state: row.state, active: row.active });
   }
@@ -327,6 +330,12 @@ export function readState(
       if (live !== null) liveMachines[card.id] = live;
     }
   }
+  const reserved = new Set(
+    sql
+      .exec<{ card_id: CardId }>("SELECT card_id FROM site_heads WHERE revision=''")
+      .toArray()
+      .map((row) => row.card_id),
+  );
   return {
     rooms,
     cards: shownCards,
@@ -344,6 +353,7 @@ export function readState(
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
+    reservedSites: shownCards.filter((card) => reserved.has(card.id)).map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards),
     ...recipeMap(
       sql,

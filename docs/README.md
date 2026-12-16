@@ -7,6 +7,7 @@
 | Handle a refusal, approval or lost response | [Choose the next action](user/agent-guide.md) |
 | Ship an app or recover a deploy | [Recipes and GitHub Actions](user/deploy-app.md) |
 | Manage resources, access and keys | [Cards and capabilities](user/cards.md) |
+| Add a publishing domain or repair Site storage | [Infrastructure](user/infrastructure.md) |
 | Join, verify or retire a machine | [Machine setup and access](user/machines.md) |
 | Choose a machine or the edge | [Places and ingress](user/places.md) |
 | Add data and live updates to a Site | [Active Sites](user/active-sites.md) |

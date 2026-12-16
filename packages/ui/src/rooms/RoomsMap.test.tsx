@@ -481,12 +481,14 @@ describe("Access Matrix", () => {
     const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
     // Everyone may hold any level; above VIEW the editor warns that it reaches anyone on the internet.
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at USE" }));
+    await userEvent.type(within(matrix).getByRole("searchbox", { name: "Find a Member" }), "Everyone");
     await userEvent.click(
       within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
     );
     expect(within(matrix).getByText(/Anyone on the internet, signed in or not, gets USE/)).toBeTruthy();
     expect(within(matrix).getByRole("group", { name: "Expiry" })).toBeTruthy();
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at VIEW" }));
+    await userEvent.type(within(matrix).getByRole("searchbox", { name: "Find a Member" }), "Everyone");
     await userEvent.click(
       within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
     );
@@ -529,6 +531,7 @@ describe("Access Matrix", () => {
       expect.objectContaining({ wireId: "w-mc-sam", who: "sam" }),
     );
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at VIEW" }));
+    await userEvent.type(within(matrix).getByRole("searchbox", { name: "Find a Member" }), "Everyone");
     await userEvent.click(
       within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
     );
@@ -550,6 +553,7 @@ describe("Access Matrix", () => {
     await userEvent.click(within(games).getByRole("button", { name: /^Games \d+$/ }));
     const matrix = screen.getByRole("dialog", { name: "Access for Games" });
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at VIEW" }));
+    await userEvent.type(within(matrix).getByRole("searchbox", { name: "Find a Member" }), "Everyone");
     await userEvent.click(
       within(within(matrix).getByRole("group", { name: "Who" })).getByRole("button", { name: "Everyone" }),
     );

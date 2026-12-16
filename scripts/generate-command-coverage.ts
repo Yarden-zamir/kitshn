@@ -58,6 +58,11 @@ const coverage: Record<string, Coverage> = {
     "Match the card, provider and timestamps to the event.",
     "Live output and line limits depend on the provider.",
   ],
+  "app:connection": [
+    "Checks one Session endpoint without starting a Job.",
+    "Read agent status, tunnel sample time and the result for this route.",
+    "A route check cannot prove command permission or application health.",
+  ],
   "app:stats": [
     "Reads recorded resource usage.",
     "Check the card, sample times and window.",
@@ -197,6 +202,11 @@ const coverage: Record<string, Coverage> = {
     "Prepares a detached Action for review using passive discovery.",
     "Check the exact card, Action and inputs in the map palette before submitting.",
     "No dispatch or authority transfer. Excludes free text, secrets and foreground work.",
+  ],
+  "app:ready": [
+    "Checks a proposed operation without starting it.",
+    "Read the decision, missing requirements and unconfirmed effects.",
+    "No permission reservation, approval, upload or route probe. Unknown means stop and verify.",
   ],
   "app:whoami": [
     "Reads the current caller and server.",

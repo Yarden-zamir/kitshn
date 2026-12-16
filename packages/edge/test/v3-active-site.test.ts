@@ -194,6 +194,71 @@ const siteObjectExists = async (cardId: string) => {
 };
 
 describe("a plain static site", () => {
+  it("keeps a forwarded address restricted after a reviewed share, revocation and expiry", async () => {
+    await dev("/api/state");
+    const host = "reviewed-share.example.com";
+    const cardId = await made(
+      "card.create",
+      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+      "cardId",
+    );
+    const who = await person("reader@example.com");
+    await person("other@example.com");
+    const upload = await dev("/op/files.publish", {
+      method: "POST",
+      headers: {
+        [INPUT_HEADER]: JSON.stringify({ cardId, path: "index.html", contentType: "text/html" }),
+        "content-length": "5",
+      },
+      body: "Lunch",
+    });
+    expect(await upload.json()).toMatchObject({ ok: true });
+    const aud = await hostAud(host);
+    const reader = await accessToken(aud, { email: "reader@example.com" });
+    const other = await accessToken(aud, { email: "other@example.com" });
+    const open = (token: string) =>
+      worker.fetch(
+        new Request("https://" + host + "/", { headers: { cookie: "CF_Authorization=" + token } }),
+        v3Env,
+      );
+    const checked = async (name: string, input: object) => {
+      const review = await op("state.access", { _passive: true, call: { op: name, input } });
+      expect(review.data?.kind).toBe("direct");
+      const { caller, previous, impactId } = review.data!;
+      const result = await op(name, {
+        input,
+        reviewedWire: { viewerId: caller, expectedWire: previous, impactId },
+      });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      return result.data;
+    };
+    const share = () =>
+      checked("wire.set", {
+        wireId: null,
+        who,
+        targetKind: "card",
+        targetId: cardId,
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: Date.now() + 3600000,
+      });
+    expect((await open(reader)).status).toBe(403);
+    const first = await share();
+    expect(await (await open(reader)).text()).toBe("Lunch");
+    expect((await open(other)).status).toBe(403);
+    await checked("wire.delete", { wireId: first?.wireId });
+    expect((await open(reader)).status).toBe(403);
+    const second = await share();
+    expect((await open(reader)).status).toBe(200);
+    await runInDurableObject(kernel(), (_, state) => {
+      state.storage.sql.exec("UPDATE wires SET ends_at=? WHERE id=?", Date.now() - 1, String(second?.wireId));
+    });
+    expect((await open(reader)).status).toBe(403);
+    expect((await open(other)).status).toBe(403);
+  });
+
   it("keeps /_kitshn/ as static paths, makes no SiteDO, and refuses uploads below _kitshn/", async () => {
     const { host, cardId } = await board("plain", null);
     for (const path of ["/_kitshn/me", "/_kitshn/state", "/_kitshn/kv/x"])

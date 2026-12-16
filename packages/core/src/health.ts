@@ -141,6 +141,7 @@ export type PreviewLimitMode = (typeof PREVIEW_LIMIT_MODES)[number];
  * SSH CA file matches kitshn’s, and the effective containment states (protocol 4.6+).
  */
 export interface PlaceLive {
+  readonly connection?: import("./connectivity.ts").MachineConnection;
   readonly version: string;
   readonly os: string;
   readonly plugins: readonly string[];

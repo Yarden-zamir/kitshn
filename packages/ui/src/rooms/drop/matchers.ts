@@ -129,20 +129,24 @@ const filesHandler: DropHandler = {
       : undefined;
     const out: DropCandidate[] = [];
     const fileChoices = () => {
-      if (edgeOn(ctx, "files")) return out;
-      // A local preview still works when neither storage option can deploy.
-      if (!out.some((choice) => choice.preview)) return [];
-      const unavailable =
-        "Site storage is off. Ask the owner to enable R2 in Cloudflare and run setup again.";
-      return out.map((choice) => ({
-        ...choice,
-        unavailable,
-        run: () => Promise.reject(new Error(unavailable)),
-      }));
+      if (!ctx.storageMissing && edgeOn(ctx, "files")) return out;
+
+      const unavailable = "Check Site storage to enable R2 or repair the Worker binding.";
+      return out.map((choice) =>
+        choice.unavailable || payload.truncated
+          ? choice
+          : {
+              ...choice,
+              afterStorageRepair: choice,
+              unavailable,
+              run: () => Promise.reject(new Error(unavailable)),
+            },
+      );
     };
     const siteAddress = {
       optionalInput: ["hostname"],
-      suggestHostnames: (title: string) => ctx.zones.flatMap((zone) => hostnameFor(title, ctx, zone) ?? []),
+      suggestHostnames: (title: string, zones = ctx.zones) =>
+        zones.flatMap((zone) => hostnameFor(title, ctx, zone) ?? []),
     } as const;
     const tooMany =
       payload.files.length > MAX_FILE_CARDS
@@ -203,11 +207,13 @@ const filesHandler: DropHandler = {
           ...siteAddress,
           defaultTitle: stem(one.path),
           run: async (input, ops) => {
-            const page = markdownPage(input.title, await asText(one));
+            const page = markdownPage(input.title.slice(0, 120), await asText(one));
             return deploySite(
               [{ path: "index.html", data: new Blob([page]), type: "text/html; charset=utf-8" }],
               input,
               ops,
+              false,
+              "markdown",
             );
           },
         });
@@ -249,7 +255,7 @@ const filesHandler: DropHandler = {
       ...siteAddress,
       defaultTitle: name,
       ...(tooBig === undefined ? {} : { unavailable: tooBig }),
-      run: (input, ops) => deploySite(pages, input, ops),
+      run: (input, ops) => deploySite(pages, input, ops, false, root ? "dist" : "folder"),
     });
     out.push({
       plugin: "files",

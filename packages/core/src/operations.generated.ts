@@ -689,6 +689,19 @@ export type AdapterOperations = {
             readonly retryAt: number | null;
           }>;
           readonly machine: {
+            readonly checkAllowed?: boolean;
+            readonly connection?: {
+              readonly agent: "connected" | "legacy" | "disconnected";
+              readonly generation: string | null;
+              readonly lastSeen: number | null;
+              readonly tunnel: {
+                readonly state:
+                  "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+                readonly observedAt: number;
+              } | null;
+              readonly tunnelAgeMs?: number;
+              readonly checkAllowed?: boolean;
+            };
             readonly placeId: string;
             readonly name: string;
             readonly connected: boolean;
@@ -749,6 +762,19 @@ export type AdapterOperations = {
               }>;
             }>;
             readonly machines: globalThis.ReadonlyArray<{
+              readonly checkAllowed?: boolean;
+              readonly connection?: {
+                readonly agent: "connected" | "legacy" | "disconnected";
+                readonly generation: string | null;
+                readonly lastSeen: number | null;
+                readonly tunnel: {
+                  readonly state:
+                    "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+                  readonly observedAt: number;
+                } | null;
+                readonly tunnelAgeMs?: number;
+                readonly checkAllowed?: boolean;
+              };
               readonly placeId: string;
               readonly name: string;
               readonly connected: boolean;
@@ -951,6 +977,18 @@ export type AdapterOperations = {
         }>;
       }>;
       readonly machines: globalThis.ReadonlyArray<{
+        readonly checkAllowed?: boolean;
+        readonly connection?: {
+          readonly agent: "connected" | "legacy" | "disconnected";
+          readonly generation: string | null;
+          readonly lastSeen: number | null;
+          readonly tunnel: {
+            readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+            readonly observedAt: number;
+          } | null;
+          readonly tunnelAgeMs?: number;
+          readonly checkAllowed?: boolean;
+        };
         readonly placeId: string;
         readonly name: string;
         readonly connected: boolean;
@@ -1338,6 +1376,7 @@ export type AdapterOperations = {
     };
     readonly output: unknown;
   };
+  readonly "release.cancel": { readonly input: { readonly requestId: string }; readonly output: unknown };
   readonly "release.deploy": {
     readonly input: {
       readonly cardId: string;
@@ -1461,6 +1500,30 @@ export type AdapterOperations = {
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
+      };
+    };
+    readonly output: unknown;
+  };
+  readonly "release.inspect": {
+    readonly input: { readonly cardId?: string; readonly requestId?: string };
+    readonly output: unknown;
+  };
+  readonly "release.missing": {
+    readonly input: { readonly cardId: string; readonly revision: string };
+    readonly output: unknown;
+  };
+  readonly "release.revise": {
+    readonly input: {
+      readonly requestId: string;
+      readonly siteDrop: {
+        readonly requestId: string;
+        readonly source: "html" | "markdown" | "folder" | "dist";
+        readonly hostname: string | null;
+        readonly files: globalThis.ReadonlyArray<{
+          readonly path: string;
+          readonly sha256: string;
+          readonly contentType: string;
+        }>;
       };
     };
     readonly output: unknown;
@@ -1959,6 +2022,7 @@ export type AdapterOperations = {
   };
   readonly "state.access": {
     readonly input:
+      | { readonly _passive: true; readonly roomId: string }
       | { readonly _passive: true; readonly cardId: string }
       | {
           readonly _passive: true;
@@ -2019,7 +2083,6 @@ export type AdapterOperations = {
           readonly kind: "card";
           readonly caller: string;
           readonly partial: boolean;
-          readonly cardId: string;
           readonly name: string;
           readonly directWiresComplete: boolean;
           readonly wires: globalThis.ReadonlyArray<
@@ -2102,6 +2165,136 @@ export type AdapterOperations = {
               readonly publicRead: boolean;
             }>;
           } | null;
+          readonly canInvite: boolean;
+          readonly canRemove: boolean;
+          readonly canEnroll: boolean;
+          readonly cardId: string;
+        }
+      | {
+          readonly kind: "room";
+          readonly caller: string;
+          readonly partial: boolean;
+          readonly name: string;
+          readonly directWiresComplete: boolean;
+          readonly wires: globalThis.ReadonlyArray<
+            | {
+                readonly id: string;
+                readonly targetKind: "room";
+                readonly targetId: string;
+                readonly who: string;
+                readonly level: "view" | "use" | "control";
+                readonly ops: globalThis.ReadonlyArray<string> | null;
+                readonly needsPasskey: boolean;
+                readonly asks: string | null;
+                readonly endsAt: number | null;
+              }
+            | {
+                readonly id: string;
+                readonly targetKind: "card";
+                readonly targetId: string;
+                readonly who: string;
+                readonly level: "view" | "use" | "control";
+                readonly ops: globalThis.ReadonlyArray<string> | null;
+                readonly needsPasskey: boolean;
+                readonly asks: string | null;
+                readonly endsAt: number | null;
+              }
+          >;
+          readonly inheritedWires: globalThis.ReadonlyArray<
+            | {
+                readonly id: string;
+                readonly targetKind: "room";
+                readonly targetId: string;
+                readonly who: string;
+                readonly level: "view" | "use" | "control";
+                readonly ops: globalThis.ReadonlyArray<string> | null;
+                readonly needsPasskey: boolean;
+                readonly asks: string | null;
+                readonly endsAt: number | null;
+              }
+            | {
+                readonly id: string;
+                readonly targetKind: "card";
+                readonly targetId: string;
+                readonly who: string;
+                readonly level: "view" | "use" | "control";
+                readonly ops: globalThis.ReadonlyArray<string> | null;
+                readonly needsPasskey: boolean;
+                readonly asks: string | null;
+                readonly endsAt: number | null;
+              }
+          >;
+          readonly grants: globalThis.ReadonlyArray<{
+            readonly who: string;
+            readonly level: "view" | "use" | "control";
+            readonly ops: globalThis.ReadonlyArray<string> | null;
+            readonly needsPasskey: boolean;
+            readonly asks: string | null;
+            readonly endsAt: number | null;
+            readonly leafId: string;
+            readonly on: { readonly targetKind: "room" | "card"; readonly targetId: string };
+            readonly wireId: string | null;
+            readonly inherited: boolean;
+          }>;
+          readonly site: {
+            readonly public: boolean;
+            readonly plainLogin: globalThis.ReadonlyArray<string>;
+            readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+            readonly queries?: globalThis.ReadonlyArray<{
+              readonly name: string;
+              readonly level: "view" | "use" | "control";
+              readonly publicRead: boolean;
+            }>;
+            readonly collections: globalThis.ReadonlyArray<{
+              readonly name: string;
+              readonly rules: {
+                readonly read: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly create: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly update: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly delete: "view" | "use" | "control" | "author" | "author | control" | "none";
+              };
+              readonly publicRead: boolean;
+            }>;
+          } | null;
+          readonly canInvite: boolean;
+          readonly canRemove: boolean;
+          readonly canEnroll: boolean;
+          readonly roomId: string;
+          readonly descendants: globalThis.ReadonlyArray<{
+            readonly target: { readonly targetKind: "room" | "card"; readonly targetId: string };
+            readonly grants: globalThis.ReadonlyArray<{
+              readonly who: string;
+              readonly level: "view" | "use" | "control";
+              readonly ops: globalThis.ReadonlyArray<string> | null;
+              readonly needsPasskey: boolean;
+              readonly asks: string | null;
+              readonly endsAt: number | null;
+              readonly leafId: string;
+              readonly on: { readonly targetKind: "room" | "card"; readonly targetId: string };
+              readonly wireId: string | null;
+              readonly inherited: boolean;
+            }>;
+            readonly site: {
+              readonly public: boolean;
+              readonly plainLogin: globalThis.ReadonlyArray<string>;
+              readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+              readonly queries?: globalThis.ReadonlyArray<{
+                readonly name: string;
+                readonly level: "view" | "use" | "control";
+                readonly publicRead: boolean;
+              }>;
+              readonly collections: globalThis.ReadonlyArray<{
+                readonly name: string;
+                readonly rules: {
+                  readonly read: "view" | "use" | "control" | "author" | "author | control" | "none";
+                  readonly create: "view" | "use" | "control" | "author" | "author | control" | "none";
+                  readonly update: "view" | "use" | "control" | "author" | "author | control" | "none";
+                  readonly delete: "view" | "use" | "control" | "author" | "author | control" | "none";
+                };
+                readonly publicRead: boolean;
+              }>;
+            } | null;
+          }>;
         }
       | { readonly kind: "unavailable"; readonly caller: string; readonly partial: boolean }
       | {
@@ -2121,6 +2314,8 @@ export type AdapterOperations = {
         }
       | {
           readonly kind: "direct";
+          readonly impactId: string;
+          readonly approvalId?: string;
           readonly caller: string;
           readonly partial: boolean;
           readonly previous:
@@ -2250,6 +2445,8 @@ export type AdapterOperations = {
           readonly approverId: string;
           readonly oneUse: boolean;
           readonly approverNeedsPasskey: boolean;
+          readonly impactId: string;
+          readonly approvalId?: string;
           readonly caller: string;
           readonly partial: boolean;
           readonly previous:
@@ -2384,6 +2581,8 @@ export type AdapterOperations = {
                 readonly oneUse: boolean;
                 readonly approverNeedsPasskey: boolean;
               };
+          readonly impactId: string;
+          readonly approvalId?: string;
           readonly caller: string;
           readonly partial: boolean;
           readonly previous:
@@ -2601,6 +2800,18 @@ export type AdapterOperations = {
         }>;
       }>;
       readonly places: globalThis.ReadonlyArray<{
+        readonly checkAllowed?: boolean;
+        readonly connection?: {
+          readonly agent: "connected" | "legacy" | "disconnected";
+          readonly generation: string | null;
+          readonly lastSeen: number | null;
+          readonly tunnel: {
+            readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
+            readonly observedAt: number;
+          } | null;
+          readonly tunnelAgeMs?: number;
+          readonly checkAllowed?: boolean;
+        };
         readonly placeId: string;
         readonly name: string;
         readonly connected: boolean;
@@ -2664,6 +2875,137 @@ export type AdapterOperations = {
         readonly createdAt: number;
         readonly expiresAt: number;
       }>;
+    };
+    readonly passive: true;
+  };
+  readonly "state.readiness": {
+    readonly input: {
+      readonly _passive: true;
+      readonly call:
+        | {
+            readonly op: "wire.set";
+            readonly input:
+              | {
+                  readonly wireId: string | null;
+                  readonly targetKind: "room";
+                  readonly targetId: string;
+                  readonly who: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly ops: globalThis.ReadonlyArray<string> | null;
+                  readonly needsPasskey: boolean;
+                  readonly asks: string | null;
+                  readonly endsAt: number | null;
+                }
+              | {
+                  readonly wireId: string | null;
+                  readonly targetKind: "card";
+                  readonly targetId: string;
+                  readonly who: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly ops: globalThis.ReadonlyArray<string> | null;
+                  readonly needsPasskey: boolean;
+                  readonly asks: string | null;
+                  readonly endsAt: number | null;
+                };
+            readonly impactId?: string;
+          }
+        | {
+            readonly op: "wire.delete";
+            readonly input: { readonly wireId: string };
+            readonly impactId?: string;
+          }
+        | {
+            readonly op: "files.publish";
+            readonly input: {
+              readonly cardId: string;
+              readonly path?: string;
+              readonly contentType?: string;
+            };
+          }
+        | { readonly op: "exec.run"; readonly input: { readonly cardId: string } }
+        | { readonly op: "exec.forward"; readonly input: { readonly cardId: string; readonly port?: number } }
+        | {
+            readonly op: "release.activate";
+            readonly input: { readonly cardId: string; readonly revision?: string };
+          }
+        | { readonly op: string; readonly input: { readonly cardId: string } };
+    };
+    readonly output: {
+      readonly decision:
+        | "ready"
+        | "needs-input"
+        | "approval"
+        | "passkey"
+        | "owner"
+        | "route"
+        | "refused"
+        | "unavailable"
+        | "unknown"
+        | "complete";
+      readonly reason:
+        | "unavailable"
+        | "unsupported"
+        | "paused"
+        | "missing-access"
+        | "above-caller"
+        | "no-approver"
+        | "invalid-wire"
+        | "invalid-expiry"
+        | "stale"
+        | "owner-lockout"
+        | "caller-proof"
+        | "approval"
+        | "direct"
+        | "direct-upload"
+        | "storage"
+        | "destination"
+        | "path"
+        | "contentType"
+        | "upload"
+        | "machine"
+        | "port"
+        | "disconnected"
+        | "legacy"
+        | "agent-unknown"
+        | "check-unavailable"
+        | "session-config"
+        | "route-unknown"
+        | "revision"
+        | "changed"
+        | "busy"
+        | "staging"
+        | "activating"
+        | "stale-route"
+        | "routing"
+        | "cleanup"
+        | "confirmed";
+      readonly message: string;
+      readonly action:
+        | "review-wire"
+        | "review-access"
+        | "choose-path"
+        | "choose-type"
+        | "choose-port"
+        | "choose-revision"
+        | "review-storage"
+        | "review-machine"
+        | "check-route"
+        | "continue-release"
+        | "check-release"
+        | "review-upload"
+        | "wait"
+        | "stop";
+      readonly routeScope?: { readonly viewer: string; readonly generation: string };
+      readonly approverId?: string;
+      readonly approverName?: string;
+      readonly requirements: globalThis.ReadonlyArray<
+        "control" | "direct-control" | "agent-connected" | "release-owner" | "storage-bound"
+      >;
+      readonly checkedAt: number;
+      readonly observedAt: number | null;
+      readonly unconfirmed: globalThis.ReadonlyArray<
+        "access" | "upload" | "session" | "activation" | "routing" | "cleanup"
+      >;
     };
     readonly passive: true;
   };

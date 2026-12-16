@@ -5,6 +5,7 @@
 // Both sides decode with these schemas.
 import {
   CARD_ISSUE_MAX_PER_CARD,
+  TUNNEL_STATES,
   COMMIT_SHA,
   COMPOSE_HOST_ACCESS_MAX,
   DAEMON_VERIFIERS,
@@ -65,6 +66,8 @@ import { Schema } from "effect";
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
 export const V3_PROTOCOL = "4.6.0";
+/** A compact sample, independent of the plugin catalog and policy lease. */
+export const speaksTunnel = (protocol: string) => atLeast(protocol, 4, 5);
 
 /** 4.4 sends grants, reach and Access as one lease and acknowledges terminal reports. */
 export const speaksPolicy = (protocol: string) => atLeast(protocol, 4, 4);
@@ -974,18 +977,22 @@ export const PluginReport = Schema.Struct({
 });
 export type PluginReport = typeof PluginReport.Type;
 
+export const TunnelSample = Schema.Struct({
+  state: Schema.Literals(TUNNEL_STATES),
+  observedAt: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8640000000000000 })),
+});
 /** Messages from the daemon to the Worker. */
 export const DaemonV3Message = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("session-health"), sample: TunnelSample }),
   Schema.Struct({ type: Schema.Literal("answer"), signature: Text, protocol: Text }),
   Schema.Struct({
     type: Schema.Literal("status"),
     version: Text,
     os: Text,
     plugins: Schema.Array(PluginReport),
-    /**
-     * Why clients cannot reach the session endpoint of this machine directly, such as a blocked port 7844; null when
-     * they can. `kitshn status` and the map show it.
-     */
+    /** Per-connection correlation only. A tunnel check returns no identifier or authority. */
+    generation: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/))),
+    /** Older daemons send a private diagnosis. Never project the text onto the map. */
     sessionProblem: Schema.optionalKey(Schema.NullOr(Text)),
     /** K-638: why `exec.ssh` does not work yet (sshd does not trust the CA of kitshn); null when it is ready. */
     sshProblem: Schema.optionalKey(Schema.NullOr(Text)),

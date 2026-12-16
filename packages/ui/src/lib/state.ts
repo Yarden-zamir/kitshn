@@ -67,6 +67,11 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: invalid card issues`);
   if (body.liveMachines !== undefined && !isLiveMachines(body.liveMachines))
     throw new Error(`${where}: invalid live machines`);
+  if (
+    body.reservedSites !== undefined &&
+    (!Array.isArray(body.reservedSites) || !body.reservedSites.every((id) => typeof id === "string"))
+  )
+    throw new Error(where + ": invalid reserved Sites");
   if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
   for (const release of Object.values(body.siteReleases)) {
     if (

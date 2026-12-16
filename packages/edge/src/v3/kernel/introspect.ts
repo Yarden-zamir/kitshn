@@ -1,12 +1,18 @@
+import { readiness } from "./readiness.ts";
 // Read-only kernel plugins for agents and Settings, available over both /op and /mcp.
 import {
   EVERYONE_MEMBER_ID,
+  canCheckRoute,
+  visibleConnection,
   KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
   LEVELS,
+  canUsePasskey,
   callerLeaves,
   cardTarget,
   childrenOf,
   effectiveAudience,
+  evaluateRule,
   everyoneViews,
   inheritanceChain,
   kernelOps,
@@ -55,7 +61,7 @@ import {
   type PluginOff,
 } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
-import { answerableAsks, askView, callerAsks, pendingAsks } from "./asks.ts";
+import { answerableAsks, answersAsk, grantOrigin, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
@@ -64,6 +70,7 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
+import { visibleDescendants } from "./descendants.ts";
 import { accessAudience, previewWire } from "./wire-preview.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
@@ -75,6 +82,7 @@ export interface Deployment {
 
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
+  readonly inspectRelease?: import("./release.ts").InspectRelease;
   readonly fileDestination?: ReturnType<typeof import("./file-destination.ts").fileDestination>;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
@@ -109,10 +117,11 @@ export const servableOps = <Op extends { readonly mode: string }>(ops: readonly 
 export const ownAccepts = (plugin: MachineReport["plugins"][number]) =>
   (plugin.accepts ?? []).filter((accept) => acceptProblem(plugin.plugin, plugin.ops, accept) === null);
 
-function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type {
+function machineInfo(card: Card, report: MachineReport, checkAllowed: boolean): typeof MachineInfo.Type {
   return {
     placeId: card.id,
     name: cardTitle(card),
+    ...(report.connection ? { connection: visibleConnection(report.connection, checkAllowed) } : {}),
     connected: report.protocol !== "offline",
     protocol: report.protocol,
     version: report.version,
@@ -128,7 +137,12 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
   };
 }
 
-export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList {
+export function listPlugins(
+  source: IntrospectSource,
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+): PluginsList {
   const registry = source.registry();
   const kernel: typeof EdgePlugin.Type = {
     name: "kernel",
@@ -154,7 +168,7 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
   }));
   const machines = [...graph.cards.values()]
     .filter((card) => isMachineCard(card))
-    .map((card) => machineInfo(card, source.machine(card.id)));
+    .map((card) => machineInfo(card, source.machine(card.id), canCheckRoute(graph, viewer, card.id, now)));
   const deployment = source.deployment();
   return {
     edgePlugins: [kernel, ...edgePlugins, ...off],
@@ -322,7 +336,10 @@ export function readStateSummary(
     cards: visible.cards.map((card) => cardView(registry, scope, card)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
-      .map((card) => machineInfo(card, source.machine(card.id))),
+      .map((card) => {
+        const checkAllowed = canCheckRoute(graph, viewer, card.id, now);
+        return { ...machineInfo(card, source.machine(card.id), checkAllowed), checkAllowed };
+      }),
     members: visible.members.map((member) => ({
       id: member.id,
       kind: member.kind,
@@ -348,7 +365,9 @@ const WireRecord = Schema.Union([
   Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(roomWire.fields, ["wireId"]) }),
   Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(cardWire.fields, ["wireId"]) }),
 ]);
+const RoomIdSchema = kernelOps["room.delete"].input.fields.roomId;
 const AccessInput = Schema.Union([
+  Schema.Struct({ _passive: Schema.Literal(true), roomId: RoomIdSchema }),
   Schema.Struct({ _passive: Schema.Literal(true), cardId: CardIdSchema }),
   Schema.Struct({
     _passive: Schema.Literal(true),
@@ -398,6 +417,8 @@ const Audience = Schema.Struct({
 });
 const accessScope = { caller: Schema.String, partial: Schema.Boolean };
 const impact = {
+  impactId: Schema.String,
+  approvalId: Schema.optionalKey(Schema.String),
   ...accessScope,
   previous: Schema.NullOr(WireRecord),
   proposed: Schema.NullOr(WireSet),
@@ -412,16 +433,24 @@ const approvalFields = {
   approverNeedsPasskey: Schema.Boolean,
 };
 const directFields = { kind: Schema.Literal("direct") };
+const lookup = {
+  ...accessScope,
+  name: Schema.String,
+  directWiresComplete: Schema.Boolean,
+  wires: Schema.Array(WireRecord),
+  inheritedWires: Schema.Array(WireRecord),
+  ...Audience.fields,
+  canInvite: Schema.Boolean,
+  canRemove: Schema.Boolean,
+  canEnroll: Schema.Boolean,
+};
 const AccessResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("card"), ...lookup, cardId: CardIdSchema }),
   Schema.Struct({
-    kind: Schema.Literal("card"),
-    ...accessScope,
-    cardId: CardIdSchema,
-    name: Schema.String,
-    directWiresComplete: Schema.Boolean,
-    wires: Schema.Array(WireRecord),
-    inheritedWires: Schema.Array(WireRecord),
-    ...Audience.fields,
+    kind: Schema.Literal("room"),
+    ...lookup,
+    roomId: RoomIdSchema,
+    descendants: Schema.Array(Schema.Struct({ target: TargetView, ...Audience.fields })),
   }),
   Schema.Struct({ kind: Schema.Literal("unavailable"), ...accessScope }),
   Schema.Struct({
@@ -457,37 +486,82 @@ function readAccess(
   const { memberId, preview, passkey = false } = caller;
   const identity = { caller: memberId, partial: !holdsTopRoom(graph, memberId, READ_MAP, now) };
   const unavailable = { kind: "unavailable", ...identity } as const;
-  if (preview || memberId === EVERYONE_MEMBER_ID || graph.members.get(memberId)?.kind !== "leaf")
-    return unavailable;
+  const viewer = graph.members.get(memberId);
+  if (preview || memberId === EVERYONE_MEMBER_ID || viewer?.kind !== "leaf") return unavailable;
   // Passive dispatch excludes plugin and Site-button callers before invoking this handler.
   const context = { memberId, preview, passkey, plugin: null, now, pauseMode: pauseModeOf(sql) };
-  if ("call" in input)
-    return {
-      ...identity,
-      ...previewWire(graph, input.call, {
-        ...context,
-        pending: callerAsks(sql, memberId, now),
-        ...(input.expectedWire && { expectedWire: input.expectedWire }),
-      }),
-    };
+  if ("call" in input) {
+    const result = previewWire(graph, input.call, {
+      ...context,
+      pending: callerAsks(sql, memberId, now),
+      ...(input.expectedWire && { expectedWire: input.expectedWire }),
+    });
+    // Withdrawal is a separate, all-grants operation. Only link the original approver to a readable Ask.
+    if ("previous" in result && result.previous && input.call.op === "wire.delete") {
+      const origin = grantOrigin(result.previous);
+      const row = sql
+        .exec<{ id: string }>(
+          `SELECT a.id FROM asks a, json_each(a.spec, '$.answer.grants') g
+        WHERE a.state='approved' AND json_extract(a.spec,'$.answer.by')=?
+          AND json_extract(g.value,'$.id')=? AND json_extract(g.value,'$.revision')=? LIMIT 1`,
+          memberId,
+          origin.id,
+          origin.revision,
+        )
+        .toArray()[0];
+      const ask = row && store.getAsk(sql, row.id);
+      if (ask && (answersAsk(graph, ask, memberId, now) || holdsTopRoom(graph, memberId, "ask.read", now)))
+        return { ...identity, ...result, approvalId: ask.id };
+    }
+    return { ...identity, ...result };
+  }
   const { visible, scope } = scopeOf(graph, memberId, READ_MAP, now);
-  const card = visible.cards.find((candidate) => candidate.id === input.cardId);
-  if (!card) return unavailable;
-  const target = cardTarget(card.id);
+  const room = "roomId" in input ? visible.rooms.find((r) => r.id === input.roomId) : undefined;
+  const card = "cardId" in input ? visible.cards.find((c) => c.id === input.cardId) : undefined;
+  if (!room && !card) return unavailable;
+  const target = room ? roomTarget(room.id) : cardTarget(card!.id);
+  const allowed = (op: string, on: Target) =>
+    evaluateRule(
+      graph,
+      {
+        caller: memberId,
+        passkey: passkey || canUsePasskey(viewer.verifier),
+        requirements: [{ ...on, level: "control", op }],
+      },
+      now,
+    ).verdict;
+  const ids = new Set(visible.wires.map((wire) => wire.id));
+  const audience = (on: Target) => accessAudience(graph, on, context, scope.admin, ids);
   const wires = scope.wires.get(targetKey(target)) ?? [];
   const inheritedWires = inheritanceChain(graph, target)
     .slice(1)
     .flatMap((link) => scope.wires.get(targetKey(link)) ?? []);
-  return {
-    kind: "card",
+  const removal = allowed("wire.delete", target);
+  const common = {
     ...identity,
-    cardId: card.id,
-    name: cardTitle(card),
+    canInvite:
+      context.pauseMode === "off" && room?.id !== PRIVATE_ROOM_ID && allowed("wire.set", target) !== "refuse",
+    canRemove:
+      room?.id !== PRIVATE_ROOM_ID &&
+      (removal === "run" || (context.pauseMode === "off" && removal === "ask")),
+    canEnroll: context.pauseMode === "off" && allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run",
     directWiresComplete: controls(scope, target),
     wires,
     inheritedWires,
-    ...accessAudience(graph, target, context, scope.admin, new Set(visible.wires.map((wire) => wire.id))),
+    ...audience(target),
   };
+  if (room)
+    return {
+      kind: "room",
+      ...common,
+      roomId: room.id,
+      name: room.name,
+      descendants: visibleDescendants(graph, new Set([targetKey(target)]), visible).map((child) => ({
+        target: child,
+        ...audience(child),
+      })),
+    };
+  return { kind: "card", ...common, cardId: card!.id, name: cardTitle(card!) };
 }
 
 // ── diagnostics.read ────────────────────────────────────────────────────────
@@ -538,7 +612,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
   const card = graph.cards.get(cardId);
   // The rule checked `view` on the card, so it exists.
   if (card === undefined) throw new Error(`diagnostics.read passed the rule for a missing card ${cardId}`);
-  const { scope } = scopeOf(graph, viewer, "diagnostics.read", now);
+  const { scope, visible } = scopeOf(graph, viewer, "diagnostics.read", now);
   const room = graph.rooms.get(card.roomId)!;
   const parent = room.parentRoomId === null ? null : graph.rooms.get(room.parentRoomId)!;
   // A body that its plugin cannot read has no declared exposures; the reconciler logs the same error and goes on.
@@ -579,7 +653,10 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
       .flatMap((link) => scope.wires.get(targetKey(link)) ?? [])
       .map((wire) => wireView(scope.graph, wire)),
     cloudflare,
-    machine: place === undefined ? null : machineInfo(place, source.machine(place.id)),
+    machine:
+      place === undefined || !visible.cards.some((item) => item.id === place.id)
+        ? null
+        : machineInfo(place, source.machine(place.id), canCheckRoute(graph, viewer, place.id, now)),
     changes: full
       ? changeRows(source.sql, graph, { before: null, cardId: card.id, limit: DIAGNOSTIC_ROWS }).map(
           changeView,
@@ -598,7 +675,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function diagnoseSystem(source: IntrospectSource, graph: Graph, now: number) {
+function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
   const counts: Record<string, number> = {};
   for (const row of sql.exec<{ kind: string; n: number }>(
@@ -607,7 +684,7 @@ function diagnoseSystem(source: IntrospectSource, graph: Graph, now: number) {
     counts[row.kind] = row.n;
   return {
     scope: "system" as const,
-    plugins: listPlugins(source, graph),
+    plugins: listPlugins(source, graph, viewer, now),
     pauseMode: pauseModeOf(sql),
     counts: {
       rooms: graph.rooms.size,
@@ -657,13 +734,14 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           level: "view",
           read: "rule",
           requires: onTopRoom,
-          run: async () => listPlugins(source, loadGraph(sql)),
+          run: async (context) => listPlugins(source, loadGraph(sql), context.caller.memberId, context.now),
         }),
       },
     },
     {
       kind: "state",
       ops: {
+        readiness: readiness(source),
         file_destination: callOp({
           description: "Check whether an existing file supports verified replacement at its current address.",
           level: "view",
@@ -694,7 +772,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
         }),
         access: callOp({
           description:
-            "Read visible access to one card or preview a Wire change. A partial result omits hidden Wires, group members and Site policy.",
+            "Read visible access to a Card or Room and its visible descendants, or preview a Wire change. A partial result omits hidden Wires, group members and Site policy.",
           input: AccessInput,
           output: AccessResult,
           level: "view",
@@ -744,7 +822,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
             const graph = loadGraph(sql);
             return cardId === null
               ? sampleSql(sql, "diagnostics.system", (measured) =>
-                  diagnoseSystem({ ...source, sql: measured }, graph, context.now),
+                  diagnoseSystem({ ...source, sql: measured }, graph, context.caller.memberId, context.now),
                 )
               : diagnoseCard(source, graph, context.caller.memberId, cardId, context.now);
           },

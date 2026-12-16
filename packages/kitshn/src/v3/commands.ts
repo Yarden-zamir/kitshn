@@ -179,6 +179,37 @@ const TARGET_KIND: FlagSpec = {
   completes: { values: ["card", "action", "room", "member"] },
   about: "limit to card, action, room or member",
 };
+const WIRE_FLAGS: readonly FlagSpec[] = [
+  {
+    name: "level",
+    value: "level",
+    completes: "level",
+    about: "view, use or control",
+  },
+  {
+    name: "until",
+    value: "time",
+    about: "expire at a future time with a timezone, such as 2099-01-01T12:00Z",
+  },
+  { name: "permanent", about: "set no expiry" },
+  {
+    name: "op",
+    value: "pattern",
+    multiple: true,
+    completes: "wire-op",
+    about: "replace the operation list with these patterns (repeat once per pattern)",
+  },
+  { name: "unrestricted", about: "clear the operation filter for this level" },
+  {
+    name: "approver",
+    value: "member",
+    completes: "member",
+    about: "require approval from this Member",
+  },
+  { name: "no-approver", about: "clear the approver" },
+  { name: "require-passkey", about: "require a passkey to use this Wire" },
+  { name: "no-require-passkey", about: "clear the Wire’s passkey requirement" },
+];
 const ACCESS_CONDITIONS = ["grant", "edit"] as const;
 const ACCESS_CHANGES = [...ACCESS_CONDITIONS, "revoke"];
 
@@ -214,6 +245,34 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [TARGET_KIND, JSON_FLAG],
     examples: ["kitshn show groceries", "kitshn show groceries search"],
     notes: ["Use an exact ID, unique name or host. Choose the card and Action to see the required inputs."],
+  },
+  {
+    name: "ready",
+    scope: "app",
+    group: "Find & use",
+    summary: "check an operation without starting it",
+    server: true,
+    serverFlags: ["server"],
+    arity: [0, 3],
+    subcommands: [
+      { name: "wire.set", arity: 2, args: ["card", "member"], about: "check an explicit Card grant" },
+    ],
+    usage: [
+      "ready wire.set <card-id> <member-id> --level <level> (--until <time> | --permanent) [flags]",
+      "ready [<operation> <card-id> [<value>]] [--json]",
+      "ready wire.delete <wire-id> [--json]",
+    ],
+    flags: [JSON_FLAG, ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ["wire.set"] }))],
+    examples: [
+      "kitshn ready files.publish menu index.html",
+      "kitshn ready exec.run kitchen",
+      "kitshn ready wire.set menu sam --level use --until 2099-01-01T12:00Z",
+      "kitshn ready release.activate menu r1 --json",
+    ],
+    notes: [
+      "Run without arguments to list checks. The value is a Site path, a TCP port for exec.forward, or a release revision. Use access grant conditions for wire.set. Never include commands or credentials.",
+      "A check exits 0 for ready or complete and 1 for any other decision. Invalid arguments exit 2.",
+    ],
   },
   {
     name: "whoami",
@@ -380,6 +439,19 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: ["kitshn logs my-app-prod", "kitshn logs my-app-prod --plugin compose --tail 50"],
   },
   {
+    name: "connection",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "check the Session route without starting a Job",
+    serverFlags: ["server"],
+    server: true,
+    arity: 1,
+    usage: ["connection <machine> [--json]"],
+    args: ["machine"],
+    flags: [JSON_FLAG],
+    examples: ["kitshn connection my-box"],
+  },
+  {
     name: "stats",
     scope: "app",
     group: "Apps & recipes",
@@ -427,39 +499,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [
       JSON_FLAG,
       { name: "preview", only: ACCESS_CHANGES, about: "review a change without submitting it" },
-      {
-        name: "level",
-        only: ACCESS_CONDITIONS,
-        value: "level",
-        completes: "level",
-        about: "view, use or control",
-      },
-      {
-        name: "until",
-        only: ACCESS_CONDITIONS,
-        value: "time",
-        about: "expire at a future time with a timezone, such as 2099-01-01T12:00Z",
-      },
-      { name: "permanent", only: ACCESS_CONDITIONS, about: "set no expiry" },
-      {
-        name: "op",
-        only: ACCESS_CONDITIONS,
-        value: "pattern",
-        multiple: true,
-        completes: "wire-op",
-        about: "replace the operation list with these patterns (repeat once per pattern)",
-      },
-      { name: "unrestricted", only: ACCESS_CONDITIONS, about: "clear the operation filter for this level" },
-      {
-        name: "approver",
-        only: ACCESS_CONDITIONS,
-        value: "member",
-        completes: "member",
-        about: "require approval from this Member",
-      },
-      { name: "no-approver", only: ACCESS_CONDITIONS, about: "clear the approver" },
-      { name: "require-passkey", only: ACCESS_CONDITIONS, about: "require a passkey to use this Wire" },
-      { name: "no-require-passkey", only: ACCESS_CONDITIONS, about: "clear the Wire’s passkey requirement" },
+      ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ACCESS_CONDITIONS })),
       { ...SERVER_FLAGS.find((flag) => flag.name === "intent")!, only: ACCESS_CHANGES },
     ],
     examples: [

@@ -1,5 +1,6 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
+import { visibleDescendants } from "./descendants.ts";
 import { createHmac } from "node:crypto";
 import {
   canonicalJson,
@@ -134,6 +135,7 @@ const AskSpec = Schema.Struct({
   usedAt: Schema.NullOr(Schema.Number),
   /** Number of scoped command references reserved while this Ask was pending. */
   requestReferences: Schema.optionalKey(Schema.Number),
+  releaseRequest: Schema.optionalKey(Schema.String),
   verifiedFile: Schema.optionalKey(Schema.String),
   oneUse: Schema.optionalKey(Schema.Boolean),
   runHash: Schema.optionalKey(Schema.String),
@@ -714,6 +716,12 @@ const source = (graph: Graph, grant: Grant) =>
 const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
 const affectedTargets = (graph: Graph, spec: AskSpec, requirements: readonly Requirement[]) => {
   const targets = new Map(requirements.map((need) => [targetKey(need), asTarget(need)]));
+  // Private Ask bindings include descendants even when the caller sees only part of the Room.
+  if (spec.op === "wire.set" || spec.op === "wire.delete") {
+    const rooms = new Set(requirements.filter((r) => r.targetKind === "room").map((r) => targetKey(r)));
+    if (rooms.size)
+      for (const child of visibleDescendants(graph, rooms, null)) targets.set(targetKey(child), child);
+  }
   const first = spec.requirements[0];
   if (first?.targetKind === "room" && moves.has(spec.op))
     for (const card of graph.cards.values())
@@ -843,7 +851,12 @@ export function reviewKey(
     if (!row) return null;
     const grants = audience
       ? effectiveAudience(graph, target, now).grants.filter((grant) => {
-          if (spec.op.endsWith(".delete") && targetKey(grant.source.on) !== targetKey(target)) return false;
+          if (
+            spec.op !== "wire.delete" &&
+            spec.op.endsWith(".delete") &&
+            targetKey(grant.source.on) !== targetKey(target)
+          )
+            return false;
           if (spec.deploy && !spec.deploy.transition && target.targetKind === "card") return false;
           return !answer?.grants?.some((g) => g.id === grant.source.wireId);
         })

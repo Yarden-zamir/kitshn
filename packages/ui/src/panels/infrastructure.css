@@ -1,0 +1,51 @@
+.infra,
+.infra-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.infra-section {
+  padding: 12px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--raised);
+  justify-items: start;
+}
+.infra p,
+.infra h3 {
+  margin: 0;
+}
+.infra a {
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.infra .btn {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.infra [role="status"] {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.infra [role="alert"] {
+  background: var(--tint);
+  padding: 8px;
+  border-radius: var(--r-ctl);
+}
+.infra code {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+
+.infra summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.infra details p {
+  margin: 8px 0;
+}

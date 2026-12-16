@@ -1,5 +1,17 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
+import {
+  probeRelay,
+  SESSION_PATH,
+  disconnected,
+  type RouteScope,
+  type RouteResult,
+  localConnection,
+  type MachineConnection,
+} from "@kitshn/core/client";
 import type {
+  BuiltinInput,
+  BuiltinOutput,
+  Wire,
   Card,
   CardAlerts,
   CardHealth,
@@ -19,7 +31,7 @@ import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/s
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf, isCardIssueList } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
-import { pluginData, publishData } from "../lib/plugin-op.ts";
+import { callPluginOp, pluginData, publishData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
@@ -49,7 +61,10 @@ import {
 export type Call = { readonly [K in OpName]: { readonly name: K; readonly input: OpInput<K> } }[OpName];
 
 export interface RoomsSnapshot {
+  readonly connections?: Readonly<Record<string, MachineConnection>>;
+  readonly siteStorageBound?: boolean;
   readonly graph: GraphInput;
+  readonly reservedSites?: readonly string[];
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
@@ -81,6 +96,7 @@ export interface RoomsSnapshot {
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
 export type LiveEvent =
+  | { readonly type: "place.connection"; readonly placeId: string; readonly connection: MachineConnection }
   | { readonly type: "graph.changed"; readonly changeId: string | null }
   | { readonly type: "layout.changed"; readonly scope: string }
   | { readonly type: "ask.created"; readonly askId: string }
@@ -104,7 +120,16 @@ export type LiveEvent =
   /** Only to tabs whose viewer sees the place card; null when its machine went offline. */
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
+export interface ReviewedWire {
+  readonly viewerId: MemberId;
+  readonly expectedWire: Wire | null;
+  readonly impactId: string;
+}
+
 export interface RoomsSource {
+  readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
+  readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
+  readonly release?: typeof callPluginOpWithPasskey;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
@@ -112,7 +137,9 @@ export interface RoomsSource {
   readonly call: <K extends OpName>(
     name: K,
     input: OpInput<K>,
-    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive">,
+    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "requestId"> & {
+      reviewedWire?: ReviewedWire;
+    },
   ) => Promise<OpResult<K>>;
   /** Calls `onEvent` for each live event and `onStatus` when the socket opens or drops. Returns the unsubscribe. */
   readonly subscribe: (
@@ -170,6 +197,7 @@ const EVENT_TYPES = [
   "card.alerts",
   "card.issue",
   "place.status",
+  "place.connection",
 ] as const;
 
 export const isLiveEvent = (value: unknown): value is LiveEvent =>
@@ -180,10 +208,19 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
+  ...(state.connections
+    ? {
+        connections: Object.fromEntries(
+          Object.entries(state.connections).map(([id, info]) => [id, localConnection(info)]),
+        ),
+      }
+    : {}),
+  reservedSites: state.reservedSites ?? [],
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   viewer: state.viewer,
   admin: state.admin,
+  ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
@@ -220,7 +257,12 @@ export function withPlaceStatus(
   status: PlaceLive | null,
 ): RoomsSnapshot {
   const { [placeId]: _old, ...rest } = snapshot.liveMachines ?? {};
-  return { ...snapshot, liveMachines: status === null ? rest : { ...rest, [placeId]: status } };
+  const info = status === null ? disconnected(snapshot.connections?.[placeId]?.lastSeen) : status.connection;
+  return {
+    ...snapshot,
+    ...(info ? { connections: { ...snapshot.connections, [placeId]: localConnection(info) } } : {}),
+    liveMachines: status === null ? rest : { ...rest, [placeId]: status },
+  };
 }
 
 /** The Rooms snapshot of a `GET /api/state` body. */
@@ -257,6 +299,8 @@ async function myAskViews(): Promise<readonly AskView[]> {
 }
 
 export const httpRoomsSource: RoomsSource = {
+  checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
+  release: callPluginOpWithPasskey,
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);
@@ -272,7 +316,20 @@ export const httpRoomsSource: RoomsSource = {
     });
     if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
   },
-  call: (name, input, options) => callOp(name, input, { interactive: name !== "ask.read", ...options }),
+  async access(input) {
+    const result = await callPluginOp("state.access", input, null, { interactive: false });
+    if (!result.ok) throw new Error("Access unavailable.");
+    return result.data as BuiltinOutput<"state.access">;
+  },
+  call: (name, input, options) => {
+    const { reviewedWire, ...rest } = options ?? {};
+    // Keep the local pending action typed as a normal Wire. Only the transport nests the guarded write.
+    const body =
+      reviewedWire && (name === "wire.set" || name === "wire.delete")
+        ? ({ input, reviewedWire } as typeof input)
+        : input;
+    return callOp(name, body, { interactive: name !== "ask.read", ...rest });
+  },
   subscribe(onEvent, onStatus) {
     const connection = connectLive({
       url: liveUrl(window.location),

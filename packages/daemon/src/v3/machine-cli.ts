@@ -357,7 +357,10 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
             `kitshn   ${linkLine(daemon, Date.now())}`,
             ...(daemon.sessionProblem === undefined
               ? []
-              : [`sessions ${daemon.sessionProblem ?? "ready"}`, `ssh      ${daemon.sshProblem ?? "ready"}`]),
+              : [
+                  `sessions ${daemon.sessionProblem ?? "route not checked from this client"}`,
+                  `ssh      ${daemon.sshProblem ?? "ready"}`,
+                ]),
             `plugins  ${daemon.plugins.map((plugin) => `${plugin.plugin} ${plugin.version}${plugin.external ? " (external)" : ""}`).join(", ")}`,
             `cards    ${daemon.grantsCount}`,
             ...(daemon.mesh === undefined ? [] : [`mesh     ${meshLine(daemon.mesh)}`]),
@@ -752,7 +755,8 @@ async function app(
         });
   // Help, completion and the local ssh-agent commands need no identity, so a person who is not signed in gets them too.
   const help = own.includes("--help") || own.includes("-h");
-  if (!SERVER_COMMANDS.has(command) || isLocalSshAgent(args) || (help && !shim)) return run(io);
+  const listReady = command === "ready" && positionals.length === 1 && !args.includes("--");
+  if (!SERVER_COMMANDS.has(command) || isLocalSshAgent(args) || listReady || (help && !shim)) return run(io);
   const server = shim || typeof values.server !== "string" ? null : values.server;
   const route = await routeOf(
     server,

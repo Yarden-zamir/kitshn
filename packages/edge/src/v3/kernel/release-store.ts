@@ -1,4 +1,5 @@
 import {
+  PLACE_EDGE_ID,
   canonicalJson,
   compileAccess,
   placeIngress,
@@ -6,6 +7,7 @@ import {
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
+import { loadGraph } from "./graph.ts";
 import { ingressOf, type daemonTunnels } from "./hosts.ts";
 import { routesSite, lanCardsOf, type Plan } from "../reconcile/plan.ts";
 
@@ -92,9 +94,13 @@ export function observeSiteRoutes(
   now: number,
   settled: (hosts: readonly string[]) => boolean,
 ) {
+  let confirmed = false;
+  const fresh = pending.length ? loadGraph(sql) : null;
   for (const row of pending) {
-    const { hostnames, retire, tunnelId } = JSON.parse(row.plan) as {
+    const { hostnames, retire, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
       hostnames: string[];
+      placeId: CardId;
+      managesData: boolean;
       retire: unknown;
       tunnelId: string | null;
     };
@@ -121,7 +127,36 @@ export function observeSiteRoutes(
           approvedTunnel &&
           (row.socket === null || endpoint !== null) &&
           routesSite(plan, row.card_id, hostnames, edgeScript, endpoint)));
-    const evidence = verified ? routeEvidence(graph, row.card_id, now) : null;
+    const observed = verified ? routeEvidence(graph, row.card_id, now) : null;
+    const evidence =
+      observed && fresh?.cards.has(row.card_id) && routeEvidence(fresh, row.card_id, Date.now()) === observed
+        ? observed
+        : null;
+    // A provider reply can arrive after a Wire edit. Never confirm the old audience.
+    if (
+      evidence &&
+      hostnames.length &&
+      !retire &&
+      !managesData &&
+      placeId === PLACE_EDGE_ID &&
+      fresh?.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
+      activeSiteRevision(sql, row.card_id) === row.revision
+    ) {
+      if (
+        sql.exec(
+          // A later Wire change is safe only after the current access plan was verified.
+          // Keep the activation fence on workload, data, placement and ingress.
+          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
+          now,
+          evidence,
+          row.revision,
+          evidence,
+          now,
+        ).rowsWritten
+      )
+        confirmed = true;
+      continue;
+    }
     sql.exec(
       "UPDATE site_releases SET plan=json_set(plan, '$.routedService', ?), routed_at=CASE WHEN activated=? THEN ? ELSE NULL END WHERE revision=? AND current=1 AND state IN ('routing','cleanup') AND (routed_at IS NULL OR routed_at<=?)",
       endpoint,
@@ -131,6 +166,7 @@ export function observeSiteRoutes(
       now,
     );
   }
+  return confirmed;
 }
 
 // Reserve the address of a new Site without exposing legacy objects that share its card id.

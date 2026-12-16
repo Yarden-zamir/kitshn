@@ -4,6 +4,7 @@
 // diff (MatrixDiff.tsx) stands in for the editable tiers.
 import { maybeLook } from "./face.ts";
 import {
+  targetKey,
   LEVELS,
   effectiveWires,
   getMember,
@@ -23,6 +24,7 @@ import {
 import {
   memo,
   useLayoutEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type CSSProperties,
@@ -73,6 +75,8 @@ import { RoomLine, RoomPicker, movePreview, roomLabel } from "./MoveTo.tsx";
 import type { PendingAction } from "./pending-actions.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
+import { useSharing, WireInfo } from "./Share.tsx";
+import { nameOf } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
 
 /** How far a press on a Wire chip moves before it is a drag and not a click. */
@@ -205,6 +209,8 @@ export interface AccessMatrixProps {
   readonly store?: RoomsStore | undefined;
   /** Moves the card: the matrix then starts with the Room line and the Move picker. */
   readonly onMove?: ((toRoomId: RoomId, intent?: string) => void) | undefined;
+  /** The map hands a Who drop to the same reviewer as the Matrix editor. */
+  readonly reviewDrop?: Ref<(target: Target, call: Call) => void>;
   /** The tier under a dragged Member from the Who panel. */
   readonly dropTier: Level | null;
   readonly highlight: MemberId | null;
@@ -222,7 +228,29 @@ export interface AccessMatrixProps {
   readonly pending?: PendingAction | null | undefined;
 }
 
-export const AccessMatrix = memo(function AccessMatrix({
+export const AccessMatrix = memo(function AccessMatrix(props: AccessMatrixProps) {
+  return <MatrixNavigation key={props.snapshot.viewer + ":" + targetKey(props.target)} {...props} />;
+});
+
+function MatrixNavigation(props: AccessMatrixProps) {
+  const [source, navigate] = useState<Target | null>(null);
+  const target = source ?? props.target;
+  return (
+    <MatrixBody
+      key={targetKey(target)}
+      {...props}
+      target={target}
+      navigate={navigate}
+      back={source ? () => navigate(null) : null}
+      onMove={source ? undefined : props.onMove}
+    />
+  );
+}
+
+function MatrixBody({
+  navigate,
+  back,
+  reviewDrop,
   graph,
   snapshot,
   target,
@@ -239,7 +267,23 @@ export const AccessMatrix = memo(function AccessMatrix({
   style,
   ref,
   pending,
-}: AccessMatrixProps) {
+}: AccessMatrixProps & { navigate: (source: Target) => void; back: (() => void) | null }) {
+  const share = useSharing({
+    graph,
+    snapshot,
+    target,
+    now,
+    runCall,
+    read: store?.access,
+    onNewMember,
+    onClose: () => onClose?.(),
+  });
+  const editable = !pending && (!store?.access || !!share.canInvite);
+  const removable = !pending && (!store?.access || !!share.lookup?.canRemove);
+  useImperativeHandle(reviewDrop, () => (to, call) => {
+    if (editable && !share.active && targetKey(to) === targetKey(target)) share.start(call);
+  });
+  const [via, setVia] = useState<WireId | null>(null);
   const [selected, setSelected] = useState<Wire["id"] | null>(null);
   const [adding, setAdding] = useState<Level | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
@@ -256,6 +300,9 @@ export const AccessMatrix = memo(function AccessMatrix({
   const matrixEl = useRef<HTMLDivElement | null>(null);
   /** The Room line, the picker and the matrix of a card: the Room chip is the drop target of a hoist. */
   const around = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (onClose && store?.access) matrixEl.current?.focus({ preventScroll: true });
+  }, []);
   /** A drag just ended on a chip: its click must not open the editor. */
   const dragged = useRef(false);
   const actions = useRef<HTMLDivElement | null>(null);
@@ -275,10 +322,12 @@ export const AccessMatrix = memo(function AccessMatrix({
   const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
   const isPrivate = room?.id === PRIVATE_ROOM_ID;
   const kind = card ? "Card" : room?.parentRoomId ? "Folder" : "Room";
-  const direct = directWires(graph, target);
-  const inherited = effectiveWires(graph, target).filter((wire) => !direct.includes(wire));
+  const direct = share.lookup ? (share.lookup.wires as readonly Wire[]) : directWires(graph, target);
+  const inherited = share.lookup
+    ? (share.lookup.inheritedWires as readonly Wire[])
+    : effectiveWires(graph, target).filter((wire) => !direct.includes(wire));
   const selectedWire = direct.find((wire) => wire.id === selected) ?? null;
-  const everyoneSees = everyoneViews(effectiveAudience(graph, target, now));
+  const everyoneSees = share.publicAccess ?? everyoneViews(effectiveAudience(graph, target, now));
   /** The active Wires that open more than a view to anyone, or the top Room: each gets a danger line. */
   const risky = [...direct, ...inherited].filter(
     (wire) => isActive(wire, now) && opensToAnyone(graph, wire.who, wire.level, wire),
@@ -291,11 +340,15 @@ export const AccessMatrix = memo(function AccessMatrix({
         return Number(bFull) - Number(aFull);
       })
     : [];
-  const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
+  const memberName = (id: MemberId) => nameOf(graph, id);
 
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
-  const send = async (call: Call) => {
+  const send = async (call: Call, partOfHoist = false) => {
     if (pending) return false;
+    if (!partOfHoist && store?.access && (call.name === "wire.set" || call.name === "wire.delete")) {
+      share.start(call);
+      return false;
+    }
     const refusal = localRefusal(snapshot, call, Date.now());
     if (refusal !== null) {
       setAlert(refusal);
@@ -325,7 +378,7 @@ export const AccessMatrix = memo(function AccessMatrix({
       setAlert(last === undefined ? null : resultNotice(last));
       return;
     }
-    for (const call of calls) if (!(await send(call))) return;
+    for (const call of calls) if (!(await send(call, true))) return;
   };
 
   const closeEditor = () => {
@@ -406,7 +459,21 @@ export const AccessMatrix = memo(function AccessMatrix({
   };
   /** Escape is Cancel: it ends every preview, a sticky one too. */
   const onEscape = (event: ReactKeyboardEvent) => {
-    if (event.key !== "Escape" || (action === null && moveTo === null)) return;
+    if (event.key !== "Escape") return;
+    if (share.active) {
+      event.stopPropagation();
+      share.back();
+      return;
+    }
+    if (action === null && moveTo === null) {
+      if (via || back || adding || selected) {
+        event.stopPropagation();
+        if (via) setVia(null);
+        else if (adding || selected) closeEditor();
+        else back?.();
+      }
+      return;
+    }
     event.stopPropagation();
     cancel();
   };
@@ -470,7 +537,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   })();
 
   const shown = ((): Preview | null => {
-    if (!card) return null;
+    if (!card || share.active) return null;
     if (hoisting) {
       const wires = hoisting.items.map(
         ({ fields }) => `${memberName(fields.who)} ${LEVEL_MARK[fields.level]}`,
@@ -620,7 +687,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   const pressChip = (wire: Wire, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     dragged.current = false;
-    if (isConnectedApp(graph.members.get(wire.who))) return;
+    if (!editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who))) return;
     // The chip keeps the pointer while it leaves its row. jsdom has no pointer capture.
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setWireDrag({
@@ -677,7 +744,8 @@ export const AccessMatrix = memo(function AccessMatrix({
       label: "Edit Wire",
       onSelect: () => {
         setAdding(null);
-        setSelected(wire.id);
+        if (store?.access) share.edit(wire);
+        else setSelected(wire.id);
       },
     },
     ...TIERS.filter((level) => level !== wire.level).map((level): MenuItem => {
@@ -694,8 +762,11 @@ export const AccessMatrix = memo(function AccessMatrix({
     }),
   ];
   const chipItems = (wire: Wire): MenuItem[] => [
-    ...(isConnectedApp(graph.members.get(wire.who)) ? [] : editItems(wire)),
+    ...(!editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who))
+      ? []
+      : editItems(wire)),
     {
+      disabled: !removable,
       id: "delete",
       label: "Delete Wire",
       danger: true,
@@ -711,7 +782,7 @@ export const AccessMatrix = memo(function AccessMatrix({
         variant={action?.kind === kindOf ? "primary" : "default"}
         className="matrix-action"
         disabled={gate.kind === "deny"}
-        onPointerEnter={(event) => {
+        onPointerMove={(event) => {
           if (event.pointerType !== "touch") preview(kindOf);
         }}
         onFocus={(event) => {
@@ -768,42 +839,8 @@ export const AccessMatrix = memo(function AccessMatrix({
     ];
   };
 
-  const matrix = (
-    <div
-      ref={(element) => {
-        matrixEl.current = element;
-        if (typeof ref === "function") ref(element);
-        else if (ref) ref.current = element;
-      }}
-      className={cx("matrix", draggedWire && "wire-dragging", shown && "previewing", pending && "pending")}
-      aria-busy={Boolean(pending)}
-      role="dialog"
-      aria-label={`Access for ${name}`}
-      style={style}
-      onPointerDown={(event) => event.stopPropagation()}
-      onPointerLeave={(event) => {
-        // A hover preview ends here, for the matrix of the card panel and for the floating one. A sticky one stays.
-        if (event.pointerType !== "touch" && roomMenu === null) endPreview();
-      }}
-      onKeyDown={onEscape}
-    >
-      <header className="matrix-head">
-        <span className="tag plain">{kind}</span>
-        <strong className="clip">{name}</strong>
-        {shown ? (
-          <span className="tag accent">{shown.tag}</span>
-        ) : (
-          <span className="matrix-count">
-            {everyoneSees && "Public · "}
-            {wireCounts(graph, direct, inherited)}
-          </span>
-        )}
-        {onClose && (
-          <Button size="sm" icon aria-label="Close access" onClick={onClose}>
-            ✕
-          </Button>
-        )}
-      </header>
+  const tiers = (
+    <>
       {pending && (
         <p className="matrix-pending" role="status">
           {pending.passkey ? "🔑 Updating access: waits for your passkey…" : "⏳ Updating access…"}
@@ -825,7 +862,7 @@ export const AccessMatrix = memo(function AccessMatrix({
               } inside`}
         </p>
       )}
-      {room && hoists.length > 0 && (
+      {room && editable && hoists.length > 0 && (
         <ul className="hoists" aria-label="Direct Wires that cards inside share">
           {hoists.map((shared) => {
             const { who, level } = shared.fields;
@@ -866,7 +903,7 @@ export const AccessMatrix = memo(function AccessMatrix({
             </span>
           )}
         />
-      ) : isPrivate ? (
+      ) : isPrivate && !store?.access ? (
         <p className="matrix-note">The Private room holds no Wires. Grant on a card, or move it to a Room.</p>
       ) : (
         TIERS.map((level) => {
@@ -887,7 +924,7 @@ export const AccessMatrix = memo(function AccessMatrix({
                 over && (blocked === null ? "over" : "blocked"),
                 hit && "hit",
               )}
-              data-drop={tierDrop(target, level)}
+              data-drop={editable ? tierDrop(target, level) : undefined}
               data-level={level}
             >
               <Tooltip content={TIER_HELP}>
@@ -907,7 +944,8 @@ export const AccessMatrix = memo(function AccessMatrix({
                 )}
                 {own.map((wire) => {
                   const lifted = wireDrag?.moved === true && wireDrag.wireId === wire.id;
-                  const managed = isConnectedApp(graph.members.get(wire.who));
+                  const managed =
+                    !editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who));
                   const up = !managed && canHoist !== null && isActive(wire, now) && !lifted;
                   return (
                     <span key={wire.id} className={cx("chip-slot", up && "hoists-up")}>
@@ -921,6 +959,7 @@ export const AccessMatrix = memo(function AccessMatrix({
                           lifted && "dragging",
                         )}
                         style={lifted ? { translate: `${wireDrag.dx}px ${wireDrag.dy}px` } : undefined}
+                        disabled={!!pending || (!!store?.access && !share.lookup)}
                         aria-pressed={wire.id === selected}
                         aria-roledescription={managed ? undefined : "draggable Wire"}
                         onPointerDown={(event) => pressChip(wire, event)}
@@ -929,6 +968,7 @@ export const AccessMatrix = memo(function AccessMatrix({
                         onPointerCancel={() => setWireDrag(null)}
                         onContextMenu={(event) => {
                           event.preventDefault();
+                          if (!editable && !removable) return;
                           setChipMenu({ wireId: wire.id, anchor: { x: event.clientX, y: event.clientY } });
                         }}
                         onClick={() => {
@@ -936,11 +976,18 @@ export const AccessMatrix = memo(function AccessMatrix({
                             dragged.current = false;
                             return;
                           }
+                          if (store?.access) {
+                            setVia(null);
+                            share.edit(wire);
+                            return;
+                          }
                           setAdding(null);
                           setSelected(wire.id === selected ? null : wire.id);
                         }}
                       >
-                        <Icon name={memberIcon(getMember(graph, wire.who))} />
+                        {graph.members.has(wire.who) && (
+                          <Icon name={memberIcon(getMember(graph, wire.who))} />
+                        )}
                         <span className="clip">{memberName(wire.who)}</span>
                         <WireTags graph={graph} wire={wire} via={null} now={now} />
                       </button>
@@ -961,16 +1008,42 @@ export const AccessMatrix = memo(function AccessMatrix({
                     </span>
                   );
                 })}
-                {passed.map((wire) => (
-                  <span
-                    key={wire.id}
-                    className={cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone")}
-                  >
-                    <Icon name={memberIcon(getMember(graph, wire.who))} />
-                    <span className="clip">{memberName(wire.who)}</span>
-                    <WireTags graph={graph} wire={wire} via={targetName(graph, wire)} now={now} />
-                  </span>
-                ))}
+                {passed.map((wire) => {
+                  const tags = (
+                    <>
+                      {graph.members.has(wire.who) && <Icon name={memberIcon(getMember(graph, wire.who))} />}
+                      <span className="clip">{memberName(wire.who)}</span>
+                      <WireTags graph={graph} wire={wire} via={targetName(graph, wire)} now={now} />
+                    </>
+                  );
+                  const className = cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone");
+                  return share.lookup ? (
+                    <div className="share-source" key={wire.id}>
+                      <button
+                        type="button"
+                        className={className}
+                        aria-expanded={via === wire.id}
+                        onClick={() => setVia(via === wire.id ? null : wire.id)}
+                      >
+                        {tags}
+                      </button>
+                      {via === wire.id && (
+                        <>
+                          <WireInfo graph={graph} lookup={share.lookup} wire={wire} now={now} />
+                          {wire.targetId !== KITSHN_ROOM_ID && (
+                            <Button size="sm" onClick={() => navigate(wire)}>
+                              Open {targetName(graph, wire)}
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <span key={wire.id} className={className}>
+                      {tags}
+                    </span>
+                  );
+                })}
                 {chipOver && blocked === null && draggedWire && (
                   <span className="tier-drop-hint" role="status">
                     {`Drop: ${memberName(draggedWire.who)} → ${LEVEL_MARK[level]}`}
@@ -978,18 +1051,25 @@ export const AccessMatrix = memo(function AccessMatrix({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                className="tier-plus"
-                aria-label={`Add a Member at ${LEVEL_MARK[level]}`}
-                aria-expanded={adding === level}
-                onClick={() => {
-                  setSelected(null);
-                  setAdding(adding === level ? null : level);
-                }}
-              >
-                ＋
-              </button>
+              {editable && (
+                <button
+                  type="button"
+                  className="tier-plus"
+                  aria-label={`Add a Member at ${LEVEL_MARK[level]}`}
+                  aria-expanded={adding === level}
+                  onClick={() => {
+                    if (store?.access) {
+                      setVia(null);
+                      share.edit(level);
+                      return;
+                    }
+                    setSelected(null);
+                    setAdding(adding === level ? null : level);
+                  }}
+                >
+                  ＋
+                </button>
+              )}
             </div>
           );
         })
@@ -997,7 +1077,7 @@ export const AccessMatrix = memo(function AccessMatrix({
 
       {!shown && (adding !== null || selectedWire !== null) && (
         <WireEditor
-          key={selectedWire?.id ?? `new-${adding}`}
+          key={selectedWire ? JSON.stringify(selectedWire) : `new-${adding}`}
           graph={graph}
           target={target}
           wire={selectedWire}
@@ -1022,7 +1102,64 @@ export const AccessMatrix = memo(function AccessMatrix({
           <EntityText text={alert} graph={graph} nav={nav} />
         </p>
       )}
-      {card && store && roomGate && (
+    </>
+  );
+  const matrix = (
+    <div
+      ref={(element) => {
+        matrixEl.current = element;
+        if (typeof ref === "function") ref(element);
+        else if (ref) ref.current = element;
+      }}
+      className={cx("matrix", draggedWire && "wire-dragging", shown && "previewing", pending && "pending")}
+      tabIndex={-1}
+      aria-busy={Boolean(pending) || share.busy}
+      role="dialog"
+      aria-label={`Access for ${name}`}
+      style={style}
+      onPointerDown={(event) => event.stopPropagation()}
+      onPointerLeave={(event) => {
+        // A hover preview ends here, for the matrix of the card panel and for the floating one. A sticky one stays.
+        if (event.pointerType !== "touch" && roomMenu === null) endPreview();
+      }}
+      onKeyDown={onEscape}
+    >
+      <header className="matrix-head">
+        <span className="tag plain">{kind}</span>
+        <strong className="clip">{name}</strong>
+        {shown ? (
+          <span className="tag accent">{shown.tag}</span>
+        ) : store?.access ? (
+          <span className="matrix-count">
+            {everyoneSees && "Public · "}
+            {direct.length} direct
+          </span>
+        ) : (
+          <span className="matrix-count">
+            {everyoneSees && "Public · "}
+            {wireCounts(graph, direct, inherited)}
+          </span>
+        )}
+        {onClose && (
+          <Button size="sm" icon disabled={share.busy} aria-label="Close access" onClick={onClose}>
+            ✕
+          </Button>
+        )}
+      </header>
+      {!share.active && back && (
+        <Button size="sm" onClick={back}>
+          ← Back to original access
+        </Button>
+      )}
+      {!shown && !share.active && store?.access && (
+        <div className="share-line matrix-invite">
+          <strong>Who has access</strong>
+          {!pending && share.invite}
+        </div>
+      )}
+      {!share.active && tiers}
+      {!shown && share.controls}
+      {!share.active && card && store && roomGate && (
         <div
           ref={actions}
           className="matrix-actions-zone"
@@ -1066,19 +1203,21 @@ export const AccessMatrix = memo(function AccessMatrix({
             </div>
           )}
           <footer className="matrix-footer">
-            <span className="tag plain">
-              {shown
-                ? LEVELS.reduce(
-                    (sum, level) =>
-                      sum +
-                      shown.diff.tiers[level].filter(
-                        (chip) => chip.tone !== "lose" && chip.wire?.targetKind === "card",
-                      ).length,
-                    0,
-                  )
-                : direct.length}{" "}
-              direct
-            </span>
+            {(!store.access || shown) && (
+              <span className="tag plain">
+                {shown
+                  ? LEVELS.reduce(
+                      (sum, level) =>
+                        sum +
+                        shown.diff.tiers[level].filter(
+                          (chip) => chip.tone !== "lose" && chip.wire?.targetKind === "card",
+                        ).length,
+                      0,
+                    )
+                  : direct.length}{" "}
+                direct
+              </span>
+            )}
             <span className="matrix-footer-actions">
               {canHoist && hoistGate && actionButton("hoist", hoistGate, `↑ Hoist to ${canHoist.room.name}`)}
               <span className="split">
@@ -1126,19 +1265,21 @@ export const AccessMatrix = memo(function AccessMatrix({
   if (!card || !moving || !onMove) return matrix;
   return (
     <div ref={around} className="card-access" onKeyDown={onEscape}>
-      <RoomLine
-        graph={graph}
-        cards={moving.cards}
-        open={picking}
-        nav={nav}
-        onToggle={() => {
-          setPicking(!picking);
-          setMoveTo(null);
-        }}
-      >
-        {roomLine}
-      </RoomLine>
-      {picking && (
+      {!share.active && (
+        <RoomLine
+          graph={graph}
+          cards={moving.cards}
+          open={picking}
+          nav={nav}
+          onToggle={() => {
+            setPicking(!picking);
+            setMoveTo(null);
+          }}
+        >
+          {roomLine}
+        </RoomLine>
+      )}
+      {!share.active && picking && (
         <RoomPicker
           {...moving}
           preview={action === null ? moveTo : null}
@@ -1155,4 +1296,4 @@ export const AccessMatrix = memo(function AccessMatrix({
       {matrix}
     </div>
   );
-});
+}

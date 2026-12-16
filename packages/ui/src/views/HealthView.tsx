@@ -87,6 +87,7 @@ export function HealthView(props: HealthViewProps) {
     cardHealth: snapshot.cardHealth,
     cardAlerts: snapshot.cardAlerts,
     cardIssues: snapshot.cardIssues,
+    connections: snapshot.connections,
     liveMachines: snapshot.liveMachines,
     machines: admin ? data(machines.state, null) : null,
     diagnostics: admin ? data(diagnostics.state, null) : null,
