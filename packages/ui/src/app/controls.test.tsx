@@ -152,9 +152,13 @@ describe("Wire editor", () => {
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at USE" }));
     const editor = within(matrix).getByRole("group", { name: "New Wire" });
     await userEvent.click(
-      within(within(editor).getByRole("group", { name: "Who" })).getByRole("button", { name: /dana/ }),
+      within(within(editor).getByRole("group", { name: "Who" })).getByRole("button", {
+        name: /^dana person/,
+      }),
     );
     await userEvent.click(within(editor).getByRole("button", { name: "1h" }));
+    await userEvent.click(within(editor).getByText("Operations, approval and passkey"));
+    await userEvent.type(within(editor).getByRole("searchbox", { name: "Find an approver" }), "you");
     await userEvent.click(within(editor).getByRole("button", { name: "+ exec.run" }));
     await userEvent.type(within(editor).getByRole("textbox", { name: "Add an op" }), "compose.logs{Enter}");
     await userEvent.click(
