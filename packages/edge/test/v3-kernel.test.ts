@@ -3812,6 +3812,7 @@ describe("demo seed and /api/state", () => {
       [
         "cardAlerts",
         "cardHealth",
+        "cardIssues",
         "cards",
         "memberEdges",
         "members",

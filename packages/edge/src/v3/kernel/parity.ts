@@ -2,10 +2,17 @@
 // "Sign out everywhere" (K-110), machines and the Library. Reads never write SQLite. The machine join and its key
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
 import {
+  BUILT_IN_ISSUE_KINDS,
+  ISSUE_KIND_PATTERN,
   KITSHN_ROOM_ID,
   cardTarget,
   effectiveAudience,
   everyoneViews,
+  isIssueMuted,
+  issueMuteKey,
+  opPatternCovers,
+  parseIssueMuteKey,
+  type CardIssue,
   type CapabilityKey,
   type CapabilityRules,
   type Card,
@@ -238,35 +245,74 @@ function jobs(request: Request, context: ParityContext): Response {
 
 const NOTIFICATION_KINDS = ["ask", "job", "machine"] as const;
 type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+const isNotificationKind = (kind: string): kind is NotificationKind =>
+  (NOTIFICATION_KINDS as readonly string[]).includes(kind);
 /** Epoch ms of the end of a snooze, or `forever` for a mute. */
 const MuteUntil = Schema.Union([Schema.Int, Schema.Literal("forever")]);
-const Mutes = Schema.Struct({
-  ask: Schema.optionalKey(MuteUntil),
-  job: Schema.optionalKey(MuteUntil),
-  machine: Schema.optionalKey(MuteUntil),
-});
-Mutes.fields satisfies Record<NotificationKind, unknown>;
-type Mutes = typeof Mutes.Type;
+type MuteUntil = typeof MuteUntil.Type;
+/**
+ * The mutes of one viewer (`notify_mutes:<viewer>`): the bell kinds (`ask`, `job`, `machine`) and Health issue kinds,
+ * for every card (`<kind>`) or one card (`<kind>@<cardId>`, `issueMuteKey`). Muting an issue hides it from the viewer
+ * and stops its push; it never changes what anyone may do.
+ */
+type Mutes = Readonly<Record<string, MuteUntil>>;
+const StoredMutes = Schema.Record(Schema.String, MuteUntil);
+/** The most mutes of one viewer, so one viewer cannot grow the row without bound. */
+export const MUTES_MAX = 200;
 const MuteInput = Schema.Struct({
-  kind: Schema.Literals(NOTIFICATION_KINDS),
+  kind: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(81)),
+  /** One card only, for an issue kind. Absent or null: every card. */
+  cardId: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(160))),
+  ),
   /** null ends the mute or snooze. */
   until: Schema.NullOr(MuteUntil),
 });
+
+/** An issue kind that a viewer may mute: a built-in Health kind or a namespaced plugin kind (`<plugin>.<kind>`). */
+const isIssueKind = (kind: string) =>
+  ISSUE_KIND_PATTERN.test(kind) &&
+  ((BUILT_IN_ISSUE_KINDS as readonly string[]).includes(kind) || kind.includes("."));
+
+/** Whether a stored key is one that this Worker reads: a bell kind, or an issue kind with an optional card. */
+const isMuteKey = (key: string) => {
+  if (isNotificationKind(key)) return true;
+  const parsed = parseIssueMuteKey(key);
+  return parsed !== null && isIssueKind(parsed.kind);
+};
 
 /** A failed job shows for this long. */
 const JOB_FAILURE_SHOWN_MS = 7 * DAY;
 
 const mutesKey = (viewer: MemberId) => `notify_mutes:${viewer}`;
 
-/** The stored mutes of a viewer. A row that does not decode throws, so a bad row never reads as "nothing muted". */
+/**
+ * The stored mutes of a viewer. A row that does not decode throws, so a bad row never reads as "nothing muted". A key
+ * that this Worker does not know is left out (a newer Worker may have written it).
+ */
 function readMutes(sql: SqlStorage, viewer: MemberId): Mutes {
   const raw = store.getMeta(sql, mutesKey(viewer));
-  return raw === null ? {} : Schema.decodeUnknownSync(Schema.fromJsonString(Mutes))(raw);
+  if (raw === null) return {};
+  const stored = Schema.decodeUnknownSync(Schema.fromJsonString(StoredMutes))(raw);
+  return Object.fromEntries(Object.entries(stored).filter(([key]) => isMuteKey(key)));
 }
 
 /** The mutes that still hold at `now`: a snooze that ended reads as no mute, without a write. */
 const activeMutes = (mutes: Mutes, now: number): Mutes =>
   Object.fromEntries(Object.entries(mutes).filter(([, until]) => until === "forever" || until > now));
+
+/** The mutes of a viewer that hold at `now`: one source for the bell, Health and every push. */
+export const viewerMutes = (sql: SqlStorage, viewer: MemberId, now: number): Mutes =>
+  activeMutes(readMutes(sql, viewer), now);
+
+/** Whether the viewer muted the issue `kind` on every card or on `cardId` (`isIssueMuted` of `@kitshn/core`). */
+export const isViewerIssueMuted = (
+  sql: SqlStorage,
+  viewer: MemberId,
+  kind: string,
+  cardId: string | null,
+  now: number,
+): boolean => isIssueMuted(viewerMutes(sql, viewer, now), kind, cardId, now);
 
 const askTitle = (graph: Graph, ask: store.Ask) => `${nameOf(graph, ask.caller)} asks to run ${ask.shape}`;
 const offlineTitle = (place: Card) => `${cardTitle(place)} is offline`;
@@ -342,17 +388,25 @@ function notifications(context: ParityContext): Response {
 
 async function mute(request: Request, context: ParityContext): Promise<Response> {
   const input = await readBody(request, MuteInput);
-  if (Option.isNone(input))
-    return error(
-      400,
-      "invalid",
-      'Send { kind: "ask" | "job" | "machine", until: <epoch ms> | "forever" | null }.',
-    );
+  const usage =
+    'Send { kind: "ask" | "job" | "machine" | <issue kind>, cardId?: <card id of an issue kind>, until: <epoch ms> | "forever" | null }.';
+  if (Option.isNone(input)) return error(400, "invalid", usage);
   const { kind, until } = input.value;
+  const cardId = input.value.cardId ?? null;
+  let key: string;
+  if (isNotificationKind(kind)) {
+    if (cardId !== null) return error(400, "invalid", `${kind} mutes on every card, never on one card.`);
+    key = kind;
+  } else {
+    key = issueMuteKey(kind, cardId);
+    if (!isIssueKind(kind) || parseIssueMuteKey(key) === null) return error(400, "invalid", usage);
+  }
   if (typeof until === "number" && until <= context.now)
     return error(400, "invalid", "A snooze ends in the future.");
-  const { [kind]: _old, ...rest } = activeMutes(readMutes(context.sql, context.viewer), context.now);
-  const mutes: Mutes = until === null ? rest : { ...rest, [kind]: until };
+  const { [key]: _old, ...rest } = viewerMutes(context.sql, context.viewer, context.now);
+  const mutes: Mutes = until === null ? rest : { ...rest, [key]: until };
+  if (Object.keys(mutes).length > MUTES_MAX)
+    return error(400, "invalid", `A member mutes at most ${MUTES_MAX} kinds. Unmute one first.`);
   store.putMeta(context.sql, mutesKey(context.viewer), JSON.stringify(mutes));
   return ok({ mutes });
 }
@@ -743,6 +797,109 @@ export function machinePush(sql: SqlStorage, graph: Graph, place: Card, now: num
     targets: reachPushTargets(sql, graph, "machine", now, (reach) => reach.has(place.id)),
     message: { id, tag: id, title: clip(offlineTitle(place), PUSH_TITLE_MAX), body: "", path: "/" },
   };
+}
+
+// ── Card issues (K-1907) ────────────────────────────────────────────────────
+
+/**
+ * The push of a card issue, in the shape that `packages/ui/public/sw.js` shows. K-1907: a lock screen shows it, so it
+ * names the card only: never the provider, the account, the slot or the detail of the error. The tag names the card
+ * and the kind, so a newer push of the same issue replaces the older one on a device.
+ */
+export function issuePushPayload(
+  cardId: string,
+  cardTitle: string,
+  issue: Pick<CardIssue, "kind">,
+): PushBatch["message"] {
+  const tag = `issue:${cardId}:${issue.kind}`;
+  const title = issue.kind.startsWith("accounts.")
+    ? `An account on ${cardTitle} needs sign-in`
+    : `An issue on ${cardTitle} needs attention`;
+  return { id: tag, tag, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" };
+}
+
+/**
+ * The op whose `control` makes a Member someone who acts on an issue: `accounts.login` for an account, the kind itself
+ * for a plugin kind (a Wire with `<plugin>.*` covers it).
+ */
+const issueControlOp = (kind: string) => (kind.startsWith("accounts.") ? "accounts.login" : kind);
+
+/**
+ * The people who hold `control` on the card for the issue, with no Ask: they can act on it. A passkey Wire counts, as a
+ * push only tells.
+ */
+function issueControllers(graph: Graph, cardId: CardId, kind: string, now: number): ReadonlySet<MemberId> {
+  const op = issueControlOp(kind);
+  return new Set(
+    effectiveAudience(graph, cardTarget(cardId), now)
+      .grants.filter(
+        (grant) =>
+          grant.level === "control" &&
+          grant.asks === null &&
+          (grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, op))),
+      )
+      .map((grant) => grant.leafId),
+  );
+}
+
+/**
+ * The push of one new issue of a card: to the devices of each person who holds `control` on the card for it and who did
+ * not mute its kind, on every card or on this one (`notify_mutes`). null when no device hears of it.
+ */
+export function cardIssuePush(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  issue: CardIssue,
+  now: number,
+): PushBatch | null {
+  const card = graph.cards.get(cardId);
+  if (card === undefined) return null;
+  const controllers = issueControllers(graph, cardId, issue.kind, now);
+  const owners = sql
+    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
+    .toArray()
+    .map((row) => row.scope_key as MemberId);
+  const targets = owners
+    .filter(
+      (viewer) =>
+        controllers.has(viewer) &&
+        canReadState(graph, viewer) &&
+        !isViewerIssueMuted(sql, viewer, issue.kind, cardId, now),
+    )
+    .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
+  return targets.length === 0 ? null : { targets, message: issuePushPayload(cardId, cardTitle(card), issue) };
+}
+
+/** How the Durable Object sends one batch (`deliverPush`): `event` becomes the topic of the push. */
+export type SendPushBatch = (
+  batch: PushBatch,
+  options: { readonly urgency: "normal" | "high"; readonly event: string },
+) => Promise<unknown>;
+
+/**
+ * Pushes the issues of a card that show for the first time (`added` of `recordCardIssue` or `syncCardIssues`). A muted
+ * issue pushes to no one who muted it. A critical issue goes with high urgency. Returns the batches that it sent.
+ */
+export async function notifyCardIssues(
+  sql: SqlStorage,
+  graph: Graph,
+  cardId: CardId,
+  added: readonly CardIssue[],
+  now: number,
+  send: SendPushBatch,
+): Promise<number> {
+  let sent = 0;
+  for (const issue of added) {
+    const batch = cardIssuePush(sql, graph, cardId, issue, now);
+    if (batch === null) continue;
+    await send(batch, {
+      urgency: issue.severity === "critical" ? "high" : "normal",
+      event: batch.message.tag,
+    });
+    sent += 1;
+  }
+  return sent;
 }
 
 // ── Offline episodes of machines ────────────────────────────────────────────

@@ -2,6 +2,7 @@
 import {
   KITSHN_ROOM_ID,
   type CardHealth,
+  type CardIssue,
   type SiteReleaseState,
   callerLeaves,
   childrenOf,
@@ -37,7 +38,7 @@ import { pauseModeOf } from "./op.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { cardAlertsOf } from "./expiry.ts";
-import { cardHealthOf } from "./stats.ts";
+import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
 /**
  * What the map draws for one viewer: the whole graph for a reader of the whole map, else the part that the viewer reaches. It never
@@ -69,6 +70,11 @@ export interface V3State {
   readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
   /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
+  /**
+   * The cards in `cards` with an active issue that a plugin of their machine reported (`card-issue`, stats.ts), such as
+   * an account slot that needs sign-in. A missing card has none. Optional: a Worker before protocol 4.5 sends none.
+   */
+  readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
   /**
    * The cards in `cards` with keys that expire soon or expired, or with failing Actions (expiry.ts). Counted from the
    * card as this viewer sees it, so a key that the viewer may not name never counts. A missing card has none.
@@ -324,6 +330,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
       grants.some((grant) => hasFullControl(grant) && !grant.needsPasskey),
     ),
     cardHealth: cardHealthOf(sql, graph, cards),
+    cardIssues: cardIssuesOf(sql, graph, cards),
     cardAlerts: cardAlertsOf(sql, shownCards, now),
   };
 }
