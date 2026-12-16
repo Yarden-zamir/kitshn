@@ -36,6 +36,8 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
 
+Run `kitshn check` to see each named query’s required level. It defaults to `view`. Collection rules do not filter named SQL. Use `collection.list` for scoped rows. A query that accepts `:me` must use it in its own SQL to restrict results.
+
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
 `site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
@@ -362,6 +364,10 @@ export default defineApp(
 );
 ```
 
+The `pushes` query defaults to `view`. Anyone who can view this Site can run it, including anonymous readers on a public Site. **Collection rules do not filter named SQL.** The query chooses which rows, keys and uploads it returns. A `:me` parameter supplies the caller’s principal ID or null. Only the SQL determines how that value limits the result.
+
+Use `collection.list` when each reader should see only the rows allowed by the collection rules. For a report reserved for controllers, set `level: "control"` on the query. Run `kitshn check` to review each query’s required level. With full map visibility, `kitshn access tracker` also shows whether the public can run each query.
+
 A GitHub Actions step posts an event with the secret as a bearer token:
 
 ```yaml
@@ -396,7 +402,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 - On `GET`, `PATCH`, and `DELETE`, a caller who may touch only the rows or files that it wrote (an `author` rule) gets the same refusal for a missing id as for an id of someone else, so reads and edits never probe ids (a `POST ?id=` create still reports `exists` if an id is taken).
 - On a public site where `everyone` holds `use`, each hook allows each visitor 30 calls in 60 s by default. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
 - A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
-- A named query only reads: one `SELECT` or `WITH` statement over `rows`, `kv` and `uploads`, with `:name` parameters, in a transaction that always rolls back. It answers at most 500 rows.
+- A named query runs one read-only `SELECT` or `WITH` statement over `rows`, `kv` and `uploads` with `:name` parameters. The transaction always rolls back. It returns at most 500 rows. Check the query’s own level and filters before making a Site public. Its default `view` audience can read everything the SQL returns, even from author-only collections.
 - `site.export` returns the keys, the rows and the list of uploads as JSON. `site.import` replaces the keys or rows that its input holds, all or nothing.
 - When you delete an edge Site, kitshn keeps its data and uploads for seven days. Use Undo before the purge starts. Once the purge starts, Undo cannot restore the Site, even if deletion stops partway through. The kernel retries unfinished deletion.
 

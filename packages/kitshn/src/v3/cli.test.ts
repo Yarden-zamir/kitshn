@@ -102,6 +102,20 @@ it("writes the exact bundled skill without contacting a server", async () => {
   expect(server.calls).toHaveLength(0);
 });
 describe("kitshn check", () => {
+  it("shows named query audiences without printing SQL or inferring policy from :me", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web:site({output:"dist",queries:{ mine:{sql:"SELECT :me AS who"}, staff:{level:"control",sql:"SELECT 1"} }}) }`,
+      ),
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+    const report = out.join("\n");
+    expect(report).toContain("web.queries.mine: requires view (default)");
+    expect(report).toContain("web.queries.staff: requires control.");
+    expect(report).toContain("Collection rules do not filter named SQL");
+    expect(report).not.toContain("SELECT");
+  });
+
   it("runs the recipe and prints each app's plugin and card, with no server", async () => {
     files({ "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist" }) }`) });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);

@@ -32,6 +32,7 @@ const audience = {
     public: true,
     plainLogin: [],
     passkeyLogin: ["sam"],
+    queries: [{ name: "counts", level: "view", publicRead: true }],
     collections: [{ name: "items", publicRead: false, rules: { read: "own" } }],
   },
 };
@@ -105,8 +106,25 @@ describe("access dispatch", () => {
       { _passive: true },
       { _passive: true, cardId: "book" },
     ]);
-    for (const text of ["inherited room home", "passkey login sam", "read own", "permanent", "data.read"])
+    for (const text of [
+      "inherited room home",
+      "passkey login sam",
+      "read own",
+      "permanent",
+      "data.read",
+      "Query counts · requires view · public read yes",
+      "collection rules do not filter named SQL",
+    ])
       expect(r.text).toContain(text);
+  });
+  it("distinguishes an older server from a report with no queries", async () => {
+    const { queries, ...site } = card.site;
+    const report = (site: object) => cli("book", [catalog(), ok(state), ok({ ...card, site })]);
+    expect((await report(site)).text).toContain("did not report named query access");
+    expect((await report({ ...site, queries: [] })).text).not.toContain("did not report");
+    expect(
+      (await report({ ...site, queries: queries.map((q) => ({ ...q, publicRead: false })) })).text,
+    ).toContain("public read no");
   });
   it("submits an exact edit and independently verifies the stored Wire with the original caller", async () => {
     const r = await cli("edit wire1 --level use --intent cleanup --passkey --json", [

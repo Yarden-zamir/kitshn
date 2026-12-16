@@ -12,7 +12,7 @@ import type { OpClient } from "./client.ts";
 import { callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
 import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, recipeSource, repoOf } from "./evaluate.ts";
-import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
+import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, queryLevel, type Apps } from "./recipe.ts";
 import { buildRecipeDeclarations } from "./recipe-dts.macro.ts";
 
 /** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
@@ -155,8 +155,13 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   if (context !== null) await warnUntrusted(dir, io, context);
   const loaded = loadRecipe(dir, io, context === null ? offlineZones(io.env) : contextZones(context, io));
   let ok = true;
-  for (const [key, app] of Object.entries(loaded.apps))
+  for (const [key, app] of Object.entries(loaded.apps)) {
     io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app) ?? "(found or created on deploy)"}`);
+    for (const [name, query] of Object.entries(app.site?.active?.queries ?? {}))
+      io.out(
+        `${key}.queries.${name}: requires ${queryLevel(query)}${query.level === undefined ? " (default)" : ""}. Collection rules do not filter named SQL. Use collection.list for scoped rows.`,
+      );
+  }
   if (client === null || context === null) return ok;
 
   for (const [key, app] of Object.entries(loaded.apps)) {

@@ -22,6 +22,7 @@ import {
   type SubscriptionSpec,
 } from "@kitshn/core";
 import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
+export { queryLevel } from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
 import { Schema } from "effect";

@@ -191,6 +191,8 @@ Discovery never runs the app. Running `kitshn do groceries search area=dairy` is
 
 Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A partial view can omit grants. Check the caller and server before making a change.
 
+For an Active Site, a full access report lists each named query’s required level and whether anonymous readers can run it. Review these separately from collection rules. The same information appears for current and proposed access in a Wire preview. Older servers may omit query details.
+
 ```sh
 kitshn access grant journal alex --level use --op action.search --until 2099-01-01T12:00Z --preview
 kitshn access edit wire-123 --require-passkey --preview
@@ -486,6 +488,8 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `inbound` | `/_kitshn/in/<name>` | Webhooks from servers that write a row or a shared key. |
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
+
+Run `kitshn check` to see each named query’s required level. It defaults to `view`. Collection rules do not filter named SQL. Use `collection.list` for scoped rows. A query that accepts `:me` must use it in its own SQL to restrict results.
 
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 

@@ -1961,6 +1961,11 @@ export type AdapterOperations = {
             readonly public: boolean;
             readonly plainLogin: globalThis.ReadonlyArray<string>;
             readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+            readonly queries?: globalThis.ReadonlyArray<{
+              readonly name: string;
+              readonly level: "view" | "use" | "control";
+              readonly publicRead: boolean;
+            }>;
             readonly collections: globalThis.ReadonlyArray<{
               readonly name: string;
               readonly rules: {
@@ -2062,6 +2067,11 @@ export type AdapterOperations = {
                 readonly public: boolean;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+                readonly queries?: globalThis.ReadonlyArray<{
+                  readonly name: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly publicRead: boolean;
+                }>;
                 readonly collections: globalThis.ReadonlyArray<{
                   readonly name: string;
                   readonly rules: {
@@ -2091,6 +2101,11 @@ export type AdapterOperations = {
                 readonly public: boolean;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+                readonly queries?: globalThis.ReadonlyArray<{
+                  readonly name: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly publicRead: boolean;
+                }>;
                 readonly collections: globalThis.ReadonlyArray<{
                   readonly name: string;
                   readonly rules: {
@@ -2181,6 +2196,11 @@ export type AdapterOperations = {
                 readonly public: boolean;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+                readonly queries?: globalThis.ReadonlyArray<{
+                  readonly name: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly publicRead: boolean;
+                }>;
                 readonly collections: globalThis.ReadonlyArray<{
                   readonly name: string;
                   readonly rules: {
@@ -2210,6 +2230,11 @@ export type AdapterOperations = {
                 readonly public: boolean;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+                readonly queries?: globalThis.ReadonlyArray<{
+                  readonly name: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly publicRead: boolean;
+                }>;
                 readonly collections: globalThis.ReadonlyArray<{
                   readonly name: string;
                   readonly rules: {
@@ -2305,6 +2330,11 @@ export type AdapterOperations = {
                 readonly public: boolean;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+                readonly queries?: globalThis.ReadonlyArray<{
+                  readonly name: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly publicRead: boolean;
+                }>;
                 readonly collections: globalThis.ReadonlyArray<{
                   readonly name: string;
                   readonly rules: {
@@ -2334,6 +2364,11 @@ export type AdapterOperations = {
                 readonly public: boolean;
                 readonly plainLogin: globalThis.ReadonlyArray<string>;
                 readonly passkeyLogin: globalThis.ReadonlyArray<string>;
+                readonly queries?: globalThis.ReadonlyArray<{
+                  readonly name: string;
+                  readonly level: "view" | "use" | "control";
+                  readonly publicRead: boolean;
+                }>;
                 readonly collections: globalThis.ReadonlyArray<{
                   readonly name: string;
                   readonly rules: {

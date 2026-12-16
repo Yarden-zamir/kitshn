@@ -4,6 +4,7 @@ import {
   PRIVATE_ROOM_ID,
   GraphError,
   asTarget,
+  atLeast,
   buildGraph,
   cardTarget,
   inheritanceChain,
@@ -29,7 +30,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
-import { activeConfigOf, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
+import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
 import { decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
 import { pickApprover, type Caller } from "./op.ts";
@@ -104,6 +105,14 @@ function sitePolicy(graph: Graph, target: Target, { now, pauseMode }: WirePrevie
     public: access.bypass,
     plainLogin: [...new Set(login.plain?.allow.map((entry) => entry.leafId))],
     passkeyLogin: [...new Set(login.passkey?.allow.map((entry) => entry.leafId))],
+    queries: Object.entries(config.queries ?? {}).map(([name, query]) => {
+      const level = queryLevel(query);
+      return {
+        name,
+        level,
+        publicRead: access.bypass && anonymous.level !== null && atLeast(anonymous.level, level),
+      };
+    }),
     collections: Object.entries(config.collections ?? {}).map(([name, collection]) => {
       const rules = rulesOf(collection);
       return { name, rules, publicRead: access.bypass && readScope(rules.read, anonymous) === "all" };
