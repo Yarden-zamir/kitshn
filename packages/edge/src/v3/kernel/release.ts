@@ -386,13 +386,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     )
       changed();
     const now = Date.now();
-    const verdict = evaluateRule(
-      graph,
-      { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: plan.requirements },
-      now,
-    );
-    if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
-      throw new PluginError("passkey", "Confirm with your passkey.");
+    const policy = (passkey: boolean) =>
+      evaluateRule(graph, { caller: caller.memberId, passkey, requirements: plan.requirements }, now);
+    const actual = policy(caller.passkey ?? false);
+    const needsProof = actual.verdict === "refuse" && actual.reason === "missing" && actual.passkeyHelps;
+    if (needsProof && !inspectOnly) throw new PluginError("passkey", "Confirm with your passkey.");
+    // Proof can still leave a required Ask. Only inspection may check that hypothetical policy.
+    const verdict = needsProof ? policy(true) : actual;
     if (
       verdict.verdict === "refuse" ||
       (verdict.verdict === "ask" && (!plan.approvalId || (caller.noAsk && !inspectOnly)))
@@ -435,7 +435,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       )
         changed();
     }
-    return { graph, card, plan };
+    return { graph, card, plan, needsProof };
   }
   const owned = (caller: PluginCaller, input: Ref) => {
     const row = rowOf(input);
@@ -1160,7 +1160,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       if (!row || row.caller !== caller.memberId) return { state: "unavailable" };
       try {
         // Reading the bound approval through the same verifier as resume never spends it.
-        const { graph, card, plan } = verify(caller, row, true);
+        const { graph, card, plan, needsProof } = verify(caller, row, true);
         if (row.state === "staging" || row.state === "activating") {
           requireNoRetirement(input.cardId);
           if ((await jobSpecHash(snapshot(graph, card))) !== plan.before) return { state: "changed" };
@@ -1188,10 +1188,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
             if (plan.placeId !== PLACE_EDGE_ID && plan.retire && !plan.tunnelId) return { state: "changed" };
           }
         }
+        if (needsProof && row.state !== "confirmed") return { state: "caller-proof" };
         return { state: row.state, routedAt: row.routed_at };
       } catch (error) {
-        if (error instanceof PluginError)
-          return { state: error.code === "passkey" ? "caller-proof" : "changed" };
+        if (error instanceof PluginError) return { state: "changed" };
         throw error;
       }
     },
