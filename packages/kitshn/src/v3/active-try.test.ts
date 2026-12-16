@@ -285,8 +285,26 @@ describe("local test identities", () => {
   it("upgrades quota accounting and rolls back a failed import", async () => {
     await checkDiskQuotas(async () => {
       const preview = await startActiveTry({ ...options("use"), dataDir: join(dataDir, "quota") });
-      return { data: preview.site.data, close: preview.close };
+      return { data: preview.site.data, writeRow: preview.site.writeRow, close: preview.close };
     });
+  });
+
+  it("declines anonymous recovery before issuing a handle on plain HTTP", async () => {
+    const preview = await startActiveTry(options("anonymous"));
+    const origin = "http://127.0.0.1:" + preview.port;
+    try {
+      expect(await (await fetch(origin + "/_kitshn/me")).json()).not.toHaveProperty("recovery");
+      const response = await fetch(origin + "/_kitshn/recovery/init", {
+        method: "POST",
+        headers: { origin, "x-kitshn-requested": "1", "content-type": "application/json" },
+        body: JSON.stringify({ collection: "requests" }),
+      });
+      expect(response.status).toBe(501);
+      expect(response.headers.has("set-cookie")).toBe(false);
+      expect(await response.text()).toContain("HTTPS");
+    } finally {
+      await preview.close();
+    }
   });
 
   it.each(scenarios)("applies the shared policy to $identity", async (scenario) => {

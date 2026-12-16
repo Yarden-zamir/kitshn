@@ -577,6 +577,8 @@ export class SiteData {
               ? "This action cannot be verified."
               : "This action ID was used for different input.",
         };
+      if (request?.limit && !this.rateLimit(request.limit.buckets, request.limit.windowSec))
+        return { ok: false, reason: "rate-limited", windowSec: request.limit.windowSec };
       const id = change.id ?? crypto.randomUUID();
       if (this.getRow(collection, id) !== null) return { ok: false, reason: "exists" };
       if (this.#usage(collection).items >= MAX_ROWS_PER_COLLECTION)
@@ -1040,7 +1042,7 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);
   listRows: ActiveSiteBackend["listRows"] = async (query) => this.data.listRows(query);
   writeRow: ActiveSiteBackend["writeRow"] = async (write) => {
-    if (!write.request) return this.data.writeRow(write);
+    if (!write.request || write.change.kind !== "create") return this.data.writeRow(write);
     let result!: RowWriteResult;
     this.data.sql.transaction(() => {
       result = this.data.writeRow(write, () => {});

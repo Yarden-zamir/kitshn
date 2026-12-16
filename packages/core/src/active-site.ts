@@ -1537,7 +1537,11 @@ export interface ReceiptScope {
 }
 export interface RowWrite {
   readonly shape?: RowShape;
-  readonly request?: { scope: ReceiptScope; id: string };
+  readonly request?: {
+    scope: ReceiptScope;
+    id: string;
+    limit?: { buckets: readonly { key: string; max: number }[]; windowSec: number };
+  };
   readonly collection: string;
   readonly change: RowChange;
   readonly ifMatch: IfMatch | null;
@@ -1546,6 +1550,7 @@ export interface RowWrite {
 }
 
 export type RowWriteResult =
+  | { readonly ok: false; readonly reason: "rate-limited"; readonly windowSec: number }
   | { readonly ok: true; readonly row: SiteRow | null; readonly replayId?: string }
   | { readonly ok: false; readonly reason: "conflict"; readonly current: SiteRow | null }
   | { readonly ok: false; readonly reason: "refused" | "missing" | "exists" }

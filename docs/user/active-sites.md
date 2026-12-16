@@ -238,27 +238,45 @@ Use `prepareAdd()` before sending a create that you may need to verify. Store th
 
 ```js
 const pending = "todos.pending";
-async function submitTask(data) {
-  if (sessionStorage.getItem(pending)) throw new Error("Check the previous submission first.");
-  const action = await todos.prepareAdd();
-  sessionStorage.setItem(pending, JSON.stringify(action));
-  const proof = await todos.submit(data, action);
-  sessionStorage.removeItem(pending);
-  return proof.id;
+let sending = false;
+
+async function submitTask(data, retry = false) {
+  if (sending) throw new Error("Already sending.");
+  const saved = sessionStorage.getItem(pending);
+  if (retry !== Boolean(saved)) throw new Error("Check the previous submission first.");
+  sending = true;
+  try {
+    const action = saved ? JSON.parse(saved) : await todos.prepareAdd();
+    sessionStorage.setItem(pending, JSON.stringify(action));
+    const proof = await todos.submit(data, action);
+    sessionStorage.removeItem(pending);
+    return proof.id;
+  } catch (error) {
+    // A refused retry says nothing about the first attempt.
+    if (!saved && error instanceof kitshn.KitshnError &&
+        ((error.status >= 400 && error.status < 500) || error.code === "paused")) {
+      sessionStorage.removeItem(pending);
+    }
+    throw error;
+  } finally {
+    sending = false;
+  }
 }
 
 async function checkSubmission() {
   const saved = sessionStorage.getItem(pending);
-  if (!saved) return;
+  if (!saved || sending) return;
   const result = await todos.addStatus(JSON.parse(saved).id);
-  if (result.status === "committed") sessionStorage.removeItem(pending);
+  if (result.status === "committed" && sessionStorage.getItem(pending) === saved) {
+    sessionStorage.removeItem(pending);
+  }
   return result;
 }
 ```
 
-A committed result confirms creation and includes the original row ID. The row may have changed or been deleted since then. An identical retry with the same handle returns that ID without creating another row or submission event. Changed input is refused. An unknown result cannot establish whether the write landed. Verify the outcome before starting a new submission.
+A committed result confirms creation and includes the original row ID. The row may have changed or been deleted since then. An identical retry with the same handle returns that ID without creating another row or submission event. Changed input is refused. An unknown result cannot establish whether the write landed. If the result is unknown and you still have the original data, call `submitTask(originalData, true)` to reuse the handle. After expiry or loss of the original data, verify the outcome with the recipient. Once resolved, clear the handle with `sessionStorage.removeItem(pending)` before starting another submission.
 
-The handle belongs to one Site, origin, collection and signed-in leaf. Anonymous submissions require the same browser’s HttpOnly cookie. Current create permission is required. Handles expire seven days after issuance. A Site retains at most 20,000 receipts, and a full Site refuses new recoverable writes. Ordinary `add()` remains available without recovery.
+The handle belongs to one Site, origin, collection and signed-in leaf. Anonymous submissions require HTTPS and the same browser’s secure HttpOnly cookie. On a plain HTTP LAN or anonymous local preview, use ordinary `add()` if recovery is optional. Check `(await kitshn.me()).recovery` before offering recovery. Preparation, status and submission each allow 30 calls per visitor per collection per minute. Replays count toward the submission limit and leave the collection’s create quota unchanged. Current create permission is required. Handles expire seven days after issuance. A Site retains at most 20,000 receipts, and a full Site refuses new recoverable writes. Ordinary `add()` remains available without recovery.
 
 #### Page through open tasks
 

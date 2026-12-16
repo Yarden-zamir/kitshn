@@ -57,6 +57,7 @@ it("commits a single effect, survives a lost reply and does not recreate a delet
   expect(data.exportSite()?.rows).toHaveLength(0);
   expect(checkRequest(sql, owner, id, now)).toEqual({ status: "unknown" });
   submit();
+  sql.all("UPDATE site_receipt_state SET items=?", RECEIPT_LIMIT);
   const proof = checkRequest(sql, owner, id, now);
   expect(proof).toMatchObject({ status: "committed", result: { id: data.exportSite()?.rows[0]?.id } });
   expect(JSON.stringify(sql.all("SELECT * FROM site_receipts"))).not.toMatch(/private text|leaf-a/);

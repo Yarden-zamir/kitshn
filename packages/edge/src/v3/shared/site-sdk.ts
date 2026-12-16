@@ -225,7 +225,7 @@ export function collection(name) {
     addStatus: (id) => call("POST", "recovery/status", {collection:name,id}),
     submit(data, action, opts) {
       if (!action || typeof action.id !== "string") throw new Error("Prepare this submission first.");
-      return call("POST","recovery/create/"+enc(name),data,{...opts,headers:{...opts?.headers,"x-kitshn-request-id":action.id}});
+      return call("POST","recovery/create/"+enc(name)+(opts?.id ? "?id="+enc(opts.id) : ""),data,{...opts,headers:{...opts?.headers,"x-kitshn-request-id":action.id}});
     },
     add: (data, opts) => call("POST", path + (opts && opts.id ? "?id=" + enc(opts.id) : ""), data, opts),
     patch: (id, patch, opts) => call("PATCH", row(id), patch, opts),

@@ -432,6 +432,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
                 "invalid",
                 `The row ${change.id} is at version ${result.current?.version ?? "?"}, not ${ifVersion}.`,
               );
+            case "rate-limited":
+              throw new PluginError("invalid", "Collection create limit reached.");
             case "full":
             case "too-large":
             case "invalid":

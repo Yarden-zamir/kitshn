@@ -1,6 +1,6 @@
 // One behavior suite for the Worker, Bun and local try. The host supplies the identity and transport.
-import type { ActiveConfig } from "@kitshn/core/active-site";
-import { expect } from "vitest";
+import type { ActiveConfig, RowWrite, RowWriteResult } from "@kitshn/core/active-site";
+import { expect, vi } from "vitest";
 import type { SiteData } from "../src/v3/shared/site-data.ts";
 
 /** Recreate the previous storage layout before opening a database with the new adapter. */
@@ -11,7 +11,11 @@ export function removeUsageSchema(run: (statement: string) => void) {
 }
 
 export async function checkDiskQuotas(
-  open: () => Promise<{ data: SiteData; close(): Promise<void> | void }>,
+  open: () => Promise<{
+    data: SiteData;
+    writeRow(write: RowWrite): Promise<RowWriteResult>;
+    close(): Promise<void> | void;
+  }>,
 ) {
   const legacy = await open();
   try {
@@ -58,6 +62,23 @@ export async function checkDiskQuotas(
       reason: "invalid",
     });
     expect(count()).toBe(2);
+    const scope = { collection: "items", site: "board", origin: "https://board.example.com", actor: "a" };
+    const request = { scope, id: data.issueRequest(scope).id };
+    const write = { ...base, request, change: { kind: "create", id: "third", data: {} } } as const;
+    const broadcast = vi.spyOn(data, "rowCreated");
+    data.sql.all(
+      "CREATE TRIGGER fail_receipt BEFORE INSERT ON site_receipts BEGIN SELECT RAISE(ABORT,'receipt failed'); END",
+    );
+    await expect(db.writeRow(write)).rejects.toThrow("receipt failed");
+    expect(data.getRow("items", "third")).toBeNull();
+    expect(count()).toBe(2);
+    expect(broadcast).not.toHaveBeenCalled();
+    data.sql.all("DROP TRIGGER fail_receipt");
+    expect(await db.writeRow(write)).toMatchObject({ ok: true, row: { id: "third" } });
+    expect(await db.writeRow(write)).toMatchObject({ ok: true, replayId: "third" });
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    broadcast.mockRestore();
+    expect(data.writeRow({ ...base, change: { kind: "delete", id: "third" } }).ok).toBe(true);
     expect(data.writeRow({ ...base, change: { kind: "delete", id: "second" } }).ok).toBe(true);
     expect(count()).toBe(1);
     expect(data.recordUpload({ ...data.getUpload("file")!, id: "second" }, 9)).toBe("quota");
@@ -169,6 +190,8 @@ export async function checkSite(
       await call("recovery/status", 200, "POST", JSON.stringify({ id: action.id, collection: "notes" })),
     ).toEqual(ack);
   }
+  if (!owner)
+    await call("recovery/status", denied, "POST", JSON.stringify({ collection: "notes", id: "unknown" }));
   // The create rule must still refuse the second request before the one-attempt limit applies.
   for (let i = 0; i < 2; i++) await call("data/locked", denied, "POST");
   if (identity === "anonymous") {
