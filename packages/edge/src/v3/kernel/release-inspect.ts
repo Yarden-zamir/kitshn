@@ -1,0 +1,223 @@
+import {
+  cardTarget,
+  roomTarget,
+  evaluateRule,
+  PLACE_EDGE_ID,
+  type AskId,
+  type CardId,
+  type ReleaseProgress,
+} from "@kitshn/core";
+import { PluginError, type PluginCaller } from "../plugins/contract.ts";
+import type { DeployPluginConfig } from "./deploy.ts";
+import { reusable } from "./op.ts";
+import { loadGraph } from "./graph.ts";
+import { routeEvidence, activeSiteRevision, type ReleaseRow } from "./release-store.ts";
+import { getAsk } from "../db/store.ts";
+import { decodeSpec } from "./asks.ts";
+import { dropMatches, releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
+
+type Query = { cardId?: CardId; requestId?: string };
+export function inspectReleases(
+  sql: SqlStorage,
+  caller: PluginCaller,
+  input: Query,
+  reference: string | null,
+  askKey: Uint8Array,
+  config: Pick<DeployPluginConfig, "validateHostnames" | "zoneRequirements">,
+) {
+  if (caller.cause || caller.preview) return [];
+  const graph = loadGraph(sql);
+  const result: ReleaseProgress[] = [];
+  function approvalState(id: AskId, fallback: ReleaseProgress["state"]): ReleaseProgress["state"] {
+    const ask = getAsk(sql, id);
+    if (!ask) return "expired";
+    if (ask.state === "denied") return "denied";
+    const spec = decodeSpec(ask.spec);
+    if (spec.usedAt !== null || spec.revoked || spec.superseded) return "changed";
+    const now = Date.now();
+    if (ask.expiresAt <= now) return "expired";
+    if (ask.state === "approved" && !reusable(graph, ask, spec.requirements, now)) return "changed";
+    return fallback;
+  }
+  const member = caller.memberId;
+  const canSee = (card: CardId) =>
+    graph.cards.has(card) &&
+    evaluateRule(
+      graph,
+      {
+        caller: member,
+        passkey: caller.passkey ?? false,
+        requirements: [{ ...cardTarget(card), level: "control", op: "release.deploy" }],
+      },
+      Date.now(),
+    ).verdict !== "refuse";
+  const matches = (card: CardId | null, id: string) =>
+    (!input.cardId || card === input.cardId) && (!input.requestId || id === input.requestId);
+  const seen = new Set<string>();
+  function add(row: ReleaseRow | undefined, drop: DropRow | undefined) {
+    const cardId = row?.card_id ?? drop?.card_id ?? null;
+    const requestId = row?.request_id ?? drop!.request_id;
+    if (!matches(cardId, requestId)) return;
+    if (drop && drop.principal !== releasePrincipal(graph, member, drop.binding)) return;
+    const draft = drop?.draft ? (JSON.parse(drop.draft) as Draft) : null;
+    const card = cardId ? graph.cards.get(cardId) : null;
+    if (cardId ? !card : !draft || !graph.rooms.has(draft.roomId)) return;
+    const plan = row
+      ? (JSON.parse(row.plan) as {
+          retire?: unknown;
+          managesData?: boolean;
+          principal?: string;
+          preview: boolean;
+          repoId: string | null;
+          placeId: CardId;
+          approvalId: AskId | null;
+          cancelled?: boolean;
+          roomId: string;
+        })
+      : null;
+    if (
+      plan &&
+      (plan.preview !== caller.preview || plan.repoId !== (caller.oidcRepoId ?? null) || plan.cancelled)
+    )
+      return;
+    if (plan?.principal && row && plan.principal !== releasePrincipal(graph, member, row.manifest)) return;
+    if (!plan && caller.oidcRepoId) return;
+    if (!input.requestId && row?.state === "confirmed") return;
+    const key = JSON.stringify([cardId, requestId]);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const target = cardId
+      ? { ...cardTarget(cardId), op: "release.deploy" }
+      : { ...roomTarget(draft!.roomId), op: "card.create" };
+    const verdict = evaluateRule(
+      graph,
+      { caller: member, passkey: caller.passkey ?? false, requirements: [{ ...target, level: "control" }] },
+      Date.now(),
+    );
+    if (verdict.verdict === "refuse") {
+      if (verdict.reason === "missing" && verdict.passkeyHelps) {
+        if (input.requestId) throw new PluginError("passkey", "Confirm with your passkey to continue.");
+        result.push({
+          requestId,
+          cardId: null,
+          revision: null,
+          state: "locked",
+          askId: null,
+          source: "client",
+          name: "Site deployment",
+          total: 0,
+          routedAt: null,
+          manifestDigest: null,
+        });
+      }
+      return;
+    }
+    let state: ReleaseProgress["state"] = row?.state ?? (cardId ? "deploy" : "create");
+    const askId = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
+    if (row && !row.current && row.state !== "staging" && row.state !== "activating") state = "superseded";
+    else if (
+      row?.current &&
+      card &&
+      (plan?.retire || plan?.managesData || plan?.placeId !== PLACE_EDGE_ID) &&
+      row.state !== "confirmed" &&
+      routeEvidence(graph, card.id, Date.now()) !== row.activated
+    )
+      state = "changed";
+    else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
+    else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
+    else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";
+    else if (askId && !row?.current) state = approvalState(askId, state);
+    if (draft?.siteDrop.hostname && cardId && state !== "superseded") {
+      const hostnames = [draft.siteDrop.hostname];
+      const requirements = config.zoneRequirements?.({ cardId, hostnames }, "release.deploy") ?? [];
+      const zone = evaluateRule(
+        graph,
+        { caller: member, passkey: caller.passkey ?? false, requirements },
+        Date.now(),
+      );
+      if (zone.verdict === "refuse" && !(zone.reason === "missing" && zone.passkeyHelps)) state = "changed";
+      try {
+        config.validateHostnames?.(cardId, hostnames);
+      } catch (error) {
+        if (!(error instanceof PluginError)) throw error;
+        state = "changed";
+      }
+    }
+    if (!input.requestId && (state === "confirmed" || state === "superseded")) return;
+    result.push({
+      cardId,
+      requestId,
+      revision: row?.revision ?? null,
+      state,
+      askId,
+      source:
+        draft?.siteDrop.source ??
+        (plan?.repoId ? "workflow" : plan?.placeId === PLACE_EDGE_ID ? "client" : "machine"),
+      name: card?.name ?? draft!.name,
+      total: draft?.siteDrop.files.length ?? 0,
+      routedAt: row?.routed_at ?? null,
+      manifestDigest: row?.manifest ?? null,
+      ...(input.requestId && draft ? { draft } : {}),
+    });
+  }
+  for (const drop of sql.exec<DropRow>(
+    "SELECT * FROM site_drops WHERE caller=? AND draft IS NOT NULL AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) ORDER BY created DESC LIMIT 50",
+    member,
+    input.requestId ?? null,
+    input.requestId ?? null,
+    input.cardId ?? null,
+    input.cardId ?? null,
+  )) {
+    const row = sql
+      .exec<ReleaseRow>(
+        "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE caller=? AND card_id=? AND request_id=?",
+        member,
+        drop.card_id,
+        drop.request_id,
+      )
+      .toArray()[0];
+    add(row, drop);
+  }
+  for (const row of sql.exec<ReleaseRow>(
+    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
+    member,
+    input.requestId ?? null,
+    input.requestId ?? null,
+    input.cardId ?? null,
+    input.cardId ?? null,
+    input.requestId ?? null,
+  ))
+    add(row, undefined);
+  // Releases take precedence. The Ask may still be unused until activation.
+  if (
+    !result.length &&
+    reference &&
+    input.cardId &&
+    input.requestId &&
+    !sql.exec("SELECT 1 FROM site_drops WHERE caller=? AND request_id=?", member, input.requestId).toArray()
+      .length &&
+    canSee(input.cardId)
+  ) {
+    const ask = sql
+      .exec<{ id: AskId }>(
+        "SELECT id FROM asks WHERE caller=? AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')=? ORDER BY created_at DESC LIMIT 1",
+        member,
+        reference,
+      )
+      .toArray()[0];
+    if (ask)
+      result.push({
+        cardId: input.cardId,
+        requestId: input.requestId,
+        revision: null,
+        state: approvalState(ask.id, "deploy"),
+        askId: ask.id,
+        source: caller.oidcRepoId ? "workflow" : "client",
+        name: graph.cards.get(input.cardId)!.name,
+        total: 0,
+        routedAt: null,
+        manifestDigest: null,
+      });
+  }
+  return result;
+}

@@ -11,7 +11,7 @@ export async function callPluginOpWithPasskey(
   name: PluginOpName,
   input: unknown,
   bytes: Blob | null = null,
-  opts: Pick<CallOpOptions, "intent" | "passkey" | "interactive"> = {},
+  opts: Pick<CallOpOptions, "intent" | "passkey" | "interactive" | "silent"> = {},
 ): Promise<PluginOpResult> {
   const keyed = { interactive: true, ...opts, passkey: true };
   if (opts.passkey === true) return callPluginOp(name, input, bytes, keyed);

@@ -1,3 +1,4 @@
+import { useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
 import { cardLook, isMachineCard } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
@@ -526,7 +527,7 @@ export interface GhostTileProps {
  * already filled. No live frame: a frame would load again and flash blank in the hand.
  */
 export function GhostTile({ card, span, display, siteMeta, className, children }: GhostTileProps) {
-  const face = cardFace(card);
+  const face = useSiteFace(card);
   const site = useTileSite(card.id, face.address, span, display, siteMeta, false);
   return (
     <div
@@ -555,7 +556,7 @@ const below = (element: Element) => {
 export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const { card, roomId, rect, activity, onPointerDown, onResizeStart, onOpen, onMenu } = props;
   const liveZoom = props.liveZoom ?? true;
-  const face = cardFace(card);
+  const face = useSiteFace(card);
   const site = useTileSite(
     card.id,
     face.address,

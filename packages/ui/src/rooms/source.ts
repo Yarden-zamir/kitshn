@@ -62,6 +62,7 @@ export interface RoomsSnapshot {
   readonly connections?: Readonly<Record<string, MachineConnection>>;
   readonly siteStorageBound?: boolean;
   readonly graph: GraphInput;
+  readonly reservedSites?: readonly string[];
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
@@ -120,6 +121,7 @@ export interface ReviewedWire {
 export interface RoomsSource {
   readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
   readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
+  readonly release?: typeof callPluginOpWithPasskey;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
@@ -199,6 +201,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
         ),
       }
     : {}),
+  reservedSites: state.reservedSites ?? [],
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   viewer: state.viewer,
@@ -271,6 +274,7 @@ async function myAskViews(): Promise<readonly AskView[]> {
 
 export const httpRoomsSource: RoomsSource = {
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
+  release: callPluginOpWithPasskey,
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);

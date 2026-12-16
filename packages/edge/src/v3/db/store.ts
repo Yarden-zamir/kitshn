@@ -1275,6 +1275,7 @@ export const EXPORT_EXCLUDED = [
   "job_causes",
   "value_expiry_state",
   "command_receipts",
+  "site_drops",
   "site_releases",
   "site_heads",
 ] as const satisfies ReadonlyArray<TableName>;

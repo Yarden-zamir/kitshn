@@ -1,6 +1,11 @@
 // A release records the approved intent before dispatch. The client resends the manifest at activation,
 // so the command record holds digests and resource identities, never hook inputs or header values.
 import {
+  askBinding,
+  dropManifest,
+  SiteHostnameSchema,
+  SiteDropSchema,
+  SiteArtifactFileSchema,
   EVERYONE_MEMBER_ID,
   PLACE_EDGE_ID,
   RELEASE_TAG,
@@ -34,13 +39,13 @@ import {
   hasActiveFeatures,
   ActiveConfigSchema,
   SiteSpaSchema,
-  RESERVED_UPLOAD_PREFIX,
-  UPLOADS_DIR,
   machineDataProblem,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { isRelativePath, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import { siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
 import { Schema } from "effect";
+import { inspectReleases } from "./release-inspect.ts";
+import { fileProblem, releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginCaller } from "../plugins/contract.ts";
 import {
@@ -53,7 +58,7 @@ import {
 } from "../plugins/cf-app.ts";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
-import { callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
+import { askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
@@ -70,24 +75,13 @@ import {
   type ReleaseRow,
 } from "./release-store.ts";
 
-const Digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
-const File = Schema.Struct({
-  path: Schema.String.check(Schema.isMaxLength(512)),
-  sha256: Digest,
-  contentType: Schema.String.check(Schema.isPattern(/^[ -~]{1,200}$/)),
-});
+const File = SiteArtifactFileSchema;
 const Manifest = Schema.Struct({
   key: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/)),
   move: Schema.Boolean,
   commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{7,40}$/))),
   files: Schema.Array(File).check(Schema.isMinLength(1)),
-  hostnames: Schema.optionalKey(
-    Schema.Array(
-      Schema.String.check(
-        Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
-      ),
-    ).check(Schema.isMaxLength(5)),
-  ),
+  hostnames: Schema.optionalKey(Schema.Array(SiteHostnameSchema).check(Schema.isMaxLength(5))),
   runsOn: Schema.optionalKey(RunOnTargetSchema),
   active: Schema.optionalKey(ActiveConfigSchema),
   spa: Schema.optionalKey(SiteSpaSchema),
@@ -105,6 +99,9 @@ type Ref = typeof Ref.Type;
 const Ref = Schema.Struct(ref);
 type Retirement = RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string };
 interface Plan {
+  mapDrop?: boolean;
+  principal?: string;
+  cancelled?: boolean;
   fallback?: string;
   routedService?: string | null;
   placeId: CardId;
@@ -138,6 +135,8 @@ interface ReleaseConfig extends DeployPluginConfig {
 function changed(): never {
   throw new PluginError("refused", "The release, authority or predecessor changed. Plan a new release.");
 }
+const hostlessStatic = (plan: Plan) =>
+  plan.placeId === PLACE_EDGE_ID && !plan.hostnames.length && !plan.retire && !plan.managesData;
 const planOf = (row: ReleaseRow) => JSON.parse(row.plan) as Plan;
 const identity = (row: ReleaseRow) => ({
   revision: row.revision,
@@ -153,23 +152,8 @@ const gate = { level: "control" as const, gate: "handler" as const, requires: ()
 const OP = "release.deploy";
 
 function validateFiles(files: Manifest["files"]) {
-  if (new TextEncoder().encode(JSON.stringify(files)).length > 1024 * 1024)
-    throw new PluginError("invalid", "The Site file manifest exceeds 1 MiB.");
-  let previous = "";
-  for (const { path } of files) {
-    if (
-      path <= previous ||
-      !isRelativePath(path) ||
-      path.split("/").some((segment) => segment.startsWith(".")) ||
-      path.startsWith(RESERVED_UPLOAD_PREFIX) ||
-      path.startsWith(UPLOADS_DIR)
-    )
-      throw new PluginError(
-        "invalid",
-        "Use unique, sorted, visible Site paths outside reserved directories.",
-      );
-    previous = path;
-  }
+  const problem = fileProblem(files);
+  if (problem) throw new PluginError("invalid", problem);
 }
 
 function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
@@ -340,7 +324,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     const { graph, card } = getCard(caller, row.card_id);
     const plan = planOf(row);
     if (
+      plan.cancelled ||
       row.caller !== caller.memberId ||
+      (plan.principal !== undefined &&
+        plan.principal !== releasePrincipal(graph, caller.memberId, row.manifest)) ||
       caller.preview !== plan.preview ||
       (caller.oidcRepoId ?? null) !== plan.repoId ||
       tunnelOf(graph, plan.placeId) !== plan.tunnelId ||
@@ -357,6 +344,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: plan.requirements },
       now,
     );
+    if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
+      throw new PluginError("passkey", "Confirm with your passkey.");
     if (verdict.verdict === "refuse" || (verdict.verdict === "ask" && (!plan.approvalId || caller.noAsk)))
       changed();
     if (plan.approvalId) {
@@ -364,6 +353,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       if (!ask || ask.state !== "approved" || (!row.current && ask.expiresAt <= now)) changed();
       const spec = decodeSpec(ask.spec);
       if (
+        (!row.current && spec.usedAt !== null) ||
         !spec.answer ||
         spec.revoked ||
         spec.superseded ||
@@ -405,6 +395,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
   function stage(caller: PluginCaller, input: Ref) {
     const row = owned(caller, input);
     if (row.state !== "staging") changed();
+    if (planOf(row).mapDrop && activeSiteRevision(sql, row.card_id) !== "") changed();
     return row;
   }
   async function deploy(caller: PluginCaller, cardId: CardId, id: string | undefined, manifest: Manifest) {
@@ -446,14 +437,36 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     }
     const { graph, card } = getCard(caller, cardId);
     const need: Requirement = { ...cardTarget(cardId), level: "control", op: OP };
-    if (
-      evaluateRule(
-        graph,
-        { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [need] },
-        Date.now(),
-      ).verdict === "refuse"
-    )
+    const control = evaluateRule(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [need] },
+      Date.now(),
+    );
+    if (control.verdict === "refuse") {
+      if (control.reason === "missing" && control.passkeyHelps)
+        throw new PluginError("passkey", "Confirm with your passkey.");
       changed();
+    }
+    const drop = id ? findDrop(sql, caller.memberId, id) : undefined;
+    if (drop) {
+      if (
+        card.placeId !== PLACE_EDGE_ID ||
+        !drop.draft ||
+        drop.card_id !== cardId ||
+        card.roomId !== drop.room ||
+        head !== "" ||
+        caller.preview ||
+        caller.oidcRepoId ||
+        caller.cause
+      )
+        changed();
+      const draft = JSON.parse(drop.draft) as Draft;
+      if (
+        canonicalJson(dropManifest(draft.siteDrop)) !== canonicalJson(manifest) ||
+        !dropMatches(graph, drop, draft, await config.askKey(), card)
+      )
+        changed();
+    }
     requireNoRetirement(cardId);
     const placeId = target(config, graph, card, caller, manifest);
     const body = capabilityConfig(card, "workload");
@@ -513,6 +526,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
     const plan: Plan = {
+      principal: releasePrincipal(graph, caller.memberId, digest),
       ...(fallback ? { fallback } : {}),
       managesData: manifest.active !== undefined,
       previousMachineSite:
@@ -548,15 +562,47 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
             ],
     };
     const repoRun = repoRunOf(graph, caller);
+    const key = await config.askKey();
+    const reference = id
+      ? await askBinding(key, "release.request", {
+          cardId,
+          id,
+          repo: plan.repoId,
+          preview: plan.preview,
+          principal: releasePrincipal(graph, caller.memberId, id),
+        })
+      : null;
     const gateResult = await gateDeployEnsure(
       storage,
       { memberId: caller.memberId, passkey: caller.passkey ?? false },
       {
         op: OP,
-        askKey: await config.askKey(),
+        askKey: key,
         requirements,
         now: Date.now(),
         deferUse: true,
+        ...(reference
+          ? {
+              onAsk: (ask: string) => {
+                sql.exec(
+                  "UPDATE asks SET spec=json_set(spec,'$.releaseRequest',?) WHERE id=? AND json_extract(spec,'$.releaseRequest') IS NULL",
+                  reference,
+                  ask,
+                );
+                if (
+                  drop &&
+                  !sql.exec(
+                    "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=? AND draft IS NOT NULL AND (ask_id IS NULL OR ask_id=?)",
+                    ask,
+                    caller.memberId,
+                    drop.request_id,
+                    ask,
+                  ).rowsWritten
+                )
+                  changed();
+              },
+            }
+          : {}),
         text: `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
         bind: { plan, digest, requestId: id ?? null },
         ...(repoRun ? { repoRun } : {}),
@@ -568,6 +614,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     );
     // A new approval after expiry must not resume the old approval's staging row.
     plan.approvalId = gateResult.approvalId ?? null;
+    if (drop) {
+      const current = findDrop(sql, caller.memberId, drop.request_id);
+      if (!current?.draft || (current.ask_id && current.ask_id !== plan.approvalId)) changed();
+    }
     const requestId = id ?? "local-" + (await jobSpecHash({ digest, plan }));
     const fresh = getCard(caller, cardId);
     if (snapshot(fresh.graph, fresh.card) !== before) changed();
@@ -576,6 +626,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       new Date().toISOString().replaceAll(/[^0-9]/g, "") +
       "-" +
       crypto.randomUUID().replaceAll("-", "").slice(0, 22);
+    if (drop) plan.mapDrop = true;
     const staged = storage.transactionSync(() => {
       sql.exec(
         "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan,files) VALUES (?,?,?,?,?,'staging',?,?) ON CONFLICT(caller,card_id,request_id) DO NOTHING",
@@ -603,17 +654,23 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     return staged;
   }
 
-  async function ready(row: ReleaseRow, manifest: Manifest) {
+  async function outstanding(row: ReleaseRow, files: Manifest["files"]) {
     if (!bucket) throw new PluginError("offline", "No release bucket.");
     const prefix = revisionPrefix(row.card_id, row.revision);
-    const missing = new Set(manifest.files.map((file) => prefix + file.path));
+    const missing = new Set(files.map((file) => prefix + file.path));
     let cursor: string | undefined;
     do {
       const page = await bucket.list({ prefix, ...(cursor ? { cursor } : {}) });
       for (const object of page.objects) if (!missing.delete(object.key)) changed();
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
-    if (missing.size) throw new PluginError("invalid", `The release still needs ${missing.size} files.`);
+    return files.filter((file) => missing.has(prefix + file.path));
+  }
+  async function ready(row: ReleaseRow, manifest: Manifest) {
+    const missing = await outstanding(row, manifest.files);
+    if (missing.length) throw new PluginError("invalid", `The release still needs ${missing.length} files.`);
+    if (!bucket) throw new PluginError("offline", "No release bucket.");
+    const prefix = revisionPrefix(row.card_id, row.revision);
     // Read the verified config objects once, before switching the pointer. Never fetch them on a page view.
     const rules: Record<string, string> = {};
     for (const name of ["_headers", "_redirects"]) {
@@ -750,10 +807,18 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       );
       const after = loadGraph(sql);
       const activated = routeEvidence(after, card.id, now);
+      sql.exec(
+        "UPDATE site_drops SET draft=NULL WHERE caller=? AND request_id=? AND card_id=?",
+        row.caller,
+        row.request_id,
+        row.card_id,
+      );
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
       sql.exec("UPDATE site_releases SET current=0 WHERE card_id=? AND current=1", card.id);
       sql.exec(
-        "UPDATE site_releases SET current=1,state='routing',files=NULL,plan=?,activated=?,socket=? WHERE revision=?",
+        "UPDATE site_releases SET current=1,state=?,data_ready=?,files=NULL,plan=?,activated=?,socket=? WHERE revision=?",
+        hostlessStatic(plan) ? "confirmed" : "routing",
+        plan.managesData ? 0 : 1,
         JSON.stringify({ ...plan, ...rules }),
         activated,
         socket,
@@ -776,6 +841,20 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     }
     const { plan, card } = verify(caller, row);
     if (!row.current) changed();
+    // A static edge Site saved without a link has no provider route to observe.
+    if (hostlessStatic(plan)) {
+      if (row.state === "confirmed") {
+        // A previous release may have owned an address that now needs removal.
+        if (!plan.mapDrop) await config.scheduleReconcile();
+        return outcome(row);
+      }
+      sql.exec(
+        "UPDATE site_releases SET state='confirmed',data_ready=1 WHERE revision=? AND current=1 AND state='routing'",
+        row.revision,
+      );
+      notify();
+      return outcome(rowOf(input));
+    }
     const routed = (state: ReleaseRow) => state.routed_at !== null && Date.now() - state.routed_at < 60000;
     if (!routed(row)) {
       if (!row.data_ready) {
@@ -784,7 +863,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         sql.exec("UPDATE site_releases SET data_ready=1 WHERE revision=?", row.revision);
       }
       await config.scheduleReconcile();
-      return { ...outcome(row), state: "routing" };
+      return outcome(owned(caller, input));
     }
     const check = () => {
       const live = rowOf(input);
@@ -849,10 +928,152 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     return outcome(rowOf(input));
   }
 
+  // Cancellation and replacement fence activation, including an activation already awaiting R2.
+  async function stopDrop(caller: PluginCaller, requestId: string, replacement?: typeof SiteDropSchema.Type) {
+    const key = replacement ? await config.askKey() : null;
+    const graph = loadGraph(sql);
+    const drop = findDrop(sql, caller.memberId, requestId);
+    if (!drop?.draft || caller.preview || caller.oidcRepoId || caller.cause) changed();
+    if (drop.principal !== releasePrincipal(graph, caller.memberId, drop.binding)) changed();
+    const draft = JSON.parse(drop.draft) as Draft;
+    if (replacement) {
+      if (
+        !drop.card_id ||
+        activeSiteRevision(sql, drop.card_id) !== "" ||
+        draft.siteDrop.hostname !== replacement.hostname ||
+        draft.siteDrop.source !== replacement.source ||
+        findDrop(sql, caller.memberId, replacement.requestId)
+      )
+        changed();
+      const { card } = getCard(caller, drop.card_id);
+      const hostnames = replacement.hostname ? [replacement.hostname] : [];
+      const verdict = evaluateRule(
+        graph,
+        {
+          caller: caller.memberId,
+          passkey: caller.passkey ?? false,
+          requirements: [
+            { ...cardTarget(card.id), level: "control", op: OP },
+            ...(config.zoneRequirements?.({ cardId: card.id, hostnames }, OP) ?? []),
+          ],
+        },
+        Date.now(),
+      );
+      if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
+        throw new PluginError("passkey", "Confirm with your passkey.");
+      if (verdict.verdict === "refuse" || !dropMatches(graph, drop, draft, key!, card)) changed();
+      config.validateHostnames?.(card.id, hostnames);
+      validateFiles(replacement.files);
+    }
+    const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;
+    const pending = ask?.state === "pending" && ask.expiresAt > Date.now();
+    storage.transactionSync(() => {
+      if (pending) store.decideAsk(sql, ask.id, "denied");
+      else if (ask?.state === "approved" && decodeSpec(ask.spec).usedAt === null)
+        sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", ask.id);
+      sql.exec(
+        "UPDATE site_drops SET draft=NULL WHERE caller=? AND request_id=?",
+        caller.memberId,
+        requestId,
+      );
+      sql.exec(
+        "UPDATE site_releases SET plan=json_set(plan,'$.cancelled',1), files=NULL WHERE caller=? AND request_id=? AND card_id=? AND state='staging'",
+        caller.memberId,
+        requestId,
+        drop.card_id,
+      );
+      if (replacement)
+        sql.exec(
+          "INSERT INTO site_drops(caller,request_id,room,audience,binding,draft,created,card_id,principal) VALUES(?,?,?,?,?,?,?,?,?)",
+          caller.memberId,
+          replacement.requestId,
+          drop.room,
+          drop.audience,
+          drop.binding,
+          JSON.stringify({ ...draft, siteDrop: replacement }),
+          Date.now(),
+          drop.card_id,
+          drop.principal,
+        );
+    });
+    if (pending)
+      config.publish([
+        {
+          event: { type: "ask.answered", askId: ask.id as AskId, state: "denied" },
+          to: askAudience(graph, ask, Date.now()),
+        },
+      ]);
+    notify();
+    return { cardId: drop.card_id };
+  }
+
   const inFlight = new Set<CardId>();
   return {
     kind: "release",
     ops: {
+      inspect: callOp({
+        description:
+          "Inspect your Site drops, approvals and releases. Supply a request ID for the original static recipe.",
+        level: "control",
+        read: "caller",
+        requires: () => [],
+        input: Schema.Struct({
+          cardId: Schema.optionalKey(CardIdSchema),
+          requestId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+        }),
+        output: Schema.Unknown,
+        async run({ caller }, input) {
+          const { cardId, requestId: id } = input;
+          const key = await config.askKey();
+          const reference =
+            cardId && id
+              ? await askBinding(key, "release.request", {
+                  principal: releasePrincipal(loadGraph(sql), caller.memberId, id),
+                  cardId,
+                  id,
+                  repo: caller.oidcRepoId ?? null,
+                  preview: caller.preview,
+                })
+              : null;
+          return inspectReleases(sql, caller, input, reference, key, config);
+        },
+      }),
+      missing: callOp({
+        description:
+          "Check a staged edge release and list up to 100 missing paths and expected digests. Activate only after the count reaches zero.",
+        level: "control",
+        read: "caller",
+        requires: () => [],
+        input: Ref,
+        output: Schema.Unknown,
+        async run({ caller }, input) {
+          const row = stage(caller, input);
+          if (planOf(row).placeId !== PLACE_EDGE_ID)
+            throw new PluginError("invalid", "Check the full bundle in the original machine Session.");
+          const files = await outstanding(row, JSON.parse(row.files!));
+          stage(caller, input);
+          return { count: files.length, files: files.slice(0, 100) };
+        },
+      }),
+      cancel: callOp({
+        description: "Stop a map drop before activation. Keep the Card and already staged bytes.",
+        ...gate,
+        input: Schema.Struct({ requestId: Schema.String }),
+        output: Schema.Unknown,
+        async run({ caller }, { requestId }) {
+          return stopDrop(caller, requestId);
+        },
+      }),
+      revise: callOp({
+        description:
+          "Replace a pending map draft on the same Card. A new release requires fresh authorization.",
+        ...gate,
+        input: Schema.Struct({ requestId: Schema.String, siteDrop: SiteDropSchema }),
+        output: Schema.Unknown,
+        async run({ caller }, { requestId, siteDrop }) {
+          return stopDrop(caller, requestId, siteDrop);
+        },
+      }),
       deploy: callOp({
         description: "Authorize an immutable Site release. Reuse the request id to recover its state.",
         ...gate,

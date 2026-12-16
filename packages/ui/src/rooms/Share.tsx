@@ -766,7 +766,11 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               </p>
             )
           )}
-          <Address graph={graph} target={target} committed={committed} />
+          {target.targetKind === "card" && snapshot.siteReleases[target.targetId]?.state === "routing" ? (
+            <p className="share-note">Kitshn is checking this Site’s address. You can share access now.</p>
+          ) : (
+            <Address graph={graph} target={target} committed={committed} />
+          )}
           {canInvite && (
             <details>
               <summary>Manage access</summary>

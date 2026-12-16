@@ -9,10 +9,9 @@ import {
   matchDropPayload,
   registerDropHandler,
 } from "./matchers.ts";
-import { uploadNotice } from "../../lib/plugin-op.ts";
-import { DropFailed } from "./deploy.ts";
+
 import { takeDataTransfer } from "./take.ts";
-import { planDrop } from "./pipeline.ts";
+import { demoDropOps, DEMO_DROP, planDrop } from "./pipeline.ts";
 import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
 import { composePorts, parseEnv } from "./text.ts";
@@ -68,6 +67,7 @@ function fakeOps(answers: Record<string, unknown> = {}) {
   const calls: Call[] = [];
   const bundles: Blob[] = [];
   let next = 0;
+  let missing: unknown[] = [];
   const ops: DropOps = {
     kernel: (async (name: string, input: unknown) => {
       calls.push({ name, input });
@@ -81,7 +81,15 @@ function fakeOps(answers: Record<string, unknown> = {}) {
     }) as DropOps["kernel"],
     plugin: async (name, input, bytes) => {
       calls.push({ name, input, bytes: bytes ?? null });
-      const answer = answers[name] ?? {};
+      if (name === "release.deploy") missing = (input as { manifest: { files: unknown[] } }).manifest.files;
+      const release =
+        name === "release.missing"
+          ? { count: missing.length, files: missing }
+          : name === "release.deploy"
+            ? { state: "staging", revision: "v1" }
+            : { state: "routing" };
+      if (name === "release.upload") missing = [];
+      const answer = answers[name] ?? release;
       if (answer instanceof Error) return { ok: false, error: { code: "internal", message: answer.message } };
       return {
         ok: true,
@@ -192,7 +200,7 @@ describe("files", () => {
     expect(site.id).toBe("files:site");
     const { ops, calls } = fakeOps();
     await site.run(input(site), ops);
-    expect(await calls[1]?.bytes?.text()).toBe(html);
+    expect(await calls.find((c) => c.name === "release.upload")?.bytes?.text()).toBe(html);
     for (const bad of [
       header + "%zz",
       header + "a".repeat(1_048_576),
@@ -229,9 +237,16 @@ describe("files", () => {
     expect(site.defaultTitle).toBe("landing");
     const { ops, calls } = fakeOps();
     await site.run(input(site), ops);
-    expect(calls.map((each) => each.name)).toEqual(["card.create", "files.publish"]);
+    expect(calls.map((each) => each.name)).toEqual([
+      "card.create",
+      "release.deploy",
+      "release.upload",
+      "release.activate",
+    ]);
     expect(calls[0]?.input).toMatchObject({ capabilities: { workload: { driver: "site" } } });
-    expect(calls[1]?.input).toMatchObject({ path: "index.html", contentType: "text/html; charset=utf-8" });
+    expect(calls[1]?.input).toMatchObject({
+      manifest: { files: [{ path: "index.html", contentType: "text/html; charset=utf-8" }] },
+    });
   });
 
   it("suggests an address from the current Site name and a visible zone, never as a default", async () => {
@@ -265,7 +280,7 @@ describe("files", () => {
     const site = await pick(payload, "files:site");
     const { ops, calls } = fakeOps();
     await site.run(input(site), ops);
-    const html = await calls[1]!.bytes!.text();
+    const html = await calls.find((c) => c.name === "release.upload")!.bytes!.text();
     expect(html).toContain("<h1>Title</h1>");
     expect(html).toContain("<li><strong>two</strong></li>");
   });
@@ -329,36 +344,30 @@ describe("files", () => {
     await site.run(input(site), ops);
     expect(
       calls
-        .filter((each) => each.name === "files.publish")
+        .filter((each) => each.name === "release.upload")
         .map((each) => (each.input as { path: string }).path),
-    ).toEqual(["index.html", "about.html"]);
+    ).toEqual(["about.html", "index.html"]);
   });
 
-  it("takes back the card of a failed upload, so a retry makes no duplicate", async () => {
+  it("keeps the Card after an interrupted release and offers Activity recovery", async () => {
     const site = await pick(folder("blog", file("index.html")), "files:site");
-    const failing = fakeOps({ "files.publish": new Error("R2 is down.") });
-    await expect(site.run(input(site), failing.ops)).rejects.toThrow("R2 is down.");
-    expect(failing.calls.map((each) => each.name)).toEqual(["card.create", "files.publish", "card.delete"]);
-    expect(failing.calls[2]?.input).toEqual({ cardId: "card1" });
-
-    // A card that does not go is named, so the dialog does not make it again.
-    const stuck = fakeOps({ "files.publish": new Error("R2 is down."), "card.delete": new Error("no") });
-    const error = await site.run(input(site), stuck.ops).catch((thrown: unknown) => thrown);
-    expect(error).toBeInstanceOf(DropFailed);
-    expect((error as DropFailed).leftCardIds).toEqual(["card1"]);
-    expect((error as DropFailed).message).toContain("card1");
+    const { calls, ops } = fakeOps({ "release.upload": new Error("R2 is down.") });
+    await expect(site.run(input(site), ops)).rejects.toMatchObject({
+      leftCardIds: ["card1"],
+      message: expect.stringContaining("Activity"),
+    });
+    expect(calls.map((c) => c.name)).toEqual(["card.create", "release.deploy", "release.upload"]);
   });
-
-  it("keeps the upload Ask alongside cleanup instructions when rollback fails", async () => {
+  it("leaves a demo drop editable without sending it to Activity", async () => {
     const site = await pick(folder("blog", file("index.html")), "files:site");
-    const { ops } = fakeOps({ "card.delete": new Error("no") });
-    const error = await site
-      .run(input(site), {
-        ...ops,
-        plugin: async () => ({ ok: false, askId: "a" as AskId }),
-      })
-      .catch((thrown: unknown) => thrown);
-    expect(uploadNotice(error)).toEqual({ askId: "a", message: expect.stringContaining("card1") });
+    await expect(site.run(input(site), demoDropOps)).rejects.toMatchObject({ message: DEMO_DROP });
+  });
+  it("keeps the release Ask and Card together", async () => {
+    const site = await pick(folder("blog", file("index.html")), "files:site");
+    const { ops } = fakeOps();
+    await expect(
+      site.run(input(site), { ...ops, plugin: async () => ({ ok: false, askId: "a" as AskId }) }),
+    ).rejects.toMatchObject({ askId: "a", leftCardIds: ["card1"] });
   });
 
   it("checks every site path before it makes the card", async () => {
@@ -596,9 +605,9 @@ describe("cf-app", () => {
     await site.run(input(site), ops);
     expect(
       calls
-        .filter((each) => each.name === "files.publish")
+        .filter((each) => each.name === "release.upload")
         .map((each) => (each.input as { path: string }).path),
-    ).toEqual(["index.html", "a.js"]);
+    ).toEqual(["a.js", "index.html"]);
   });
 
   it("a Worker script is a Cloudflare Worker first; other JavaScript is a file", async () => {

@@ -58,3 +58,27 @@ export interface SiteRelease {
   readonly manifestDigest: string;
   readonly artifactDigest: string;
 }
+
+export const SITE_DROP_LIMIT = 500;
+export type SiteDrop = NonNullable<import("./ops.ts").OpInput<"card.create">["siteDrop"]>;
+
+/** The only manifest the map can reconstruct after a restart. Headers and Active Site inputs stay with their client. */
+export function dropManifest(drop: SiteDrop) {
+  return { key: "site", move: false, files: drop.files, hostnames: drop.hostname ? [drop.hostname] : [] };
+}
+
+export interface ReleaseProgress {
+  readonly requestId: string;
+  readonly cardId: import("./model.ts").CardId | null;
+  readonly revision: string | null;
+  readonly state:
+    SiteReleaseState | "create" | "deploy" | "changed" | "superseded" | "expired" | "locked" | "denied";
+  readonly askId: import("./model.ts").AskId | null;
+  readonly source: SiteDrop["source"] | "machine" | "workflow" | "client";
+  readonly name: string;
+  readonly total: number;
+  readonly routedAt: number | null;
+  readonly manifestDigest: string | null;
+  /** Only for a single requested map drop. */
+  readonly draft?: import("./ops.ts").OpInput<"card.create"> & { siteDrop: SiteDrop };
+}
