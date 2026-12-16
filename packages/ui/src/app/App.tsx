@@ -1141,6 +1141,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 recovery={
                   source.release ? (
                     <SiteRecovery
+                      reviewStorage={snapshot.admin}
                       readiness={source.readiness}
                       key={snapshot.viewer}
                       kernel={store.run}
@@ -1841,6 +1842,7 @@ function CardPanel({
         </div>
         {site && source.release && (
           <SiteRecovery
+            reviewStorage={snapshot.admin}
             readiness={source.readiness}
             key={snapshot.viewer}
             kernel={store.run}

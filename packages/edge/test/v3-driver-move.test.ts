@@ -584,6 +584,20 @@ describe("moving a card to a site (release.deploy)", () => {
     return { activate, request, ref };
   }
 
+  it("reports a staged machine release offline without sending a command", async () => {
+    const object = await seed();
+    const { ref } = await stageMachineMove(object);
+    await runInDurableObject(stub(object), (machine) => {
+      machine.online.delete("box");
+    });
+    const before = [...(await instance(object)).machineCalls];
+    const result = await op(object, ana, "state.readiness", {
+      _passive: true,
+      call: { op: "release.activate", input: ref },
+    });
+    expect(result.body.data).toMatchObject({ reason: "disconnected" });
+    expect((await instance(object)).machineCalls).toEqual(before);
+  });
   it("rechecks eligibility after readiness and before the machine switches revisions", async () => {
     const object = await seed();
     const { activate } = await stageMachineMove(object);
