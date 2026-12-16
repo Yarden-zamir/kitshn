@@ -721,11 +721,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (plan === null) return;
     if (plan.kind === "none") {
       report(
-        (taken.looseFiles.length || taken.entries.length) && context.edgePlugins?.has("files") === false
-          ? "Open Settings → Infrastructure to enable R2 or repair Site storage."
-          : picker
-            ? "No plugin on this map can use that file. Choose another file."
-            : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
+        picker
+          ? "No plugin on this map can use that file. Choose another file."
+          : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
       );
       return;
     }
@@ -1368,6 +1366,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Suspense fallback={null}>
             <DropDialog
               demo={demo}
+              graph={ready}
+              storageBound={snapshot?.siteStorageBound === true}
               candidates={dropChoice.candidates}
               formats={dropChoice.formats}
               fromPicker={dropChoice.fromPicker}

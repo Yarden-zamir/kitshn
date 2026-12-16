@@ -317,13 +317,6 @@ export type RecipeList = typeof RecipeList.Type;
 /** Owner-only, on demand. The map never receives the provider credential or raw responses. */
 export type ProviderProblem = "permission" | "unavailable" | "unsupported" | "opt-in" | "conflict";
 export type StorageState = ProviderProblem | "missing" | "unbound" | "readable" | "verified" | "pending";
-export interface BindingPlan {
-  account: string;
-  host: string;
-  previous: string;
-  operation: string;
-  expires: number;
-}
 export interface Infrastructure {
   checked: number;
   verifiedAt: number | null;
@@ -333,9 +326,10 @@ export interface Infrastructure {
   worker: ProviderProblem | "readable";
   storage: StorageState;
   bucket: ProviderProblem | "present" | "missing";
-  zones: { name: string; installed: boolean; observed: boolean; dependents: string[] }[];
+  zones: { name: string; installed: boolean; observed: boolean | null; dependents: string[] }[];
   available: { name: string; id: string }[];
   zoneProblem: ProviderProblem | "partial" | null;
   affected: string[];
-  plan?: BindingPlan;
+  bindingVersion: string | null;
+  zoneCheck?: { id: string; problem: ProviderProblem | null };
 }
