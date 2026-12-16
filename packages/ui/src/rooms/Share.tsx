@@ -2,6 +2,7 @@ import {
   canonicalJson,
   EVERYONE_MEMBER_ID,
   PRIVATE_ROOM_ID,
+  KITSHN_ROOM_ID,
   targetKey,
   type Graph,
   type Target,
@@ -101,19 +102,24 @@ function publicGrant(review: Impact) {
   );
 }
 
+function grantSource(graph: Graph, grant: Lookup["grants"][number]) {
+  const source = titleOf(graph, grant.on);
+  if (grant.leafId !== grant.who) return "through " + nameOf(graph, grant.who) + " on " + source;
+  return (grant.inherited ? "inherited from " : "directly on ") + source;
+}
+
 function Review({ graph, review, target, now }: Props & { review: Impact }) {
   const { previous, proposed } = review;
   const recipient = proposed?.who ?? previous!.who;
   const gate = review.kind === "caller-proof" ? review.afterProof : review;
   const diff = reviewDiff(graph, review);
-  const changed = review.targets[0]!;
-  const remaining = changed.resulting.grants.filter(
-    (g) =>
-      g.wireId !== proposed?.wireId &&
-      (g.leafId === recipient ||
-        g.leafId === EVERYONE_MEMBER_ID ||
-        changed.current.grants.some((old) => old.wireId === previous?.id && old.leafId === g.leafId)),
-  );
+  const affected = new Set([recipient]);
+  for (const { current, resulting } of review.targets) {
+    for (const grant of current.grants)
+      if (previous && grant.wireId === previous.id) affected.add(grant.leafId);
+    for (const grant of resulting.grants)
+      if (proposed && grant.wireId === proposed.wireId) affected.add(grant.leafId);
+  }
   const isPublic = publicGrant(review);
   return (
     <>
@@ -141,6 +147,9 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
           {proposed?.level === "view" && "This Wire adds no use or control permissions."}
         </p>
       )}
+      {target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID && (
+        <p className="share-warning">This affects the entire installation, including Private.</p>
+      )}
       {target.targetKind === "room" && (
         <p>
           {proposed
@@ -149,23 +158,50 @@ function Review({ graph, review, target, now }: Props & { review: Impact }) {
         </p>
       )}
       <MatrixDiff graph={graph} diff={diff} now={now} partial={review.partial} />
-      {remaining.map((grant, i) => (
-        <p className="share-note" key={i}>
-          {nameOf(graph, grant.leafId)} {previous ? "keeps" : "already has"} {grant.level} through{" "}
-          {nameOf(graph, grant.who)} on {titleOf(graph, grant.on)} · {conditions(graph, grant)}
-        </p>
-      ))}
-      {review.targets
-        .filter((t) => review.targets.length > 1 || t.resulting.site)
-        .map(({ target: on, resulting, current }) => (
-          <div key={on.targetKind + on.targetId}>
-            {review.targets.length > 1 && <strong>{titleOf(graph, on)}</strong>}
-            {current.site && current.site.public !== resulting.site?.public && (
-              <p>Before · {current.site.public ? "Public Site" : "Restricted Site"}</p>
+      {review.targets.map(({ target: on, current, resulting }, index) => (
+        <div key={on.targetKind + on.targetId}>
+          {index > 0 && <strong>{titleOf(graph, on)}</strong>}
+          {index > 0 &&
+            proposed &&
+            resulting.grants.some((g) => g.wireId === proposed.wireId && g.leafId === EVERYONE_MEMBER_ID) && (
+              <p>Everyone gains {proposed?.level} under the conditions shown.</p>
             )}
-            <SitePolicy graph={graph} site={resulting.site} />
-          </div>
-        ))}
+          {current.grants
+            .filter((g) => previous && g.wireId === previous.id && !graph.members.has(g.leafId as MemberId))
+            .map((g, i) => (
+              <p key={"old" + i}>
+                Previous access · {g.leafId} · {g.level}
+              </p>
+            ))}
+          {resulting.grants.map((grant, i) => {
+            if (proposed && grant.wireId === proposed.wireId)
+              return graph.members.has(grant.leafId as MemberId) ? null : (
+                <p key={i}>
+                  Proposed access · {grant.leafId} · {grant.level}
+                </p>
+              );
+            if (!affected.has(grant.leafId) && grant.leafId !== EVERYONE_MEMBER_ID) return null;
+            if (
+              index > 0 &&
+              grant.inherited &&
+              review.targets[0]!.resulting.grants.some(
+                (g) => g.wireId === grant.wireId && g.leafId === grant.leafId,
+              )
+            )
+              return null;
+            return (
+              <p className="share-note" key={i}>
+                {nameOf(graph, grant.leafId)} {previous ? "keeps" : "already has"} {grant.level}{" "}
+                {grantSource(graph, grant)} · {conditions(graph, grant)}
+              </p>
+            );
+          })}
+          {current.site && current.site.public !== resulting.site?.public && (
+            <p>Before · {current.site.public ? "Public Site" : "Restricted Site"}</p>
+          )}
+          <SitePolicy graph={graph} site={resulting.site} />
+        </div>
+      ))}
       {!proposed && (
         <p>
           Other Wires can still apply. Removing a Wire cannot recall downloaded files. Offline machines may
@@ -214,6 +250,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   const [retry, setRetry] = useState(false);
   const [version, setVersion] = useState(0);
   const [committed, setCommitted] = useState(false);
+  const installation = target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
   const privateRoom = target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID;
   const refresh = () => {
     setError("");
@@ -268,11 +305,10 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   const start = (call: Call) => {
     if (call.name !== "wire.set" && call.name !== "wire.delete") return;
     const id = call.input.wireId;
-    const before = id === null ? null : graph.wires.get(id);
+    const before = id === null ? null : (lookup?.wires.find((w) => w.id === id) as Wire | undefined);
     if (
       before === undefined ||
-      (editor && typeof editor !== "string" && canonicalJson(editor) !== canonicalJson(before)) ||
-      (before && !lookup?.wires.some((w) => canonicalJson(w) === canonicalJson(before)))
+      (editor && typeof editor !== "string" && canonicalJson(editor) !== canonicalJson(before))
     ) {
       setError("This Wire changed. Check access again.");
       return;
@@ -291,13 +327,27 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
     setBusy(true);
     try {
       const answer = await runCall({ name: "ask.read", input: { askId: id } });
+      if (!answer.ok && "error" in answer && ["not-found", "refused"].includes(answer.error.code)) {
+        setStatus("Approval unavailable. Check current access.");
+        remember(null);
+        refresh();
+        return;
+      }
       if (!answer.ok || !("next" in answer.data)) throw Error();
       setStatus(answer.data.next);
       const action = answer.data.nextAction;
       if (action?.kind === "stop" || (action?.kind === "verify" && action.reason !== "paused")) {
         remember(null);
         refresh();
-      } else setRetry(action?.kind === "retryExact");
+      } else if (action?.kind === "retryExact" && pending) {
+        const fresh = await reviewAccess(read, snapshot.viewer, target, pending);
+        if (fresh.impactId !== pending.impactId) {
+          setError("Access changed since approval. Review the current Wires.");
+          return;
+        }
+        setReview(fresh);
+        setRetry(true);
+      } else setRetry(false);
     } catch {
       setStatus("Could not check approval. Try again.");
     } finally {
@@ -322,6 +372,11 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
         return;
       }
       if (!answer.ok) {
+        if (pending && (answer.error.code === "refused" || answer.error.code === "passkey")) {
+          setRetry(false);
+          setStatus(answer.error.message);
+          return;
+        }
         setError(answer.error.message);
         return;
       }
@@ -340,14 +395,14 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   const gate = review?.kind === "caller-proof" ? review.afterProof : review;
   const duplicate =
     proposal &&
-    [...graph.wires.values()].some(
+    (lookup?.wires ?? (review?.previous ? [review.previous] : [])).some(
       ({ id, ...w }) =>
         (proposal.wireId === null || id === proposal.wireId) &&
         canonicalJson({ ...w, wireId: proposal.wireId }) === canonicalJson(proposal),
     );
   const restrictedSet =
     proposal && review?.partial && graph.members.get(proposal.who as MemberId)?.kind !== "leaf";
-  const canInvite = lookup?.canInvite && !privateRoom && snapshot.pauseMode === "off";
+  const canInvite = lookup?.canInvite && !installation && !privateRoom && snapshot.pauseMode === "off";
   const enrollment =
     lookup?.canEnroll && onNewMember
       ? (to: Target, level: Level) => {
@@ -400,7 +455,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
             <Review {...props} review={review} />
             {review.approvalId && (
               <div className="share-note">
-                Removing this Wire leaves other grants from the same approval in place.{" "}
+                This removes only the selected Wire.{" "}
                 <a href={"/ask/" + encodeURIComponent(review.approvalId)} target="_blank" rel="noreferrer">
                   Review the whole approval
                 </a>
@@ -411,6 +466,9 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                 <a target="_blank" rel="noreferrer" href={"/ask/" + encodeURIComponent(openAsk)}>
                   Open approval
                 </a>
+                {!pending && (
+                  <p>This request is already waiting for approval. Finish it in the tab that started it.</p>
+                )}
                 {pending && !retry && (
                   <Button disabled={busy} onClick={() => void check(pending.askId)}>
                     Check approval
@@ -427,8 +485,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
               <Button
                 disabled={busy}
                 onClick={() => {
-                  setPending(null);
-                  setRetry(false);
+                  remember(null);
                   setStatus("");
                   refresh();
                 }}
@@ -450,7 +507,9 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                         : !proposal
                           ? "Remove Wire"
                           : publicChange
-                            ? "Make public"
+                            ? review.previous
+                              ? "Update public access"
+                              : "Make public"
                             : proposal.endsAt !== null
                               ? "Share until expiry"
                               : "Save access"}
@@ -518,8 +577,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                 .map((g) => nameOf(graph, g.leafId));
               const direct = lookup.wires.includes(w);
               const who = graph.members.get(w.who as MemberId);
-              const original = graph.wires.get(w.id as Wire["id"]);
-              const valid = original && canonicalJson(original) === canonicalJson(w);
+              const original = w as Wire;
               return (
                 <div key={w.id} className="share-row">
                   <div className="share-line">
@@ -541,14 +599,18 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                     !lookup.partial &&
                     !lookup.grants.some((g) => g.wireId === w.id) && <strong>No eligible recipients</strong>
                   )}
-                  {!direct && valid && (
-                    <Button size="sm" onClick={() => props.navigate(original)}>
-                      Open {titleOf(graph, w)}
-                    </Button>
+                  {!direct && w.targetKind === "room" && w.targetId === KITSHN_ROOM_ID ? (
+                    <p>Installation-wide access applies to every Room, including Private.</p>
+                  ) : (
+                    !direct && (
+                      <Button size="sm" onClick={() => props.navigate(original)}>
+                        Open {titleOf(graph, w)}
+                      </Button>
+                    )
                   )}
-                  {direct && valid && (canInvite || lookup.canRemove) && (
+                  {direct && (canInvite || lookup.canRemove) && (
                     <div className="share-line">
-                      {canInvite && !isConnectedApp(who) && (
+                      {canInvite && who && !isConnectedApp(who) && (
                         <Button size="sm" onClick={() => setEditor(original)}>
                           Edit
                         </Button>
@@ -577,8 +639,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                   <strong>{titleOf(graph, d.target)}</strong>
                   {d.grants.map((g, i) => (
                     <p key={i}>
-                      {nameOf(graph, g.leafId)} · {g.level} through {nameOf(graph, g.who)} on{" "}
-                      {titleOf(graph, g.on)} · {conditions(graph, g)}
+                      {nameOf(graph, g.leafId)} · {g.level} {grantSource(graph, g)} · {conditions(graph, g)}
                     </p>
                   ))}
                   <SitePolicy graph={graph} site={d.site} />

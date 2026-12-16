@@ -22,13 +22,13 @@ When a change requires a passkey, Kitshn tries to open confirmation from the act
 
 ## Share a Card or Room
 
-Open **⋯ → Share**. **Who has access** shows direct Wires and the Rooms and groups that grant access. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire.
+Open **⋯ → Share**. **Who has access** shows direct Wires and the Rooms and groups that grant access. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire. Installation-wide access is shown for context and cannot be edited from a Card.
 
 Choose **Invite someone** for a person who can already sign in. The default is **View** for 24 hours. Choose **Until…** to set a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
 - For a new person, an owner must complete enrollment. If you cannot enroll them, copy the request and send it privately to an owner.
-- If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears when the original request can continue. If the outcome is uncertain, check the current Wires and Activity first.
+- If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. If the outcome is uncertain, check the current Wires and Activity first.
 - **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
 - **Manage access → Make public** adds a View Wire for Everyone. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
 

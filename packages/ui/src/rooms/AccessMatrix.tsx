@@ -297,9 +297,9 @@ export const AccessMatrix = memo(function AccessMatrix({
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
 
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
-  const send = async (call: Call) => {
+  const send = async (call: Call, partOfHoist = false) => {
     if (pending) return false;
-    if (store?.access && (call.name === "wire.set" || call.name === "wire.delete")) {
+    if (!partOfHoist && store?.access && (call.name === "wire.set" || call.name === "wire.delete")) {
       const id = call.input.wireId;
       const before = id === null ? null : graph.wires.get(id);
       if (before === undefined) return false;
@@ -335,7 +335,7 @@ export const AccessMatrix = memo(function AccessMatrix({
       setAlert(last === undefined ? null : resultNotice(last));
       return;
     }
-    for (const call of calls) if (!(await send(call))) return;
+    for (const call of calls) if (!(await send(call, true))) return;
   };
 
   const closeEditor = () => {

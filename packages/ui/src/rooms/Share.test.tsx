@@ -88,10 +88,10 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
       : { ...base, kind: "card", cardId: query.cardId, wires: [direct], inheritedWires: [team] };
   });
   const runCall = vi.fn<ReturnType<typeof useRooms>["runCall"]>();
-  const open = () =>
+  const open = (localGraph = graph) =>
     render(
       <Share
-        graph={graph}
+        graph={localGraph}
         snapshot={snapshot}
         target={target}
         read={read}
@@ -132,6 +132,77 @@ it("shows visible sources, no write controls on partial view, and follows the in
   expect(runCall).not.toHaveBeenCalled();
 });
 
+it("uses the server Wire when the local map missed a change", async () => {
+  const { open, click, read } = fixture();
+  open(buildGraph(world([team])));
+  await click("Review removal");
+  expect(await screen.findByText(/bob keeps view through team/)).toBeTruthy();
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ expectedWire: direct }));
+});
+it("explains top-level access without opening installation-wide sharing", async () => {
+  const { open, read } = fixture();
+  const normal = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    return result.kind === "card"
+      ? { ...result, inheritedWires: [wire("owner", onRoom("kitshn"), "alice", { level: "control" })] }
+      : result;
+  });
+  open();
+  expect(await screen.findByText(/Installation-wide access/)).toBeTruthy();
+  expect(screen.queryByText("Open kitshn")).toBeNull();
+});
+it("rechecks the audience before enabling Finish sharing", async () => {
+  const { open, read, click, runCall } = fixture(false, true);
+  open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "approval" as AskId });
+  await click("Request approval");
+  await screen.findByText("Check approval");
+  const normal = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    return "impactId" in result ? { ...result, impactId: "changed" } : result;
+  });
+  runCall.mockResolvedValueOnce({
+    ok: true,
+    data: { next: "Retry", nextAction: { kind: "retryExact" } } as OpOutput<"ask.read">,
+  });
+  await click("Check approval");
+  expect(await screen.findByText(/Access changed since approval/)).toBeTruthy();
+  expect(screen.queryByText("Finish sharing")).toBeNull();
+  expect(runCall).toHaveBeenCalledTimes(2);
+});
+it("shows surviving direct Card access when removing a Room group Wire", async () => {
+  const { open, read, click } = fixture();
+  const normal = read.getMockImplementation()!;
+  read.mockImplementation(async (query) => {
+    const result = await normal(query);
+    if (!("targets" in result)) return result;
+    const empty = { site: null, grants: [] };
+    return {
+      ...result,
+      targets: [
+        {
+          target: onRoom("work"),
+          current: { site: null, grants: [{ ...inherited, inherited: false }] },
+          resulting: empty,
+        },
+        {
+          target,
+          current,
+          resulting: { site: null, grants: current.grants.filter((g) => g.wireId === "direct") },
+        },
+      ],
+    };
+  });
+  open();
+  await click("Open work");
+  await click("Review removal");
+  expect(await screen.findByText(/bob keeps view directly on app/)).toBeTruthy();
+});
 it("reviews surviving access before removing an unchanged direct Wire and recovers a refusal", async () => {
   const { open, click, read, runCall } = fixture();
   open();
@@ -177,6 +248,8 @@ it("retains the exact deadline and request ID across an Ask and reload and only 
   await click("Invite someone");
   await click("bob");
   await click("Review access");
+  expect(await screen.findByText(/bob already has view directly on app/)).toBeTruthy();
+  expect(screen.getByText(/bob already has view through team on work/)).toBeTruthy();
   const preview = read.mock.calls.at(-1)?.[0];
   expect(preview).toMatchObject({
     call: { input: { level: "view", who: "bob", endsAt: expect.any(Number) } },

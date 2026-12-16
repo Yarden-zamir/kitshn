@@ -4,6 +4,7 @@ import {
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   LEVELS,
+  canUsePasskey,
   callerLeaves,
   cardTarget,
   childrenOf,
@@ -66,7 +67,8 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
-import { accessAudience, previewWire, visibleDescendants } from "./wire-preview.ts";
+import { visibleDescendants } from "./descendants.ts";
+import { accessAudience, previewWire } from "./wire-preview.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
 export interface Deployment {
@@ -471,8 +473,8 @@ function readAccess(
   const { memberId, preview, passkey = false } = caller;
   const identity = { caller: memberId, partial: !holdsTopRoom(graph, memberId, READ_MAP, now) };
   const unavailable = { kind: "unavailable", ...identity } as const;
-  if (preview || memberId === EVERYONE_MEMBER_ID || graph.members.get(memberId)?.kind !== "leaf")
-    return unavailable;
+  const viewer = graph.members.get(memberId);
+  if (preview || memberId === EVERYONE_MEMBER_ID || viewer?.kind !== "leaf") return unavailable;
   // Passive dispatch excludes plugin and Site-button callers before invoking this handler.
   const context = { memberId, preview, passkey, plugin: null, now, pauseMode: pauseModeOf(sql) };
   if ("call" in input) {
@@ -510,7 +512,7 @@ function readAccess(
       graph,
       {
         caller: memberId,
-        passkey: true,
+        passkey: passkey || canUsePasskey(viewer.verifier),
         requirements: [{ ...on, level: "control", op }],
       },
       now,
@@ -521,11 +523,14 @@ function readAccess(
   const inheritedWires = inheritanceChain(graph, target)
     .slice(1)
     .flatMap((link) => scope.wires.get(targetKey(link)) ?? []);
+  const removal = allowed("wire.delete", target);
   const common = {
     ...identity,
     canInvite:
       context.pauseMode === "off" && room?.id !== PRIVATE_ROOM_ID && allowed("wire.set", target) !== "refuse",
-    canRemove: room?.id !== PRIVATE_ROOM_ID && allowed("wire.delete", target) !== "refuse",
+    canRemove:
+      room?.id !== PRIVATE_ROOM_ID &&
+      (removal === "run" || (context.pauseMode === "off" && removal === "ask")),
     canEnroll: context.pauseMode === "off" && allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run",
     directWiresComplete: controls(scope, target),
     wires,

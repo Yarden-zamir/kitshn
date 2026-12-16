@@ -95,7 +95,7 @@
     padding: 10px;
   }
 }
-.share-sheet .field[type="datetime-local"] {
+.wire-editor .field[type="datetime-local"] {
   width: 100%;
   max-width: 100%;
   min-width: 0;

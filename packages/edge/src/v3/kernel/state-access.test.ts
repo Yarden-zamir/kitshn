@@ -269,6 +269,24 @@ describe("passive state.access", () => {
       reason: "above-caller",
     });
   });
+  it("does not offer proof-only actions to a token", async () => {
+    const { run } = fixture([
+      wire("read", onRoom("kitshn"), "ci", { ops: ["state.read"] }),
+      wire("proof", onRoom("kitshn"), "ci", { level: "control", needsPasskey: true }),
+    ]);
+    expect(await run({ cardId: "app" }, "ci")).toMatchObject({
+      canInvite: false,
+      canRemove: false,
+      canEnroll: false,
+    });
+  });
+  it("does not offer a removal requiring approval while paused", async () => {
+    const { run } = fixture(
+      [wire("ask", onCard("app"), "bob", { level: "control", asks: "alice" })],
+      "pause",
+    );
+    expect(await run({ cardId: "app" }, "bob")).toMatchObject({ canRemove: false });
+  });
   it("uses the current Pause without mutating or spending consent", async () => {
     const { run } = fixture([], "lockdown");
     expect(await run({ cardId: "app" })).toMatchObject({

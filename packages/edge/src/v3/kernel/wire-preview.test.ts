@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildGraph, type OpInput, type Wire } from "@kitshn/core";
 import { C, M, W, card, leaf, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { previewWire } from "./wire-preview.ts";
-import { encodeSpec, proposedEffects, type AskSpec } from "./asks.ts";
+import { reviewKey, encodeSpec, proposedEffects, type AskSpec } from "./asks.ts";
 
 const owner = wire("owner", onRoom("kitshn"), "alice", { level: "control" });
 const journal = (id: string) =>
@@ -65,6 +65,22 @@ const spec: AskSpec = {
 };
 
 describe("read-only Wire preview", () => {
+  it.each(["wire.set", "wire.delete"] as const)(
+    "binds %s approval to nested Cards, Site rules and grants",
+    (op) => {
+      const review = (cards: ReturnType<typeof card>[], extra: Wire[] = []) =>
+        reviewKey(
+          buildGraph(world([owner, ...extra], { cards })),
+          { argsHash: "test", caller: "bob", approver: "alice" },
+          { ...spec, op, requirements: [{ ...onRoom("work"), level: "control", op }] },
+          100,
+        );
+      expect(review([])).not.toBe(review([card("new", "proj")]));
+      expect(review([card("site", "work")])).not.toBe(review([journal("site")]));
+      expect(review([])).not.toBe(review([], [wire("new", onCard("app"), "bob")]));
+      expect(review([])).toBe(review([card("outside", "home")]));
+    },
+  );
   it("includes nested Everyone grants and keeps explicit public Site policy separate from scoped access", () => {
     const graph = buildGraph(
       world([owner], {

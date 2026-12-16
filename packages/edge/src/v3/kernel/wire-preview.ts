@@ -6,9 +6,6 @@ import {
   asTarget,
   atLeast,
   buildGraph,
-  cardTarget,
-  roomTarget,
-  inheritanceChain,
   canUsePasskey,
   canonicalJson,
   checkK105,
@@ -34,6 +31,7 @@ import {
 import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
 import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
+import { visibleDescendants } from "./descendants.ts";
 import { pickApprover, type Caller } from "./op.ts";
 import { allowsWireEdit } from "./oauth-members.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
@@ -160,22 +158,6 @@ export function accessAudience(
 
 const blocked = <R extends string>(reason: R) => ({ kind: "blocked", reason }) as const;
 const unavailable = { kind: "unavailable" } as const;
-
-/** A visible Room may only be the parent of one visible Card. */
-export function visibleDescendants(
-  graph: Graph,
-  roots: ReadonlySet<string>,
-  visible: ReturnType<typeof visibleGraph> | null,
-) {
-  return [
-    ...[...(visible?.rooms ?? graph.rooms.values())].map((room) => roomTarget(room.id)),
-    ...[...(visible?.cards ?? graph.cards.values())].map((card) => cardTarget(card.id)),
-  ].filter((target) =>
-    inheritanceChain(graph, target)
-      .slice(1)
-      .some((parent) => roots.has(targetKey(parent))),
-  );
-}
 
 export function previewWire(graph: Graph, call: WireCall, context: WirePreviewContext) {
   const { memberId, now, expectedWire } = context;

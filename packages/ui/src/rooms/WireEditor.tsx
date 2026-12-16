@@ -201,11 +201,20 @@ export function WireEditor(props: WireEditorProps) {
   const { graph, target, wire, now } = props;
   const [who, setWho] = useState<MemberId | null>(wire?.who ?? null);
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
-  const [expiry, setExpiry] = useState<Expiry>(wire ? "keep" : props.invite ? "24h" : "permanent");
+  const [expiry, setExpiry] = useState<Expiry>(
+    wire
+      ? wire.endsAt !== null && wire.endsAt <= now
+        ? "custom"
+        : "keep"
+      : props.invite
+        ? "24h"
+        : "permanent",
+  );
   const [deadline, setDeadline] = useState("");
   const custom = expiry === "custom";
   const end = custom ? new Date(deadline).getTime() : null;
-  const invalidEnd = end !== null && (!Number.isFinite(end) || end <= now);
+  const [checkedAt, setCheckedAt] = useState(now);
+  const invalidEnd = end !== null && (!Number.isFinite(end) || end <= Math.max(now, checkedAt));
   const [ops, setOps] = useState<readonly string[]>(wire?.ops ?? []);
   const [asks, setAsks] = useState<MemberId | null>(wire?.asks ?? null);
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
@@ -223,6 +232,11 @@ export function WireEditor(props: WireEditorProps) {
 
   const save = () => {
     if (who === null || invalidEnd) return;
+    const at = Date.now();
+    if (end !== null && end <= at) {
+      setCheckedAt(at);
+      return;
+    }
     props.onSend({
       name: "wire.set",
       input: wireSetInput(target, wire?.id ?? null, {
@@ -344,11 +358,11 @@ export function WireEditor(props: WireEditorProps) {
             {props.canRemove !== false && (
               <Button
                 size="sm"
-                onClick={() =>
-                  props.review
-                    ? props.onSend({ name: "wire.delete", input: { wireId: wire.id } })
-                    : setEnd(Date.now())
-                }
+                onClick={() => {
+                  if (!props.review) return setEnd(Date.now());
+                  props.onSend({ name: "wire.delete", input: { wireId: wire.id } });
+                  props.onClose();
+                }}
               >
                 End now
               </Button>
