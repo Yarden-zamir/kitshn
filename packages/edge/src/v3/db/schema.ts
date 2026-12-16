@@ -858,6 +858,17 @@ export function migrateV3(
         if (typeof statement === "string") sql.exec(statement);
         else statement(sql);
       }
+    // The previous Worker rejects a higher schema version. These guards are inert on its data
+    // and need no new columns, so install them on existing and fresh stores without a version bump.
+    if (target === V3_SCHEMA_VERSION) {
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS member_edges_no_oauth BEFORE INSERT ON member_edges
+        WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'oauth'
+        BEGIN ${fail("OAuth Members cannot join sets or identities")}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS members_no_oauth_conversion BEFORE UPDATE OF verifier, external_id ON members
+        WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
+          AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
+        BEGIN ${fail("OAuth Members cannot change identity")}; END`);
+    }
     sql.exec(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       V3_VERSION_KEY,

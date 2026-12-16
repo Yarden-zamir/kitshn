@@ -3,6 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
+import { allowsWireEdit, checkOAuthChanges, isOAuth, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
   type BuiltinOperations,
@@ -701,7 +702,15 @@ async function run(
   // Only a named caller with an existing Ask path can propose a new Wire above its own grant.
   // A replacement still needs the caller's authority over both the old and new access.
   let requestedWire: OpInput<"wire.set"> | undefined;
+  if (call.op === "member.set") {
+    const input = call.input;
+    const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
+    if (isOAuth(input) || oauthMember(graph, input.memberId) || children.some((id) => oauthMember(graph, id)))
+      throw invalid(oauthRefusal);
+  }
   if (call.op === "wire.set") {
+    const old = call.input.wireId === null ? null : graph.wires.get(call.input.wireId);
+    if (!allowsWireEdit(graph, old, call.input)) throw invalid(oauthRefusal);
     selfReportedRefusal(graph, call.input.who, call.input.asks);
     if (call.input.wireId !== null || caller.memberId === EVERYONE_MEMBER_ID)
       capWire(graph, caller, call.input, now);
@@ -2788,6 +2797,9 @@ export function commit(
   const graph = loadGraph(sql);
   const k105 = checkK105(graph, now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
+  const oauth = checkOAuthChanges(graph, writer.patch);
+  if (oauth === "invalid") throw invalid(oauthRefusal);
+  if (oauth === "reduced") undoBlocked ??= "Undo cannot restore OAuth access.";
   if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
   const id = store.addChange(sql, {
     at: now,

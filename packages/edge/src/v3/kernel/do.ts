@@ -1390,6 +1390,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ):
     | { readonly ok: true; readonly caller: typeof ForwardedCaller.Type }
     | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
+    // Recognizing a stored connection must never admit it to generic routes or RPCs.
+    if (caller.verifier === "oauth")
+      return { ok: false, status: 403, message: "OAuth connections cannot use this route." };
     if (caller.verifier === "person" && (caller.issuedAt ?? 0) * 1000 < signedOutAt(sql))
       return {
         ok: false,
