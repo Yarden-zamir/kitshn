@@ -1325,6 +1325,22 @@ describe("OAuth Members", () => {
     expect((await op(object, caller, "wire.set", share("app"))).body.error?.message).toMatch(/OAuth/);
   });
 
+  it("checks authority before referring to a managed identity and refuses invalid proposals before an Ask", async () => {
+    const object = await connected();
+    for (const who of [id, "bob"]) {
+      const set = { memberId: null, kind: "set", name: "group", memberIds: [who] };
+      const member = await op(object, "stranger", "member.set", set);
+      const wire = await op(object, "stranger", "wire.set", { ...share("app"), who });
+      for (const reply of [member, wire]) {
+        expect(reply.body.error?.code).toBe("refused");
+        expect(reply.body.error?.message).not.toMatch(/OAuth/);
+      }
+    }
+    const proposal = await op(object, "agent", "wire.set", { ...share("app"), who: id });
+    expect(proposal.body.error?.code).toBe("invalid");
+    expect(proposal.body.askId).toBeUndefined();
+  });
+
   it("refuses manual creation, conversion in either direction, rebinding and membership", async () => {
     const object = await connected();
     for (const input of [
@@ -1382,6 +1398,14 @@ describe("OAuth Members", () => {
       expect((await op(object, "ana", "wire.set", { ...grant, ...edit })).body.error?.code).toBe("invalid");
     }
     expect(await inDb(object, (sql) => getWire(sql, wireId))).toEqual({ id: wireId, ...fields });
+    const narrowing = await op(object, "ana", "state.access", {
+      _passive: true,
+      call: { op: "wire.set", input: { ...grant, level: "view", ops: ["jobs.list"] } },
+    });
+    expect(narrowing.body.data?.effects).toEqual([
+      expect.stringContaining("Replace"),
+      expect.stringContaining("jobs.list"),
+    ]);
     const reduce = async (name: string, input: unknown) => {
       const result = await op(object, "ana", name, input);
       expect(result.body.ok).toBe(true);
