@@ -462,7 +462,8 @@ function lifecycle() {
       now,
       budget,
       settings: () => settings,
-      inventory: async () => {
+      inventory: async (limit) => {
+        if (limit < 2) return { inventory: null, calls: 0 };
         onList();
         return { inventory: listing, calls: 2 };
       },
@@ -502,19 +503,21 @@ it("shares the call budget, converges and finishes cleanup after a lost deletion
   expect(client.take()).toEqual(["remove access_policy"]);
   expect(store.rows.size).toBe(0);
 });
-it("holds after an unanswered create, including on disable", async () => {
-  const { run, settings, client, store } = lifecycle();
-  client.fail((call) => call.op === "put", 0);
-  expect(await run()).toMatchObject({ settled: false });
-  client.heal();
-  client.take();
-  const writes = store.writes;
-  for (const enabled of [true, false]) {
-    settings.ownerEnabled = enabled;
-    expect(await run()).toMatchObject({ status: "blocked", calls: 0 });
+it.each([0, 408, 499, 500])("holds after an unanswered create (%i), including on disable", async (status) => {
+  for (const kind of ["access_policy", "access_app"]) {
+    const { run, settings, client, store } = lifecycle();
+    client.fail((call) => call.op === "put" && call.kind === kind, status);
+    expect(await run()).toMatchObject({ settled: false });
+    client.heal();
+    client.take();
+    const writes = store.writes;
+    for (const enabled of [true, false]) {
+      settings.ownerEnabled = enabled;
+      expect(await run()).toMatchObject({ status: "blocked", calls: 0 });
+    }
+    expect(client.take()).toEqual([]);
+    expect(store.writes).toBe(writes);
   }
-  expect(client.take()).toEqual([]);
-  expect(store.writes).toBe(writes);
 });
 it("drops stale plans when settings or stored rows change during a listing", async () => {
   const { run, settings, store, client } = lifecycle();
@@ -550,4 +553,27 @@ it("respects retry time after a definitive refusal and retries with fresh owners
   expect(client.take()).toEqual([]);
   expect(await run(40, undefined, T0 + 3600000)).toMatchObject({ calls: 4, settled: true });
   expect(client.take()).toEqual(["put access_policy", "put access_app"]);
+});
+
+it("holds without enough inventory budget and spends no effects on a listing-only run", async () => {
+  const { run, client, store } = lifecycle();
+  for (const limit of [-1, NaN, 0, 1])
+    expect(await run(limit)).toMatchObject({ status: "blocked", calls: 0 });
+  expect(store.writes).toBe(0);
+  expect(await run(2)).toMatchObject({ calls: 2, settled: false });
+  expect(client.calls).toEqual([]);
+});
+it.each([-1, NaN, 3])("holds before effects on invalid inventory accounting %s", async (calls) => {
+  const { store, client, settings } = lifecycle();
+  const result = await reconcileMcpAccess({
+    store,
+    client,
+    settings: () => settings,
+    now: T0,
+    budget: 2,
+    inventory: async () => ({ inventory: inventory([admin()]), calls }),
+  });
+  expect(result.status).toBe("blocked");
+  expect(store.writes).toBe(0);
+  expect(client.calls).toEqual([]);
 });

@@ -78,6 +78,8 @@ const MINUTE = 60_000;
 export const BACKOFF_BASE_MS = MINUTE;
 export const BACKOFF_MAX_MS = 60 * MINUTE;
 
+// Only explicit provider refusals establish that a create did not take effect.
+const refusedStatuses = new Set([400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429]);
 const isTransient = (status: number) => status === 0 || status === 408 || status === 429 || status >= 500;
 export const backoffMs = (status: number, attempts: number) =>
   isTransient(status) ? Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (attempts - 1)) : BACKOFF_MAX_MS;
@@ -378,9 +380,7 @@ export async function reconcile({
       row.error = {
         message: error.message,
         attempts,
-        ...(error.status >= 400 && error.status < 500 && error.status !== 408
-          ? { refused: true as const }
-          : {}),
+        ...(refusedStatuses.has(error.status) ? { refused: true as const } : {}),
       };
       row.retryAt = now + backoffMs(error.status, attempts);
       row.dirty = true;

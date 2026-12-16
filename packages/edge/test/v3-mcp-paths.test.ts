@@ -26,6 +26,11 @@ it.each(["kit.example.com", "kitshn.sample-team.workers.dev"])(
       "/oauth/mcp%252fchild",
       "/oauth/token%5Cchild",
       "/oauth/token;parameter",
+      "/oauth;param/mcp",
+      "/oauth/%252e/mcp",
+      "/x/%252e%252e/oauth/mcp",
+      "/%25%36fauth/mcp",
+      "/oauth/mcp/%252e%252e/",
       "/oauth/token%zz",
       "/.well-known/OAUTH-authorization-server/child",
     ];

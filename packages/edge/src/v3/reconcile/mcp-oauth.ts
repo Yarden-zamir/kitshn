@@ -346,6 +346,8 @@ export async function reconcileMcpAccess(input: {
   if (!Number.isSafeInteger(input.budget) || limit < 0) return blocked("invalid call budget");
   const { inventory, calls } =
     active || applied.app || applied.policy ? await input.inventory(limit) : { inventory: null, calls: 0 };
+  if (!Number.isSafeInteger(calls) || calls < 0 || calls > limit)
+    return blocked("invalid Access inventory accounting", limit);
   if (!sameJson(before, snapshot())) return blocked("state changed during Access inventory", calls);
   const plan = planMcpOAuth({ ...before.settings, applied, inventory });
   if (plan.status === "blocked") return blocked(plan.reason, calls);
