@@ -3069,6 +3069,19 @@ function execute(
       });
       return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
+    case "place.set_mesh": {
+      const { placeId, mesh } = call.input;
+      if (placeId === PLACE_EDGE_ID)
+        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh.");
+      const card = found(store.getCard(sql, placeId), "card", placeId);
+      const place = card.capabilities.place;
+      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
+      writer.capability(placeId, "place", {
+        config: { ...place.config, mesh },
+        grantedBy: place.grantedBy,
+      });
+      return { changeId: done(`place.set_mesh ${placeId} ${mesh}`) };
+    }
     case "room.rename": {
       const { roomId, name } = call.input;
       if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room keeps its name.");

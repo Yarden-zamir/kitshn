@@ -30,6 +30,7 @@ export const memberIcon = (member: Member): IconName =>
             place: "machine",
             everyone: "globe",
             oauth: "plug",
+            proxy_token: "token",
           } as const
         )[member.verifier];
 

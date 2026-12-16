@@ -102,6 +102,17 @@ const actionSchedulesTable = (name: string) => `CREATE TABLE IF NOT EXISTS ${nam
     CHECK (schedule IS NOT NULL OR trigger IS NOT NULL)
   ) STRICT`;
 
+const cardCapabilitiesTable = (name: string) =>
+  `CREATE TABLE IF NOT EXISTS ${name} (
+    card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES)})
+      OR (capability LIKE '${EXTERNAL_PREFIX}_%')),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    ${json("config")} CHECK (json_type(config) = 'object'),
+    granted_by TEXT REFERENCES members (id) ON DELETE SET NULL,
+    PRIMARY KEY (card_id, capability)
+  ) STRICT`;
+
 /** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
 export const TABLES = {
   ...OAUTH_TABLES,
@@ -135,15 +146,7 @@ export const TABLES = {
     bytes BLOB NOT NULL CHECK (length(bytes) BETWEEN 1 AND ${ICON_LIMIT})
   ) STRICT`,
   // Built-in and external (`external:<plugin>`) capabilities in one table. Only the op that owns a capability writes it.
-  card_capabilities: `CREATE TABLE IF NOT EXISTS card_capabilities (
-    card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
-    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES)})
-      OR (capability LIKE '${EXTERNAL_PREFIX}_%')),
-    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
-    ${json("config")} CHECK (json_type(config) = 'object'),
-    granted_by TEXT REFERENCES members (id) ON DELETE SET NULL,
-    PRIMARY KEY (card_id, capability)
-  ) STRICT`,
+  card_capabilities: cardCapabilitiesTable("card_capabilities"),
   card_links: `CREATE TABLE IF NOT EXISTS card_links (
     from_card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
     relation TEXT NOT NULL CHECK (relation IN (${sqlList(LINK_RELATIONS)})),
@@ -516,18 +519,22 @@ const EVERYONE_TRIGGERS = [
  * The built-in `place-edge` card stays a place of the edge: no delete, no loss of its `place` capability, and no other
  * card claims `kind: "edge"`.
  */
+const PLACE_EDGE_CAPABILITY_TRIGGERS = [
+  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_delete BEFORE DELETE ON card_capabilities
+   WHEN OLD.card_id = '${PLACE_EDGE_ID}' AND OLD.capability = 'place'
+   BEGIN ${fail("the place-edge card stays a place")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_kind BEFORE UPDATE OF config ON card_capabilities
+   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
+   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+  `CREATE TRIGGER IF NOT EXISTS card_capabilities_place_edge_kind_insert BEFORE INSERT ON card_capabilities
+   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
+   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+];
+
 const PLACE_EDGE_TRIGGERS = [
   `CREATE TRIGGER cards_place_edge_delete BEFORE DELETE ON cards WHEN OLD.id = '${PLACE_EDGE_ID}'
    BEGIN ${fail("the place-edge card stays")}; END`,
-  `CREATE TRIGGER card_capabilities_place_edge_delete BEFORE DELETE ON card_capabilities
-   WHEN OLD.card_id = '${PLACE_EDGE_ID}' AND OLD.capability = 'place'
-   BEGIN ${fail("the place-edge card stays a place")}; END`,
-  `CREATE TRIGGER card_capabilities_place_edge_kind BEFORE UPDATE OF config ON card_capabilities
-   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
-   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
-  `CREATE TRIGGER card_capabilities_place_edge_kind_insert BEFORE INSERT ON card_capabilities
-   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
-   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+  ...PLACE_EDGE_CAPABILITY_TRIGGERS,
 ];
 
 /**
@@ -873,6 +880,35 @@ export function migrateV3(
         WHEN (OLD.verifier = 'oauth' OR NEW.verifier = 'oauth')
           AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
         BEGIN ${fail("OAuth Members cannot change identity")}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS member_edges_no_proxy_token BEFORE INSERT ON member_edges
+        WHEN (SELECT verifier FROM members WHERE id = NEW.member_id) = 'proxy_token'
+        BEGIN ${fail("Proxy token Members cannot join sets or identities")}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS members_no_proxy_token_conversion BEFORE UPDATE OF verifier, external_id ON members
+        WHEN (OLD.verifier = 'proxy_token' OR NEW.verifier = 'proxy_token')
+          AND (OLD.verifier IS NOT NEW.verifier OR OLD.external_id IS NOT NEW.external_id)
+        BEGIN ${fail("Proxy token Members cannot change identity")}; END`);
+      // Widen `card_capabilities` CHECK on existing Schema 17 databases to accept `accounts` without bumping
+      // V3_SCHEMA_VERSION, preserving rollback compatibility on DBs that have not written `accounts` rows.
+      const [capTable] = sql
+        .exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'card_capabilities'")
+        .toArray();
+      if (capTable !== undefined && !capTable.sql.includes("'accounts'")) {
+        sql.exec(cardCapabilitiesTable("card_capabilities_next"));
+        sql.exec(
+          `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
+           SELECT card_id, capability, version, config, granted_by FROM card_capabilities`,
+        );
+        sql.exec("DROP TABLE card_capabilities");
+        sql.exec("ALTER TABLE card_capabilities_next RENAME TO card_capabilities");
+        sql.exec("CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)");
+        for (const trigger of PLACE_EDGE_CAPABILITY_TRIGGERS) sql.exec(trigger);
+        for (const action of ["INSERT", "UPDATE", "DELETE"] as const) {
+          sql.exec(
+            `CREATE TRIGGER IF NOT EXISTS graph_card_capabilities_${action} AFTER ${action} ON card_capabilities
+             BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
+          );
+        }
+      }
     }
     sql.exec(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

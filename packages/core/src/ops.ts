@@ -13,6 +13,7 @@ import {
   EXTERNAL_PREFIX,
   OP_PATTERN,
   PLACE_INGRESSES,
+  PLACE_MESH_MODES,
   isCapabilityKey,
   parseCardIcon,
 } from "./card.ts";
@@ -501,6 +502,13 @@ export const kernelOps = {
     description:
       "Set how traffic reaches the cards of a machine: tunnel (Cloudflare DNS, Tunnel and Access) or lan (no Cloudflare object; a card stays on loopback and the mesh until a view Wire of everyone opens its lanPort on the LAN).",
     ask: { text: "set the ingress of the machine {placeId} to {ingress}" },
+  }),
+  "place.set_mesh": defineOp({
+    input: Schema.Struct({ placeId: CardId, mesh: Schema.Literals(PLACE_MESH_MODES) }),
+    output: Changed,
+    description:
+      "Set whether the machine's loopback mesh listener is on (loopback) or off. Local KITSHN_MESH_PORT=off always overrides to off.",
+    ask: { text: "set the loopback mesh of the machine {placeId} to {mesh}" },
   }),
   "machine.join": defineOp({
     input: Schema.Struct({ name: Schema.optionalKey(Name), roomId: Schema.optionalKey(RoomId) }),

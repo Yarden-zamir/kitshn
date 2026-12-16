@@ -6,6 +6,7 @@ import {
   PRIVATE_ROOM_ID,
   VERIFIERS,
   cardTarget,
+  isRestrictedVerifier,
   roomTarget,
   type Card,
   type CardId,
@@ -180,8 +181,8 @@ export function randomGraph(seed: number): GraphInput {
     const machine = verifier === "place" && placeCount > 0 && rng.chance(0.5);
     members.push(leaf(`l${i}`, verifier, machine ? `p${rng.int(0, placeCount - 1)}` : undefined));
   }
-  // An identity takes some leaves that no other identity holds; never `everyone`.
-  const joinable = (member: Member) => member.kind !== "leaf" || member.verifier !== "oauth";
+  // An identity takes some leaves that no other identity holds; never `everyone` or restricted verifiers.
+  const joinable = (member: Member) => member.kind !== "leaf" || !isRestrictedVerifier(member.verifier);
   const free = members.filter((member) => joinable(member) && member.id !== EVERYONE_MEMBER_ID);
   const identityCount = rng.int(0, 2);
   for (let i = 0; i < identityCount; i++) {

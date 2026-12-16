@@ -6,6 +6,7 @@ import {
   GraphError,
   KITSHN_ROOM_ID,
   childrenOf,
+  isRestrictedVerifier,
   targetKey,
   type Graph,
   type GraphInput,
@@ -86,7 +87,7 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     for (const ref of childrenOf(member)) {
       const child = members.get(ref);
       if (member.kind === "set" && !child) missing("member", member.id, "memberIds", ref);
-      if (child?.kind === "leaf" && child.verifier === "oauth")
+      if (child?.kind === "leaf" && isRestrictedVerifier(child.verifier))
         issues.push({ issue: "oauth-membership", memberId: member.id, leafId: ref });
     }
   }

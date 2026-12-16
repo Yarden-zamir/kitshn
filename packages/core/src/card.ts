@@ -21,6 +21,7 @@ export const BUILT_IN_CAPABILITIES = [
   "data",
   "hooks",
   "expose",
+  "accounts",
 ] as const;
 export type BuiltInCapability = (typeof BUILT_IN_CAPABILITIES)[number];
 
@@ -187,6 +188,19 @@ export function placeIngress(place: HasCapabilities): PlaceIngress {
   const ingress = capabilityConfig(place, "place")?.["ingress"];
   return ingress === "lan" ? "lan" : "tunnel";
 }
+
+/**
+ * Whether a machine's loopback mesh listener (`K-701`) is on (`loopback`, the default for existing machines) or `off`.
+ * Local `KITSHN_MESH_PORT=off` always wins (fail closed).
+ */
+export const PLACE_MESH_MODES = ["loopback", "off"] as const;
+export type PlaceMeshMode = (typeof PLACE_MESH_MODES)[number];
+
+/** The desired loopback mesh mode of a place card; `loopback` when its config names none. */
+export function placeMesh(place: HasCapabilities): PlaceMeshMode {
+  const mesh = capabilityConfig(place, "place")?.["mesh"];
+  return mesh === "off" ? "off" : "loopback";
+}
 export const isZoneCard = (card: HasCapabilities) => hasCapability(card, "zone");
 
 /** The external plugins whose capability the card holds. */
@@ -223,3 +237,18 @@ export const VALUES_READ_ALL = "values.read.*";
 /** A per-key read op (`secrets.read.<KEY>`, `values.read.*`, ...): it reads values, it never controls the card. */
 export const isValueReadOp = (op: string | null | undefined) =>
   typeof op === "string" && (op.startsWith("secrets.read.") || op.startsWith("values.read."));
+
+/** One account slot id of an `accounts` card. Fits `OP_PATTERN` third segment with no regex change. */
+export const ACCOUNT_SLOT_ID = /^[a-z][a-z0-9_]{0,39}$/;
+export const accountUseOp = (slotId: string) => `accounts.use.${slotId}`;
+export const ACCOUNT_USE_ALL = "accounts.use.*";
+export const isAccountUseOp = (op: string | null | undefined) =>
+  typeof op === "string" && op.startsWith("accounts.use.");
+
+/** The most exact host-access risk strings that a Compose workload may hold (`K-818`). */
+export const COMPOSE_HOST_ACCESS_MAX = 64;
+
+/** Off-mesh proxy grant token prefix and lifetime caps (`/join/proxy/<proxyCardId>/*`). */
+export const PROXY_TOKEN_PREFIX = "kitshn_proxy_grant_";
+export const PROXY_TOKEN_DEFAULT_TTL_MS = 90 * 24 * 60 * 60_000;
+export const PROXY_TOKEN_MAX_TTL_MS = 365 * 24 * 60 * 60_000;

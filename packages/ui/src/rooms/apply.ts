@@ -210,6 +210,20 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
         }),
       });
     }
+    case "place.set_mesh": {
+      const { placeId, mesh } = call.input;
+      return withGraph({
+        cards: graph.cards.map((card) => {
+          const place = card.capabilities.place;
+          if (card.id !== placeId || place === undefined) return card;
+          const config: JsonObject = { ...place.config, mesh };
+          return {
+            ...card,
+            capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },
+          };
+        }),
+      });
+    }
     // Ask answers and Undo: the reload shows them. An Ask read and a join code change nothing.
     case "ask.answer":
     case "ask.cancel":

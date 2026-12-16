@@ -7,9 +7,12 @@ import { CapabilityConfig } from "./capability-config.ts";
 
 export { CAPABILITY_CONFIG_MAX_CHARS, CapabilityConfig } from "./capability-config.ts";
 import {
+  ACCOUNT_SLOT_ID,
   BUILT_IN_CAPABILITIES,
+  COMPOSE_HOST_ACCESS_MAX,
   PLACE_INGRESSES,
   PLACE_KINDS,
+  PLACE_MESH_MODES,
   WORKLOAD_DRIVERS,
   externalPluginOf,
   isBuiltInCapability,
@@ -39,36 +42,89 @@ export function workerScriptProblem(script: unknown): string | null {
   return null;
 }
 
+const isHostAccessList = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length <= COMPOSE_HOST_ACCESS_MAX &&
+  value.every(
+    (item) => typeof item === "string" && item.length >= 1 && item.length <= 512 && !/[\x00-\x1f\x7f]/u.test(item),
+  ) &&
+  new Set(value).size === value.length;
+
 const WorkloadConfig = CapabilityConfig.check(
   Schema.makeFilter(
     (config: Schema.JsonObject) =>
       typeof config["driver"] === "string" &&
       (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]) &&
       (config["lanPort"] === undefined || isLanPort(config["lanPort"])) &&
+      (config["hostAccess"] === undefined || isHostAccessList(config["hostAccess"])) &&
       (config["driver"] !== "cf-worker" ||
         config["script"] === undefined ||
         workerScriptProblem(config["script"]) === null),
     {
-      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a lanPort (if any) from 1 to 65535, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
+      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a lanPort (if any) from 1 to 65535, a hostAccess list (if any) of up to ${COMPOSE_HOST_ACCESS_MAX} unique strings, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
     },
   ),
 );
 
 /**
  * The config of a place. `machine` (its keys and tunnel) belongs to the join flow, which decodes it more strictly; the
- * kernel only fixes what every reader of a place relies on: its kind and its ingress.
+ * kernel only fixes what every reader of a place relies on: its kind, ingress and mesh mode.
  */
 export const PlaceConfig = CapabilityConfig.check(
   Schema.makeFilter(
     (config: Schema.JsonObject) =>
       (config["kind"] === undefined || (PLACE_KINDS as readonly unknown[]).includes(config["kind"])) &&
       (config["ingress"] === undefined ||
-        (PLACE_INGRESSES as readonly unknown[]).includes(config["ingress"])),
+        (PLACE_INGRESSES as readonly unknown[]).includes(config["ingress"])) &&
+      (config["mesh"] === undefined || (PLACE_MESH_MODES as readonly unknown[]).includes(config["mesh"])),
     {
-      expected: `a place with a kind of ${PLACE_KINDS.join(", ")} and an ingress of ${PLACE_INGRESSES.join(", ")}`,
+      expected: `a place with a kind of ${PLACE_KINDS.join(", ")}, an ingress of ${PLACE_INGRESSES.join(", ")} and a mesh mode of ${PLACE_MESH_MODES.join(", ")}`,
     },
   ),
 );
+
+/** Strict `https://<host>` origin (no path, query, hash, credentials or trailing slash) for guided remote logins. */
+export function authOriginProblem(text: string): string | null {
+  if (text.length < 1 || text.length > 256 || !URL.canParse(text)) return "an https origin URL";
+  const url = new URL(text);
+  if (url.protocol !== "https:") return "an https origin URL";
+  if (url.username !== "" || url.password !== "") return "an origin with no credentials";
+  if (url.origin !== text) return "a bare https origin with no path, query or trailing slash";
+  return null;
+}
+
+export const AccountSlotSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(ACCOUNT_SLOT_ID)),
+  provider: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  required: Schema.Boolean,
+  staleAfterDays: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }))),
+});
+export type AccountSlotConfig = typeof AccountSlotSchema.Type;
+
+export const ACCOUNTS_MAX_SLOTS = 32;
+export const ACCOUNTS_MAX_AUTH_ORIGINS = 16;
+
+export const AccountsConfigSchema = Schema.Struct({
+  slots: Schema.Array(AccountSlotSchema).check(
+    Schema.isMaxLength(ACCOUNTS_MAX_SLOTS),
+    Schema.makeFilter(
+      (slots: readonly AccountSlotConfig[]) =>
+        new Set(slots.map((slot) => slot.id)).size === slots.length || "account slot ids must be unique",
+    ),
+  ),
+  loginOp: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/))),
+  authOrigins: Schema.optionalKey(
+    Schema.Array(
+      Schema.String.check(
+        Schema.makeFilter((text: string) => authOriginProblem(text) ?? undefined, {
+          expected: "an https origin such as https://claude.ai",
+        }),
+      ),
+    ).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
+  ),
+});
+export type AccountsConfig = typeof AccountsConfigSchema.Type;
 
 /** The name of an Action of the same card, as `ACTION_NAME` takes it. */
 const ActionName = Schema.String.check(Schema.isPattern(ACTION_NAME));
@@ -161,6 +217,7 @@ const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = 
   data: ActiveConfigSchema,
   hooks: CapabilityConfig,
   expose: CapabilityConfig,
+  accounts: AccountsConfigSchema,
 };
 
 export const CAPABILITY_SPECS: ReadonlyMap<BuiltInCapability, CapabilitySpec> = new Map(

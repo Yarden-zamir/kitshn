@@ -4,27 +4,39 @@
 // 2. The local plugin socket: newline-delimited JSON between the daemon and external plugin processes.
 // Both sides decode with these schemas.
 import {
+  CARD_ISSUE_MAX_PER_CARD,
   COMMIT_SHA,
+  COMPOSE_HOST_ACCESS_MAX,
   DAEMON_VERIFIERS,
   DEPLOY_SLOTS,
   DEPLOY_STRATEGIES,
   HEALTHCHECK_LIMITS,
   IMAGE_DIGEST,
+  ISSUE_KIND_PATTERN,
+  ISSUE_SEVERITIES,
   LEVELS,
+  PLACE_MESH_MODES,
   RELEASE_TAG,
   STANDARD_VERIFIERS,
+  UID_CHECK_MODES,
   type DaemonGrants,
   type DeployMeta,
   type HealthcheckSpec,
+  type MeshProxyTarget,
+  type PlaceMeshMode,
+  type UidCheckMode,
 } from "@kitshn/core/client";
 import {
+  ACCOUNTS_MAX_AUTH_ORIGINS,
   CardHealthSchema,
+  CardIssueSchema,
   EVENT_TYPES,
   OfflineTriggerSchema,
   STATS_MAX_POINTS,
   STATS_MIN_POINTS,
   STATS_WINDOWS,
   WORKLOAD_DRIVERS,
+  authOriginProblem,
 } from "@kitshn/core";
 import { PLUGIN_NAME } from "@kitshn/core/attest";
 import type { DaemonMessage, ServerToDaemon } from "@kitshn/core/machine";
@@ -52,10 +64,13 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.4.0";
+export const V3_PROTOCOL = "4.5.0";
 
 /** 4.4 sends grants, reach and Access as one lease and acknowledges terminal reports. */
 export const speaksPolicy = (protocol: string) => atLeast(protocol, 4, 4);
+
+/** 4.5 adds Compose containment (`hostAccess`), map-controlled `place.mesh`, `MeshProxyTarget`, and `card-issue`. */
+export const speaksContainment = (protocol: string) => atLeast(protocol, 4, 5);
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -150,6 +165,14 @@ export const Caller = Schema.Struct({
 });
 export type Caller = typeof Caller.Type;
 
+export const MeshProxyTargetSchema = Schema.Struct({
+  cardId: CardId,
+  slug: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/))),
+  address: Text,
+});
+const _meshProxyMatchesCore: MeshProxyTarget = {} as typeof MeshProxyTargetSchema.Type;
+void _meshProxyMatchesCore;
+
 /** K-706: the grant table of one card, as `daemonGrants` in `@kitshn/core` computes it. */
 export const CardGrants = Schema.Struct({
   cardId: CardId,
@@ -179,15 +202,19 @@ export const CardGrants = Schema.Struct({
           level: Level,
           op: Text,
           endsAt: Schema.NullOr(Schema.Int),
+          source: Schema.optionalKey(Schema.Literals(["oauth", "wire"])),
+          externalId: Schema.optionalKey(Text),
         }),
       ),
     }),
   ),
   /**
-   * A `compose` card only: the `proxy` cards that its own mesh socket (`$KITSHN_MESH_SOCKET`, `CardMeshSockets` of
-   * mesh.ts) reaches. Absent: the card gets no socket. A daemon before this field ignores it.
+   * A `compose` card only: the `proxy` cards that its own mesh socket or proxy bridge reaches (`CardId` on `< 4.5.0`,
+   * `MeshProxyTargetSchema` on `4.5.0+` so no host-machine Wire is needed). Absent: the card gets no proxy access.
    */
-  meshProxies: Schema.optionalKey(Schema.Array(CardId)),
+  meshProxies: Schema.optionalKey(Schema.Array(Schema.Union([CardId, MeshProxyTargetSchema]))),
+  /** A `compose` card only (`K-818`, protocol 4.5+): exact owner-approved host-access risk strings. */
+  hostAccess: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX))),
   siteRoute: Schema.optionalKey(Schema.Boolean),
   tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
@@ -565,6 +592,7 @@ const PolicyView = Schema.Struct({
   places: Schema.Array(PlaceClient),
   peers: Schema.Array(Peer),
   revoked: Schema.NullOr(Schema.Array(JobId)),
+  mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
 });
 export type PolicyView = typeof PolicyView.Type;
 
@@ -576,6 +604,7 @@ const Policy = Schema.Struct({
   cards: Schema.Array(CardAccess),
   peers: Schema.Array(Peer),
   revoked: Schema.NullOr(Schema.Array(JobId)),
+  mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
   transitions: Schema.Array(Schema.Struct({ at: Schema.Int, value: PolicyView })),
 });
 export type Policy = typeof Policy.Type;
@@ -819,6 +848,20 @@ export const IntegrationPresentation = Schema.Struct({
   icon: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/)),
 });
 
+/** One custom Health issue kind declared by an external plugin in its manifest (`protocol 4.5+`). */
+export const PluginIssueDecl = Schema.Struct({
+  kind: Schema.String.check(Schema.isPattern(ISSUE_KIND_PATTERN)),
+  label: Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}]{1,80}$/u)),
+  defaultSeverity: Schema.Literals(ISSUE_SEVERITIES),
+});
+export type PluginIssueDecl = typeof PluginIssueDecl.Type;
+
+const AuthOrigin = Schema.String.check(
+  Schema.makeFilter((text: string) => authOriginProblem(text) ?? undefined, {
+    expected: "an https origin such as https://claude.ai",
+  }),
+);
+
 export const ExternalManifest = Schema.Struct({
   plugin: PluginName,
   version: Text,
@@ -839,6 +882,10 @@ export const ExternalManifest = Schema.Struct({
       conflictsWith: PluginCapability.fields.conflictsWith,
     }),
   ),
+  issues: Schema.optionalKey(Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD))),
+  authOrigins: Schema.optionalKey(
+    Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
+  ),
 });
 export type ExternalManifest = typeof ExternalManifest.Type;
 
@@ -851,6 +898,10 @@ export const PluginReport = Schema.Struct({
   recipe: Schema.optionalKey(PluginRecipe),
   accepts: Schema.optionalKey(DropAccepts),
   capability: Schema.optionalKey(PluginCapability),
+  issues: Schema.optionalKey(Schema.Array(PluginIssueDecl).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD))),
+  authOrigins: Schema.optionalKey(
+    Schema.Array(AuthOrigin).check(Schema.isMaxLength(ACCOUNTS_MAX_AUTH_ORIGINS), Schema.isUnique()),
+  ),
 });
 export type PluginReport = typeof PluginReport.Type;
 
@@ -883,6 +934,12 @@ export const DaemonV3Message = Schema.Union([
      * so the Worker marks the running Jobs of this place that have no job-shim (dial and op Sessions) `lost`.
      */
     bootId: Schema.optionalKey(Text),
+    /** Effective loopback mesh state (`protocol 4.5+`), after local `KITSHN_MESH_PORT=off` override. */
+    mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
+    /** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on loopback mesh (`protocol 4.5+`). */
+    uidCheck: Schema.optionalKey(Schema.Literals(UID_CHECK_MODES)),
+    /** Whether this daemon enforces the Compose containment guard (`K-818`, `protocol 4.5+`). */
+    composeGuard: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),
@@ -933,6 +990,20 @@ export const DaemonV3Message = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("card-health-sync"),
     cards: Schema.Record(CardId, CardHealthSchema),
+  }),
+  /** Protocol 4.5: active issues of one card changed (empty list clears). Stored in `plugin_kv` (`card-issue`). */
+  Schema.Struct({
+    type: Schema.Literal("card-issue"),
+    cardId: CardId,
+    issues: Schema.Array(CardIssueSchema).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
+  }),
+  /** Protocol 4.5, after `accepted`: every card of this machine with active issues. Reconnects diff to 0 writes. */
+  Schema.Struct({
+    type: Schema.Literal("card-issue-sync"),
+    cards: Schema.Record(
+      CardId,
+      Schema.Array(CardIssueSchema).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
+    ),
   }),
   /** K-1610: a call of the link proxy with an audit name, and the status of its answer. Never its body. */
   Schema.Struct({ type: Schema.Literal("link-audit"), cardId: CardId, name: Text, status: Schema.Int }),
@@ -1023,13 +1094,22 @@ export const PluginMessage = Schema.Union([
     id: Text,
     ...ExternalManifest.fields,
   }),
-  /** Capability 4: may the visitor with these identity headers reach the card at this level? */
+  /** Capability 4: may the visitor with these identity headers (or audience-bound `attest`) reach the card? */
   Schema.Struct({
     type: Schema.Literal("check"),
     id: Text,
     cardId: CardId,
     level: Level,
     headers: Schema.Record(Schema.String, Schema.String),
+    op: Schema.optionalKey(Text),
+    attest: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384))),
+  }),
+  /** Protocol 4.5: report active issues for a card owned by this external plugin (empty list clears). */
+  Schema.Struct({
+    type: Schema.Literal("card-issue"),
+    id: Text,
+    cardId: CardId,
+    issues: Schema.Array(CardIssueSchema).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
   }),
   /** Read the current leased client permissions of one local card that this plugin serves. */
   Schema.Struct({ type: Schema.Literal("client-grants"), id: Text, cardId: CardId }),
@@ -1054,6 +1134,8 @@ export const PluginMessage = Schema.Union([
     labels: Schema.optionalKey(Labels),
     /** The first call of a new subject puts its leaf in the Member set `<placeId>/<plugin>:<group>`. */
     group: Schema.optionalKey(PluginName),
+    /** Optional audience restriction, such as `accounts:<cardId>`. Rejected by `forward` and `/proxy/*`. */
+    aud: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
     ttlMs: Schema.optionalKey(TtlMs),
   }),
   /**
@@ -1145,8 +1227,15 @@ export interface LocalStatus {
   readonly sshProblem?: string | null;
   /** The link proxy: a CLI with no machine token opens Sessions through it (`linkSocket` of the app CLI). */
   readonly linkSocket?: string;
-  /** The loopback mesh (mesh.ts): its port, null when it is off, and the peer that each of its URLs reaches. */
-  readonly mesh?: { readonly port: number | null; readonly routes: readonly MeshRoute[] };
+  /** The loopback mesh (mesh.ts): its port, null when it is off, UID-check status, and the peer that each URL reaches. */
+  readonly mesh?: {
+    readonly port: number | null;
+    readonly mode?: PlaceMeshMode;
+    readonly uidCheck?: UidCheckMode;
+    readonly routes: readonly MeshRoute[];
+  };
+  /** Whether this daemon enforces the Compose containment guard (`K-818`). */
+  readonly composeGuard?: boolean;
   /** The LAN doors of a `lan` place (lan-doors.ts): each card that `everyone` reaches on the LAN, its port and problem. */
   readonly lanDoors?: readonly {
     readonly cardId: string;

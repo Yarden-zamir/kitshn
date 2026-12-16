@@ -349,6 +349,15 @@ export type EventPayloads = {
     readonly daysLeft: number;
   };
   readonly "value.expired": { readonly cardId: string; readonly key: string; readonly expiresAt: number };
+  readonly "accounts.logged_out": { readonly cardId: string; readonly slotId: string; readonly provider: string };
+  readonly "accounts.stale": { readonly cardId: string; readonly slotId: string; readonly provider: string };
+  readonly "accounts.expiring": {
+    readonly cardId: string;
+    readonly slotId: string;
+    readonly provider: string;
+    readonly expiresAt: number | null;
+  };
+  readonly "accounts.ready": { readonly cardId: string; readonly slotId: string; readonly provider: string };
 };
 
 type EventFields = {
@@ -819,11 +828,14 @@ export const compose = (
       readonly backup?: { readonly service: ComposeService; readonly dump: readonly string[] };
       readonly actions?: { readonly [name: string]: Action };
       /**
-       * The proxy cards (at most 10, by card id) that the app calls on its own mesh socket `$KITSHN_MESH_SOCKET`, as
-       * `http://unix/<proxy slug or card id>/...`. Each deploy links the card to them, and the deployer must call each
-       * one itself (`use` with `proxy.call`). A preview reaches none. Dropping a proxy from the list unlinks it.
+       * The proxy cards (at most 10) that the app calls on its proxy bridge (`KITSHN_MESH_URL` / `$KITSHN_MESH_SOCKET`).
+       * Accepts either an array of proxy card ids or an `{ alias: cardId }` map (exposing `KITSHN_MESH_PROXY_<ALIAS>`).
+       * Each deploy links the card to them, and the deployer must call each one itself (`use` with `proxy.call`).
+       * A preview reaches none. Dropping a proxy unlinks it.
        */
-      readonly proxies?: readonly string[];
+      readonly proxies?: readonly string[] | Readonly<Record<string, string>>;
+      /** Exact Compose host-access risk strings (`K-818`) that this app requests owner approval for. */
+      readonly hostAccess?: readonly string[];
     } = {},
 ): AppSpec => app("compose", options);
 

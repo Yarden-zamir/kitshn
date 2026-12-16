@@ -66,6 +66,7 @@ import {
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
   oauth: "Connected app",
+  proxy_token: "Proxy token",
   identity: "Account",
   set: "Group",
   person: "Person",
@@ -633,7 +634,8 @@ function RenameForm(props: {
     if (!ready) return;
     const base = { memberId: member.id, name: trimmed };
     if (member.kind === "leaf") {
-      if (member.verifier === "oauth" || member.verifier === "everyone") return;
+      if (member.verifier === "oauth" || member.verifier === "proxy_token" || member.verifier === "everyone")
+        return;
       props.onSave({
         name: "member.set",
         input: { ...base, kind: "leaf", verifier: member.verifier, externalId: member.externalId },

@@ -10,10 +10,12 @@ import {
   KITSHN_ROOM_ID,
   getLeaf,
   getWire,
+  isRestrictedVerifier,
   leavesOf,
   opPatternCovers,
   roomTarget,
   targetKey,
+  type CardId,
   type Graph,
   PRIVATE_ROOM_ID,
   type Level,
@@ -110,6 +112,34 @@ export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: numbe
   return request.requirements.length && !missing.length ? { verdict: "run" } : refuseWithoutHints(missing);
 }
 
+/** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
+export const isProxyTokenCallWire = (wire: Wire, now: number) =>
+  wire.targetKind === "card" &&
+  wire.level === "use" &&
+  wire.ops?.length === 1 &&
+  wire.ops[0] === "proxy.call" &&
+  wire.asks === null &&
+  !wire.needsPasskey &&
+  wire.endsAt !== null &&
+  wire.endsAt > 0 &&
+  isActive(wire, now);
+
+/** Only a direct, expiring `proxy.call` Wire on `proxyCardId` lets a `proxy_token` leaf call the proxy. */
+export function evaluateProxyTokenRule(
+  graph: Graph,
+  memberId: MemberId,
+  proxyCardId: CardId,
+  now: number,
+): boolean {
+  const caller = graph.members.get(memberId);
+  if (caller?.kind !== "leaf" || caller.verifier !== "proxy_token") return false;
+  return (
+    graph.wiresOn
+      .get(targetKey(cardTarget(proxyCardId)))
+      ?.some((wire) => wire.who === caller.id && isProxyTokenCallWire(wire, now)) ?? false
+  );
+}
+
 function refuseWithoutHints(missing: readonly Requirement[]): Refuse {
   return {
     verdict: "refuse",
@@ -137,7 +167,8 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
     if (mine.some((grant) => grant.asks === null)) continue;
     // An approver set with no leaf can never answer, so it does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
-      (approver) => [...leavesOf(graph, approver)].some((id) => getLeaf(graph, id).verifier !== "oauth"),
+      (approver) =>
+        [...leavesOf(graph, approver)].some((id) => !isRestrictedVerifier(getLeaf(graph, id).verifier)),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
@@ -156,7 +187,7 @@ function conferringWires(graph: Graph, requirement: Requirement, now: number): W
   return effectiveWires(graph, requirement)
     .filter((wire) => {
       const recipient = graph.members.get(wire.who);
-      return recipient?.kind !== "leaf" || recipient.verifier !== "oauth";
+      return recipient?.kind !== "leaf" || !isRestrictedVerifier(recipient.verifier);
     })
     .filter(
       (wire) =>
@@ -323,6 +354,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         },
       ];
     case "place.set_ingress":
+    case "place.set_mesh":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":
     case "room.delete":

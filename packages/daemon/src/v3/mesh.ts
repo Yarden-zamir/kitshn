@@ -276,7 +276,9 @@ const cardMeshDrop = (lowerName: string) =>
  * tables are read on each request, so a `uses` link or a Wire that goes reaches nothing from the next request on.
  */
 export function cardMeshPeers(grants: GrantTable, reach: ReachTable, cardId: CardId): readonly Peer[] {
-  const named = new Set<string>(grants.get(cardId)?.meshProxies ?? []);
+  const named = new Set<string>(
+    (grants.get(cardId)?.meshProxies ?? []).map((entry) => (typeof entry === "string" ? entry : entry.cardId)),
+  );
   return reach
     .list()
     .filter(

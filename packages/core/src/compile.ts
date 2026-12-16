@@ -157,11 +157,22 @@ export interface ClientGrant {
   readonly op: string;
   /** Exclusive end in epoch milliseconds. Even a permanent grant requires a current machine lease. */
   readonly endsAt: number | null;
+  /** How this grant was projected: `oauth` (connected client, default) or `wire` (op-scoped Wire such as `accounts.use.<slot>`). */
+  readonly source?: "oauth" | "wire";
+  /** External identity of the leaf or virtual attested group (`<placeId>/<plugin>:<group>`) for local `check`. */
+  readonly externalId?: string;
 }
 
 export interface ClientGrants {
   readonly paused: boolean;
   readonly grants: readonly ClientGrant[];
+}
+
+/** One proxy card reachable from a Compose card's own proxy bridge (`protocol 4.5.0`, no host machine Wire needed). */
+export interface MeshProxyTarget {
+  readonly cardId: CardId;
+  readonly slug: string | null;
+  readonly address: string;
 }
 
 /** One projection at one instant. Each effective change in the lease gets its own projection. */
@@ -187,6 +198,13 @@ export interface DaemonGrants {
   readonly rows: readonly GrantRow[];
   /** Only the Worker adds this projection, on external cards in a leased policy. */
   readonly clientGrants?: ClientGrants;
+  /**
+   * Compose cards only: the proxy cards this card may call (`CardId` for pre-4.5 daemons, `MeshProxyTarget` for 4.5+
+   * daemons so no host-machine Wire is needed).
+   */
+  readonly meshProxies?: readonly (CardId | MeshProxyTarget)[];
+  /** Compose cards only (`K-818`): exact owner-approved host-access risk strings allowed for this card. */
+  readonly hostAccess?: readonly string[];
   /**
    * The Active Site of a `site` card that holds `data`, which its daemon serves at `/_kitshn/*` (`MachineSiteBackend`).
    * Missing: the site serves static files only and opens no database.

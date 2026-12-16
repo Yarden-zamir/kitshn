@@ -506,6 +506,41 @@ function actionIssues(
 
 /** The most proxy cards that `proxies` of a Compose app names. */
 export const COMPOSE_PROXIES_MAX = 10;
+/** One alias key in `compose.proxies` when declared as a record (`KITSHN_MESH_PROXY_<ALIAS>`). */
+export const PROXY_ALIAS_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+
+export interface ComposeProxyBinding {
+  readonly alias: string | null;
+  readonly cardId: string;
+}
+
+/** Normalize `compose.proxies` (array of card ids OR alias -> cardId map) to an ordered list of bindings. */
+export function normalizeComposeProxies(
+  proxies: readonly string[] | Readonly<Record<string, string>> | undefined,
+): readonly ComposeProxyBinding[] {
+  if (proxies === undefined) return [];
+  if (Array.isArray(proxies)) return proxies.map((cardId) => ({ alias: null, cardId }));
+  return Object.entries(proxies).map(([alias, cardId]) => ({ alias, cardId }));
+}
+
+const ComposeProxiesMap = Schema.Record(Schema.String, CardId).check(
+  Schema.isMaxProperties(COMPOSE_PROXIES_MAX),
+  Schema.makeFilter((record: Readonly<Record<string, string>>) => {
+    const aliases = Object.keys(record);
+    const bad = aliases.find((alias) => !PROXY_ALIAS_PATTERN.test(alias));
+    if (bad !== undefined) return `proxy alias ${JSON.stringify(bad)} must start with a letter and use letters, digits or _`;
+    const upper = new Set(aliases.map((alias) => alias.toUpperCase()));
+    if (upper.size !== aliases.length) return "two proxy aliases collide when uppercased";
+    const ids = Object.values(record);
+    if (new Set(ids).size !== ids.length) return "each proxy card may appear at most once";
+    return undefined;
+  }),
+);
+
+export const ComposeProxiesSchema = Schema.Union([
+  Schema.Array(CardId).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
+  ComposeProxiesMap,
+]);
 
 /** The plugin fields of an app. Exactly one of them is set; `validateRecipe` checks it. */
 const pluginFields = {
@@ -528,11 +563,17 @@ const pluginFields = {
     strategy: Schema.optionalKey(DeployStrategySchema),
     healthcheck: Schema.optionalKey(HealthcheckSchema),
     /**
-     * The proxy cards that the app calls on its own mesh socket (`$KITSHN_MESH_SOCKET`). Each deploy links the card to
-     * them (`uses`), and the deployer must call each one itself. A preview gets none.
+     * The proxy cards that the app calls on its proxy bridge (`KITSHN_MESH_URL` / `$KITSHN_MESH_SOCKET`). Accepts
+     * either an array of proxy card ids or an `{ alias: cardId }` map (exposing `KITSHN_MESH_PROXY_<ALIAS>`).
+     * Each deploy links the card to them (`uses`), and the deployer must call each one itself. A preview gets none.
      */
-    proxies: Schema.optionalKey(
-      Schema.Array(CardId).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
+    proxies: Schema.optionalKey(ComposeProxiesSchema),
+    /** Exact Compose host-access risk strings (`K-818`) that this app requests owner approval for. */
+    hostAccess: Schema.optionalKey(
+      Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))).check(
+        Schema.isMaxLength(64),
+        Schema.isUnique(),
+      ),
     ),
   }),
   /**

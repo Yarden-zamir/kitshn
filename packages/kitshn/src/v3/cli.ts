@@ -78,6 +78,7 @@ import {
   isEnsuredField,
   type PluginField,
   hostnamesOf,
+  normalizeComposeProxies,
   pluginFieldOf,
   pluginKindOf,
   secretsCardsOf,
@@ -475,7 +476,7 @@ async function deployComposeBundle(
       ...releaseFields(compose, commit),
     },
     actions,
-    proxies: [...(compose.proxies ?? [])],
+    proxies: normalizeComposeProxies(compose.proxies).map((entry) => entry.cardId),
     ...previewLimits,
   })) as { machine?: unknown };
   await openBundleSession(target, cardId, dir, started, sessionKey, env);
@@ -881,7 +882,7 @@ async function deployApp(
         dump,
         actions,
         // Always sent, so a proxy that the recipe drops is unlinked too.
-        proxies: [...(compose.proxies ?? [])],
+        proxies: normalizeComposeProxies(compose.proxies).map((entry) => entry.cardId),
         ...previewLimits,
         ...releaseFields(compose, commit),
       });

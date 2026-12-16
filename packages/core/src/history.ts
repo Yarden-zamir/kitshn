@@ -55,6 +55,8 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "pause.set",
   "ask.answer",
   "ask.revoke",
+  "proxy.issue_token",
+  "proxy.revoke_token",
 ]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
@@ -79,11 +81,15 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "card.set_tags": "Updated tags",
   "site.configure": "Configured site",
   "proxy.configure": "Configured proxy",
+  "proxy.issue_token": "Issued proxy token",
+  "proxy.revoke_token": "Revoked proxy token",
+  "accounts.configure": "Configured accounts",
   "actions.configure": "Configured actions",
   "device.revoke": "Revoked device",
   "machine.join": "Joined machine",
   "member.attest": "Identified caller",
   "place.set_ingress": "Set ingress",
+  "place.set_mesh": "Set loopback mesh",
   "room.create": "Created Room",
   "organize.createRoomAndMove": "Created Room Folder",
   "room.rename": "Renamed",

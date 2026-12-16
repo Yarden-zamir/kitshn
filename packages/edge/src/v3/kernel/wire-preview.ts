@@ -247,7 +247,9 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     next &&
     recipient &&
     (recipient.kind === "leaf"
-      ? recipient.verifier === "oauth" || receivesWire(next, recipient.verifier)
+      ? recipient.verifier === "oauth" ||
+        recipient.verifier === "proxy_token" ||
+        receivesWire(next, recipient.verifier)
       : full)
       ? requestedWireEffects(
           graph,

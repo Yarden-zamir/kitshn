@@ -44,7 +44,7 @@ const KIND_OPTIONS = [
 
 function kindOf(member: Member): Kind {
   if (member.kind !== "leaf") return member.kind;
-  if (member.verifier === "everyone" || member.verifier === "oauth")
+  if (member.verifier === "everyone" || member.verifier === "oauth" || member.verifier === "proxy_token")
     throw new Error("Managed Members have no editor");
   return member.verifier;
 }

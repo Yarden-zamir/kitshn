@@ -2214,7 +2214,7 @@ export function withMeshProxies(
   now: number,
   adminHost: string | null,
   pauseMode: PauseMode,
-): Array<DaemonGrants & { readonly meshProxies?: readonly CardId[] }> {
+): DaemonGrants[] {
   const leaf = findLeaf(graph, "place", placeId);
   return tables.map((table) => {
     const card = graph.cards.get(table.cardId);

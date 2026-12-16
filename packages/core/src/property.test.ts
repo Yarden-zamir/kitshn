@@ -11,6 +11,7 @@ import {
   PRIVATE_ROOM_ID,
   atLeast,
   cardTarget,
+  isRestrictedVerifier,
   roomTarget,
   type GraphInput,
   type Level,
@@ -78,10 +79,12 @@ function oracle(input: GraphInput) {
     now: number,
     ownOnly = false,
   ) => {
-    if (verifierOf(leaf) === "oauth") return "refuse";
+    if (isRestrictedVerifier(verifierOf(leaf))) return "refuse";
     const wires = covering(leaf, need, passkey, now, ownOnly);
     if (wires.some((w) => w.asks === null)) return "run";
-    return wires.some((w) => w.asks !== null && leaves(w.asks).some((id) => verifierOf(id) !== "oauth"))
+    return wires.some(
+      (w) => w.asks !== null && leaves(w.asks).some((id) => !isRestrictedVerifier(verifierOf(id))),
+    )
       ? "ask"
       : "refuse";
   };

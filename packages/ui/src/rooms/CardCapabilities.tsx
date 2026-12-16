@@ -52,6 +52,7 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
   data: "Active Site data",
   hooks: "Hooks",
   expose: "Exposure",
+  accounts: "Accounts",
 };
 
 export const capabilityName = (key: CapabilityKey): string =>

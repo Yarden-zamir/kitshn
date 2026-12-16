@@ -174,7 +174,7 @@ export function findLeaf(graph: Graph, verifier: Verifier, externalId: string): 
 /** Ordinary daemon calls require an identity the machine protocol can represent. */
 export function daemonCaller(graph: Graph, memberId: MemberId) {
   const leaf = getLeaf(graph, memberId);
-  if (leaf.verifier === "oauth")
-    throw new PluginError("refused", "An app connection cannot act as a machine caller.");
+  if (leaf.verifier === "oauth" || leaf.verifier === "proxy_token")
+    throw new PluginError("refused", "An app connection or proxy token cannot act as a machine caller.");
   return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
 }

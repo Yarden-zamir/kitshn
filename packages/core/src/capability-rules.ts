@@ -53,10 +53,14 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   }),
   place: rules({
     conflictsWith: ["workload", "zone", "placeId"],
-    ops: ["place.set_ingress"],
+    ops: ["place.set_ingress", "place.set_mesh"],
     externalSync: true,
   }),
-  proxy: rules({ ops: ["card.create", "proxy.*"], externalSync: false }),
+  proxy: rules({
+    conflictsWith: ["placeId", "workload", "place", "zone"],
+    ops: ["card.create", "proxy.*"],
+    externalSync: false,
+  }),
   // Only an owner names the repo of a card, and kitshn takes its id from GitHub (`github.link_repo`), so OIDC runs
   // match it by that id alone. Undo could bring back a repo or a trust list that an owner took away: not undoable.
   repo: rules({ ops: ["github.link_repo"], externalSync: false }),
@@ -76,6 +80,12 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   hooks: rules({ ops: [], externalSync: false }),
   // Not undoable until its writer exists and checks the zone and hostnames of what Undo would bring back.
   expose: rules({ ops: [], externalSync: true }),
+  // Managed local account slots on a machine card, paired with an external manager plugin (`external:<plugin>`).
+  accounts: rules({
+    conflictsWith: ["place", "zone", "proxy"],
+    ops: ["accounts.*"],
+    externalSync: true,
+  }),
 };
 
 /** The rules of an `external:<plugin>` capability: its plugin and the owners of the card write it. */
