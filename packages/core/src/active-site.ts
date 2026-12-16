@@ -265,7 +265,42 @@ export const DEFAULT_ROW_RULES = {
 
 const Field = Schema.String.check(Schema.isPattern(FIELD_PATTERN));
 
+const RowField = Schema.Struct({
+  type: Schema.Literals(["string", "number", "boolean"]),
+  optional: Schema.optionalKey(Schema.Boolean),
+  nullable: Schema.optionalKey(Schema.Boolean),
+});
+export const RowShapeSchema = Schema.Struct({
+  fields: Schema.Record(Schema.String, RowField).check(
+    Schema.isMaxProperties(64),
+    Schema.makeFilter(
+      (fields) =>
+        Object.keys(fields).every((key) => FIELD_PATTERN.test(key)) || "Use a valid row field name.",
+    ),
+  ),
+  allowExtra: Schema.optionalKey(Schema.Boolean),
+});
+export type RowShape = typeof RowShapeSchema.Type;
+
+/** Validate the complete row. Error text names only configured fields, never values or unexpected keys. */
+export function rowShapeProblem(shape: RowShape, data: JsonObject): string | null {
+  for (const [key, field] of Object.entries(shape.fields)) {
+    if (!Object.hasOwn(data, key)) {
+      if (field.optional) continue;
+      return `data.${key} is required.`;
+    }
+    const value = data[key];
+    if (value === null && field.nullable) continue;
+    if (typeof value !== field.type || (typeof value === "number" && !Number.isFinite(value)))
+      return `data.${key} must be a ${field.type}${field.nullable ? " or null" : ""}.`;
+  }
+  if (!shape.allowExtra && Object.keys(data).some((key) => !Object.hasOwn(shape.fields, key)))
+    return "data contains an undeclared field.";
+  return null;
+}
+
 export const CollectionConfigSchema = Schema.Struct({
+  shape: Schema.optionalKey(RowShapeSchema),
   rules: Schema.optionalKey(
     Schema.Struct({
       read: Schema.optionalKey(RowRule),
@@ -963,6 +998,15 @@ export const ActiveConfigSchema = Schema.Struct({
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
+/** Only send declared shapes across a storage boundary. A Site config can contain unrelated secrets. */
+export function rowShapes(active: ActiveConfig): Record<string, RowShape> {
+  return Object.fromEntries(
+    Object.entries(active.collections ?? {}).flatMap(([name, collection]) =>
+      collection.shape ? [[name, collection.shape] as const] : [],
+    ),
+  );
+}
+
 export const ACTIVE_FEATURES = [
   "state",
   "kv",
@@ -1473,6 +1517,7 @@ export type RowChange =
   | { readonly kind: "delete"; readonly id: string };
 
 export interface RowWrite {
+  readonly shape?: RowShape;
   readonly collection: string;
   readonly change: RowChange;
   readonly ifMatch: IfMatch | null;
@@ -1489,10 +1534,15 @@ export type RowWriteResult =
 /** The JSON object of a row, or a problem: a row is a JSON object of at most `MAX_VALUE_BYTES`. */
 export function rowData(
   value: Json,
+  shape?: RowShape,
 ):
   | { readonly data: JsonObject; readonly json: string }
   | { readonly problem: string; readonly reason: "invalid" | "too-large" } {
   if (!isJsonObject(value)) return { problem: "A row is a JSON object.", reason: "invalid" };
+  if (shape) {
+    const problem = rowShapeProblem(shape, value);
+    if (problem) return { problem, reason: "invalid" };
+  }
   const encoded = encodeValue(value);
   return "problem" in encoded
     ? { problem: encoded.problem, reason: "too-large" }

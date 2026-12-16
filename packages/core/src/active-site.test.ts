@@ -20,6 +20,8 @@ import {
   hasActiveFeatures,
   importProblem,
   queryProblem,
+  rowData,
+  RowShapeSchema,
   readScope,
   ruleAllows,
   rulesOf,
@@ -181,6 +183,35 @@ describe("ipBucket", () => {
     expect(ipBucket("2001:db8::1")).toBe("2001:db8:0:0::/64");
     expect(ipBucket("2001:db8:1:3::1")).not.toBe(bucket);
     expect([ipBucket(null), ipBucket("")]).toEqual(["unknown", "unknown"]);
+  });
+});
+
+describe("declared row shapes", () => {
+  const shape = {
+    fields: {
+      title: { type: "string" },
+      score: { type: "number", nullable: true },
+      done: { type: "boolean", optional: true },
+    },
+  } as const;
+  it("distinguishes absence from null and does not coerce values", () => {
+    expect(rowData({ title: "a", score: null }, shape)).toHaveProperty("data");
+    expect(rowData({ title: "a", score: 0, done: false }, shape)).toHaveProperty("data");
+    for (const score of [false, "0", Infinity, [], {}])
+      expect(rowData({ title: "a", score }, shape)).toMatchObject({
+        reason: "invalid",
+        problem: expect.stringContaining("data.score"),
+      });
+    expect(rowData({ title: "a" }, shape)).toMatchObject({ problem: "data.score is required." });
+    expect(rowData({ title: "a", score: 1, done: null }, shape)).toHaveProperty("problem");
+  });
+  it("keeps undeclared collections open and does not report unknown user keys", () => {
+    const row = { title: "a", score: 1, privatekey: "privatevalue" };
+    expect(rowData(row)).toHaveProperty("data");
+    expect(rowData(row, { ...shape, allowExtra: true })).toHaveProperty("data");
+    expect(rowData(row, shape)).toMatchObject({ problem: "data contains an undeclared field." });
+    expect(rowData({}, { fields: { constructor: { type: "string" as const } } })).toHaveProperty("problem");
+    expect(Schema.is(RowShapeSchema)({ fields: { "a-b": { type: "number" } } })).toBe(false);
   });
 });
 

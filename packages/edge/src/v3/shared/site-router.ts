@@ -643,6 +643,7 @@ async function data(
     change = { kind: "create", id: chosen, data: body.value };
   }
   const result: RowWriteResult = await backend.writeRow({
+    ...(collection.shape ? { shape: collection.shape } : {}),
     collection: name,
     change,
     ifMatch,
@@ -1055,6 +1056,7 @@ async function inbound(
   // The config allows this write, so the guard passes any create rule; the read rule still decides who sees it live.
   const result = await backend.writeRow({
     collection: target.collection,
+    ...(collection.shape ? { shape: collection.shape } : {}),
     change: { kind: "create", id: null, data: body.value },
     ifMatch: null,
     guard: {

@@ -126,6 +126,7 @@ interface ReleaseConfig extends DeployPluginConfig {
   readonly account: () => ReleaseAccount | null;
   readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
+  readonly checkShapes: (id: CardId, place: CardId, caller: MemberId, active: ActiveConfig) => Promise<void>;
 }
 
 function changed(): never {
@@ -635,6 +636,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     };
     let socket: string | null = null;
     const rules = placeId === PLACE_EDGE_ID ? await ready(row, manifest) : {};
+    if (manifest.active) {
+      check();
+      await config.checkShapes(card.id, placeId, caller.memberId, manifest.active);
+    }
     if (plan.retire?.kind === "cf-worker") {
       const api = config.account();
       if (

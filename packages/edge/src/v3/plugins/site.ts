@@ -29,6 +29,7 @@ import {
   uploadRulesOf,
   viewOf,
   type ActiveConfig,
+  rowShapeProblem,
   type ActiveSiteBackend,
   type IfMatch,
   type KvChange,
@@ -174,7 +175,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
     if (collections === undefined || !Object.hasOwn(collections, name))
       throw new PluginError("not-found", `The site ${cardId} has no collection ${name} (site.configure).`);
     const collection = collections[name]!;
-    return { rules: rulesOf(collection), indexes: collection.indexes ?? [] };
+    return { rules: rulesOf(collection), indexes: collection.indexes ?? [], shape: collection.shape };
   }
 
   /**
@@ -380,7 +381,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("use"),
         ask: { text: "{action} a row of the collection {collection} of {card}" },
         async run(context, input) {
-          const { rules, indexes } = collectionOf(input.cardId, input.collection);
+          const { rules, indexes, shape } = collectionOf(input.cardId, input.collection);
           const change: RowChange =
             input.action === "create"
               ? { kind: "create", id: input.id ?? null, data: input.data }
@@ -392,6 +393,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
           const result = await backendOf(input.cardId).writeRow(
             {
+              ...(shape ? { shape } : {}),
               collection: input.collection,
               change,
               ifMatch: ifMatchOf(ifVersion),
@@ -516,7 +518,13 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("control"),
         ask: { text: "replace the data of {card} with an import" },
         async run(_context, input) {
-          activeOf(input.cardId);
+          const active = activeOf(input.cardId);
+          for (const row of input.snapshot.rows ?? []) {
+            const shape = active.collections?.[row.collection]?.shape;
+            if (!shape) continue;
+            const problem = rowShapeProblem(shape, row.data);
+            if (problem) throw new PluginError("invalid", `Import into ${row.collection} failed. ${problem}`);
+          }
           const problem = await backendOf(input.cardId).importSite(input.snapshot);
           if (problem !== null) throw new PluginError("invalid", problem.problem);
           return { kv: input.snapshot.kv?.length ?? 0, rows: input.snapshot.rows?.length ?? 0 };

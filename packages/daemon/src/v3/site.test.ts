@@ -68,6 +68,13 @@ describe("the site plugin (a site on a machine)", () => {
     const hostnames = ["docs.example.com"];
     await deploy(host, "docs", { hostnames }, await bundle({ "index.html": "old" }));
     const before = currentRelease(data, cardId);
+    expect(
+      await host.call("site.check_shapes", {
+        ...context,
+        input: { tasks: { fields: { title: { type: "string" } } } },
+      }),
+    ).toEqual({ problem: null });
+    expect(currentRelease(data, cardId)).toBe(before);
     const release = {
       revision: "20270101010101-aaaa",
       manifestDigest: "a".repeat(64),

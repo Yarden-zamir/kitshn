@@ -155,6 +155,8 @@ import {
   opButtonOpProblem,
   secretsEqual,
   type ActiveConfig,
+  rowShapes,
+  type RowShape,
   type CronFire,
   type CronSchedule,
   type HookResolution,
@@ -2024,6 +2026,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
+      checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
         if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
         await this.syncSiteCrons(
@@ -2346,6 +2349,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
+  protected async checkEdgeShapes(_id: CardId, _shapes: Record<string, RowShape>): Promise<string | null> {
+    throw new PluginError("offline", "Site storage is unavailable.");
+  }
+
+  private async checkSiteShapes(cardId: CardId, place: CardId, member: MemberId, active: ActiveConfig) {
+    const shapes = rowShapes(active);
+    if (!Object.keys(shapes).length) return;
+    const result =
+      place === PLACE_EDGE_ID
+        ? { problem: await this.checkEdgeShapes(cardId, shapes) }
+        : ((await this.bridge()?.machineCall(place, cardId, "site.check_shapes", member, shapes)) as
+            { problem?: unknown } | undefined);
+    if (typeof result?.problem === "string") throw new PluginError("invalid", result.problem);
+    if (result?.problem !== null)
+      throw new PluginError("offline", "The Site could not verify existing rows.");
+  }
+
   /** Subclasses with a `SITE_DO` binding override this to hand the crons of a site to its `SiteDO`. */
   protected syncSiteCrons(_cardId: CardId, _crons: readonly CronSchedule[]): Promise<void> {
     return Promise.resolve();
@@ -2357,6 +2377,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   protected async configureSite(cardId: CardId, active: ActiveConfig, memberId: MemberId): Promise<string> {
     const sql = this.ctx.storage.sql;
+    if (Object.values(active.collections ?? {}).some((c) => c.shape)) {
+      const before = store.getCard(sql, cardId);
+      if (!before?.placeId) throw new PluginError("invalid", "The Site has no placement.");
+      await this.checkSiteShapes(cardId, before.placeId as CardId, memberId, active);
+      if (JSON.stringify(store.getCard(sql, cardId)) !== JSON.stringify(before))
+        throw new PluginError("refused", "The Site changed during validation. Review it again.");
+    }
     const now = Date.now();
     let hadCrons = false;
     const changeId = this.ctx.storage.transactionSync(() => {

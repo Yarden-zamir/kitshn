@@ -247,6 +247,7 @@ export const machineOps = {
 /** Only the release coordinator can dispatch these calls. Keep them outside the public machine ops. */
 export const RELEASE_CALLS: ReadonlySet<string> = new Set([
   "site.release_ready",
+  "site.check_shapes",
   "site.activate_release",
   "compose.release_identity",
   "compose.retire_release",

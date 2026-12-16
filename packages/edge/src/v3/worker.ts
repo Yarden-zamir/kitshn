@@ -57,6 +57,7 @@ import {
   LOGIN_PASSKEY_PATH,
   uploadsPrefix,
   type CronSchedule,
+  type RowShape,
 } from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
@@ -466,6 +467,15 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
       await deletePrefix(r2Bucket(bucket), "site-releases/" + cardId + "/");
     }
+  }
+
+  protected override async checkEdgeShapes(
+    cardId: CardId,
+    shapes: Record<string, RowShape>,
+  ): Promise<string | null> {
+    const sites = this.env.SITE_DO;
+    if (!sites) return super.checkEdgeShapes(cardId, shapes);
+    return sites.getByName(cardId).checkShapes(shapes);
   }
 
   protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {

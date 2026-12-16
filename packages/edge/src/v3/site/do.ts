@@ -25,6 +25,7 @@ import {
   type RowWriteResult,
   type RuleCaller,
   type SiteImport,
+  type RowShape,
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
@@ -282,6 +283,10 @@ export class SiteDO extends DurableObject {
 
   async exportSite(): Promise<SiteSnapshot | null> {
     return this.data.exportSite();
+  }
+
+  async checkShapes(shapes: Record<string, RowShape>): Promise<string | null> {
+    return this.data.checkShapes(shapes);
   }
 
   async importSite(snapshot: SiteImport): Promise<{ readonly problem: string } | null> {

@@ -16,6 +16,8 @@ import {
   mergePatch,
   receives,
   rowData,
+  rowShapeProblem,
+  type RowShape,
   ruleAllows,
   viewOf,
   type ActiveSiteBackend,
@@ -358,6 +360,17 @@ export class SiteData {
     }
   }
 
+  /** Inspect existing rows one at a time before accepting a tighter collection policy. */
+  checkShapes(shapes: Readonly<Record<string, RowShape>>): string | null {
+    for (const [collection, shape] of Object.entries(shapes)) {
+      for (const stored of this.sql.iterate("SELECT data_json FROM rows WHERE collection = ?", collection)) {
+        const problem = rowShapeProblem(shape, JSON.parse(String(stored["data_json"])));
+        if (problem) return `An existing row in ${collection} does not match. ${problem}`;
+      }
+    }
+    return null;
+  }
+
   getRow(collection: string, id: string): SiteRow | null {
     const [record] = this.sql.all<RowRecord>(
       "SELECT * FROM rows WHERE collection = ? AND id = ?",
@@ -479,7 +492,7 @@ export class SiteData {
           reason: "full",
           message: `The collection ${collection} already holds the maximum of ${MAX_ROWS_PER_COLLECTION} rows.`,
         };
-      const data = rowData(change.data);
+      const data = rowData(change.data, write.shape);
       if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
       const row: SiteRow = {
         collection,
@@ -532,7 +545,7 @@ export class SiteData {
       if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
       throw error;
     }
-    const data = rowData(value);
+    const data = rowData(value, write.shape);
     if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
     this.sql.all(
       "UPDATE rows SET data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",

@@ -38,6 +38,23 @@ Put the features on `site()` next to `output`. Every field is optional.
 
 Run `kitshn check` to see each named query’s required level. It defaults to `view`. Collection rules do not filter named SQL. Use `collection.list` for scoped rows. A query that accepts `:me` must use it in its own SQL to restrict results.
 
+Collections accept arbitrary JSON objects unless you declare a `shape`. For example, this collection requires a title and permits a completion flag.
+
+```ts
+const tasks = {
+  shape: {
+    fields: {
+      title: { type: "string" },
+      done: { type: "boolean", optional: true },
+    },
+  },
+} as const;
+```
+
+Use `collections: { tasks }` in the Site recipe. A shape accepts up to 64 fields of type `string`, `number` or `boolean`. A field can be absent with `optional: true` and can hold null with `nullable: true`. Set `allowExtra: true` on the shape to allow other fields. A merge patch removes a field when you set it to null. Removing a required field fails, even when it allows null. Set a required nullable field to null at creation or import.
+
+Kitshn checks existing rows before applying a shape. A large collection can require a full scan. Fix incompatible rows under the old rules and retry. Creates, merged patches, inbound writes and imports must match the declared shape. An invalid row stops the entire import. Collection access rules still apply.
+
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
 `site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.

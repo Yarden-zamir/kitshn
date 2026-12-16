@@ -21,7 +21,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { ACTIVE_PREFIX } from "@kitshn/core/active-site";
+import { ACTIVE_PREFIX, RowShapeSchema, SLUG_PATTERN, MAX_COLLECTIONS } from "@kitshn/core/active-site";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
@@ -524,6 +524,20 @@ export function sitePlugin({
             return { code: 1, signal: null };
           }
           return deploy(cardId, input, io);
+        },
+      },
+      "site.check_shapes": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "site.check_shapes");
+          const shapes = decode(
+            Schema.Record(Schema.String.check(Schema.isPattern(SLUG_PATTERN)), RowShapeSchema).check(
+              Schema.isMaxProperties(MAX_COLLECTIONS),
+            ),
+            context.input,
+          );
+          return { problem: backendOf(cardId).data.checkShapes(shapes) };
         },
       },
       "site.release_ready": {
