@@ -1107,6 +1107,70 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const rows = (body: Record<string, unknown>) => body["rows"] as Array<Record<string, unknown>>;
 
 describe("an Active Site collection", () => {
+  it("rejects edits from before delete and recreation even at the same numeric version", async () => {
+    const { host, emails, cardId } = await board("revision-guard", {
+      kv: true,
+      collections: { tasks: {} },
+    });
+    const row = "/_kitshn/data/tasks/one";
+    for (const path of [row, "/_kitshn/kv/note"]) {
+      const create = async () =>
+        json(
+          await write(
+            host,
+            path === row ? "/_kitshn/data/tasks?id=one" : path,
+            emails.ana,
+            path === row ? "POST" : "PUT",
+            { a: 1 },
+          ),
+        );
+      const first = await create();
+      const stale = { "if-match": JSON.stringify(first.body.revision) };
+      expect(first.body.revision).toMatch(/^r[0-9a-f]{32}$/);
+      expect((await write(host, path, emails.ana, "DELETE", undefined, stale)).status).toBe(204);
+      const second = await create();
+      expect(second.body.version).toBe(first.body.version);
+      expect(second.body.revision).not.toBe(first.body.revision);
+      for (const method of ["PATCH", "DELETE"]) {
+        const response = await write(
+          host,
+          path,
+          emails.ana,
+          method,
+          method === "PATCH" ? { a: 2 } : undefined,
+          stale,
+        );
+        expect(response.status).toBe(409);
+      }
+      const conflict =
+        path === row
+          ? await op("site.rows_mutate", {
+              cardId,
+              collection: "tasks",
+              id: "one",
+              action: "delete",
+              ifRevision: first.body.revision,
+            })
+          : await op("site.kv_delete", { cardId, key: "note", ifRevision: first.body.revision });
+      expect(conflict.error?.message).toContain("changed");
+      const patched = await json(
+        await write(
+          host,
+          path,
+          emails.ana,
+          "PATCH",
+          { a: 3 },
+          { "if-match": JSON.stringify(second.body.revision) },
+        ),
+      );
+      expect(patched.status).toBe(200);
+      expect(patched.body.revision).not.toBe(second.body.revision);
+      expect((await json(await visit(host, path, emails.ana))).body.revision).toBe(patched.body.revision);
+      expect((await write(host, path, emails.ana, "PATCH", { a: 4 }, { "if-match": '"v2"' })).status).toBe(
+        200,
+      );
+    }
+  });
   it("returns one durable change ID across concurrent configuration retries", async () => {
     const { cardId } = await board("config-retry", { collections: { tasks: {} } });
     const requestId = "configure-once";

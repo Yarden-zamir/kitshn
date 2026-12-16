@@ -1665,6 +1665,7 @@ export type AdapterOperations = {
         readonly createdBy: string | null;
         readonly createdAt: number;
         readonly updatedAt: number;
+        readonly revision?: string;
       }>;
       readonly uploads: globalThis.ReadonlyArray<{
         readonly id: string;
@@ -1703,12 +1704,18 @@ export type AdapterOperations = {
     readonly output: { readonly kv: number; readonly rows: number };
   };
   readonly "site.kv_delete": {
-    readonly input: { readonly cardId: string; readonly key: string; readonly ifVersion?: number };
+    readonly input: {
+      readonly cardId: string;
+      readonly key: string;
+      readonly ifVersion?: number;
+      readonly ifRevision?: string;
+    };
     readonly output: {};
   };
   readonly "site.kv_get": {
     readonly input: { readonly cardId: string; readonly key: string };
     readonly output: {
+      readonly revision?: string;
       readonly value: Schema.Json;
       readonly version: number;
       readonly updatedAt: number | null;
@@ -1721,8 +1728,10 @@ export type AdapterOperations = {
       readonly key: string;
       readonly patch: Schema.Json;
       readonly ifVersion?: number;
+      readonly ifRevision?: string;
     };
     readonly output: {
+      readonly revision?: string;
       readonly value: Schema.Json;
       readonly version: number;
       readonly updatedAt: number | null;
@@ -1735,8 +1744,10 @@ export type AdapterOperations = {
       readonly key: string;
       readonly value: Schema.Json;
       readonly ifVersion?: number;
+      readonly ifRevision?: string;
     };
     readonly output: {
+      readonly revision?: string;
       readonly value: Schema.Json;
       readonly version: number;
       readonly updatedAt: number | null;
@@ -1794,6 +1805,7 @@ export type AdapterOperations = {
         readonly createdBy: string | null;
         readonly createdAt: number;
         readonly updatedAt: number;
+        readonly revision?: string;
       }>;
       readonly cursor: string | null;
       readonly total?: number;
@@ -1815,6 +1827,7 @@ export type AdapterOperations = {
           readonly id: string;
           readonly patch: Schema.Json;
           readonly ifVersion?: number;
+          readonly ifRevision?: string;
         }
       | {
           readonly cardId: string;
@@ -1822,6 +1835,7 @@ export type AdapterOperations = {
           readonly action: "delete";
           readonly id: string;
           readonly ifVersion?: number;
+          readonly ifRevision?: string;
         };
     readonly output: {
       readonly row: {
@@ -1832,6 +1846,7 @@ export type AdapterOperations = {
         readonly createdBy: string | null;
         readonly createdAt: number;
         readonly updatedAt: number;
+        readonly revision?: string;
       } | null;
     };
   };

@@ -289,6 +289,16 @@ describe("the Active Site client module", () => {
     stopFirst();
   });
 
+  it("sends a revision without falling back to an unconditional edit", async () => {
+    const state = (sdk.default.state as () => { set: (value: unknown, opts: object) => Promise<unknown> })();
+    const ifRevision = "r" + "1".repeat(32);
+    await state.set({}, { ifRevision });
+    expect(headersOf(0)["if-match"]).toBe(JSON.stringify(ifRevision));
+    await expect(state.set({}, { ifRevision, ifVersion: 1 })).rejects.toThrow("revision");
+    await expect(state.set({}, { ifRevision: undefined })).rejects.toThrow("revision");
+    await expect(state.set({}, { ifRevision: "*" })).rejects.toThrow("revision");
+    expect(calls).toHaveLength(1);
+  });
   it("debounces state writes into one call", async () => {
     vi.useFakeTimers();
     try {

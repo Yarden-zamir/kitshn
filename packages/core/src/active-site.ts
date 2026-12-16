@@ -1411,6 +1411,7 @@ export function mergePatch(target: Json | undefined, patch: Json, depth = 0): Js
 
 /** One stored key. `updatedBy`: the principal id of the writer, or null for an anonymous visitor. */
 export interface KvEntry {
+  readonly revision?: string;
   readonly value: Json;
   readonly version: number;
   readonly updatedAt: number;
@@ -1427,11 +1428,16 @@ export type KvChange =
   | { readonly kind: "patch"; readonly patch: Json }
   | { readonly kind: "delete" };
 
+export const REVISION_PATTERN = /^r[0-9a-f]{32}$/;
+
 /**
- * The precondition of a write (`If-Match`): any version, a key that exists (`*`), or one exact version. Version 0
+ * The precondition of a write (`If-Match`): any version, a key that exists (`*`), or one exact revision or version. Version 0
  * means the key must not exist yet, so a client can create a key once.
  */
-export type IfMatch = { readonly kind: "exists" } | { readonly kind: "version"; readonly version: number };
+export type IfMatch =
+  | { readonly kind: "revision"; readonly revision: string }
+  | { readonly kind: "exists" }
+  | { readonly kind: "version"; readonly version: number };
 
 /** `If-Match: "v3"`, `v3`, `W/"v3"` or `*`. Null for no header; `invalid` for a header that names no version. */
 export function parseIfMatch(header: string | null): IfMatch | null | "invalid" {
@@ -1440,6 +1446,7 @@ export function parseIfMatch(header: string | null): IfMatch | null | "invalid" 
   if (trimmed === "*") return { kind: "exists" };
   const tag = trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
   const bare = tag.startsWith('"') && tag.endsWith('"') && tag.length >= 2 ? tag.slice(1, -1) : tag;
+  if (REVISION_PATTERN.test(bare)) return tag === trimmed ? { kind: "revision", revision: bare } : "invalid";
   if (!bare.startsWith("v")) return "invalid";
   const digits = bare.slice(1);
   const version = Number(digits);
@@ -1451,9 +1458,13 @@ export function parseIfMatch(header: string | null): IfMatch | null | "invalid" 
 export const etagOf = (version: number) => `"v${version}"`;
 
 /** Whether a stored entry or row meets the precondition. */
-export function meets(entry: { readonly version: number } | null, ifMatch: IfMatch | null): boolean {
+export function meets(
+  entry: { readonly version: number; readonly revision?: string } | null,
+  ifMatch: IfMatch | null,
+): boolean {
   if (ifMatch === null) return true;
   if (ifMatch.kind === "exists") return entry !== null;
+  if (ifMatch.kind === "revision") return entry?.revision === ifMatch.revision;
   return (entry?.version ?? 0) === ifMatch.version;
 }
 
@@ -1480,6 +1491,7 @@ export type JsonObject = { readonly [key: string]: Json };
 
 /** One row of a collection. `createdBy`: the principal that made it, server-stamped; null for an anonymous visitor. */
 export interface SiteRow {
+  readonly revision?: string;
   readonly collection: string;
   readonly id: string;
   readonly data: JsonObject;
@@ -1796,6 +1808,7 @@ export interface LiveViewer {
 export type LiveMessage =
   | {
       readonly type: "kv";
+      readonly revision?: string;
       readonly scope: string;
       readonly key: string;
       /** null with version 0 after a delete. */

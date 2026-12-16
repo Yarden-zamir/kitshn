@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { drainSubmissions } from "../src/v3/site/submissions.ts";
 import { MAX_ROWS_PER_COLLECTION, type RowWrite, type SiteUpload } from "@kitshn/core/active-site";
 import { MAX_UPLOADS, SiteData } from "../src/v3/shared/site-data.ts";
-import { removeUsageSchema } from "./site-conformance.ts";
+import { removeUsageSchema, removeRevisions } from "./site-conformance.ts";
 
 const caller = { level: "use", principalId: "writer" } as const;
 const create = (id: string, collection = "tasks"): RowWrite => ({
@@ -102,13 +102,18 @@ it("seeds old data once, tracks prior writers, and rolls back a failed write", a
   await runInDurableObject(env.SITE_DO!.getByName("upgrade"), (_, { storage }) => {
     const { sql } = storage;
     removeUsageSchema(sql.exec.bind(sql));
+    removeRevisions(sql.exec.bind(sql));
     sql.exec(
       `WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < ?)
-      INSERT INTO rows SELECT 'tasks', 'old'||i, '{}', 1, 'writer', 1, 1 FROM ids`,
+      INSERT INTO rows (collection,id,data_json,version,created_by,created_at,updated_at) SELECT 'tasks', 'old'||i, '{}', 1, 'writer', 1, 1 FROM ids`,
       MAX_ROWS_PER_COLLECTION,
     );
     sql.exec("INSERT INTO uploads VALUES ('old','file','file','text/plain',5,'writer',1)");
     const { data, cost, clear } = measured(storage);
+    expect(cost().writes).toBeLessThan(100);
+    const prior = data.getRow("tasks", "old1")!;
+    expect(prior.revision).toMatch(/^r[0-9a-f]{32}$/);
+    expect(measured(storage).data.getRow("tasks", "old1")?.revision).toBe(prior.revision);
     expect(data.recordUpload(upload("too-big", 2), 6)).toBe("quota");
     expect(data.uploadStats()).toEqual({ count: 1, totalBytes: 5 });
     expect(data.writeRow(create("new"))).toMatchObject({ reason: "full" });
@@ -270,7 +275,7 @@ it.each(["legacy", "fresh", "filtered"])(
       const n = 10000;
       storage.sql.exec(
         `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?)
-      INSERT INTO rows SELECT 'tasks',printf('%05d',i),json_object('rank',CASE WHEN ? THEN i WHEN i>2000 THEN i/100 END, 'open',1),1,'writer',1,1 FROM c`,
+      INSERT INTO rows (collection,id,data_json,version,created_by,created_at,updated_at) SELECT 'tasks',printf('%05d',i),json_object('rank',CASE WHEN ? THEN i WHEN i>2000 THEN i/100 END, 'open',1),1,'writer',1,1 FROM c`,
         n,
         variant === "legacy" ? 1 : 0,
       );

@@ -88,7 +88,12 @@ export interface SitesSource {
   /** `site.configure`: the whole `active` config replaces the stored one. */
   readonly configure: (cardId: CardId, active: ActiveConfig) => Promise<void>;
   readonly kvGet: (cardId: CardId, key: string) => Promise<EntryView>;
-  readonly kvSet: (cardId: CardId, key: string, value: Json, ifVersion?: number) => Promise<EntryView>;
+  readonly kvSet: (
+    cardId: CardId,
+    key: string,
+    value: Json,
+    ifVersion?: number | string,
+  ) => Promise<EntryView>;
   readonly rows: (cardId: CardId, query: RowsQuery) => Promise<RowsPage>;
   readonly deleteRow: (cardId: CardId, collection: string, id: string) => Promise<void>;
   readonly sql: (cardId: CardId, sql: string) => Promise<QueryResult>;
@@ -169,7 +174,11 @@ export const httpSites: SitesSource = {
         cardId,
         key,
         value,
-        ...(ifVersion === undefined ? {} : { ifVersion }),
+        ...(typeof ifVersion === "string"
+          ? { ifRevision: ifVersion }
+          : ifVersion === undefined
+            ? {}
+            : { ifVersion }),
       }),
       "site.kv_set",
     ),

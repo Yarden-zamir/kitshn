@@ -23,6 +23,10 @@ async function call(method, path, body, opts) {
   const o = opts || {};
   const headers = Object.assign({}, o.headers);
   if (method !== "GET") headers["x-kitshn-requested"] = "1";
+  if (Object.hasOwn(o,"ifRevision")) {
+    if (o.ifVersion !== undefined || typeof o.ifRevision !== "string" || !/^r[0-9a-f]{32}$/.test(o.ifRevision)) throw new Error("Use one valid revision.");
+    headers["if-match"] = '"' + o.ifRevision + '"';
+  }
   if (o.ifVersion !== undefined) headers["if-match"] = '"v' + o.ifVersion + '"';
   const init = { method, headers, credentials: "same-origin" };
   if (body !== undefined) {
@@ -138,6 +142,7 @@ function entry(path, key, mine, debounceMs) {
     if (!debounceMs) return call(kind === "set" ? "PUT" : "PATCH", path, value, opts);
     // Writes inside the window become one: a set replaces what waits, a patch applies to a waiting set recursively
     // (RFC 7396), and two object patches merge recursively while keeping null deletes.
+    if (pending && (opts?.ifRevision !== pending.opts?.ifRevision || opts?.ifVersion !== pending.opts?.ifVersion)) return Promise.reject(new Error("A different conditional save is pending."));
     if (!pending) pending = { kind, value, opts, waiters: [] };
     else {
       if (kind === "set" || pending.kind === "set") {

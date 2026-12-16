@@ -17,6 +17,7 @@ import {
   MAX_WHERE_FILTERS,
   ME_PARAM,
   ROW_ID_PATTERN,
+  REVISION_PATTERN,
   SHARED_SCOPE,
   SLUG_PATTERN,
   STATE_KEY,
@@ -69,7 +70,9 @@ export interface SiteConfig {
 /** `state` is the document of `/_kitshn/state`; any other key is a shared KV key. */
 const Key = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const Version = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const Revision = Schema.String.check(Schema.isPattern(REVISION_PATTERN));
 const Entry = Schema.Struct({
+  revision: Schema.optionalKey(Revision),
   value: Schema.Json,
   version: Schema.Int,
   updatedAt: Schema.NullOr(Schema.Number),
@@ -97,7 +100,7 @@ export const MAX_DELIVERIES_LIST = 200;
 const Slug = Schema.String.check(Schema.isPattern(SLUG_PATTERN));
 const RowId = Schema.String.check(Schema.isPattern(ROW_ID_PATTERN));
 const Scalar = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
-const Row = Schema.Struct({
+const RowFields = {
   collection: Schema.String,
   id: Schema.String,
   data: Schema.Record(Schema.String, Schema.Json),
@@ -105,7 +108,8 @@ const Row = Schema.Struct({
   createdBy: Schema.NullOr(Schema.String),
   createdAt: Schema.Number,
   updatedAt: Schema.Number,
-});
+};
+const Row = Schema.Struct({ ...RowFields, revision: Schema.optionalKey(Revision) });
 const SnapshotKv = Schema.Struct({
   scope: Schema.String,
   key: Schema.String,
@@ -115,7 +119,7 @@ const SnapshotKv = Schema.Struct({
   updatedBy: Schema.NullOr(Schema.String),
 });
 const SnapshotRow = Schema.Struct({
-  ...Row.fields,
+  ...RowFields,
   version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
 const Upload = Schema.Struct({
@@ -200,8 +204,13 @@ export function sitePlugin(config: SiteConfig): Plugin {
     };
   }
 
-  const ifMatchOf = (ifVersion: number | undefined): IfMatch | null =>
-    ifVersion === undefined ? null : { kind: "version", version: ifVersion };
+  const ifMatchOf = (ifVersion: number | undefined, ifRevision: string | undefined): IfMatch | null => {
+    if (ifRevision !== undefined) {
+      if (ifVersion !== undefined) throw new PluginError("invalid", "Choose either ifRevision or ifVersion.");
+      return { kind: "revision", revision: ifRevision };
+    }
+    return ifVersion === undefined ? null : { kind: "version", version: ifVersion };
+  };
 
   async function write(
     context: { readonly caller: { readonly memberId: MemberId } },
@@ -209,12 +218,13 @@ export function sitePlugin(config: SiteConfig): Plugin {
     key: string,
     change: KvChange,
     ifVersion: number | undefined,
+    ifRevision: string | undefined,
   ) {
     const result: KvWriteResult = await target(cardId, key).write({
       scope: SHARED_SCOPE,
       key,
       change,
-      ifMatch: ifMatchOf(ifVersion),
+      ifMatch: ifMatchOf(ifVersion, ifRevision),
       by: config.principalOf(context.caller.memberId),
     });
     if (result.ok) return viewOf(result.entry);
@@ -222,7 +232,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
       case "conflict":
         throw new PluginError(
           "invalid",
-          `The key ${key} is at version ${result.current.version}, not ${ifVersion ?? "any"}.`,
+          ifRevision
+            ? "The key changed. Read it again."
+            : `The key ${key} is at version ${result.current.version}, not ${ifVersion ?? "any"}.`,
         );
       case "missing":
         throw new PluginError("not-found", `No key ${key} on ${cardId}.`);
@@ -366,7 +378,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       rows_mutate: callOp({
         description:
-          "Create, patch (JSON Merge Patch) or delete a row of a collection of an Active Site, under its rules. Open pages see it live. ifVersion makes it fail if the row moved.",
+          "Create, patch (JSON Merge Patch) or delete a row of a collection of an Active Site, under its rules. Open pages see it live. Use ifRevision to reject a stale edit even after replacement. Numeric ifVersion remains supported.",
         input: Schema.Union([
           Schema.Struct({
             cardId: CardIdSchema,
@@ -382,6 +394,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             id: RowId,
             patch: Schema.Json,
             ifVersion: Schema.optionalKey(Version),
+            ifRevision: Schema.optionalKey(Revision),
           }),
           Schema.Struct({
             cardId: CardIdSchema,
@@ -389,6 +402,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             action: Schema.Literal("delete"),
             id: RowId,
             ifVersion: Schema.optionalKey(Version),
+            ifRevision: Schema.optionalKey(Revision),
           }),
         ]),
         output: Schema.Struct({ row: Schema.NullOr(Row) }),
@@ -404,13 +418,14 @@ export function sitePlugin(config: SiteConfig): Plugin {
                 : { kind: "delete", id: input.id };
           const allow =
             input.action === "create" ? rules.create : input.action === "patch" ? rules.update : rules.delete;
+          const ifRevision = input.action === "create" ? undefined : input.ifRevision;
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
           const result = await backendOf(input.cardId).writeRow(
             {
               ...(shape ? { shape } : {}),
               collection: input.collection,
               change,
-              ifMatch: ifMatchOf(ifVersion),
+              ifMatch: ifMatchOf(ifVersion, ifRevision),
               guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
               indexes,
             },
@@ -430,7 +445,9 @@ export function sitePlugin(config: SiteConfig): Plugin {
             case "conflict":
               throw new PluginError(
                 "invalid",
-                `The row ${change.id} is at version ${result.current?.version ?? "?"}, not ${ifVersion}.`,
+                ifRevision
+                  ? "The row changed. Read it again."
+                  : `The row ${change.id} is at version ${result.current?.version ?? "?"}, not ${ifVersion}.`,
               );
             case "rate-limited":
               throw new PluginError("invalid", "Collection create limit reached.");
@@ -562,32 +579,68 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       kv_set: callOp({
         description:
-          'Set a shared KV key of an Active Site (key "state" for its state document). Open pages see it live. ifVersion makes it fail if the key moved.',
-        input: Schema.Struct({ ...keyInput, value: Schema.Json, ifVersion: Schema.optionalKey(Version) }),
+          'Set a shared KV key of an Active Site (key "state" for its state document). Open pages see it live. Use ifRevision to protect against replacement, or ifVersion: 0 to create only.',
+        input: Schema.Struct({
+          ...keyInput,
+          value: Schema.Json,
+          ifVersion: Schema.optionalKey(Version),
+          ifRevision: Schema.optionalKey(Revision),
+        }),
         output: Entry,
         ...onCard("use"),
         ask: { text: "set the key {key} of {card} to {value}" },
         run: (context, input) =>
-          write(context, input.cardId, input.key, { kind: "put", value: input.value }, input.ifVersion),
+          write(
+            context,
+            input.cardId,
+            input.key,
+            { kind: "put", value: input.value },
+            input.ifVersion,
+            input.ifRevision,
+          ),
       }),
       kv_patch: callOp({
         description:
-          "Merge a JSON Merge Patch (RFC 7396) into a shared KV key of an Active Site: null removes a field. Open pages see it live.",
-        input: Schema.Struct({ ...keyInput, patch: Schema.Json, ifVersion: Schema.optionalKey(Version) }),
+          "Merge a JSON Merge Patch (RFC 7396) into a shared KV key of an Active Site: null removes a field. Use ifRevision to protect against replacement. Open pages see it live.",
+        input: Schema.Struct({
+          ...keyInput,
+          patch: Schema.Json,
+          ifVersion: Schema.optionalKey(Version),
+          ifRevision: Schema.optionalKey(Revision),
+        }),
         output: Entry,
         ...onCard("use"),
         ask: { text: "patch the key {key} of {card} with {patch}" },
         run: (context, input) =>
-          write(context, input.cardId, input.key, { kind: "patch", patch: input.patch }, input.ifVersion),
+          write(
+            context,
+            input.cardId,
+            input.key,
+            { kind: "patch", patch: input.patch },
+            input.ifVersion,
+            input.ifRevision,
+          ),
       }),
       kv_delete: callOp({
-        description: "Delete a shared KV key of an Active Site. Open pages see it live.",
-        input: Schema.Struct({ ...keyInput, ifVersion: Schema.optionalKey(Version) }),
+        description:
+          "Delete a shared KV key of an Active Site. Use ifRevision to protect against replacement. Open pages see it live.",
+        input: Schema.Struct({
+          ...keyInput,
+          ifVersion: Schema.optionalKey(Version),
+          ifRevision: Schema.optionalKey(Revision),
+        }),
         output: Schema.Struct({}),
         ...onCard("use"),
         ask: { text: "delete the key {key} of {card}" },
         async run(context, input) {
-          await write(context, input.cardId, input.key, { kind: "delete" }, input.ifVersion);
+          await write(
+            context,
+            input.cardId,
+            input.key,
+            { kind: "delete" },
+            input.ifVersion,
+            input.ifRevision,
+          );
           return {};
         },
       }),

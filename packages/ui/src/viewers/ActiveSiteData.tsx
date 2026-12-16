@@ -273,7 +273,12 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
     setBusy(true);
     setProblem(null);
     sites
-      .kvSet(card.id, STATE_KEY, value, entry?.version)
+      .kvSet(
+        card.id,
+        STATE_KEY,
+        value,
+        (entry && "revision" in entry ? entry.revision : undefined) ?? entry?.version,
+      )
       .then(
         (next) => {
           setEntry(next);

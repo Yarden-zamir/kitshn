@@ -112,7 +112,9 @@ kitshn.onEvent((message) => {});
 ```
 
 - A key that does not exist reads as `{ value: null, version: 0 }`. `patch` is a JSON Merge Patch (RFC 7396): `null` removes a field.
-- `{ ifVersion: n }` on a write sends `If-Match: "v<n>"`. A key or row that moved answers 409 with the current value. `ifVersion: 0` creates a key only once.
+- Use `{ ifRevision: entry.revision }` for edits and deletes. Read the opaque revision from a stored key, state document, row or live update. It changes after every write, including a restore or recreation with the same ID and numeric version. HTTP callers send the quoted revision in `If-Match`. A stale write returns 409. Only authorized readers receive the current value. Read it again before deciding whether the edit still applies.
+- The same `ifRevision` condition works with `site.rows_mutate` for patch and delete, and with `site.kv_set`, `site.kv_patch` and `site.kv_delete`. Snapshot exports omit revisions. Imports generate fresh ones. Named SQL that selects `*` from `kv` or `rows` now includes a storage column named `revision`. Select explicit columns and get edit tokens from the row or key API.
+- Older clients can use `{ ifVersion: n }` with `If-Match: "v<n>"`. Numeric versions can repeat after replacement. Use `ifVersion: 0` to create a missing key. Supply only one condition.
 - `subscribe` requires `live: true`. It reads the value once the live socket connects, then calls back on each change and again after a reconnect (if subscribing after the socket is already open, call `get()` or `list()` for an immediate read).
 - A failed call throws `KitshnError` with `status`, `code` and `body`.
 
@@ -210,7 +212,7 @@ export default defineApp(
         const item = document.createElement("li");
         item.textContent = row.data.title + " ";
         const done = Object.assign(document.createElement("button"), { textContent: "Done" });
-        done.onclick = () => todos.patch(row.id, { done: true }, { ifVersion: row.version });
+        done.onclick = () => todos.patch(row.id, { done: true }, row.revision ? { ifRevision: row.revision } : { ifVersion: row.version });
         const ask = Object.assign(document.createElement("button"), { textContent: "Ask the agent" });
         ask.onclick = async () => {
           const call = await kitshn.hook("agent", { id: row.id, title: row.data.title });

@@ -45,6 +45,7 @@ import {
   type UploadDeleteResult,
 } from "@kitshn/core/active-site";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
+import { createHash } from "node:crypto";
 import { canonicalJson } from "@kitshn/core/client";
 import { RECEIPT_SCHEMAS, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
 
@@ -55,6 +56,7 @@ export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   version    INTEGER NOT NULL DEFAULT 1,
   updated_at INTEGER NOT NULL,
   updated_by TEXT,
+  revision   TEXT,
   PRIMARY KEY (scope, key)
 )`;
 
@@ -90,6 +92,7 @@ export const ROWS_SCHEMA = `CREATE TABLE IF NOT EXISTS rows (
   created_by TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  revision   TEXT,
   PRIMARY KEY (collection, id)
 )`;
 const ROWS_INDEX =
@@ -177,7 +180,19 @@ export interface LiveSocket {
   close(code: number, reason: string): void;
 }
 
+const revision = () => "r" + crypto.randomUUID().replaceAll("-", "");
+// Existing records get a stable pre-upgrade token without rewriting the table.
+const storedRevision = (token: string | null, ...fields: (string | number)[]) =>
+  token?.startsWith("r")
+    ? token
+    : "r" +
+      createHash("sha256")
+        .update(JSON.stringify([token, ...fields]))
+        .digest("hex")
+        .slice(0, 32);
+
 type RowRecord = {
+  revision: string | null;
   collection: string;
   id: string;
   data_json: string;
@@ -188,6 +203,14 @@ type RowRecord = {
 };
 
 const rowOf = (record: RowRecord): SiteRow => ({
+  revision: storedRevision(
+    record.revision,
+    "row",
+    record.collection,
+    record.id,
+    record.version,
+    record.updated_at,
+  ),
   collection: record.collection,
   id: record.id,
   data: JSON.parse(record.data_json) as SiteRow["data"],
@@ -217,7 +240,13 @@ const uploadOf = (record: UploadRecord): SiteUpload => ({
   createdAt: record.created_at,
 });
 
-type KvRow = { value_json: string; version: number; updated_at: number; updated_by: string | null };
+type KvRow = {
+  revision: string | null;
+  value_json: string;
+  version: number;
+  updated_at: number;
+  updated_by: string | null;
+};
 
 function fieldIndex(field: string) {
   return "idx_rows_" + [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
@@ -253,7 +282,7 @@ export class SiteData {
   constructor(sql: SiteSql, sockets: (table?: string) => readonly LiveSocket[]) {
     this.sql = sql;
     this.sockets = sockets;
-    for (const schema of DATA_SCHEMAS) sql.all(schema);
+    this.#open();
     const stored = sql.all<{ policy: string }>("SELECT policy FROM site_shapes WHERE id=1")[0];
     if (stored) this.#policy = JSON.parse(stored.policy);
   }
@@ -263,19 +292,37 @@ export class SiteData {
     this.#windows.clear();
     this.#indexed.clear();
     this.#policy = null;
+    this.#open();
+  }
+
+  #open() {
     for (const schema of DATA_SCHEMAS) this.sql.all(schema);
+    for (const table of ["kv", "rows"]) {
+      if (!this.sql.all("PRAGMA table_info(" + table + ")").some((field) => field["name"] === "revision"))
+        // A table-specific seed distinguishes existing copies without a full rewrite.
+        this.sql.all(`ALTER TABLE ${table} ADD COLUMN revision TEXT DEFAULT 'legacy-${crypto.randomUUID()}'`);
+      // A rolled-back writer omits revision. Refresh it on insert or update in the same transaction.
+      for (const [event, condition] of [
+        ["INSERT", "NEW.revision IS NULL OR NEW.revision LIKE 'legacy-%'"],
+        ["UPDATE OF version", "NEW.revision IS OLD.revision"],
+      ] as const)
+        this.sql.all(
+          `CREATE TRIGGER IF NOT EXISTS site_${table}_revision_${event.split(" ")[0]} AFTER ${event} ON ${table} WHEN ${condition} BEGIN UPDATE ${table} SET revision='r'||lower(hex(randomblob(16))) WHERE rowid=NEW.rowid; END`,
+        );
+    }
   }
 
   // ── KV ────────────────────────────────────────────────────────────────────
 
   read(scope: string, key: string): KvEntry | null {
     const [row] = this.sql.all<KvRow>(
-      "SELECT value_json, version, updated_at, updated_by FROM kv WHERE scope = ? AND key = ?",
+      "SELECT value_json, version, revision, updated_at, updated_by FROM kv WHERE scope = ? AND key = ?",
       scope,
       key,
     );
     if (row === undefined) return null;
     return {
+      revision: storedRevision(row.revision, "kv", scope, key, row.version, row.updated_at),
       value: JSON.parse(row.value_json) as Json,
       version: row.version,
       updatedAt: row.updated_at,
@@ -316,10 +363,16 @@ export class SiteData {
     }
     const encoded = encodeValue(value);
     if ("problem" in encoded) return { ok: false, reason: "too-large", message: encoded.problem };
-    const entry: KvEntry = { value, version: (current?.version ?? 0) + 1, updatedAt: now, updatedBy: by };
+    const entry = {
+      revision: revision(),
+      value,
+      version: (current?.version ?? 0) + 1,
+      updatedAt: now,
+      updatedBy: by,
+    };
     this.sql.all(
-      `INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (scope, key) DO UPDATE SET value_json = excluded.value_json, version = excluded.version,
+      `INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by, revision) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (scope, key) DO UPDATE SET revision = excluded.revision, value_json = excluded.value_json, version = excluded.version,
          updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
       scope,
       key,
@@ -327,6 +380,7 @@ export class SiteData {
       entry.version,
       now,
       by,
+      entry.revision,
     );
     this.broadcast({ type: "kv", scope, key, ...entry });
     return { ok: true, entry };
@@ -513,7 +567,7 @@ export class SiteData {
       );
       for (const item of records) {
         const record = item as RowRecord;
-        const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
+        const entryBytes = UTF8.encode(record.data_json).byteLength + 208;
         if (rows.length === query.limit || (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES)) {
           more = true;
           break ranges;
@@ -591,7 +645,8 @@ export class SiteData {
       if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
       const invalid = this.#shapeProblem(collection, data.data);
       if (invalid) return { ok: false, reason: "invalid", message: invalid };
-      const row: SiteRow = {
+      const row = {
+        revision: revision(),
         collection,
         id,
         data: data.data,
@@ -601,14 +656,15 @@ export class SiteData {
         updatedAt: now,
       };
       this.sql.all(
-        `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?, ?)`,
+        `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at, revision)
+         VALUES (?, ?, ?, 1, ?, ?, ?, ?)`,
         collection,
         id,
         data.json,
         by,
         now,
         now,
+        row.revision,
       );
       if (request && receipt?.status === "new")
         commitRequest(this.sql, request.id, receipt, { kind: "row", collection, id, action: "create" });
@@ -649,7 +705,8 @@ export class SiteData {
     const invalid = this.#shapeProblem(collection, data.data);
     if (invalid) return { ok: false, reason: "invalid", message: invalid };
     this.sql.all(
-      "UPDATE rows SET data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",
+      "UPDATE rows SET revision = ?, data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",
+      revision(),
       data.json,
       current.version + 1,
       now,
@@ -796,7 +853,12 @@ export class SiteData {
         updatedAt: row.updated_at,
         updatedBy: row.updated_by,
       }));
-    const rows = this.sql.all<RowRecord>("SELECT * FROM rows ORDER BY collection, created_at, id").map(rowOf);
+    const rows = this.sql
+      .all<RowRecord>("SELECT * FROM rows ORDER BY collection, created_at, id")
+      .map((record) => {
+        const { revision: _revision, ...row } = rowOf(record);
+        return row;
+      });
     const uploads = this.sql
       .all<UploadRecord>("SELECT * FROM uploads ORDER BY created_at, id")
       .map((record) => {
@@ -819,13 +881,14 @@ export class SiteData {
         this.sql.all("DELETE FROM kv");
         for (const entry of snapshot.kv)
           this.sql.all(
-            "INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by, revision) VALUES (?, ?, ?, ?, ?, ?, ?)",
             entry.scope,
             entry.key,
             JSON.stringify(entry.value),
             entry.version,
             entry.updatedAt,
             entry.updatedBy,
+            revision(),
           );
       }
       if (snapshot.rows !== undefined) {
@@ -835,8 +898,8 @@ export class SiteData {
         this.sql.all("DELETE FROM rows");
         for (const row of snapshot.rows)
           this.sql.all(
-            `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at, revision)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             row.collection,
             row.id,
             JSON.stringify(row.data),
@@ -844,6 +907,7 @@ export class SiteData {
             row.createdBy,
             row.createdAt,
             row.updatedAt,
+            revision(),
           );
         this.sql.all("INSERT INTO site_usage SELECT collection, COUNT(*), 0 FROM rows GROUP BY collection");
       }
