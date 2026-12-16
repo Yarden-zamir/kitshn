@@ -1,14 +1,14 @@
 import { PRIVATE_ROOM_ID, workerScriptProblem, type CardId } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { deleteCard, deleteWire, putWire, putRoom, putMember } from "../src/v3/db/store.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
-import { CloudflareError } from "../src/v3/plugins/cloudflare.ts";
+import { cloudflare, CloudflareError } from "../src/v3/plugins/cloudflare.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { assignment, reserveAddress, routeReceipt } from "../src/v3/kernel/site-address.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
-import { ProductionKitshnV3, StaticSite, v3Verifier, type V3Env } from "../src/v3/worker.ts";
+import { serveHost, ProductionKitshnV3, StaticSite, v3Verifier, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 const settings: V3Env = {
@@ -41,9 +41,10 @@ class Provider {
   enabled = false;
   lose = "create";
   worker: undefined | { name: string; tags: string[] };
-  version: undefined | { modules: { content_base64: string }[] };
+  version: undefined | { bindings: { entrypoint: string }[]; modules: { content_base64: string }[] };
   live: unknown[] = [];
   previews = false;
+  url?: string;
   async call<T>(method: string, path: string, body?: unknown): Promise<T> {
     const base = "/accounts/account/workers";
     if (!path.startsWith(base + "/")) throw new Error("Not a Worker request");
@@ -70,6 +71,10 @@ class Provider {
         }
         if (method === "DELETE") {
           this.worker = undefined;
+          if (this.lose === "delete") {
+            this.lose = "";
+            throw new Error("lost delete");
+          }
           return {};
         }
         return {
@@ -77,13 +82,19 @@ class Provider {
           id,
           subdomain: {
             enabled: this.enabled,
+            url: this.url,
             previews_enabled: this.previews,
-            url: "https://" + this.worker.name + "." + this.subdomain + ".workers.dev",
           },
         };
       }
       if (path === base + "/workers/" + id + "/versions") {
-        if (method === "POST") this.version = body as typeof this.version;
+        if (method === "POST") {
+          this.version = body as typeof this.version;
+          if (this.lose === "version") {
+            this.lose = "";
+            throw new Error("lost version");
+          }
+        }
         return this.version ? [{ id: version }] : [];
       }
       if (path === base + "/workers/" + id + "/versions/" + version + "?include=modules") return this.version;
@@ -103,7 +114,7 @@ class Provider {
 class SiteMap extends ProductionKitshnV3 {
   provider!: Provider;
   stale = false;
-  customRevision = "unverified";
+  custom = async (): Promise<Response> => new Response(null, { headers: { "x-kitshn-release": "old" } });
   override createCloudflare() {
     const config = super.createCloudflare();
     return config && { ...config, client: new FakeCloudflare() };
@@ -114,7 +125,7 @@ class SiteMap extends ProductionKitshnV3 {
   override siteFetch() {
     return (url: string) =>
       url === "https://pages-demo.example.org/"
-        ? Promise.resolve(new Response(null, { headers: { "x-kitshn-release": this.customRevision } }))
+        ? this.custom()
         : this.stale
           ? Promise.resolve(new Response(null, { headers: { "x-kitshn-release": "old" } }))
           : this.visit(url, "HEAD");
@@ -128,7 +139,23 @@ class SiteMap extends ProductionKitshnV3 {
   }
 }
 
-it.each(["migration", "purge"])(
+it("sends JSON Merge Patch for Worker subdomain edits only", async () => {
+  const spy = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => Response.json({ success: true, result: {} }));
+  try {
+    for (const method of ["PATCH", "POST"] as const) {
+      await cloudflare("synthetic", method, "/accounts/account/workers/workers/id", {});
+      expect(new Headers(spy.mock.lastCall?.[1]?.headers).get("content-type")).toBe(
+        method === "PATCH" ? "application/merge-patch+json" : "application/json",
+      );
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it.each(["migration", "purge", "version", "private", "direct"])(
   "publishes without DNS, recovers a lost create and checks ownership at %s",
   async (end) => {
     await runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) => {
@@ -202,10 +229,10 @@ it.each(["migration", "purge"])(
       expect(automatic).toMatch(/^ks-[a-f0-9]{20}\.sample-team\.workers\.dev$/);
       expect(workerScriptProblem(automatic!.split(".")[0])).toBeTruthy();
       const addressReview = { automatic, audience, proposal, confirmedPublic: true };
-      const html = '<!doctype html><link rel="stylesheet" href="assets/site.css"><h1>Lunch</h1>';
+      const html = '<!doctype html><link rel="stylesheet" href="api/site.css"><h1>Lunch</h1>';
       const css = "h1 { color: green }";
       const files = [
-        { path: "assets/site.css", body: css, contentType: "text/css" },
+        { path: "api/site.css", body: css, contentType: "text/css" },
         { path: "index.html", body: html, contentType: "text/html" },
       ];
       async function upload(ref: { cardId: string | undefined; revision: string | undefined }) {
@@ -318,7 +345,7 @@ it.each(["migration", "purge"])(
       const staged = await call("release.deploy", request);
       expect(staged).toMatchObject({ ok: true, data: { state: "staging" } });
       const ref = { cardId, revision: staged.data.revision };
-      expect(await call("release.upload", { ...ref, path: "assets/site.css" }, css)).toMatchObject({
+      expect(await call("release.upload", { ...ref, path: "api/site.css" }, css)).toMatchObject({
         ok: true,
       });
       map = restart();
@@ -360,6 +387,33 @@ it.each(["migration", "purge"])(
       expect(await call("release.activate", ref)).toMatchObject({ ok: false });
       provider.subdomain = "sample-team";
       expect(provider.writes).toHaveLength(1);
+      provider.url = "https://other.example.org";
+      expect(await call("release.activate", ref)).toMatchObject({ ok: false });
+      if (end === "direct") provider.url = "https://" + automatic;
+      else delete provider.url;
+      if (end === "version") {
+        provider.lose = "version";
+        expect(await call("release.activate", ref)).toMatchObject({ ok: false });
+        expect(assignment(sql, cardId)?.version).toBeUndefined();
+        expect(provider.writes).toHaveLength(2);
+        map = restart();
+        expect(await call("card.delete", { cardId })).toMatchObject({ ok: true });
+        const purgeAt = Date.now() + 8 * 86400000;
+        const original = provider.version!;
+        const binding = original.bindings[0]!;
+        binding.entrypoint = "Other";
+        expect(await map.purgeDeletedSites(purgeAt)).toEqual([]);
+        binding.entrypoint = "StaticSite";
+        const code = original.modules[0]!.content_base64;
+        original.modules[0]!.content_base64 = btoa("other");
+        expect(await map.purgeDeletedSites(purgeAt + 61000)).toEqual([]);
+        expect(provider.writes).toHaveLength(2);
+        original.modules[0]!.content_base64 = code;
+        expect(await map.purgeDeletedSites(purgeAt + 122000)).toEqual([cardId]);
+        expect(provider.writes.at(-1)).toBe("DELETE /accounts/account/workers/workers/" + "a".repeat(32));
+        expect(assignment(sql, cardId)).toBeNull();
+        return;
+      }
       map.stale = true;
       expect(await call("release.activate", ref)).toMatchObject({ ok: true, data: { state: "routing" } });
       expect(assignment(sql, cardId)?.observed).toBeUndefined();
@@ -404,7 +458,23 @@ it.each(["migration", "purge"])(
       const nextRef = { cardId, revision: next.data.revision };
       expect(nextRef.revision).not.toBe(ref.revision);
       await upload(nextRef);
+      map.stale = true;
       expect(await call("release.activate", { ...nextRef, manifest })).toMatchObject({
+        ok: true,
+        data: { state: "routing" },
+      });
+      map = restart();
+      map.stale = true;
+      expect((await call("release.inspect", { cardId })).data).toMatchObject([
+        { ...nextRef, state: "routing", destination: { public: true, host: automatic } },
+      ]);
+      const replacement = await map.visit("https://" + automatic + "/", "HEAD");
+      expect(
+        await call("release.activate", {
+          ...nextRef,
+          observed: replacement.headers.get("x-kitshn-observed"),
+        }),
+      ).toMatchObject({
         ok: true,
         data: { state: "confirmed" },
       });
@@ -415,7 +485,7 @@ it.each(["migration", "purge"])(
       const page = await map.visit(url);
       expect(page.headers.get("cache-control")).toContain("no-store");
       expect(await page.text()).toBe(html);
-      const asset = await map.visit(new URL("assets/site.css", url).href);
+      const asset = await map.visit(new URL("api/site.css", url).href);
       expect(asset.headers.get("content-type")).toBe("text/css");
       expect(await asset.text()).toBe(css);
       expect((await map.visit(url, "GET", "wrong")).status).toBe(404);
@@ -424,14 +494,53 @@ it.each(["migration", "purge"])(
       expect((await map.visit("https://" + settings.KITSHN_HOST)).status).toBe(404);
       deleteWire(sql, "public");
       expect((await map.visit(url)).status).toBe(404);
+      if (end === "private") {
+        const retire = { ...nextRef, automatic };
+        expect((await call("release.inspect", { cardId, requestId: "replace" })).data).toMatchObject([
+          { ...nextRef, destination: { host: automatic } },
+        ]);
+        expect(await call("release.retire_address", { ...ref, automatic })).toMatchObject({ ok: false });
+        token = await accessToken("admin-aud", { email: "editor@example.com" });
+        expect(await call("release.retire_address", retire)).toMatchObject({ ok: false });
+        token = owner;
+        provider.lose = "delete";
+        expect(await call("release.retire_address", retire)).toMatchObject({ ok: false });
+        expect(assignment(sql, cardId)?.state).toBe("retiring");
+        map = restart();
+        expect(await call("release.retire_address", retire)).toMatchObject({ ok: true });
+        expect(await call("release.retire_address", retire)).toMatchObject({ ok: true });
+        expect(assignment(sql, cardId)).toBeNull();
+        const current = await call("release.address", { roomId, cardId });
+        const savedManifest = {
+          ...manifest,
+          addressReview: { audience: current.data.audience, confirmedPublic: false, automatic: null },
+        };
+        const update = await call("release.deploy", {
+          cardId,
+          requestId: "private",
+          manifest: savedManifest,
+        });
+        expect(update).toMatchObject({ ok: true, data: { state: "staging" } });
+        const updated = { cardId, revision: update.data.revision };
+        await upload(updated);
+        expect(await call("release.activate", { ...updated, manifest: savedManifest })).toMatchObject({
+          ok: true,
+          data: { state: "confirmed" },
+        });
+        expect((await map.visit(url)).status).toBe(404);
+        expect(provider.writes).toHaveLength(5);
+        return;
+      }
       putWire(sql, publicWire);
-      if (end === "migration") {
+      expect(await call("release.retire_address", { ...nextRef, automatic })).toMatchObject({ ok: false });
+      if (end === "migration" || end === "direct") {
         map = Object.assign(
           new SiteMap(state, { ...settings, KITSHN_ZONE: "example.org", CLOUDFLARE_ZONE_ID: "zone" }),
           { provider },
         );
         const host = "pages-demo.example.org";
-        const change = { ...manifest, hostnames: [host] };
+        const secondHost = "pages-second.example.org";
+        const change = { ...manifest, hostnames: [host, secondHost] };
         const moved = await call("release.deploy", { cardId, requestId: "migration", manifest: change });
         expect(moved).toMatchObject({ ok: true, data: { state: "staging" } });
         const moveRef = { cardId, revision: moved.data.revision! };
@@ -460,8 +569,51 @@ it.each(["migration", "purge"])(
         const retire = { ...moveRef, host, automatic };
         expect(await call("release.retire_address", retire)).toMatchObject({ ok: false });
         expect((await map.visit(url)).status).toBe(200);
-        map.customRevision = moveRef.revision;
-        expect(await call("release.retire_address", retire)).toMatchObject({ ok: true });
+        const visit = (hostname = host) =>
+          serveHost(
+            new Request("https://" + hostname + "/", { method: "HEAD" }),
+            settings,
+            map as unknown as DurableObjectStub<ProductionKitshnV3>,
+          );
+        const custom = await visit();
+        expect(custom.status).toBe(200);
+        expect(custom.headers.get("access-control-allow-origin")).toBe("https://" + settings.KITSHN_HOST);
+        const receipt = custom.headers.get("x-kitshn-observed");
+        expect(receipt).toBeTruthy();
+        expect(await map.customSiteObservation("other.example.org", moveRef.revision)).toBeNull();
+        deleteWire(sql, "public");
+        expect((await visit()).headers.has("x-kitshn-observed")).toBe(false);
+        expect(await call("release.retire_address", { ...retire, observed: receipt })).toMatchObject({
+          ok: false,
+        });
+        putWire(sql, publicWire);
+        const paused = Promise.withResolvers<Response>();
+        const started = Promise.withResolvers<void>();
+        map.custom = () => {
+          started.resolve();
+          return paused.promise;
+        };
+        const pending = call("release.retire_address", retire);
+        await started.promise;
+        for (const name of ["release.activate", "release.retire_address"])
+          expect((await call(name, name === "release.activate" ? moveRef : retire)).error?.message).toContain(
+            "in progress",
+          );
+        paused.reject(new Error("1042"));
+        expect((await pending).error?.message).toContain("Keep the alias");
+        for (const invalid of [
+          observed,
+          (await map.visit(url, "HEAD")).headers.get("x-kitshn-observed"),
+          (await visit(secondHost)).headers.get("x-kitshn-observed"),
+        ])
+          expect(await call("release.retire_address", { ...retire, observed: invalid })).toMatchObject({
+            ok: false,
+          });
+        expect((await map.visit(url)).status).toBe(200);
+        if (end === "direct") map.custom = visit;
+        expect(
+          await call("release.retire_address", end === "direct" ? retire : { ...retire, observed: receipt }),
+        ).toMatchObject({ ok: true });
         expect(await call("release.retire_address", retire)).toMatchObject({ ok: true });
         expect(provider.writes).toHaveLength(5);
         expect((await map.visit(url)).status).toBe(404);

@@ -52,7 +52,8 @@ import {
   assignment,
   reserveAddress,
   routeProof,
-  routeReceipt,
+  checkReceipt,
+  customProof,
   saveAddress,
   removeAddress,
 } from "./site-address.ts";
@@ -110,6 +111,7 @@ const Manifest = Schema.Struct({
   ),
 });
 type Manifest = typeof Manifest.Type;
+const observation = Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9]{13}\.[0-9a-f]{64}$/)));
 export const releaseRevision = Schema.String.check(Schema.isPattern(RELEASE_TAG));
 const ref = { cardId: CardIdSchema, revision: releaseRevision };
 type Ref = typeof Ref.Type;
@@ -355,7 +357,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           : [...graph.cards.values()].filter((each) => previewOf(each) === card.id).map((each) => each.id),
     });
   }
-  function verify(caller: PluginCaller, row: ReleaseRow, inspectOnly = false) {
+  function releaseOwner(caller: PluginCaller, row: ReleaseRow) {
     const { graph, card } = getCard(caller, row.card_id);
     const plan = planOf(row);
     if (
@@ -364,7 +366,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       (plan.principal !== undefined &&
         plan.principal !== releasePrincipal(graph, caller.memberId, row.manifest)) ||
       caller.preview !== plan.preview ||
-      (caller.oidcRepoId ?? null) !== plan.repoId ||
+      (caller.oidcRepoId ?? null) !== plan.repoId
+    )
+      changed();
+    return { graph, card, plan };
+  }
+  function verify(caller: PluginCaller, row: ReleaseRow, inspectOnly = false) {
+    const { graph, card, plan } = releaseOwner(caller, row);
+    if (
       tunnelOf(graph, plan.placeId) !== plan.tunnelId ||
       (plan.runsOn !== undefined &&
         !matchingPlaces(graph, plan.runsOn, config.machineStatus).some(
@@ -972,10 +981,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           saveAddress(sql, card.id, a);
         }
         if (observed) {
-          const at = Number(observed.split(".")[0]);
-          const age = Date.now() - at;
-          if (age < 0 || age > 60_000 || observed !== (await routeReceipt(proof, row.revision, at)))
-            throw new PluginError("refused", "Check this Site address again.");
+          await checkReceipt(proof, row.revision, observed);
         } else {
           const response = await config
             .probe("https://" + a.host + "/", {
@@ -1130,6 +1136,16 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
   }
 
   const inFlight = new Set<CardId>();
+  async function exclusive<T>(id: CardId, action: () => Promise<T>) {
+    if (inFlight.has(id))
+      throw new PluginError("invalid", "A release is in progress. Retry the same revision.");
+    inFlight.add(id);
+    try {
+      return await action();
+    } finally {
+      inFlight.delete(id);
+    }
+  }
   return {
     kind: "release",
     async inspect(caller, input) {
@@ -1225,60 +1241,88 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       }),
       address: addressOp(config),
       retire_address: callOp({
-        description: "Retire an automatic alias after confirming the current revision at a custom domain.",
+        description:
+          "Retire a closed private Site address or a public alias after verifying its custom domain.",
         ...gate,
-        input: Schema.Struct({ ...ref, host: Schema.String, automatic: Schema.String }),
+        input: Schema.Struct({
+          ...ref,
+          host: Schema.optionalKey(Schema.String),
+          automatic: Schema.String,
+          observed: observation,
+        }),
         output: Schema.Unknown,
-        async run({ caller }, input) {
-          const { cardId, revision, host, automatic } = input;
-          const check = () => {
-            const row = owned(caller, input);
-            const plan = planOf(row);
-            const graph = loadGraph(sql);
-            if (
-              !row.current ||
-              row.state !== "confirmed" ||
-              !plan.hostnames.includes(host) ||
-              plan.automatic?.host !== automatic ||
-              evaluateRule(
-                graph,
-                {
-                  caller: caller.memberId,
-                  passkey: caller.passkey ?? false,
-                  requirements: [{ ...cardTarget(cardId), level: "control", op: "release.retire_address" }],
-                },
-                Date.now(),
-              ).verdict !== "run"
-            )
-              changed();
-            const a = assignment(sql, cardId);
-            if (a && (a.host !== automatic || a.desired !== revision)) changed();
-            return a;
-          };
-          if (!check()) return { retired: true };
-          const response = await config.probe("https://" + host + "/", {
-            method: "HEAD",
-            redirect: "manual",
-            signal: AbortSignal.timeout(8000),
-          });
-          if (response.status !== 200 || response.headers.get("x-kitshn-release") !== revision)
-            throw new PluginError(
-              "refused",
-              "The custom address has not served this revision. Keep the automatic alias.",
-            );
-          if (check()) {
-            try {
-              await removeAddress(sql, cardId, config.addressApi());
-            } catch {
-              throw new PluginError(
-                "offline",
-                "Automatic address cleanup is unconfirmed. Check the original Worker and retry retirement.",
-              );
+        run: ({ caller }, input) =>
+          exclusive(input.cardId, async () => {
+            const { cardId, revision, host, automatic } = input;
+            const check = () => {
+              const row = rowOf(input);
+              // A revoked Wire or Room move invalidates the old deployment consent.
+              // Closing a private address needs current control, never a new public grant.
+              const { graph, card, plan } = releaseOwner(caller, row);
+              const now = Date.now();
+              if (
+                !row.current ||
+                activeSiteRevision(sql, cardId) !== revision ||
+                card.placeId !== PLACE_EDGE_ID ||
+                workloadDriver(card) !== "site" ||
+                plan.automatic?.host !== automatic ||
+                evaluateRule(
+                  graph,
+                  {
+                    caller: caller.memberId,
+                    passkey: caller.passkey ?? false,
+                    requirements: [{ ...cardTarget(cardId), level: "control", op: "release.retire_address" }],
+                  },
+                  now,
+                ).verdict !== "run"
+              )
+                changed();
+              if (everyoneViews(effectiveAudience(graph, cardTarget(cardId), now))) {
+                if (!host || !plan.hostnames.includes(host) || row.state !== "confirmed") changed();
+                verify(caller, row);
+              } else if (host !== undefined || input.observed !== undefined) changed();
+              const a = assignment(sql, cardId);
+              if (
+                a &&
+                (a.host !== automatic || a.desired !== revision || a.account !== plan.automatic.account)
+              )
+                changed();
+              return a;
+            };
+            if (!check()) return { retired: true };
+            if (host) {
+              let receipt = input.observed;
+              if (!receipt) {
+                const response = await config
+                  .probe("https://" + host + "/", {
+                    method: "HEAD",
+                    redirect: "manual",
+                    signal: AbortSignal.timeout(8000),
+                  })
+                  .catch(() => null);
+                if (response?.status === 200 && response.headers.get("x-kitshn-release") === revision)
+                  receipt = response.headers.get("x-kitshn-observed") ?? undefined;
+              }
+              if (!receipt)
+                throw new PluginError(
+                  "refused",
+                  "Keep the alias. Check the custom address with an anonymous HEAD and retry with its x-kitshn-observed receipt.",
+                );
+              await checkReceipt(await customProof(await config.askKey(), host), revision, receipt);
             }
-            notify();
-          }
-          return { retired: true };
-        },
+            if (check()) {
+              try {
+                await removeAddress(sql, cardId, config.addressApi(), config.askKey);
+              } catch {
+                throw new PluginError(
+                  "offline",
+                  "Automatic address cleanup is unconfirmed. Check the original Worker and retry retirement.",
+                );
+              }
+              notify();
+            }
+            return { retired: true };
+          }),
       }),
       deploy: callOp({
         description: "Authorize an immutable Site release. Reuse the request id to recover its state.",
@@ -1372,20 +1416,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         input: Schema.Struct({
           ...ref,
           manifest: Schema.optionalKey(Manifest),
-          observed: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9]{13}\.[0-9a-f]{64}$/))),
+          observed: observation,
         }),
         output: Schema.Unknown,
-        async run({ caller }, input) {
-          if (inFlight.has(input.cardId))
-            throw new PluginError("invalid", "A release is in progress. Retry the same revision.");
-          const task = resume(caller, input, input.manifest, input.observed);
-          inFlight.add(input.cardId);
-          try {
-            return await task;
-          } finally {
-            inFlight.delete(input.cardId);
-          }
-        },
+        run: ({ caller }, input) =>
+          exclusive(input.cardId, () => resume(caller, input, input.manifest, input.observed)),
       }),
     },
   };

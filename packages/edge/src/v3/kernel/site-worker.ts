@@ -42,7 +42,7 @@ interface WorkerInfo {
   name: string;
   id: string;
   tags: string[];
-  subdomain: { enabled: boolean; previews_enabled: boolean; url: string };
+  subdomain: { enabled: boolean; previews_enabled: boolean; url?: string };
 }
 const validId = (id: string) => typeof id === "string" && /^[0-9a-f-]{32,36}$/i.test(id);
 async function lookup(api: ReleaseAccount, a: Assignment) {
@@ -58,6 +58,9 @@ async function lookup(api: ReleaseAccount, a: Assignment) {
     found &&
     (!validId(found.id) ||
       found.name !== name ||
+      typeof found.subdomain?.enabled !== "boolean" ||
+      found.subdomain.previews_enabled !== false ||
+      (found.subdomain.url !== undefined && found.subdomain.url !== "https://" + a.host) ||
       (a.worker && found.id !== a.worker) ||
       found.tags?.length !== 1 ||
       found.tags[0] !== a.tag)
@@ -66,52 +69,24 @@ async function lookup(api: ReleaseAccount, a: Assignment) {
   return found;
 }
 
-// Create only. Never PUT a script under a guessed name. Recover a lost create by its random
-// tag and all subsequent effects by the immutable Worker id and exact generated module.
-export async function reconcileAddress(
-  api: ReleaseAccount,
-  a: Assignment,
-  proof: string,
-  check: () => void,
-  save: () => void,
-) {
-  const name = managedHost.exec(a.host)?.[1];
-  if (!name || a.host !== name + "." + (await siteDomain(api))) throw conflict();
-  const workers = root(api) + "/workers";
-  let worker = await lookup(api, a);
-  if (!worker) {
-    if (a.worker) throw conflict();
-    check();
-    await api.call("POST", workers, { name, tags: [a.tag], subdomain: closed });
-    worker = await lookup(api, a);
-  }
-  if (!worker || worker.subdomain.previews_enabled !== false || worker.subdomain.url !== "https://" + a.host)
-    throw conflict();
-  if (!a.worker) {
-    check();
-    a.worker = worker.id;
-    save();
-  }
-  const versions = workers + "/" + worker.id + "/versions";
-  const script = root(api) + "/scripts/" + name;
+function generatedVersion(a: Assignment, proof: string) {
   const module = {
     name: "site.js",
     content_type: "application/javascript+module",
     content_base64: btoa(siteModule(a.host, proof)),
   };
   const binding = { type: "service", name: "SITE", service: "kitshn", entrypoint: "StaticSite" };
-  const list = () => api.call<{ id: string }[]>("GET", versions);
-  let items = await list();
-  if (!items.length && !a.version && !worker.subdomain.enabled) {
-    check();
-    await api.call("POST", versions, {
-      compatibility_date: "2026-10-20",
-      main_module: module.name,
-      modules: [module],
-      bindings: [binding],
-    });
-    items = await list();
-  }
+  return { module, binding };
+}
+
+async function verifyVersion(
+  api: ReleaseAccount,
+  versions: string,
+  a: Assignment,
+  proof: string,
+  items: { id: string }[],
+) {
+  const { module, binding } = generatedVersion(a, proof);
   const id = items[0]?.id;
   if (items.length !== 1 || !id || !validId(id) || (a.version && a.version !== id)) throw conflict();
   const actual = await api.call<{
@@ -135,6 +110,50 @@ export async function reconcileAddress(
     (bound.environment && bound.environment !== "production")
   )
     throw conflict();
+  return id;
+}
+
+// Create only. Never PUT a script under a guessed name. Recover a lost create by its random
+// tag and all subsequent effects by the immutable Worker id and exact generated module.
+export async function reconcileAddress(
+  api: ReleaseAccount,
+  a: Assignment,
+  proof: string,
+  check: () => void,
+  save: () => void,
+) {
+  const name = managedHost.exec(a.host)?.[1];
+  if (!name || a.host !== name + "." + (await siteDomain(api))) throw conflict();
+  const workers = root(api) + "/workers";
+  let worker = await lookup(api, a);
+  if (!worker) {
+    if (a.worker) throw conflict();
+    check();
+    await api.call("POST", workers, { name, tags: [a.tag], subdomain: closed });
+    worker = await lookup(api, a);
+  }
+  if (!worker) throw conflict();
+  if (!a.worker) {
+    check();
+    a.worker = worker.id;
+    save();
+  }
+  const versions = workers + "/" + worker.id + "/versions";
+  const script = root(api) + "/scripts/" + name;
+  const list = () => api.call<{ id: string }[]>("GET", versions);
+  let items = await list();
+  if (!items.length && !a.version && !worker.subdomain.enabled) {
+    const { module, binding } = generatedVersion(a, proof);
+    check();
+    await api.call("POST", versions, {
+      compatibility_date: "2026-10-20",
+      main_module: module.name,
+      modules: [module],
+      bindings: [binding],
+    });
+    items = await list();
+  }
+  const id = await verifyVersion(api, versions, a, proof, items);
   if (!a.version) {
     check();
     a.version = id;
@@ -151,12 +170,7 @@ export async function reconcileAddress(
   // before each change, including after a lost deployment reply.
   const stillOwned = async () => {
     const actual = await lookup(api, a);
-    if (
-      !actual ||
-      actual.subdomain.previews_enabled !== false ||
-      actual.subdomain.url !== "https://" + a.host
-    )
-      throw conflict();
+    if (!actual || actual.subdomain.enabled) throw conflict();
     check();
   };
   let live = await deployed();
@@ -179,23 +193,23 @@ export async function reconcileAddress(
     await api.call("PATCH", workers + "/" + worker.id, {
       subdomain: { enabled: true, previews_enabled: false },
     });
+    if (!(await lookup(api, a))?.subdomain.enabled) throw conflict();
   }
-  const final = await lookup(api, a);
-  if (
-    !final?.subdomain.enabled ||
-    final.subdomain.previews_enabled !== false ||
-    final.subdomain.url !== "https://" + a.host
-  )
-    throw conflict();
   check();
 }
 
-export async function retireAddress(api: ReleaseAccount, a: Assignment) {
+export async function retireAddress(api: ReleaseAccount, a: Assignment, proof: () => Promise<string>) {
   const worker = await lookup(api, a);
   if (!worker) return;
   const path = root(api) + "/workers/" + worker.id;
   const versions = await api.call<{ id: string }[]>("GET", path + "/versions");
-  if (versions.length > 1 || (versions.length === 1 && versions[0]?.id !== a.version)) throw conflict();
+  // A lost create reply can leave the only version without a local id.
+  // Never adopt it from the list alone, even for cleanup.
+  if (!Array.isArray(versions) || versions.length > 1) throw conflict();
+  if (versions.length === 1) {
+    if (!a.version) await verifyVersion(api, path + "/versions", a, await proof(), versions);
+    else if (versions[0]?.id !== a.version) throw conflict();
+  } else if (a.version || worker.subdomain.enabled) throw conflict();
   await api.call("DELETE", path);
   if (await lookup(api, { ...a, worker: worker.id })) throw conflict();
 }

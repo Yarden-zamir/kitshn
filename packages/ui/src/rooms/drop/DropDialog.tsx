@@ -163,8 +163,10 @@ export function DropDialog({
       </Dialog>
     );
   const hostname = reviewed ? (address.hostname ?? "") : draft.hostname;
-  const changeHost = (hostname: string) =>
-    reviewed ? address.setHost?.(hostname) : setDraft({ ...draft, hostname });
+  const changeHost = (hostname: string) => {
+    setDraft({ ...draft, hostname });
+    if (reviewed) address.setHost?.(hostname);
+  };
   const problems = problemsOf(choice, { ...draft, hostname });
   const site = choice.id === "files:site";
   const upload = site

@@ -35,7 +35,13 @@ async function envelope<T>(
   // K-408: no answer at all is status 0, so a caller tells it apart from a refusal and from a bug of its own.
   const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
     method,
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type":
+        method === "PATCH" && path.includes("/workers/workers/")
+          ? "application/merge-patch+json"
+          : "application/json",
+    },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }).catch((error: unknown) => {
     throw new CloudflareError(0, `${method} ${path}: no answer from Cloudflare: ${String(error)}`);

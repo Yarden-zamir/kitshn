@@ -66,6 +66,20 @@ export const routeProof = (key: Key, a: Assignment) =>
 export const routeReceipt = async (proof: string, revision: string, at: number) =>
   at + "." + (await askBinding(new TextEncoder().encode(proof), "site.observed", { revision, at }));
 
+export const customProof = (key: Key, host: string) => askBinding(key, "site.custom", { host });
+
+export async function checkReceipt(proof: string, revision: string, observed: string) {
+  const at = Number(observed.split(".")[0]);
+  const age = Date.now() - at;
+  if (
+    !Number.isSafeInteger(at) ||
+    age < 0 ||
+    age > 60_000 ||
+    observed !== (await routeReceipt(proof, revision, at))
+  )
+    throw new PluginError("refused", "Check this Site address again.");
+}
+
 export function addressOp(config: AddressConfig) {
   return callOp({
     description:
@@ -114,13 +128,14 @@ export function addressOp(config: AddressConfig) {
       const isPublic = everyoneViews(effective);
       const canPublish = !isPublic || allowed(publicGrant(room));
       const base = { audience, public: isPublic, canPublish, automatic: null, remaining: null };
+      const current = cardId ? assignment(sql, cardId) : null;
       if (!isPublic)
         return {
           ...base,
-          reason:
-            "Private sign-in is unavailable on automatic addresses. Save without a link or use a custom domain.",
+          reason: current
+            ? "Retire the closed automatic address with release.retire_address before updating this private Site."
+            : "Private sign-in is unavailable on automatic addresses. Save without a link or use a custom domain.",
         };
-      const current = cardId ? assignment(sql, cardId) : null;
       if (!canPublish || (!current && !allowed(allocation)))
         return { ...base, reason: "Ask the owner for permission to publish at an automatic address." };
       const api = config.addressApi();
@@ -276,12 +291,17 @@ export async function managedContent(
   return result.kind === "objects" && result.public && result.revision === fresh.desired ? result : none;
 }
 
-export async function removeAddress(sql: SqlStorage, id: string, api: ReleaseAccount | null) {
+export async function removeAddress(
+  sql: SqlStorage,
+  id: string,
+  api: ReleaseAccount | null,
+  askKey: AddressConfig["askKey"],
+) {
   const a = assignment(sql, id);
   if (!a) return;
   if (!api) throw new Error("Site Worker cleanup needs the original account.");
   saveAddress(sql, id, { ...a, state: "retiring" });
-  await retireAddress(api, a);
+  await retireAddress(api, a, async () => routeProof(await askKey(), a));
   if (assignment(sql, id)?.tag === a.tag) store.deletePluginKv(sql, KIND, id);
   // CLAIM survives purge. No later Card can take this browser origin.
 }

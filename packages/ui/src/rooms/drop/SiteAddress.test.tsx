@@ -34,8 +34,20 @@ function fixture(preferred?: string) {
     priority: 1,
     run,
   };
-  const ops = { plugin: vi.fn(async () => ({ ok: true, data: review })) } as unknown as DropOps;
-  render(<DropDialog candidates={[choice]} ops={ops} roomId={roomId} onClose={vi.fn()} onDone={vi.fn()} />);
+  const ops = { plugin: vi.fn(async () => ({ ok: true, data: { ...review } })) } as unknown as DropOps;
+  render(
+    <DropDialog
+      candidates={[choice]}
+      ops={ops}
+      roomId={roomId}
+      rooms={[
+        { id: roomId, parentRoomId: null, name: "Team" },
+        { id: "open" as RoomId, parentRoomId: null, name: "Open" },
+      ]}
+      onClose={vi.fn()}
+      onDone={vi.fn()}
+    />,
+  );
   return { run, user: userEvent.setup() };
 }
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -80,6 +92,18 @@ it("prefers a visible domain and resets public confirmation when the destination
   await user.clear(field);
   expect(button("Publish Site").disabled).toBe(true);
   await user.click(button("Automatic"));
+  expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+});
+
+it("keeps a typed domain across Room reviews but asks for public confirmation again", async () => {
+  const { user } = fixture();
+  await screen.findByText("Anyone can open this");
+  await user.click(button("Custom domain"));
+  await user.type(screen.getByLabelText("Custom address"), "typed.example.org");
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(button("Team"));
+  await user.click(button("Open"));
+  expect(await screen.findByLabelText("Custom address")).toHaveProperty("value", "typed.example.org");
   expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
 });
 

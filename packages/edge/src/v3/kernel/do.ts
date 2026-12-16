@@ -3796,7 +3796,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!claimSitePurge(sql, cardId, now)) continue;
       try {
         try {
-          await removeAddress(sql, cardId, this.cloudflare() ? this.accountApi() : null);
+          await removeAddress(sql, cardId, this.cloudflare() ? this.accountApi() : null, () => this.askKey());
         } catch {
           throw new Error("Site Worker ownership or retirement unconfirmed.");
         }

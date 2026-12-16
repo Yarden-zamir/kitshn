@@ -160,7 +160,9 @@ After explicit public confirmation, pass the returned `audience`, `automatic` an
 
 If routing remains unconfirmed, check the address from the browser. API clients can send an anonymous HTTPS HEAD to the exact automatic address at `/` without following redirects. Require HTTP 200 and a matching `x-kitshn-release`. Within 60 seconds, pass `x-kitshn-observed` as `observed` to `release.activate` with the original Card and revision. Only a confirmed response completes routing.
 
-For a replacement, review the existing Card. Its automatic address stays attached when you add a custom hostname. To retire that alias, call `release.retire_address` as the release owner with `cardId`, `revision`, `automatic` and the new custom `host`. Kitshn checks the active revision there before removing the Worker. If the check fails, keep the alias and inspect the custom route. Never reuse a retired name.
+For a replacement, review the existing Card. Its automatic address stays attached when you add a custom hostname. To retire that alias, call `release.retire_address` as the release owner with `cardId`, `revision`, `automatic` and the new custom `host`. Kitshn verifies the active revision there before removing the Worker. If the edge cannot reach the custom host, repeat the anonymous HTTPS HEAD check above on that host. Pass its fresh receipt as `observed` to `release.retire_address`. Keep the alias if verification fails.
+
+After removing public access, the automatic address stops serving. The release owner with current Card control can call `release.retire_address` with just `cardId`, `revision` and `automatic`. Recover these values from `release.inspect` with the original request ID. Omit `host` and `observed`. Review the private Card again before deploying without a link or with a custom domain. Never reuse a retired name.
 
 ## [Use kitshn from your terminal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md)
 

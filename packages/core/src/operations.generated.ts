@@ -1467,8 +1467,9 @@ export type AdapterOperations = {
     readonly input: {
       readonly cardId: string;
       readonly revision: string;
-      readonly host: string;
+      readonly host?: string;
       readonly automatic: string;
+      readonly observed?: string;
     };
     readonly output: unknown;
   };
