@@ -43,6 +43,7 @@ it.each(["kit.example.com", "kitshn.sample-team.workers.dev"])(
         );
         expect(response.status, path).toBe(404);
         expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("x-content-type-options")).toBe("nosniff");
         expect(await response.text()).toBe("");
       }
     }

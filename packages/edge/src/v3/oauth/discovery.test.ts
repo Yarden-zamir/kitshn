@@ -68,7 +68,10 @@ describe.each(["https://kitshn.example.com", "https://kitshn.example.workers.dev
     for (const path of paths) {
       expect(discovery(new Request("https://other.example" + path), issuer).status).toBe(404);
       for (const suffix of ["?", "?a=1", "/", "/extra"]) {
-        expect(request(path + suffix).status).toBe(404);
+        const miss = request(path + suffix);
+        expect(miss.status).toBe(404);
+        expect(miss.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(miss.headers.get("cache-control")).toBe("no-store");
       }
     }
     for (const path of [

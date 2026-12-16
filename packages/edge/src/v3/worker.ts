@@ -1,4 +1,4 @@
-import { mcpRoute } from "./shared/mcp-paths.ts";
+import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
 import { siteNavigation } from "@kitshn/core/paths";
 import { staticRules } from "./static-rules.ts";
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
@@ -1068,7 +1068,7 @@ export default {
   async fetch(request: Request, env: V3Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
-      return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+      return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
     let verify = verifiers.get(env);
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
     const stub = env.KITSHN.getByName("kitshn");

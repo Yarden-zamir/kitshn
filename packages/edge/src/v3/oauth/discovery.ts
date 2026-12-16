@@ -1,4 +1,4 @@
-import { MCP_ACCESS_PATHS } from "../shared/mcp-paths.ts";
+import { MCP_ACCESS_PATHS, MCP_RESPONSE_HEADERS } from "../shared/mcp-paths.ts";
 
 const [protectedResource, authorizationServer, register, token, revoke, resource] = MCP_ACCESS_PATHS;
 const methods = "GET, HEAD, OPTIONS";
@@ -16,13 +16,12 @@ export function resourceMetadataUrl(issuer: string): string {
 export function discovery(request: Request, issuer: string): Response {
   const server = request.url === issuer + authorizationServer;
   if (!server && request.url !== issuer + protectedResource && request.url !== resourceMetadataUrl(issuer)) {
-    return new Response(null, { status: 404 });
+    return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
   }
 
   const headers = new Headers({
     "Access-Control-Allow-Origin": "*",
-    "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "no-store",
+    ...MCP_RESPONSE_HEADERS,
   });
   if (request.method === "OPTIONS") {
     headers.set("Access-Control-Allow-Methods", methods);

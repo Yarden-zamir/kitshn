@@ -1,3 +1,8 @@
+export const MCP_RESPONSE_HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+} as const;
+
 const protectedResource = "/.well-known/oauth-protected-resource";
 const resource = "/oauth/mcp";
 

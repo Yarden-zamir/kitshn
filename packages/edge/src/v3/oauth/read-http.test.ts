@@ -37,7 +37,7 @@ async function fixture() {
   };
   const hash = await sha256Hex(bearer);
   const lookup = vi.fn((digest: string) => (digest === hash ? grant : null));
-  const authority = { issuer, lookup, now: () => 10 };
+  const authority: ReadAuthority = { issuer, lookup, now: () => 10, availability: () => "off" };
   return { grant, lookup, authority, send: (req: Request) => readHttp(req, authority) };
 }
 it("requires a bearer for every method and ignores ambient browser credentials", async () => {
@@ -78,7 +78,7 @@ it("serves stateless reads and negotiates supported MCP versions", async () => {
   const { send } = await fixture();
   for (const method of ["GET", "DELETE"])
     expect((await send(new Request(url, { method, headers }))).status).toBe(method === "GET" ? 405 : 204);
-  for (const version of ["2025-06-18", "2025-11-25"]) {
+  for (const version of ["2025-03-26", "2025-06-18", "2025-11-25"]) {
     const response = await send(post(rpc("initialize", { protocolVersion: version })));
     expect(await response.json()).toMatchObject({ result: { protocolVersion: version } });
   }
@@ -113,4 +113,62 @@ it("returns a discovery challenge with an invalid-token error after disconnect",
   expect(response.status).toBe(401);
   expect(response.headers.get("www-authenticate")).toContain('error="invalid_token"');
   expect(await response.json()).toMatchObject({ error: "invalid_token" });
+});
+
+it.each(["disabled", "lockdown"] as const)(
+  "gates %s before credentials and again before lookup",
+  async (state) => {
+    const { authority, send, lookup } = await fixture();
+    const status = state === "disabled" ? 404 : 423;
+    authority.availability = () => state;
+    for (const req of [new Request(url), post(rpc("ping"))]) {
+      const response = await send(req);
+      expect(response.status).toBe(status);
+      expect(response.headers.has("www-authenticate")).toBe(false);
+      expect(await response.text()).toBe("");
+    }
+    let first = true;
+    authority.availability = () => {
+      if (first) {
+        first = false;
+        return "off";
+      }
+      return state;
+    };
+    expect((await send(post(rpc("ping")))).status).toBe(status);
+    expect(lookup).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps authorized reads available during ordinary Pause", async () => {
+  const { authority, send } = await fixture();
+  authority.availability = () => "pause";
+  const response = await send(
+    post(rpc("tools/call", { name: "kitshn.cards.get", arguments: { cardId: "doc" } }), {
+      origin: issuer,
+      accept: "application/json, text/event-stream",
+    }),
+  );
+  expect(await response.json()).toMatchObject({ result: { isError: false } });
+});
+it("protects success and error responses and distinguishes missing and invalid credentials", async () => {
+  const { send } = await fixture();
+  for (const req of [
+    post(rpc("ping")),
+    post("{"),
+    new Request(url),
+    new Request(url, { headers }),
+    new Request(url, { method: "PUT", headers }),
+  ]) {
+    const response = await send(req);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    if (response.status === 405) expect(response.headers.get("allow")).toBe("POST, DELETE");
+  }
+  for (const authorization of ["Bearer malformed", "Bearer koat_" + "z".repeat(43)]) {
+    const response = await send(post(rpc("ping"), { authorization }));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toContain('error="invalid_token"');
+  }
+  expect((await send(new Request(url))).headers.get("www-authenticate")).not.toContain("invalid_token");
 });
