@@ -1271,11 +1271,15 @@ describe("an Active Site collection", () => {
       rows: [{ id: "row3" }, { id: "row4" }],
       cursor: null,
     });
-    for (const id of ["row1", "row2", "row3", "row4"])
+    for (const id of ["row1", "row3", "row4"])
       expect((await op("site.rows_mutate", { cardId, collection: "items", action: "delete", id })).ok).toBe(
         true,
       );
-    expect((await list(cursor)).data).toEqual({ total: 1, rows: [], cursor: null });
+    expect((await list(cursor)).data).toEqual({ total: 2, rows: [], cursor: null });
+    expect(
+      (await op("site.rows_mutate", { cardId, collection: "items", action: "delete", id: "row2" })).ok,
+    ).toBe(true);
+    expect((await list(cursor)).error?.message).toMatch(/restart/i);
     expect((await list(btoa("o:2"))).error?.message).toMatch(/restart/i);
   });
 
