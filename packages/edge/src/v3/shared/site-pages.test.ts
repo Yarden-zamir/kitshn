@@ -67,7 +67,7 @@ it("holds both shapes across restart, rejects stale writers and ignores late con
   add("initial", 1);
   const deadline = Date.now() + 30000;
   const after = { work: { fields: { rank: { type: "number" as const } }, allowExtra: true } };
-  const first = { siteId: "board", before: {}, after, deadline };
+  const first = { siteId: "board", startedAt: Date.now(), before: {}, after, deadline };
   expect(data.prepareShapes(first)).toBeNull();
   expect(() => add("bad", "string")).toThrow("invalid");
   expect(data.runQuery("SELECT * FROM site_shapes", {})).toHaveProperty("problem");
@@ -93,7 +93,7 @@ it("holds both shapes across restart, rejects stale writers and ignores late con
 it("abandons an expired proposal only after observing the current policy", () => {
   const { data, add } = board();
   const after = { work: { fields: { rank: { type: "number" as const } }, allowExtra: true } };
-  const change = { siteId: "board", before: {}, after, deadline: Date.now() + 30000 };
+  const change = { siteId: "board", startedAt: Date.now(), before: {}, after, deadline: Date.now() + 30000 };
   expect(data.prepareShapes(change)).toBeNull();
   expect(data.prepareShapes({ ...change, after: { work: { fields: {} } } })).toMatch(/in progress/);
   data.settleShapes(change, {}, change.deadline + 1);

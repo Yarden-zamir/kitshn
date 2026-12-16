@@ -1349,7 +1349,10 @@ async function runPlugin(
   const context: OpContext = {
     ...(siteConfig
       ? {
-          authorizeSiteCommit: () => {
+          authorizeSiteCommit: (commit: () => string) => {
+            const replay = plugins.command?.replay()?.result;
+            if (replay?.ok && isRecord(replay.data) && typeof replay.data["changeId"] === "string")
+              return replay.data["changeId"];
             if (isPaused(sql)) throw new OpFailure("paused", PAUSED_MESSAGE);
             const at = Date.now();
             const fresh = gate(
@@ -1363,7 +1366,9 @@ async function runPlugin(
             if (fresh.kind !== "run" || fresh.approval?.id !== used?.id)
               throw new OpFailure("refused", "Site authority changed during validation.");
             if (used) markUsed(sql, used.id as AskId, at);
-            plugins.command?.dispatch(used?.id);
+            const changeId = commit();
+            plugins.command?.confirm({ changeId }, used?.id);
+            return changeId;
           },
         }
       : {}),

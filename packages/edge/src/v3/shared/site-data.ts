@@ -368,23 +368,24 @@ export class SiteData {
   }
 
   /** Pin both policies until the authority confirms which one survived the switch. */
-  prepareShapes(change: ShapeChange): string | null {
+  prepareShapes(change: ShapeChange, observed = Date.now()): string | null {
     const prior = this.#policy;
     if (
       prior?.deadline &&
-      prior.deadline > Date.now() &&
+      prior.deadline > observed &&
       canonicalJson(prior.after) !== canonicalJson(change.before) &&
       canonicalJson(prior.after) !== canonicalJson(change.after)
     )
       return "Another row policy change is in progress.";
     const changed = Object.fromEntries(
       Object.entries(change.after).filter(
-        ([name, shape]) => canonicalJson(shape) !== canonicalJson(change.before[name] ?? null),
+        ([name, shape]) =>
+          !Object.hasOwn(change.before, name) || canonicalJson(shape) !== canonicalJson(change.before[name]),
       ),
     );
     const problem = this.checkShapes(changed);
     if (problem) return problem;
-    if (change.deadline <= Date.now()) return "Row policy validation expired. Retry the change.";
+    if (change.deadline <= observed) return "Row policy validation expired. Retry the change.";
     this.#savePolicy(change);
     return null;
   }
@@ -399,9 +400,9 @@ export class SiteData {
   }
 
   settleShapes(pending: ShapeChange, actual: Record<string, RowShape>, observed: number) {
-    if (this.#policy !== pending) return;
+    if (this.#policy !== pending || observed <= pending.startedAt) return;
     if (canonicalJson(actual) !== canonicalJson(pending.after) && observed < pending.deadline) return;
-    this.#savePolicy({ siteId: pending.siteId, after: actual, before: {}, deadline: 0 });
+    this.#savePolicy({ siteId: pending.siteId, after: actual, before: {}, startedAt: observed, deadline: 0 });
   }
 
   #shapeProblem(collection: string, data: SiteRow["data"]): string | null {

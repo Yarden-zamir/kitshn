@@ -59,6 +59,59 @@ const get = async (data: string, cardId: string, path: string) => {
 };
 
 describe("the site plugin (a site on a machine)", () => {
+  it("retains a pending shape across restart and ignores a stale matching grant after a reversal", async () => {
+    const data = tempFolder(),
+      cardId = C("board"),
+      grants = new GrantTable();
+    const start = Date.now() - 45000;
+    const old = {
+      cardId,
+      public: true,
+      rows: [],
+      activeSite: {
+        config: { collections: { tasks: { rules: { create: "view" } } } },
+        everyoneLevel: "view" as const,
+        paused: false,
+      },
+    };
+    const shape = { tasks: { fields: { title: { type: "string" } } } };
+    grants.replace([old], "first", [], Infinity, start - 1);
+    const prepare = (host: PluginHost, before: object, after: object, at: number) =>
+      host.call("site.check_shapes", {
+        cardId,
+        caller: owner,
+        input: { siteId: cardId, before, after, startedAt: at, deadline: at + 30000 },
+      });
+    const original = new PluginHost([staticSite(data, { grants })]);
+    expect(await prepare(original, {}, shape, start)).toEqual({ problem: null });
+    expect(existsSync(join(siteFolderOf(data, cardId), "data", "site.db"))).toBe(false);
+    const host = new PluginHost([staticSite(data, { grants })]);
+    const remove = () => host.call("site.remove", { cardId, caller: owner, input: {} });
+    onTestFinished(() => void remove());
+    await deploy(host, "board", { hostnames: ["board.example.com"] }, await bundle({ "index.html": "ok" }));
+    const submit = async () =>
+      (
+        await fetch("http://site/_kitshn/data/tasks", {
+          unix: siteSocketOf(data, cardId),
+          method: "POST",
+          body: "{}",
+          headers: {
+            host: "board.example.com",
+            "x-forwarded-proto": "https",
+            origin: "https://board.example.com",
+            "x-kitshn-requested": "1",
+            "content-type": "application/json",
+          },
+        } as RequestInit)
+      ).status;
+    expect(await submit()).toBe(400);
+    expect(await prepare(host, shape, {}, start + 1)).toEqual({ problem: null });
+    expect(await submit()).toBe(400);
+    grants.replace([old], "after", [], Infinity, start + 2);
+    expect(await submit()).toBe(201);
+    await remove();
+    expect(existsSync(join(siteFolderOf(data, cardId), "pending-shapes.json"))).toBe(false);
+  });
   it("stages verified bytes off the live path and recovers the same activation after a lost reply", async () => {
     const data = tempFolder();
     const host = new PluginHost([staticSite(data)]);
@@ -75,6 +128,7 @@ describe("the site plugin (a site on a machine)", () => {
           siteId: cardId,
           before: {},
           after: { tasks: { fields: { title: { type: "string" } } } },
+          startedAt: Date.now(),
           deadline: Date.now() + 30000,
         },
       }),

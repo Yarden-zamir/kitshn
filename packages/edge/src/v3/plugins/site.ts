@@ -62,7 +62,7 @@ export interface SiteConfig {
     cardId: CardId,
     active: ActiveConfig,
     memberId: MemberId,
-    authorize: () => void,
+    authorize: (commit: () => string) => string,
   ) => Promise<string>;
 }
 
@@ -249,11 +249,13 @@ export function sitePlugin(config: SiteConfig): Plugin {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
           const active = withGrants(input.cardId, input.active, context.caller.memberId);
           return {
-            changeId: await config.configure(input.cardId, active, context.caller.memberId, () => {
+            changeId: await config.configure(input.cardId, active, context.caller.memberId, (commit) => {
               if (!context.authorizeSiteCommit)
                 throw new PluginError("refused", "Missing Site authorization.");
-              context.authorizeSiteCommit();
-              withGrants(input.cardId, input.active, context.caller.memberId);
+              return context.authorizeSiteCommit(() => {
+                withGrants(input.cardId, input.active, context.caller.memberId);
+                return commit();
+              });
             }),
           };
         },
@@ -532,7 +534,10 @@ export function sitePlugin(config: SiteConfig): Plugin {
         async run(_context, input) {
           const active = activeOf(input.cardId);
           for (const row of input.snapshot.rows ?? []) {
-            const shape = active.collections?.[row.collection]?.shape;
+            const shape =
+              active.collections && Object.hasOwn(active.collections, row.collection)
+                ? active.collections[row.collection]?.shape
+                : undefined;
             if (!shape) continue;
             const problem = rowShapeProblem(shape, row.data);
             if (problem) throw new PluginError("invalid", `Import into ${row.collection} failed. ${problem}`);

@@ -38,6 +38,7 @@ import {
   runtimeCapability,
   hasFullControl,
   type JsonObject,
+  canonicalJson,
   PLACE_EDGE_ID,
   base64url,
   BUILT_IN_EVENTS,
@@ -2361,8 +2362,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async checkSiteShapes(cardId: CardId, place: CardId, member: MemberId, active: ActiveConfig) {
     const before = this.siteRowShapes(cardId);
     const after = rowShapes(active);
-    if (JSON.stringify(before) === JSON.stringify(after)) return Infinity;
-    const shapes = { siteId: cardId, before, after, deadline: Date.now() + 30_000 };
+    if (canonicalJson(before) === canonicalJson(after)) return Infinity;
+    const startedAt = Date.now();
+    const shapes = { siteId: cardId, before, after, startedAt, deadline: startedAt + 30_000 };
     const result =
       place === PLACE_EDGE_ID
         ? { problem: await this.checkEdgeShapes(cardId, shapes) }
@@ -2387,10 +2389,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     cardId: CardId,
     active: ActiveConfig,
     memberId: MemberId,
-    authorize: () => void,
+    authorize: (commit: () => string) => string,
   ): Promise<string> {
     const sql = this.ctx.storage.sql;
     let deadline = Infinity;
+    let predecessor: string | undefined;
     if (
       Object.values(active.collections ?? {}).some((c) => c.shape) ||
       Object.keys(this.siteRowShapes(cardId)).length
@@ -2399,26 +2402,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!before?.placeId) throw new PluginError("invalid", "The Site has no placement.");
       const problem = before.placeId === PLACE_EDGE_ID ? null : machineDataProblem(active);
       if (problem) throw new PluginError("invalid", problem);
+      predecessor = JSON.stringify(before);
       deadline = await this.checkSiteShapes(cardId, before.placeId as CardId, memberId, active);
-      if (JSON.stringify(store.getCard(sql, cardId)) !== JSON.stringify(before))
-        throw new PluginError("refused", "The Site changed during validation. Review it again.");
     }
     const now = Date.now();
     let hadCrons = false;
-    const changeId = this.ctx.storage.transactionSync(() => {
-      if (Date.now() >= deadline)
-        throw new PluginError("refused", "Row validation expired. Retry the change.");
-      authorize();
-      const card = store.getCard(sql, cardId);
-      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-      const before = activeConfigOf(card);
-      hadCrons = Object.keys(before?.crons ?? {}).length > 0;
-      const writer = new Writer(sql);
-      // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
-      setCapability(sql, writer, cardId, "data", { config: active as JsonObject, grantedBy: null });
-      return commit(sql, writer, memberId, `site.configure ${cardId}`, now, null);
-    });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    let applied: ReturnType<typeof commit> | null = null;
+    const changeId = this.ctx.storage.transactionSync(() =>
+      authorize(() => {
+        if (Date.now() >= deadline)
+          throw new PluginError("refused", "Row validation expired. Retry the change.");
+        const card = store.getCard(sql, cardId);
+        if (predecessor !== undefined && JSON.stringify(card) !== predecessor)
+          throw new PluginError("refused", "The Site changed during validation. Review it again.");
+        if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+        const before = activeConfigOf(card);
+        hadCrons = Object.keys(before?.crons ?? {}).length > 0;
+        const writer = new Writer(sql);
+        // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
+        setCapability(sql, writer, cardId, "data", { config: active as JsonObject, grantedBy: null });
+        applied = commit(sql, writer, memberId, `site.configure ${cardId}`, now, null);
+        return applied;
+      }),
+    );
+    if (!applied) return changeId;
+    this.publish([{ event: { type: "graph.changed", changeId: applied }, to: "all" }]);
     // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
     // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
     const crons = Object.entries(active.crons ?? {}).map(([name, cron]) => ({

@@ -1009,6 +1009,7 @@ export function rowShapes(active: ActiveConfig): Record<string, RowShape> {
 }
 
 export interface ShapeChange {
+  startedAt: number;
   siteId: string;
   before: Record<string, RowShape>;
   after: Record<string, RowShape>;

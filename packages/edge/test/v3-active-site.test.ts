@@ -1107,6 +1107,30 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const rows = (body: Record<string, unknown>) => body["rows"] as Array<Record<string, unknown>>;
 
 describe("an Active Site collection", () => {
+  it("returns one durable change ID across concurrent configuration retries", async () => {
+    const { cardId } = await board("config-retry", { collections: { tasks: {} } });
+    const requestId = "configure-once";
+    const input = {
+      cardId,
+      active: { collections: { tasks: { shape: { fields: { title: { type: "string" } } } } } },
+    };
+    const configure = async () =>
+      (await (
+        await dev("/op/site.configure", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-kitshn-request-id": requestId },
+          body: JSON.stringify(input),
+        })
+      ).json()) as OpBody;
+    const [a, b] = await Promise.all([configure(), configure()]);
+    expect(a.ok, JSON.stringify(a)).toBe(true);
+    expect(b).toEqual(a);
+    expect(await configure()).toEqual(a);
+    expect((await op("command.status", { requestId })).data).toMatchObject({
+      outcome: "confirmed",
+      result: a.data,
+    });
+  });
   it("checks stored rows before tightening a shape and validates every writer", async () => {
     const { host, cardId, emails } = await board("row-shape", { collections: { tasks: {} } });
     const path = "/_kitshn/data/tasks";
