@@ -487,7 +487,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
   private readonly infrastructure = new InfrastructureManager();
-  protected installation(): Installation | null {
+  protected installation(): Omit<Installation, "enabled"> | null {
     return null;
   }
   private cloudflareOnce: CloudflareConfig | null | undefined;
@@ -3021,7 +3021,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!member || !installation) return error(403, "refused", "Open Infrastructure as the owner.");
       return this.infrastructure.serve(
         this.ctx.storage,
-        installation,
+        { ...installation, enabled: this.cloudflare() !== null },
         member,
         forwardedCaller.passkey,
         Option.getOrUndefined(input),
@@ -3035,6 +3035,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           this.pushGrants();
         },
+        url.searchParams.get("zone"),
       );
     }
     if (url.pathname === CONNECT_PATH) {
