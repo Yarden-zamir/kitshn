@@ -125,7 +125,10 @@ export function RoomFromCards({
             </li>
           ))}
         {moving && plan.kept > 0 && (
-          <li>{plural(plan.kept, "other direct Wire")} stay on their cards: not every card holds them.</li>
+          <li>
+            {plural(plan.kept, "other direct Wire")} {plan.kept === 1 ? "stays" : "stay"} on the selected
+            cards.
+          </li>
         )}
         {plan.leaves.map(({ room, wires }) => (
           <li key={room.id} className="plan-warn">
@@ -175,7 +178,7 @@ export function HoistToParent(props: HoistToParentProps) {
     return <p className="matrix-note">The Private room holds no Wires. Move cards into a Room first.</p>;
   }
   if (plan.items.length === 0) {
-    return <p className="matrix-note">No active direct Wires on the selected cards.</p>;
+    return <p className="matrix-note">No Wires on the selected cards can move to the Room.</p>;
   }
 
   const label = roomLabel(graph, plan.room);
@@ -364,7 +367,7 @@ export function GroupPanel({
             onSend={(call) => {
               if (call.name !== "wire.set") throw new Error(`GroupPanel: the Wire editor sent ${call.name}`);
               const { who, level, ops, needsPasskey, asks, endsAt } = call.input;
-              void grantAll(store, ids, { who, level, ops, needsPasskey, asks, endsAt });
+              void grantAll(store, graph, ids, { who, level, ops, needsPasskey, asks, endsAt });
             }}
             onClose={() => setAdding(false)}
           />

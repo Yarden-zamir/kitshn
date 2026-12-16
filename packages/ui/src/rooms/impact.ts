@@ -7,14 +7,13 @@ import {
   LEVELS,
   PRIVATE_ROOM_ID,
   asTarget,
-  canUsePasskey,
+  receivesWire,
   cardTarget,
   covers,
   effectiveAudience,
   effectiveWires,
   evaluateRule,
   getLeaf,
-  isActive,
   kernelRequirements,
   leavesOf,
   opPatternCovers,
@@ -35,7 +34,7 @@ import {
 } from "@kitshn/core/client";
 import { kernelCall, publicCalls } from "./apply.ts";
 import { cardFace, memberName } from "./face.ts";
-import { cardsInside } from "./model.ts";
+import { activeMapWire, cardsInside, isConnectedApp } from "./model.ts";
 
 export type GateKind = "allow" | "passkey" | "ask" | "deny";
 
@@ -328,7 +327,7 @@ function widest(wires: readonly Wire[]): Wire {
  */
 const grantsAny = (graph: Graph, wire: Wire) =>
   !wire.needsPasskey ||
-  [...leavesOf(graph, wire.who)].some((leaf) => canUsePasskey(getLeaf(graph, leaf).verifier));
+  [...leavesOf(graph, wire.who)].some((leaf) => receivesWire(wire, getLeaf(graph, leaf).verifier));
 
 /** Who holds a tier: the Member of the Wires, or a leaf (`byLeaf`), with the Wires that give it, nearest first. */
 type Holders = Map<string, { readonly id: MemberId; readonly wires: Wire[] }>;
@@ -342,14 +341,14 @@ type Holders = Map<string, { readonly id: MemberId; readonly wires: Wire[] }>;
 function tierWires(graph: Graph, target: Target, now: number, byLeaf: boolean): Holders {
   const held: Holders = new Map();
   for (const wire of effectiveWires(graph, target)) {
-    if ((!byLeaf && onTop(wire)) || !isActive(wire, now) || !graph.members.has(wire.who)) continue;
-    const ids = byLeaf
-      ? [...leavesOf(graph, wire.who)].filter(
-          (leaf) => !wire.needsPasskey || canUsePasskey(getLeaf(graph, leaf).verifier),
-        )
-      : grantsAny(graph, wire)
-        ? [wire.who]
-        : [];
+    if ((!byLeaf && onTop(wire)) || !activeMapWire(graph, wire, now) || !graph.members.has(wire.who))
+      continue;
+    const ids =
+      byLeaf && !isConnectedApp(graph.members.get(wire.who))
+        ? [...leavesOf(graph, wire.who)].filter((leaf) => receivesWire(wire, getLeaf(graph, leaf).verifier))
+        : grantsAny(graph, wire)
+          ? [wire.who]
+          : [];
     for (const id of ids) {
       const key = `${id} ${wire.level}`;
       const found = held.get(key);
@@ -436,7 +435,7 @@ function targetsDiff(
     if (byLeaf) continue;
     for (const wire of effectiveWires(after, target)) {
       const member = after.members.get(wire.who);
-      if (!onTop(wire) || !isActive(wire, now) || member === undefined) continue;
+      if (!onTop(wire) || !activeMapWire(after, wire, now) || member === undefined) continue;
       add({ tone: "same", member, level: wire.level, wire, via: viaOf(after, wire), top: true }, wire.id);
     }
   }

@@ -23,6 +23,7 @@ import { diffWidens, tierDiff, type Gate, type GateOptions, type TierDiff } from
 import {
   PRIVATE_ROOM_ID,
   cardsInside,
+  isConnectedApp,
   directWires,
   wiresBelowTop,
   type GridItem,
@@ -71,7 +72,7 @@ function groupWires(graph: Graph, targets: readonly Target[], now: number): Shar
   return [...groups.values()];
 }
 
-/** The active direct Wires that every one of `cardIds` holds. Moving one of them onto a Room changes no access. */
+/** The active direct Wires that every one of `cardIds` holds. Includes managed Wires for bulk revoke. */
 export function sharedWires(graph: Graph, cardIds: readonly CardId[], now: number): SharedWire[] {
   const ids = new Set(cardIds);
   if (ids.size === 0) return [];
@@ -79,6 +80,8 @@ export function sharedWires(graph: Graph, cardIds: readonly CardId[], now: numbe
     (group) => new Set(group.wires.map((wire) => wire.targetId)).size === ids.size,
   );
 }
+
+const canPromote = (graph: Graph, fields: WireFields) => !isConnectedApp(graph.members.get(fields.who));
 
 /** A grant that 2 or more cards inside a Room hold as direct Wires, and how many cards the Room reaches. */
 export interface Hoist extends SharedWire {
@@ -95,7 +98,10 @@ export function hoistable(graph: Graph, roomId: RoomId, now: number): Hoist[] {
     cards.map((card) => cardTarget(card.id)),
     now,
   )
-    .filter((group) => new Set(group.wires.map((wire) => wire.targetId)).size >= 2)
+    .filter(
+      (group) =>
+        canPromote(graph, group.fields) && new Set(group.wires.map((wire) => wire.targetId)).size >= 2,
+    )
     .map((group) => ({ ...group, reach: cards.length }));
 }
 
@@ -182,6 +188,7 @@ export function hoistToParentPlan(graph: Graph, cardIds: readonly CardId[], now:
   );
 
   const items: HoistOption[] = selectedGroups
+    .filter((group) => canPromote(graph, group.fields))
     .map((group) => {
       const key = JSON.stringify(group.fields);
       const selectedCount = new Set(group.wires.map((wire) => wire.targetId)).size;
@@ -215,7 +222,7 @@ export interface RoomPlan {
   readonly cards: readonly Card[];
   /** The shared direct Wires that move onto the new Room. */
   readonly grants: readonly SharedWire[];
-  /** The direct Wires that only some of the cards hold: they stay on their cards. */
+  /** Managed Wires and unshared direct Wires: they stay on their cards. */
   readonly kept: number;
   /** The Rooms that the cards leave, with the active Wires that stop reaching them. */
   readonly leaves: readonly { readonly room: Room; readonly wires: readonly Wire[] }[];
@@ -223,7 +230,7 @@ export interface RoomPlan {
 
 export function roomPlan(graph: Graph, cardIds: readonly CardId[], now: number): RoomPlan {
   const cards = cardIds.flatMap((id) => graph.cards.get(id) ?? []);
-  const grants = sharedWires(graph, cardIds, now);
+  const grants = sharedWires(graph, cardIds, now).filter((group) => canPromote(graph, group.fields));
   const moved = grants.reduce((sum, group) => sum + group.wires.length, 0);
   const all = cards.reduce(
     (sum, card) => sum + directWires(graph, cardTarget(card.id)).filter((wire) => isActive(wire, now)).length,
@@ -326,7 +333,8 @@ export function cardsInRect(
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 /** Grants `fields` on each card as a new direct Wire: one pending access change on every card until the last lands. */
-export function grantAll(store: RoomsStore, cardIds: readonly CardId[], fields: WireFields) {
+export function grantAll(store: RoomsStore, graph: Graph, cardIds: readonly CardId[], fields: WireFields) {
+  if (isConnectedApp(graph.members.get(fields.who))) return Promise.resolve(false);
   const steps = cardIds.map(
     (cardId) => ({ kind: "access", target: cardTarget(cardId), who: fields.who }) as const,
   );
@@ -384,6 +392,7 @@ export function extraction(
  * so no card loses the grant on the way.
  */
 export function hoistCalls(graph: Graph, roomId: RoomId, hoist: SharedWire): Call[] {
+  if (!canPromote(graph, hoist.fields)) return [];
   const key = JSON.stringify(hoist.fields);
   const onRoom = directWires(graph, roomTarget(roomId)).some(
     (wire) => JSON.stringify(fieldsOf(wire)) === key,
@@ -416,6 +425,7 @@ export function hoistOptionsCalls(
   const seenWireIds = new Set<string>();
   const deletes: Call[] = [];
   for (const option of options) {
+    if (!canPromote(graph, option.fields)) continue;
     if (!roomEffectiveKeys.has(option.key) && !seenKeys.has(option.key)) {
       seenKeys.add(option.key);
       sets.push({ name: "wire.set", input: wireSetInput(roomTarget(roomId), null, option.fields) });
@@ -557,7 +567,7 @@ export function cardRoom(
 ): CardRoom {
   const plan = roomPlan(graph, [card.id], now);
   const takeable = wiresBelowTop(graph, cardTarget(card.id)).filter(
-    (wire) => wire.targetKind === "room" && isActive(wire, now),
+    (wire) => wire.targetKind === "room" && canPromote(graph, wire) && isActive(wire, now),
   );
   const taken = takeable.filter((wire) => takenIds.has(wire.id)).map(fieldsOf);
   const room: Room = { id: PREVIEW_ROOM, parentRoomId: null, name };
