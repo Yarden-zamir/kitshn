@@ -236,10 +236,12 @@ describe("Machines", () => {
     renderApp();
     const panel = await openPanel("Machines");
     const studio = await within(panel).findByRole("listitem", { name: "studio" });
-    expect(within(studio).getByRole("img", { name: "online" })).toBeTruthy();
+    expect(within(studio).getByRole("img", { name: "Agent connected" })).toBeTruthy();
     expect(within(studio).getByText("3.0.0")).toBeTruthy();
     expect(
-      within(within(panel).getByRole("listitem", { name: "pi" })).getByRole("img", { name: "offline" }),
+      within(within(panel).getByRole("listitem", { name: "pi" })).getByRole("img", {
+        name: "Agent disconnected",
+      }),
     ).toBeTruthy();
 
     await userEvent.click(within(panel).getByRole("button", { name: "+ Add machine" }));

@@ -4,7 +4,7 @@
 import { CARD_TAGS, LEVELS, LINK_RELATIONS, PAUSE_MODES, VERIFIERS } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
-import { DropAccept, IntegrationPresentation } from "../../../../daemon/src/v3/protocol.ts";
+import { TunnelSample, DropAccept, IntegrationPresentation } from "../../../../daemon/src/v3/protocol.ts";
 
 const Level = Schema.Literals(LEVELS);
 const OpListing = Schema.Struct({
@@ -34,6 +34,17 @@ const MachinePlugin = Schema.Struct({
   accepts: Schema.optionalKey(Schema.Array(DropAccept)),
 });
 export const MachineInfo = Schema.Struct({
+  checkAllowed: Schema.optionalKey(Schema.Boolean),
+  connection: Schema.optionalKey(
+    Schema.Struct({
+      agent: Schema.Literals(["connected", "legacy", "disconnected"]),
+      generation: Schema.NullOr(Schema.String),
+      lastSeen: Schema.NullOr(Schema.Number),
+      tunnel: Schema.NullOr(TunnelSample),
+      tunnelAgeMs: Schema.optionalKey(Schema.Number),
+      checkAllowed: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   placeId: Schema.String,
   name: Schema.String,
   connected: Schema.Boolean,
@@ -302,3 +313,23 @@ export const RecipeList = Schema.Struct({
   ),
 });
 export type RecipeList = typeof RecipeList.Type;
+
+/** Owner-only, on demand. The map never receives the provider credential or raw responses. */
+export type ProviderProblem = "permission" | "unavailable" | "unsupported" | "opt-in" | "conflict";
+export type StorageState = ProviderProblem | "missing" | "unbound" | "readable" | "verified" | "pending";
+export interface Infrastructure {
+  checked: number;
+  verifiedAt: number | null;
+  paused: boolean;
+  revision: string;
+  account: string;
+  worker: ProviderProblem | "readable";
+  storage: StorageState;
+  bucket: ProviderProblem | "present" | "missing";
+  zones: { name: string; installed: boolean; observed: boolean | null; dependents: string[] }[];
+  available: { name: string; id: string }[];
+  zoneProblem: ProviderProblem | "partial" | null;
+  affected: string[];
+  bindingVersion: string | null;
+  zoneCheck?: { id: string; problem: ProviderProblem | null };
+}

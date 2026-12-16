@@ -1993,6 +1993,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           stdin: values.stdin ?? false,
         });
       }
+      case "connection":
+        return await (
+          await import("./connection.ts")
+        ).connection(target, rest[0] ?? usage("connection needs a machine."), values.json ?? false);
       case "stats": {
         const name = rest[0] ?? usage("stats needs a machine or a Compose card.");
         const window = windowOf(values.window);

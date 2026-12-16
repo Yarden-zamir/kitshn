@@ -84,7 +84,7 @@ function dragOver(target: Element, dt: DataTransfer) {
 }
 
 describe("drops from outside the page", () => {
-  it("keeps the picker open during matching, reports missing storage inside it and lets the builder retry", async () => {
+  it("keeps the picker open during matching and takes the same file into storage repair", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const plugins = await source.panels.plugins();
     const pending = Promise.withResolvers<typeof plugins>();
@@ -100,10 +100,9 @@ describe("drops from outside the page", () => {
     expect(within(dialog).getByText("Reading file…")).toBeTruthy();
     expect(fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }))).toBe(false);
     pending.resolve({ ...plugins, edgePlugins: [] });
-    expect((await within(dialog).findByRole("alert")).classList.contains("matrix-alert")).toBe(true);
-    expect((await within(dialog).findByRole("alert")).textContent).toContain("enable R2");
-    await retry();
-    await screen.findByRole("button", { name: "Deploy File" });
+    expect((await screen.findByRole("alert")).textContent).toContain("enable R2");
+    expect(await screen.findByRole("button", { name: "Review Site storage" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Deploy File" })).hasAttribute("disabled")).toBe(true);
     expect(call).not.toHaveBeenCalled();
   });
   it.each(["lunch.html", "notes.txt"])(

@@ -32,7 +32,9 @@ describe("card tile tooltips", () => {
     expect(trekPill.classList.contains("public")).toBe(true);
     expect(tipOf(trekPill)).toBe(PUBLIC_WIRE_TIP);
     expect(tipOf(trek.querySelector(".knob"))).toBe(RESIZE_TIP);
-    expect(tipOf(within(tile(/^pi,/)).getByRole("img", { name: /pi is offline/ }))).toBe("Offline");
+    expect(tipOf(within(tile(/^pi,/)).getByRole("img", { name: /Agent disconnected/ }))).toBe(
+      "Agent disconnected",
+    );
     expect(tipOf(within(tile(/^config/)).getByRole("img", { name: /config is unknown/ }))).toBe(
       "Status unknown",
     );

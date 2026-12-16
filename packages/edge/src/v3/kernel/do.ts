@@ -1,3 +1,5 @@
+import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
+import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import { fileDestination } from "./file-destination.ts";
 import {
@@ -100,7 +102,14 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
-import { passHash, sessionHostname } from "@kitshn/core";
+import {
+  passHash,
+  sessionHostname,
+  isMachineCard,
+  disconnected,
+  visibleConnection,
+  canCheckRoute,
+} from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
@@ -484,6 +493,10 @@ export type WebhookAnswer = {
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
+  private readonly infrastructure = new InfrastructureManager();
+  protected installation(): Omit<Installation, "enabled"> | null {
+    return null;
+  }
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
   private backupsOnce: Backups | null | undefined;
@@ -505,8 +518,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
     migrateV3(ctx.storage);
-    // The zones come from the Worker settings, which change only with a deploy, and a deploy starts a new object.
-    syncZoneCards(ctx.storage.sql, this.zones());
+    // Reconcile installed and locally attached publishing domains after a restart.
+    syncZoneCards(ctx.storage.sql, this.effectiveZones());
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
     // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
@@ -1249,11 +1262,49 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return ids;
   }
 
-  /**
-   * RPC of the Worker: where the relay (`/session` on the admin host) sends the WebSocket of a Pass, for a browser
-   * that cannot reach the session host itself. The host comes from the stored Pass, never from the request, and only
-   * the caller of the Pass gets it. The relay adds its own service token; the Pass and its key proof still decide.
-   */
+  /** Resolve a HEAD for the current viewer without creating an identity, Ask, Pass or Job. */
+  async checkRelay(
+    verified: typeof ForwardedCaller.Type,
+    placeId: CardId,
+    viewer: MemberId,
+    generation: string,
+  ) {
+    const sql = this.ctx.storage.sql;
+    const admission = this.admit(sql, verified, true);
+    if (!admission.ok)
+      return admission.status === 401
+        ? ({ outcome: "login", http: 401 } as const)
+        : ({ outcome: "refused" } as const);
+    const identity = admission.caller;
+    const token = await this.relayToken();
+    const graph = loadGraph(sql);
+    const caller = findLeaf(graph, identity.verifier, identity.externalId);
+    const now = Date.now();
+    if (
+      !caller ||
+      caller !== viewer ||
+      caller === EVERYONE_MEMBER_ID ||
+      !seesCard(graph, caller, placeId, now) ||
+      !canCheckRoute(graph, caller, placeId, now)
+    )
+      return { outcome: "refused" } as const;
+    if (pauseModeOf(sql) === "lockdown") return { outcome: "lockdown" } as const;
+    const card = graph.cards.get(placeId);
+    const zone = this.deployment()?.zone;
+    const host = zone && sessionHostname(placeId, zone);
+    if (
+      !card ||
+      !isMachineCard(card) ||
+      !host ||
+      !token ||
+      !generation ||
+      this.bridge()?.connection(placeId).generation !== generation
+    )
+      return { outcome: "unavailable" } as const;
+    return { host, clientId: token.clientId, clientSecret: token.clientSecret } as const;
+  }
+
+  /** Resolve only the original caller’s Pass. Redemption and proof still decide. */
   async sessionRelay(
     verified: typeof ForwardedCaller.Type,
     passId: string,
@@ -1574,11 +1625,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       throw new PluginError("refused", `Hostname ${host} is a reserved host of kitshn itself.`);
     const zone = cf?.zone ?? connect?.zone;
     // An upgrade may retain the primary apex of an existing Site. Reserved and session hosts always fail above.
-    if (managed && (cf?.zoneId === "" || zone === ""))
+    const extraZoneNames = cf?.extraZones?.map((zone) => zone.name) ?? [
+      ...(connect?.extraZones ?? []),
+      ...this.addedZones().map((z) => z.name),
+    ];
+    if (managed && !extraZoneNames.length && (cf?.zoneId === "" || zone === ""))
       throw new PluginError("refused", "Add a DNS zone before publishing a hostname.");
-    if (managed && zone && !(retainedSite && host === zone.toLowerCase())) {
-      const extraZoneNames = cf?.extraZones?.map((zone) => zone.name) ?? connect?.extraZones ?? [];
-      const problem = tunnelHostProblem(host, zone, reserved, extraZoneNames);
+    if (managed && (zone || extraZoneNames.length) && !(retainedSite && host === zone?.toLowerCase())) {
+      const problem = tunnelHostProblem(host, zone || null, reserved, extraZoneNames);
       if (problem !== null) throw new PluginError("refused", `Hostname ${host} is not allowed: ${problem}.`);
     }
   }
@@ -2006,7 +2060,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
-        const extra = (this.cloudflare()?.extraZones ?? []).map((each) => each.name);
+        const extra = this.effectiveZones();
         return {
           zone,
           zones: zone === null ? extra : [zone, ...extra.filter((each) => each !== zone)],
@@ -2108,8 +2162,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return (await this.backups()?.daily(this.backupBucket(), now)) ?? null;
   }
 
+  private cachedZones: ReturnType<typeof runtimeZones> | undefined;
+  private addedZones() {
+    if (this.cachedZones) return this.cachedZones;
+    const installed = this.zones();
+    return (this.cachedZones = runtimeZones(this.ctx.storage.sql).filter(
+      (zone) => !installed.includes(zone.name),
+    ));
+  }
+  private effectiveZones() {
+    return [...this.zones(), ...this.addedZones().map((zone) => zone.name)];
+  }
   private cloudflare(): CloudflareConfig | null {
-    if (this.cloudflareOnce === undefined) this.cloudflareOnce = this.createCloudflare();
+    if (this.cloudflareOnce === undefined) {
+      const config = this.createCloudflare();
+      this.cloudflareOnce = config && {
+        ...config,
+        extraZones: [...(config.extraZones ?? []), ...this.addedZones()],
+      };
+    }
     return this.cloudflareOnce;
   }
 
@@ -2121,6 +2192,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private bridge(): ConnectBridge | null {
     if (this.connectOnce === undefined) {
       const config = this.createConnect();
+      const currentZones = () => [...(config?.extraZones ?? []), ...this.addedZones().map((z) => z.name)];
       this.connectOnce =
         config === null
           ? null
@@ -2128,6 +2200,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               this.ctx,
               {
                 ...config,
+                get extraZones() {
+                  return currentZones();
+                },
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
               },
               (events) => this.publish(events),
@@ -2480,7 +2555,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** The DNS zones that kitshn manages: its primary zone and any extra zones (K-1111). */
   private managedZones(): readonly string[] {
-    return [this.deployment()?.zone ?? "", ...(this.cloudflare()?.extraZones ?? []).map((zone) => zone.name)]
+    return [this.deployment()?.zone ?? "", ...this.effectiveZones()]
       .map((zone) => zone.toLowerCase())
       .filter((zone) => zone !== "");
   }
@@ -2907,6 +2982,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         : publicOp
           ? "/op/" + url.pathname.slice(PUBLIC_OP_PREFIX.length)
           : url.pathname;
+    const protectedInfrastructure = url.pathname === "/op/passkey/infrastructure";
+    const infrastructureRead =
+      url.pathname === "/op/infrastructure" || (protectedInfrastructure && request.method === "GET");
+    const infrastructureWrite = protectedInfrastructure && request.method === "POST";
     // Classify once before bootstrap, repository binding or attestation enrollment. Never buffer uploads.
     const machineRoute = machineAdminRoute(path);
     const opCall = path.startsWith("/op/") && path !== PASSKEY_CLI_PATH;
@@ -2924,7 +3003,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input));
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
-    const keepIdentity = passive || incomplete || (path === "/mcp" && tool === null);
+    const keepIdentity =
+      infrastructureRead ||
+      infrastructureWrite ||
+      passive ||
+      incomplete ||
+      (path === "/mcp" && tool === null);
     if (!keepIdentity) {
       const seed = this.bootstrap(request);
       if (seed) await seed;
@@ -2933,6 +3017,37 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!admission.ok) return error(admission.status, "refused", admission.message);
     const forwardedCaller = admission.caller;
     const graph = loadGraph(sql);
+    if (infrastructureRead || infrastructureWrite) {
+      if (
+        forwardedCaller.verifier !== "person" ||
+        request.method !== (infrastructureRead ? "GET" : "POST") ||
+        passive ||
+        incomplete ||
+        (protectedInfrastructure && !forwardedCaller.passkey)
+      )
+        return error(403, "refused", "Open Infrastructure as the owner.");
+      const member = findLeaf(graph, "person", forwardedCaller.externalId);
+      const installation = this.installation();
+      if (!member || !installation) return error(403, "refused", "Open Infrastructure as the owner.");
+      return this.infrastructure.serve(
+        this.ctx.storage,
+        { ...installation, enabled: this.cloudflare() !== null },
+        member,
+        forwardedCaller.passkey,
+        Option.getOrUndefined(input),
+        () =>
+          this.admit(sql, forwardedCaller, true).ok &&
+          (!protectedInfrastructure ||
+            Math.abs(Date.now() - (forwardedCaller.issuedAt ?? 0) * 1000) < 600000),
+        () => {
+          this.cachedZones = undefined;
+          this.cloudflareOnce = undefined;
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+          this.pushGrants();
+        },
+        url.searchParams.get("zone"),
+      );
+    }
     if (url.pathname === CONNECT_PATH) {
       const bridge = this.bridge();
       if (bridge === null) return error(404, "not-found", "This kitshn takes no daemon connections.");
@@ -3069,7 +3184,25 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return sampleSql(sql, "map", (measured, json) => json(readState(measured, graph, memberId, now)));
+        return sampleSql(sql, "map", (measured, json) => {
+          const state = readState(measured, graph, memberId, now);
+          const bridge = this.bridge();
+          return json({
+            ...state,
+            siteStorageBound: !!this.releaseBucket(),
+            connections: Object.fromEntries(
+              state.cards
+                .filter(isMachineCard)
+                .map((card) => [
+                  card.id,
+                  visibleConnection(
+                    bridge?.connection(card.id) ?? disconnected(),
+                    canCheckRoute(graph, memberId, card.id, now),
+                  ),
+                ]),
+            ),
+          });
+        });
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
@@ -3524,7 +3657,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         runAs: (memberId, op, opInput) => this.op(subscriberCaller(memberId), op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
-      zones: this.zones(),
+      zones: this.effectiveZones(),
       validateCardHostname: (host, managed, retainedSite) =>
         this.validateCardHostname(host, managed, retainedSite),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
@@ -3584,6 +3717,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     let graph: Graph | null = null;
     for (const { event, to } of broadcasts) {
+      const restricted = new Set<WebSocket>();
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
@@ -3592,6 +3726,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 graph ??= loadGraph(this.ctx.storage.sql);
                 const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
                   MemberId | undefined;
+                if (
+                  viewer &&
+                  (event.type === "place.connection" || event.type === "place.status") &&
+                  !canCheckRoute(graph, viewer, event.placeId as CardId, Date.now())
+                )
+                  restricted.add(socket);
                 return (
                   viewer !== undefined &&
                   seesCard(graph, viewer, to.card as CardId, Date.now()) &&
@@ -3601,9 +3741,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
+      const limited =
+        restricted.size && event.type === "place.connection"
+          ? JSON.stringify({ ...event, connection: visibleConnection(event.connection, false) })
+          : restricted.size && event.type === "place.status" && event.status?.connection
+            ? JSON.stringify({
+                ...event,
+                status: { ...event.status, connection: visibleConnection(event.status.connection, false) },
+              })
+            : message;
       for (const socket of sockets) {
         try {
-          socket.send(message);
+          socket.send(restricted.has(socket) ? limited : message);
         } catch (sendError) {
           // A tab that closed meanwhile misses the event; it reads fresh state when it opens again.
           console.warn("v3 live event not sent", sendError);
@@ -3771,10 +3920,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.clearWorkerRouteBackoff(pending);
     }
     const relay = config.zoneId ? await this.ensureRelayToken() : null;
-    const dispatched = config.zoneId ? captureCapabilitySync(sql, "cloudflare") : [];
+    const publishing = Boolean(config.zoneId || config.extraZones?.length);
+    const dispatched = publishing ? captureCapabilitySync(sql, "cloudflare") : [];
     const graph = loadGraph(sql);
-    const pending = config.zoneId ? pendingSiteRoutes(sql) : [];
-    const hookTokenIds = config.zoneId ? await this.ensureHookTokens(graph, now) : new Map<CardId, string>();
+    const pending = publishing ? pendingSiteRoutes(sql) : [];
+    const hookTokenIds = publishing ? await this.ensureHookTokens(graph, now) : new Map<CardId, string>();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
       result = await reconcileCloudflare({

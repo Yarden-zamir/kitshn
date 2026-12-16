@@ -82,7 +82,7 @@ import {
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "./plugins/sql.ts";
 import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
-import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH } from "@kitshn/core";
+import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH, probeSession } from "@kitshn/core";
 
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
@@ -341,10 +341,22 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.KITSHN_STORES_KEY || null;
   }
 
+  protected override installation() {
+    const { env } = this;
+    return {
+      account: env.CLOUDFLARE_ACCOUNT_ID,
+      host: env.KITSHN_HOST,
+      version: env.KITSHN_VERSION,
+      token: env.CLOUDFLARE_API_TOKEN ?? "",
+      bucket: env.BUCKET,
+      installed: this.zones(),
+    };
+  }
+
   protected override zones(): readonly string[] {
     const { env } = this;
     const extra = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES).map((zone) => zone.name);
-    return env.KITSHN_ZONE ? [env.KITSHN_ZONE, ...extra] : extra;
+    return env.KITSHN_ZONE ? [env.KITSHN_ZONE.toLowerCase(), ...extra] : extra;
   }
 
   protected override deployment(): Deployment {
@@ -631,7 +643,7 @@ async function fromBucket(
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
-    return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+    return text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503);
   const rules = staticRules(new URL(request.url).pathname, answer);
   if (rules instanceof Response) return rules;
   const keys =
@@ -923,7 +935,7 @@ const UPGRADE_HEADERS = [
  */
 export async function relaySession(
   request: Request,
-  stub: Pick<DurableObjectStub<ProductionKitshnV3>, "sessionRelay">,
+  stub: Pick<DurableObjectStub<ProductionKitshnV3>, "sessionRelay" | "checkRelay">,
   verify: Verify,
   scope: VerifyScope = "any",
 ): Promise<Response> {
@@ -936,7 +948,12 @@ export async function relaySession(
   // The Pass is the secret, but the admin login is a cookie of the whole host: another site never opens a Session.
   if (fromOtherSite(request, url.origin)) return refuse(403, "kitshn opens no Session for another site.");
   const pass = url.searchParams.get(PASS_PARAM);
-  if (pass === null || pass === "") return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
+  const check =
+    request.method === "POST" &&
+    pass === null &&
+    url.searchParams.has("check") &&
+    !request.headers.has("upgrade");
+  if (!check && (pass === null || pass === "")) return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
   const identity = await verify(request, scope);
   if (identity === null) {
     const hasAuth = request.headers.get("authorization") !== null;
@@ -952,6 +969,32 @@ export async function relaySession(
   // H2: Access bypasses `/deploy`, so only a repo token acts there, never an Access login.
   if (scope === "deploy" && identity.verifier !== "repo")
     return refuse(403, `${DEPLOY_SESSION_PATH} takes a GitHub Actions OIDC token only.`);
+  if (check) {
+    const generation = request.headers.get("x-kitshn-generation") ?? "";
+    const target = await stub.checkRelay(
+      toForwardedCaller(identity, false),
+      url.searchParams.get("check") as CardId,
+      request.headers.get("x-kitshn-viewer") as MemberId,
+      generation,
+    );
+    const result =
+      "outcome" in target
+        ? target
+        : await probeSession(
+            fetch,
+            new URL("https://" + target.host + SESSION_PATH),
+            { "cf-access-client-id": target.clientId, "cf-access-client-secret": target.clientSecret },
+            generation,
+          );
+    // An Access challenge on the second hop concerns the installation's service token.
+    if (!("outcome" in target) && result.outcome === "login")
+      return Response.json(
+        { outcome: "unavailable", http: result.http },
+        { headers: { "cache-control": "no-store" } },
+      );
+    return Response.json(result, { headers: { "cache-control": "no-store" } });
+  }
+  if (!pass) return refuse(400, "Missing Pass.");
   const target = await stub.sessionRelay(toForwardedCaller(identity, false), pass);
   if (!target.ok) return refuse(target.status, target.message);
   // Last, so a plain GET learns why the relay refuses a dial; Node names no status when a WebSocket fails (the CLI's

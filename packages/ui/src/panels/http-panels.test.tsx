@@ -407,7 +407,7 @@ describe("over the Worker", () => {
     const onAdd = vi.fn();
     render(<MachinesPanel statsRead={() => "open"} source={source} onAdd={onAdd} onClose={noop} />);
     const studio = await screen.findByRole("listitem", { name: "studio" });
-    expect(within(studio).getByRole("img", { name: "offline" })).toBeTruthy();
+    expect(within(studio).getByRole("img", { name: "Agent disconnected" })).toBeTruthy();
     await userEvent.click(within(studio).getByRole("button", { name: "Details of studio" }));
     const sets = within(studio).getByRole("list", { name: "Sets of studio" });
     expect(

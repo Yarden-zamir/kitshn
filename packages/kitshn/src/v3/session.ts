@@ -7,6 +7,7 @@
 import type { SessionGrant } from "@kitshn/core/client";
 import {
   DEPLOY_SESSION_PATH,
+  routeResponse,
   INITIAL_CREDIT_BYTES,
   PASS_PARAM,
   KEEPALIVE_MS,
@@ -348,15 +349,17 @@ export async function directProblem(
       headers: { ...headers },
       redirect: "manual",
     });
+    if (routeResponse(response, "").outcome === "login")
+      return "Sign in with the same identity to reach the Session route.";
     status = response.status;
   } catch (error) {
     return `${host} does not answer (${errorText(error)}). The machine has no session host yet, or this network cannot reach it.`;
   }
   if (status >= 300 && status < 400)
-    return `Access wants a login for ${host}. Run kitshn login, or use a service token that the kitshn sessions app admits.`;
-  if (status === 401 || status === 403) return `Access refused this identity on ${host} (HTTP ${status}).`;
+    return `The Session route redirected (HTTP ${status}). Its status is unknown.`;
+  if (status === 401 || status === 403) return `Access required on ${host} (HTTP ${status}).`;
   if (status === 502 || status === 503 || status === 530)
-    return `the tunnel of the machine does not answer on ${host} (HTTP ${status}): its daemon is offline or cannot reach Cloudflare. kitshn inspect ${placeId} shows why.`;
+    return `Session route unreachable (HTTP ${status}). Check again with kitshn connection ${placeId}.`;
   return `the session endpoint of ${host} did not open the Session (HTTP ${status}).`;
 }
 
@@ -380,7 +383,7 @@ export async function relayProblem(
     return `${probe.host} does not answer (${errorText(error)}).`;
   }
   if (response.status === 426)
-    return `kitshn admitted this run and its Pass, but the session host of ${placeId} did not take the Session: its daemon is offline or its tunnel does not answer. kitshn inspect ${placeId} shows why.`;
+    return `kitshn admitted this run and its Pass, but the session host of ${placeId} did not take the Session. Check again with kitshn connection ${placeId}.`;
   const body: unknown = await response.json().catch(() => null);
   const error = isRecord(body) ? body["error"] : undefined;
   const message = isRecord(error) && typeof error["message"] === "string" ? error["message"] : null;

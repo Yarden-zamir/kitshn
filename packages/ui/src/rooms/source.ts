@@ -1,4 +1,13 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
+import {
+  probeRelay,
+  SESSION_PATH,
+  disconnected,
+  type RouteScope,
+  type RouteResult,
+  localConnection,
+  type MachineConnection,
+} from "@kitshn/core/client";
 import type {
   Card,
   CardAlerts,
@@ -47,6 +56,8 @@ import {
 export type Call = { readonly [K in OpName]: { readonly name: K; readonly input: OpInput<K> } }[OpName];
 
 export interface RoomsSnapshot {
+  readonly connections?: Readonly<Record<string, MachineConnection>>;
+  readonly siteStorageBound?: boolean;
   readonly graph: GraphInput;
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
@@ -75,6 +86,7 @@ export interface RoomsSnapshot {
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
 export type LiveEvent =
+  | { readonly type: "place.connection"; readonly placeId: string; readonly connection: MachineConnection }
   | { readonly type: "graph.changed"; readonly changeId: string | null }
   | { readonly type: "layout.changed"; readonly scope: string }
   | { readonly type: "ask.created"; readonly askId: string }
@@ -97,6 +109,7 @@ export type LiveEvent =
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
 export interface RoomsSource {
+  readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
@@ -159,6 +172,7 @@ const EVENT_TYPES = [
   "card.health",
   "card.alerts",
   "place.status",
+  "place.connection",
 ] as const;
 
 export const isLiveEvent = (value: unknown): value is LiveEvent =>
@@ -166,10 +180,18 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
+  ...(state.connections
+    ? {
+        connections: Object.fromEntries(
+          Object.entries(state.connections).map(([id, info]) => [id, localConnection(info)]),
+        ),
+      }
+    : {}),
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   viewer: state.viewer,
   admin: state.admin,
+  ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
@@ -194,7 +216,12 @@ export function withPlaceStatus(
   status: PlaceLive | null,
 ): RoomsSnapshot {
   const { [placeId]: _old, ...rest } = snapshot.liveMachines ?? {};
-  return { ...snapshot, liveMachines: status === null ? rest : { ...rest, [placeId]: status } };
+  const info = status === null ? disconnected(snapshot.connections?.[placeId]?.lastSeen) : status.connection;
+  return {
+    ...snapshot,
+    ...(info ? { connections: { ...snapshot.connections, [placeId]: localConnection(info) } } : {}),
+    liveMachines: status === null ? rest : { ...rest, [placeId]: status },
+  };
 }
 
 /** The Rooms snapshot of a `GET /api/state` body. */
@@ -231,6 +258,7 @@ async function myAskViews(): Promise<readonly AskView[]> {
 }
 
 export const httpRoomsSource: RoomsSource = {
+  checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);

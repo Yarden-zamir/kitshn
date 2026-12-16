@@ -63,6 +63,7 @@ export function HealthView(props: HealthViewProps) {
     pauseMode: snapshot.pauseMode,
     cardHealth: snapshot.cardHealth,
     cardAlerts: snapshot.cardAlerts,
+    connections: snapshot.connections,
     liveMachines: snapshot.liveMachines,
     machines: admin ? data(machines.state, null) : null,
     diagnostics: admin ? data(diagnostics.state, null) : null,
