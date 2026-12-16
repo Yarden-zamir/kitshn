@@ -203,6 +203,11 @@ const coverage: Record<string, Coverage> = {
     "Check the exact card, Action and inputs in the map palette before submitting.",
     "No dispatch or authority transfer. Excludes free text, secrets and foreground work.",
   ],
+  "app:ready": [
+    "Checks a proposed operation without starting it.",
+    "Read the decision, missing requirements and unconfirmed effects.",
+    "No permission reservation, approval, upload or route probe. Unknown means stop and verify.",
+  ],
   "app:whoami": [
     "Reads the current caller and server.",
     "Check the returned server and Member ID.",

@@ -2346,7 +2346,35 @@ describe("/mcp", () => {
       { name: "state.access" },
       { name: "state.file_destination" },
       { name: "state.read", inputSchema: { properties: { _passive: { enum: [true] } } } },
+      { name: "state.readiness", inputSchema: { properties: { _passive: { enum: [true] } } } },
     ]);
+  });
+
+  it("checks readiness under the same identity over HTTP and MCP without changing the graph", async () => {
+    const object = await seed();
+    const args = { _passive: true, call: { op: "wire.set", input: { ...share("app"), who: "bob" } } };
+    const before = () =>
+      inDb(object, (sql) =>
+        ["asks", "wires", "jobs", "changes", "members"].map(
+          (table) => sql.exec("SELECT COUNT(*) as n FROM " + table).one().n,
+        ),
+      );
+    const snapshot = await before();
+    const http = await op(object, "ana", "state.readiness", args);
+    expect(http.body.data).toMatchObject({ decision: "ready", reason: "direct", observedAt: null });
+    const result = await rpc(object, "ana", {
+      id: 3,
+      method: "tools/call",
+      params: { name: "state.readiness", arguments: args },
+    });
+    expect(result.result).toMatchObject({
+      isError: false,
+      structuredContent: { ok: true, data: { ...http.body.data, checkedAt: expect.any(Number) } },
+    });
+    expect(await before()).toEqual(snapshot);
+    const hidden = await op(object, "bob", "state.readiness", args);
+    expect(hidden.body.data).toMatchObject({ decision: "unavailable" });
+    expect((await op(object, "ana", "wire.set", args.call.input)).body.ok).toBe(true);
   });
 
   it("recovers a tool command through HTTP and rejects a changed intention", async () => {
@@ -3607,6 +3635,36 @@ describe("plugin ops", () => {
       ok: true,
       data: { address: "https://notes.example.com/notes.txt" },
     });
+  });
+
+  it("rechecks static publishing authority after readiness and never uploads during inspection", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        legacyCard({ id: "menu", kind: "site", roomId: "team", placeId: null, body: { hostname: null } }),
+      ),
+    );
+    const input = { cardId: "menu", path: "index.html", contentType: "text/html" };
+    const inspect = async () =>
+      (await op(object, "ci", "state.readiness", { _passive: true, call: { op: "files.publish", input } }))
+        .body.data;
+    const upload = (who: Who) =>
+      request(object, who, "/op/files.publish", {
+        method: "POST",
+        headers: { [INPUT_HEADER]: JSON.stringify(input) },
+        body: "hello",
+      });
+    const size = () => runInDurableObject(stub(object), (instance) => instance.bucket.objects.size);
+    expect(await inspect()).toMatchObject({ decision: "ready" });
+    expect(await inspect()).toMatchObject({ decision: "ready" });
+    expect(await size()).toBe(0);
+    await inDb(object, (sql) => deleteWire(sql, "w-ci"));
+    expect((await upload("ci")).status).toBe(403);
+    expect(await inspect()).toMatchObject({ decision: "unavailable" });
+    expect(await size()).toBe(0);
+    expect((await upload("ana")).status).toBe(200);
+    expect(await size()).toBe(1);
   });
 
   it("streams a raw body into files.publish and records a job for cf-app.deploy", async () => {

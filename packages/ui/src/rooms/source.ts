@@ -1,5 +1,7 @@
+import type { CheckReadiness } from "./ReadinessCheck.tsx";
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
 import {
+  readinessResult,
   probeRelay,
   SESSION_PATH,
   disconnected,
@@ -29,7 +31,7 @@ import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf } from "../lib/state.ts";
-import { callOp, type CallOpOptions } from "../lib/op.ts";
+import { callOp, jsonBody, opPath, type CallOpOptions } from "../lib/op.ts";
 import { callPluginOp, pluginData, publishData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
@@ -122,6 +124,7 @@ export interface RoomsSource {
   readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
   readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
   readonly release?: typeof callPluginOpWithPasskey;
+  readonly readiness?: CheckReadiness;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
@@ -275,6 +278,30 @@ async function myAskViews(): Promise<readonly AskView[]> {
 export const httpRoomsSource: RoomsSource = {
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
   release: callPluginOpWithPasskey,
+  async readiness(call) {
+    // A cached map can outlive a rollback. Never probe an older Worker with a call.
+    const version = await fetch("/deploy/version", {
+      cache: "no-store",
+      redirect: "error",
+      credentials: "omit",
+    });
+    await version.body?.cancel();
+    if (
+      version.status !== 200 ||
+      !version.headers.get("x-kitshn-passive-ops")?.split(",").includes("state.readiness")
+    )
+      throw new Error("Readiness unavailable.");
+    // Auth redirects must not open a prompt during inspection.
+    const response = await fetch(opPath("state.readiness"), {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "error",
+      ...jsonBody({ _passive: true, call }),
+    });
+    const result: unknown = await response.json();
+    if (!response.ok || !isRecord(result) || result.ok !== true) throw new Error("Readiness unavailable.");
+    return readinessResult(result.data);
+  },
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);

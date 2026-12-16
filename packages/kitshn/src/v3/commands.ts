@@ -216,6 +216,26 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     notes: ["Use an exact ID, unique name or host. Choose the card and Action to see the required inputs."],
   },
   {
+    name: "ready",
+    scope: "app",
+    group: "Find & use",
+    summary: "check an operation without starting it",
+    server: true,
+    serverFlags: ["server"],
+    arity: [0, 3],
+    usage: ["ready [<operation> <card-id> [<value>]] [--json]", "ready wire.delete <wire-id> [--json]"],
+    flags: [JSON_FLAG],
+    examples: [
+      "kitshn ready files.publish menu index.html",
+      "kitshn ready exec.run kitchen",
+      "kitshn ready wire.set menu sam",
+      "kitshn ready release.activate menu r1 --json",
+    ],
+    notes: [
+      "Run without arguments to list checks. The value is a Site path, a TCP port for exec.forward, a release revision or a Member ID for a permanent view Wire. Never include commands or credentials.",
+    ],
+  },
+  {
     name: "whoami",
     scope: "app",
     group: "Find & use",

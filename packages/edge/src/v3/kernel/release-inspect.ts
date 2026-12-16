@@ -11,7 +11,7 @@ import { PluginError, type PluginCaller } from "../plugins/contract.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { reusable } from "./op.ts";
 import { loadGraph } from "./graph.ts";
-import { activeSiteRevision, type ReleaseRow } from "./release-store.ts";
+import { routeEvidence, activeSiteRevision, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
 import { dropMatches, releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
@@ -64,9 +64,12 @@ export function inspectReleases(
     if (cardId ? !card : !draft || !graph.rooms.has(draft.roomId)) return;
     const plan = row
       ? (JSON.parse(row.plan) as {
+          retire?: unknown;
+          managesData?: boolean;
           principal?: string;
           mapDrop?: boolean;
           automatic?: { host: string };
+          reviewed?: boolean;
           preview: boolean;
           repoId: string | null;
           placeId: CardId;
@@ -115,6 +118,14 @@ export function inspectReleases(
     let state: ReleaseProgress["state"] = row?.state ?? (cardId ? "deploy" : "create");
     const askId = (row ? plan?.approvalId : drop?.ask_id) as AskId | null;
     if (row && !row.current && row.state !== "staging" && row.state !== "activating") state = "superseded";
+    else if (
+      row?.current &&
+      card &&
+      (plan?.automatic || plan?.retire || plan?.managesData || plan?.placeId !== PLACE_EDGE_ID) &&
+      row.state !== "confirmed" &&
+      routeEvidence(graph, card.id, Date.now(), plan?.reviewed) !== row.activated
+    )
+      state = "changed";
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
     else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";

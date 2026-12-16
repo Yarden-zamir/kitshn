@@ -1,3 +1,4 @@
+import { ReadinessCheck, type CheckReadiness } from "./ReadinessCheck.tsx";
 import { useRef, useState } from "react";
 import { type CardId, type ReleaseProgress, RECEIPT_TTL } from "@kitshn/core/client";
 import { OpTransportError, callOp } from "../lib/op.ts";
@@ -22,6 +23,7 @@ import "./site-recovery.css";
 
 type Props = Pick<DropOps, "kernel"> & {
   plugin: typeof callPluginOpWithPasskey;
+  readiness?: CheckReadiness | undefined;
   viewer: string;
   cardId: CardId | null;
   liveTick: number;
@@ -360,6 +362,13 @@ function ReleaseRow({
           <p className="mono">{revision}</p>
           {row.routedAt !== null && <p>Route observed {new Date(row.routedAt).toLocaleString()}</p>}
         </details>
+      )}
+      {props.readiness && revision && cardId && !stopped && !review && (
+        <ReadinessCheck
+          label="Activate release"
+          check={props.readiness}
+          call={{ op: "release.activate", input: { cardId, revision } }}
+        />
       )}
       {progress && <p role="status">{progress}</p>}
       {error && <p role="alert">{error}</p>}

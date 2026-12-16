@@ -73,6 +73,12 @@ const reasons: Record<Extract<Access, { kind: "blocked" }>["reason"], string> = 
   paused: "Sharing is paused. You can still remove direct access.",
   stale: "This Wire changed. Check access again.",
 };
+export function wireProposal(call: WireCall) {
+  return { op: call.name, input: call.input } as Extract<
+    Parameters<ReadAccess>[0],
+    { call: unknown }
+  >["call"];
+}
 export class InvalidShare extends Error {}
 
 export async function reviewAccess(
@@ -84,10 +90,7 @@ export async function reviewAccess(
   const { call, before } = intent;
   const data = await read({
     _passive: true,
-    call: { op: call.name, input: call.input } as Extract<
-      Parameters<ReadAccess>[0],
-      { call: unknown }
-    >["call"],
+    call: wireProposal(call),
     ...(before && { expectedWire: before }),
   });
   if (data.caller !== viewer) throw Error("Sign-in changed. Reload the map.");

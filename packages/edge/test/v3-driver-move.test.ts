@@ -494,6 +494,14 @@ describe("moving a card to a site (release.deploy)", () => {
     const first = await op(object, ana, "release.deploy", input);
     expect(first.body).toMatchObject({ ok: true, data: { state: "staging" } });
     const ref = { cardId: "api", revision: first.body.data!["revision"] };
+    const inspect = async () =>
+      (
+        await op(object, ana, "state.readiness", {
+          _passive: true,
+          call: { op: "release.activate", input: ref },
+        })
+      ).body.data;
+    expect(await inspect()).toMatchObject({ decision: "needs-input", reason: "staging", observedAt: null });
     expect((await op(object, ana, "release.deploy", input)).body).toEqual(first.body);
     expect((await upload(object, ana, "api", ref.revision, "wrong")).ok).toBe(false);
     expect((await op(object, ana, "release.activate", { ...ref, manifest: input.manifest })).body.ok).toBe(
@@ -502,12 +510,14 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await driverOf(object, "api")).toBe("compose");
     expect((await instance(object)).machineCalls).toEqual([]);
     expect(await publish(object, ana, input)).toEqual(ref);
+    expect(await inspect()).toMatchObject({ reason: "routing" });
     expect(await driverOf(object, "api")).toBe("site");
     expect((await instance(object)).machineCalls).toEqual([]);
     await routed(object, "api");
     expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("cleanup");
     await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
     expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect(await inspect()).toMatchObject({ decision: "complete", reason: "confirmed", unconfirmed: [] });
     expect((await instance(object)).machineCalls).toEqual(
       Array(2).fill('box api compose.retire_release {"project":"api","release":"v1"}'),
     );
@@ -1278,6 +1288,15 @@ it.each(["pending", "approved", "staged", "expired"])(
     expect(staged.body).toMatchObject({ ok: true, data: { state: "staging" } });
     const ref = { cardId, revision: staged.body.data!["revision"] };
     expect(await inspect()).toMatchObject([{ ...ref, state: "staging" }]);
+    const readiness = async () =>
+      (
+        await op(object, guest, "state.readiness", {
+          _passive: true,
+          call: { op: "release.activate", input: ref },
+        })
+      ).body.data;
+    expect(await readiness()).toMatchObject({ reason: "staging" });
+
     expect((await op(object, guest, "ask.read", { askId: release.body.askId })).body.data).toMatchObject({
       used: false,
       nextAction: { kind: "verify" },
@@ -1294,6 +1313,7 @@ it.each(["pending", "approved", "staged", "expired"])(
       sql.exec("UPDATE asks SET expires_at=0 WHERE id=?", release.body.askId!);
     });
     expect(await inspect()).toMatchObject([{ state: "expired" }]);
+    expect(await readiness()).toMatchObject({ reason: "changed" });
     expect((await upload(object, guest, cardId, ref.revision)).ok).toBe(false);
     expect((await op(object, guest, "release.cancel", { requestId })).body.ok).toBe(true);
     expect(await inspect()).toEqual([]);
@@ -1409,7 +1429,23 @@ it.each([null, "lunch.example.com"])(
     await (await upload(object, ana, cardId, revision)).text();
     const result = await op(object, ana, "release.activate", { cardId, revision, manifest });
     expect(result.body.data).toMatchObject({ state: hostname ? "routing" : "confirmed" });
-    if (hostname) await routed(object, cardId);
+    if (hostname) {
+      // Reproduce a new audience between activation and a fresh provider observation.
+      await inDb(object, (sql) => {
+        sql.exec(
+          "UPDATE site_releases SET state='routing',routed_at=NULL WHERE card_id=? AND current=1",
+          cardId,
+        );
+      });
+      const { id: _id, ...grant } = wire("added", {
+        targetKind: "card",
+        targetId: cardId,
+        who: "everyone",
+        level: "view",
+      });
+      expect((await op(object, ana, "wire.set", { ...grant, wireId: null })).body.ok).toBe(true);
+      await routed(object, cardId);
+    }
     expect((await op(object, ana, "release.inspect", { requestId })).body.data).toMatchObject([
       { state: "confirmed", routedAt: hostname ? expect.any(Number) : null },
     ]);

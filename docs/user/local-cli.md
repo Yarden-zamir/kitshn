@@ -42,6 +42,32 @@ To review a detached Action on the map, run `kitshn draft groceries search area=
 
 Discovery never runs the app. Running `kitshn do groceries search area=dairy` is a separate request that can have effects or need approval. If you know the exact ID and inputs, you can use `do` directly. Older servers that lack passive reads still accept direct calls. Use `kitshn inspect` on a joined machine for diagnostics.
 
+## Check an operation
+
+Open a machine or Site Card and choose **Check readiness**. In Share, review a proposed Wire or removal first. For a staged Site, use the original deployment in Activity. The check leaves the draft in place. It never opens an approval or passkey prompt.
+
+Run `kitshn ready` to list the checks this CLI knows. Use an exact ID and add `--json` for the decision, reason, requirements, next action and unconfirmed effects.
+
+~~~sh
+kitshn ready files.publish menu index.html
+kitshn ready exec.run kitchen
+kitshn ready exec.forward kitchen 8080
+kitshn ready wire.set menu alex
+kitshn ready wire.delete wire-id
+kitshn ready release.activate menu revision-id --json
+~~~
+
+- **Static Site** checks an existing edge Site, path, content type, direct access and storage binding. A successful write and a working public or private address still need verification. Use a release for immutable Sites.
+- **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check route** or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
+- **Wire** checks a new permanent view grant or removal by Wire ID. Use the Wire editor or `kitshn access` to review the exact terms and audience.
+- **Activation** checks the original caller and the stored release plan. Continue the same revision in the original client. Never send a manifest or artifact to this check.
+
+**Ready to attempt** reserves nothing. Execution checks authority again. If a check fails or the answer is unknown, resolve the missing condition before acting. Repeating a check has no effect on the operation.
+
+For ordinary MCP clients, require the passive marker on `state.readiness` in `tools/list`. Send only the documented metadata. For example, use `{"_passive":true,"call":{"op":"exec.run","input":{"cardId":"kitchen"}}}`. Wire checks accept the normal `wire.set` or `wire.delete` input. Include the reviewed `impactId` beside `input` to detect a changed audience. A plugin without a check accepts only a Card ID and returns unknown for a visible Card. The connected-app catalog stays restricted.
+
+Times are Unix milliseconds. `checkedAt` records the evaluation. A null `observedAt` means there is no target observation. Older servers can still offer passive target discovery. A missing readiness operation gives no evidence of permission.
+
 ## Review card access
 
 Run `kitshn access journal` to see the Wires you can inspect, including inherited access. A partial view can omit grants. Check the caller and server before making a change.

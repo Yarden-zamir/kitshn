@@ -1,0 +1,32 @@
+.readiness {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 0.65rem;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--raised);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.readiness-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+.readiness [role="status"]:not(:empty) {
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--hairline);
+}
+.readiness p {
+  margin: 0.2rem 0;
+}
+.readiness small {
+  color: var(--muted);
+}
+
+.storage-review {
+  width: min(38rem, calc(100vw - 2rem));
+}

@@ -87,6 +87,7 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
         }
       : { ...base, kind: "card", cardId: query.cardId, wires: [direct], inheritedWires: [team] };
   });
+  const readiness = vi.fn().mockRejectedValue(new Error("offline"));
   const runCall = vi.fn<ReturnType<typeof useRooms>["runCall"]>();
   const open = (localGraph = graph) =>
     render(
@@ -94,6 +95,7 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
         graph={localGraph}
         snapshot={snapshot}
         target={target}
+        readiness={readiness}
         read={read}
         runCall={runCall}
         now={now}
@@ -102,7 +104,7 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
     );
   const user = userEvent.setup();
   const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
-  return { open, click, read, runCall, snapshot };
+  return { open, click, read, runCall, snapshot, readiness };
 }
 
 it("offers the public link only after this browser reaches the active release", async () => {
@@ -330,6 +332,20 @@ it("sends the nested reviewed input and reads its receipt on a lost HTTP reply",
   }
 });
 
+it("checks the exact proposed removal and reviewed impact without committing it", async () => {
+  const { open, click, readiness, runCall } = fixture();
+  open();
+  await click("Review removal");
+  expect(readiness).not.toHaveBeenCalled();
+  await click("Check readiness");
+  expect(readiness).toHaveBeenCalledWith({
+    op: "wire.delete",
+    input: { wireId: direct.id },
+    impactId: "review",
+  });
+  expect(runCall).not.toHaveBeenCalled();
+});
+
 it("withholds the routing Site's address from the tile, metadata reader and Share", async () => {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
   const { read } = fixture(false, false, (await source.load()).viewer);
@@ -435,4 +451,26 @@ it("refreshes a failed review on wait and reconciles cancellation with a termina
   await screen.findByText("Who has access");
   expect(screen.queryByText("Resume approval")).toBeNull();
   expect(sessionStorage.length).toBe(0);
+});
+
+it("dismisses a request approved during cancellation without applying the Wire", async () => {
+  const { open, click, runCall } = fixture(false, true);
+  open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await click("View access");
+  runCall
+    .mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "Already approved" } })
+    .mockResolvedValueOnce({
+      ok: true,
+      data: { next: "Retry now", nextAction: { kind: "retryExact" } } as OpOutput<"ask.read">,
+    });
+  await click("Cancel request");
+  await screen.findByText(/Dismissed in this tab/);
+  expect(screen.queryByText("Resume approval")).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+  expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.set", "ask.cancel", "ask.read"]);
 });

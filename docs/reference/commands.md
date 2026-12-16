@@ -10,6 +10,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | --- | --- | --- | --- | --- |
 | [`ls`](#ls-npm-and-daemon) | npm and daemon | Searches visible targets without running an Action. | Check each match and its visible context. Follow the cursor for more. | Needs advertised passive discovery. No authority follows from a match. |
 | [`show`](#show-npm-and-daemon) | npm and daemon | Describes one visible selection. | Check the target ID and available Action inputs. | No diagnostics or command execution. Ambiguous matches require a selection. |
+| [`ready`](#ready-npm-and-daemon) | npm and daemon | Checks a proposed operation without starting it. | Read the decision, missing requirements and unconfirmed effects. | No permission reservation, approval, upload or route probe. Unknown means stop and verify. |
 | [`whoami`](#whoami-npm-and-daemon) | npm and daemon | Reads the current caller and server. | Check the returned server and Member ID. | Needs an existing identity. No automatic machine fallback. |
 | [`check`](#check-npm-and-daemon) | npm and daemon | Runs the local recipe and checks its configuration. | Read the diagnostics and check the exit code. | A local check alone cannot verify server configuration. |
 | [`types`](#types-npm-and-daemon) | npm and daemon | Writes editor declarations for the app. | Inspect the generated `kitshn-env.d.ts` in the app folder. | Local generation omits live server names. |
@@ -100,6 +101,26 @@ kitshn show <card> <action> [--json]
 ~~~text
 kitshn show groceries
 kitshn show groceries search
+~~~
+
+### `ready` (npm and daemon)
+
+~~~text
+kitshn ready [<operation> <card-id> [<value>]] [--json]
+kitshn ready wire.delete <wire-id> [--json]
+~~~
+
+**Flags**  `--json`, `--server <url>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn ready files.publish menu index.html
+kitshn ready exec.run kitchen
+kitshn ready wire.set menu sam
+kitshn ready release.activate menu r1 --json
 ~~~
 
 ### `whoami` (npm and daemon)
