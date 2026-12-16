@@ -63,3 +63,16 @@ it("derives page count when omitted but rejects contradictory totals", async () 
   expect((await mcpInventory("test", "account", 3)).inventory?.listing.apps).toHaveLength(2);
   expect((await mcpInventory("test", "account", 3)).inventory).toBeNull();
 });
+
+it.each([undefined, 0, 1, 2])("checks empty collections with total_pages %s", (total_pages) => {
+  const empty = {
+    success: true,
+    result: [],
+    result_info: { page: 1, per_page: 1000, count: 0, total_count: 0, total_pages },
+  };
+  pages(empty, empty);
+  return mcpInventory("test", "account", 2).then(({ inventory }) => {
+    if (total_pages === 2) expect(inventory).toBeNull();
+    else expect(inventory?.listing).toEqual({ apps: [], policies: [] });
+  });
+});

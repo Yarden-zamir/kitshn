@@ -144,11 +144,13 @@ type Plan =
 // A blocked result must hold both rows. An empty plan means deletion in the engine.
 // Only combine this delta with the full desired state or use a store scoped to these two keys.
 export function planMcpOAuth(input: Simulation): Plan {
-  const { adminHost: host, applied, inventory } = input;
-  if (applied === "unknown") return { status: "blocked", reason: "unknown applied state" };
+  const { applied, inventory } = input;
+  const host = input.adminHost ?? "";
+  if (applied === "unknown" || [applied.app, applied.policy].some((id) => id !== null && !id.trim()))
+    return { status: "blocked", reason: "unknown applied state" };
   const enable = input.ownerEnabled === true && input.pauseMode !== "lockdown";
   if (!enable && applied.app === null && applied.policy === null) return { status: "planned", objects: [] };
-  if (!host || !validHost(host)) return { status: "blocked", reason: "unsupported host" };
+  if (enable && !validHost(host)) return { status: "blocked", reason: "unsupported host" };
   const snapshot =
     inventory?.fresh && inventory.complete ? Option.getOrNull(decodeInventory(inventory.listing)) : null;
   if (!snapshot) return { status: "blocked", reason: "incomplete Access inventory" };
@@ -185,7 +187,7 @@ export function planMcpOAuth(input: Simulation): Plan {
     if (
       destinations.some((d) => !d.uri && d.type !== "private") ||
       (!special && !hasPrivate && !uris.length) ||
-      (!special && !hasPrivate && !app.type && app.policies === undefined)
+      (!special && app.policies === undefined)
     )
       return { status: "blocked", reason: "incomplete Access inventory" };
     const ids = (app.policies ?? []).map((policy) => policy.id);

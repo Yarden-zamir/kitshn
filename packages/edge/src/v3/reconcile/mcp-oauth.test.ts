@@ -368,3 +368,84 @@ it("recovers a missing workers.dev app without deleting it or touching a newer p
   expect(client.calls).toEqual([expect.objectContaining({ op: "put", kind: "access_app", id: null })]);
   expect(id("access_policy")).toBe(ids.policy);
 });
+
+it("requires policy evidence for self-hosted apps even with private destinations", () => {
+  for (const destinations of [[], [{ type: "private", hostname: "internal" }]]) {
+    const listing = inventory(
+      [
+        admin(),
+        app,
+        { id: foreign.id, name: foreign.name, domain: foreign.domain, type: "self_hosted", destinations },
+      ],
+      [policy],
+    );
+    for (const ownerEnabled of [true, false])
+      expect(planMcpOAuth({ ...input, ownerEnabled, applied, inventory: listing })).toEqual({
+        status: "blocked",
+        reason: "incomplete Access inventory",
+      });
+  }
+});
+it.each([null, "preview.kitshn.account.workers.dev"])(
+  "allows only verified cleanup when the current host is %s",
+  (adminHost) => {
+    for (const mode of [{ ownerEnabled: false }, { pauseMode: "lockdown" as const }]) {
+      const req = { ...input, ...mode, adminHost, inventory: inventory([app], [policy]) };
+      expect(planMcpOAuth({ ...req, applied: { ...applied, host } })).toEqual({
+        status: "planned",
+        objects: [],
+      });
+      expect(planMcpOAuth({ ...req, applied }).status).toBe("blocked");
+      expect(
+        planMcpOAuth({
+          ...req,
+          applied: { app: null, policy: policy.id },
+          inventory: inventory([], [policy]),
+        }),
+      ).toEqual({ status: "planned", objects: [] });
+    }
+    expect(
+      planMcpOAuth({
+        ...input,
+        adminHost,
+        applied: { ...applied, host },
+        inventory: inventory([app], [policy]),
+      }).status,
+    ).toBe("blocked");
+  },
+);
+it("holds malformed saved IDs before planning creation or removal", () => {
+  for (const id of ["", "  "])
+    for (const row of [
+      { app: id, policy: null },
+      { app: null, policy: id },
+    ])
+      for (const ownerEnabled of [true, false])
+        expect(planMcpOAuth({ ...input, ownerEnabled, applied: row })).toEqual({
+          status: "blocked",
+          reason: "unknown applied state",
+        });
+});
+it("finishes disable after a lost app delete reply by removing only the policy", async () => {
+  const store = partitionMcpStore(new MemoryStore()).oauth;
+  const client = new FakeCloudflare();
+  const first = planMcpOAuth(input);
+  if (first.status === "blocked") throw new Error(first.reason);
+  await reconcile({ desired: first.objects, store, client, now: T0 });
+  client.take();
+  const id = (kind: string) => (store.list(kind)[0]!.applied as { id: string }).id;
+  const ids = { app: id("access_app"), policy: id("access_policy") };
+  const cleanup = planMcpOAuth({
+    ...input,
+    ownerEnabled: false,
+    adminHost: null,
+    applied: ids,
+    inventory: inventory([], [{ ...policy, id: ids.policy }]),
+  });
+  if (cleanup.status === "blocked") throw new Error(cleanup.reason);
+  expect(retireMissingMcpRows(store, cleanup)).toBe(true);
+  await reconcile({ desired: cleanup.objects, store, client, now: T0 });
+  expect(client.calls).toEqual([{ op: "remove", kind: "access_policy", id: ids.policy }]);
+  expect(store.list("access_policy")).toEqual([]);
+  expect(store.list("access_app")).toEqual([]);
+});
