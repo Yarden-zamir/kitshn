@@ -986,6 +986,12 @@ export async function relaySession(
             { "cf-access-client-id": target.clientId, "cf-access-client-secret": target.clientSecret },
             generation,
           );
+    // An Access challenge on the second hop concerns the installation's service token.
+    if (!("outcome" in target) && result.outcome === "login")
+      return Response.json(
+        { outcome: "unavailable", http: result.http },
+        { headers: { "cache-control": "no-store" } },
+      );
     return Response.json(result, { headers: { "cache-control": "no-store" } });
   }
   if (!pass) return refuse(400, "Missing Pass.");

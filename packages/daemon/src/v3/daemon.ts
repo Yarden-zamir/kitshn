@@ -655,6 +655,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
     recheck.unref?.();
   };
+  let checkAfterAccept = false;
   const checkSessions = async () => {
     if (checking || stopping.signal.aborted) return;
     checking = true;
@@ -696,6 +697,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       }
     } finally {
       checking = false;
+      if (checkAfterAccept) {
+        checkAfterAccept = false;
+        void checkSessions();
+      }
     }
   };
   exposures.onChange((plugin) => {
@@ -941,7 +946,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         accepted = true;
         machine.accept(handshake);
         keepCaKey(data, handshake.sshCaPublicKey);
-        void checkSessions();
+        if (checking) checkAfterAccept = true;
+        else void checkSessions();
         void refreshVaultCache(identity, log);
         options.onAccepted?.();
       },

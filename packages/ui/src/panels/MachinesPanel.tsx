@@ -47,7 +47,7 @@ export function MachinesPanel({
               `${
                 state.data.filter((machine) => {
                   const info = connection(machine.id)?.info;
-                  return info ? info.agent !== "disconnected" : machine.online;
+                  return info ? info.agent === "connected" : machine.online;
                 }).length
               } of ${state.data.length} agents connected`}
           </span>
