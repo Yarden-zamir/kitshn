@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RECIPE_DTS } from "#recipe-dts";
-import { queryLevel } from "@kitshn/core/active-site";
 import { jsonSchemaProblem, jsonSchemaToTs, validateJsonSchema, type JsonSchema } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { fail } from "../cli-error.ts";
@@ -13,7 +12,7 @@ import type { OpClient } from "./client.ts";
 import { callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
 import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, recipeSource, repoOf } from "./evaluate.ts";
-import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
+import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, queryLevel, type Apps } from "./recipe.ts";
 import { buildRecipeDeclarations } from "./recipe-dts.macro.ts";
 
 /** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
