@@ -3,18 +3,26 @@ import { timingSafeEqual } from "node:crypto";
 import { MCP_ACCESS_PATHS, MCP_RESPONSE_HEADERS } from "../shared/mcp-paths.ts";
 import { readLimited } from "../shared/read-limited.ts";
 
+import { READ_SCOPE } from "./discovery.ts";
+
 const registrationPath = MCP_ACCESS_PATHS[2];
 const headers = { ...MCP_RESPONSE_HEADERS, "access-control-allow-origin": "*" };
 const methods = "POST, OPTIONS";
 const maxPayloadLength = 2048;
 
-type Client = { name: string; redirectUris: readonly string[] };
+type Client = { allowsRefresh: boolean; name: string; redirectUris: readonly string[] };
 
 function callback(value: unknown): value is string {
   if (typeof value !== "string" || /[\s\\#\p{Cc}]|%(?![\da-f]{2})/iu.test(value)) return false;
   const authority = /^https?:\/\/([^/?]+)/i.exec(value)?.[1];
   if (!authority || authority.includes("@") || !URL.canParse(value)) return false;
   const url = new URL(value);
+  if (
+    ["code", "state", "iss", "error", "error_description", "error_uri"].some((key) =>
+      url.searchParams.has(key),
+    )
+  )
+    return false;
   return url.protocol === "https:" || /^(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(authority);
 }
 
@@ -25,7 +33,13 @@ function validName(name: unknown): name is string {
 }
 
 function callbacks(values: unknown): values is string[] {
-  return Array.isArray(values) && values.length > 0 && values.every(callback);
+  return (
+    Array.isArray(values) &&
+    values.length > 0 &&
+    values.length <= 5 &&
+    new Set(values).size === values.length &&
+    values.every(callback)
+  );
 }
 
 // The payload is public. Authenticate the version and issuer without putting either
@@ -52,8 +66,10 @@ export async function registeredClient(
   const payload = match[1]!;
   if (!timingSafeEqual(Buffer.from(match[2]!), Buffer.from(await tag(payload, issuer, key)))) return null;
   try {
-    const [, name, redirectUris] = JSON.parse(Buffer.from(payload, "base64url").toString());
-    return validName(name) && callbacks(redirectUris) ? { name, redirectUris } : null;
+    const [, name, redirectUris, allowsRefresh] = JSON.parse(Buffer.from(payload, "base64url").toString());
+    return validName(name) && callbacks(redirectUris) && typeof allowsRefresh === "boolean"
+      ? { name, redirectUris, allowsRefresh }
+      : null;
   } catch {
     return null;
   }
@@ -90,19 +106,20 @@ export async function registerClient(request: Request, issuer: string, key: Cryp
     client_name = "MCP client",
     redirect_uris,
     token_endpoint_auth_method = "none",
-    scope = "mcp:read",
+    scope = READ_SCOPE,
     grant_types = ["authorization_code"],
     response_types = ["code"],
     code_challenge_method = "S256",
   } = data;
   if (
     token_endpoint_auth_method !== "none" ||
-    scope !== "mcp:read" ||
+    scope !== READ_SCOPE ||
     code_challenge_method !== "S256" ||
     "client_secret" in data ||
     "client_id" in data ||
     !Array.isArray(grant_types) ||
     !grant_types.includes("authorization_code") ||
+    new Set(grant_types).size !== grant_types.length ||
     !grant_types.every((g) => g === "authorization_code" || g === "refresh_token") ||
     !Array.isArray(response_types) ||
     response_types.length !== 1 ||
@@ -113,7 +130,9 @@ export async function registerClient(request: Request, issuer: string, key: Cryp
   if (!validName(client_name)) return invalid();
   if (!callbacks(redirect_uris)) return invalid("invalid_redirect_uri");
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("base64url");
-  const payload = Buffer.from(JSON.stringify([nonce, client_name, redirect_uris])).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify([nonce, client_name, redirect_uris, grant_types.includes("refresh_token")]),
+  ).toString("base64url");
   if (payload.length > maxPayloadLength) return invalid();
   return Response.json(
     {

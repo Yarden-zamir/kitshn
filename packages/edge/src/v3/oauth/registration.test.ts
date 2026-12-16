@@ -50,6 +50,7 @@ describe("stateless MCP registration", () => {
     expect(await issue()).not.toBe(id);
     expect(await registeredClient(id, issuer, key)).toEqual({
       name: "Reader 🍏",
+      allowsRefresh: true,
       redirectUris: redirect_uris,
     });
   });
@@ -85,6 +86,9 @@ describe("stateless MCP registration", () => {
       null,
       ["/relative"],
       ["https://bad.example/#"],
+      ["https://app.example/cb?code=old"],
+      [redirect_uris[0], redirect_uris[0]],
+      Array.from({ length: 6 }, (_, i) => "https://app.example/cb" + i),
       ["https://user:password@app.example"],
       ["https://@app.example"],
       ["http://localhost:3000"],
@@ -104,6 +108,7 @@ describe("stateless MCP registration", () => {
   it.each([
     { scope: "mcp:read mcp:write" },
     { grant_types: ["implicit"] },
+    { grant_types: ["authorization_code", "authorization_code"] },
     { response_types: ["token"] },
     { code_challenge_method: "plain" },
     { token_endpoint_auth_method: "client_secret_basic" },
@@ -138,4 +143,10 @@ describe("stateless MCP registration", () => {
     expect(options.headers.get("access-control-allow-methods")).toBe("POST, OPTIONS");
     expect(options.headers.get("access-control-allow-origin")).toBe("*");
   });
+});
+
+it("keeps registration without refresh permission distinct", async () => {
+  const res = await post(JSON.stringify({ redirect_uris }));
+  const { client_id } = await res.json<{ client_id: string }>();
+  expect(await registeredClient(client_id, issuer, key)).toMatchObject({ allowsRefresh: false });
 });
