@@ -559,7 +559,7 @@ export const kernelOps = {
   "ask.cancel": defineOp({
     input: Schema.Struct({ askId: AskId }),
     output: Schema.Struct({}),
-    description: "Cancel your own pending Ask.",
+    description: "Cancel your pending Ask or abandon an unused one-time Wire approval.",
   }),
   "command.status": defineOp({
     input: Schema.Struct({ requestId: Id }),

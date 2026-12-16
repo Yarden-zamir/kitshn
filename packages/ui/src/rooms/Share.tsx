@@ -266,7 +266,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   };
   useEffect(() => {
     let active = true;
-    if (error) return;
+    if (error || (intent && review)) return;
     const load = async () => {
       if (intent) {
         const result = await reviewAccess(read, snapshot.viewer, target, intent);
@@ -305,6 +305,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
     version,
     intent,
     error,
+    review,
     pending?.impactId,
     intent ? null : snapshot.graph,
   ]);
@@ -330,13 +331,6 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
     setRequests(next);
     saveShares(key, next);
     setRetry(false);
-  };
-  const dismiss = (id: AskId) => {
-    remember(null, id);
-    setStatus(
-      "Dismissed in this tab. No sharing change was sent. The approval remains valid until it expires.",
-    );
-    refresh();
   };
   const cancel = async (id: AskId) => {
     setBusy(true);
@@ -374,14 +368,14 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
         return;
       }
       if (!answer.ok || !("next" in answer.data)) throw Error();
-      setError("");
       setStatus(answer.data.next);
       const action = answer.data.nextAction;
       if (action?.kind === "stop" || (action?.kind === "verify" && action.reason !== "paused")) {
         remember(null, id);
         refresh();
       } else if (action?.kind === "retryExact" && cancelling) {
-        dismiss(id);
+        setStatus("The approval is still active. Check the request before continuing.");
+        refresh();
       } else if (action?.kind === "retryExact" && pending) {
         setStatus("");
         if (
@@ -411,7 +405,10 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
         setRetry(true);
       } else {
         setRetry(false);
-        if (error && pending) setVersion((v) => v + 1);
+        if (error && pending) {
+          setError("");
+          setVersion((v) => v + 1);
+        }
       }
     } catch {
       setStatus("Could not check approval. Try again.");
@@ -545,16 +542,9 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                 {!pending && (
                   <p>This request is already waiting for approval. Finish it in the tab that started it.</p>
                 )}
-                {!retry && (
-                  <Button disabled={busy} onClick={() => void cancel(openAsk as AskId)}>
-                    Cancel request
-                  </Button>
-                )}
-                {pending && retry && (
-                  <Button disabled={busy} onClick={() => dismiss(pending.askId)}>
-                    Dismiss in this tab
-                  </Button>
-                )}
+                <Button disabled={busy} onClick={() => void cancel(openAsk as AskId)}>
+                  Cancel request
+                </Button>
                 {pending && !retry && (
                   <Button disabled={busy} onClick={() => void check(pending.askId)}>
                     Check approval
