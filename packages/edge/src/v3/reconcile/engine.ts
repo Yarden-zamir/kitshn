@@ -98,10 +98,16 @@ type Applied = {
 };
 
 /** The `error` column holds JSON, so the backoff survives a restart. A plain text error (v2) counts as one try. */
-const RowError = Schema.fromJsonString(Schema.Struct({ message: Schema.String, attempts: Schema.Number }));
-type RowError = { readonly message: string; readonly attempts: number };
+const RowError = Schema.fromJsonString(
+  Schema.Struct({
+    message: Schema.String,
+    attempts: Schema.Number,
+    refused: Schema.optionalKey(Schema.Literal(true)),
+  }),
+);
+type RowError = { readonly message: string; readonly attempts: number; readonly refused?: true };
 
-const decodeError = (text: string | null): RowError | null =>
+export const decodeError = (text: string | null): RowError | null =>
   text === null
     ? null
     : (Option.getOrNull(Schema.decodeUnknownOption(RowError)(text)) ?? { message: text, attempts: 1 });
@@ -369,7 +375,13 @@ export async function reconcile({
       }
       if (!(error instanceof CfApiError)) throw error;
       const attempts = (row.error?.attempts ?? 0) + 1;
-      row.error = { message: error.message, attempts };
+      row.error = {
+        message: error.message,
+        attempts,
+        ...(error.status >= 400 && error.status < 500 && error.status !== 408
+          ? { refused: true as const }
+          : {}),
+      };
       row.retryAt = now + backoffMs(error.status, attempts);
       row.dirty = true;
     }
