@@ -1,4 +1,5 @@
 import {
+  REQUEST_ID,
   cardTarget,
   evaluateOAuthRule,
   evaluateRule,
@@ -16,19 +17,27 @@ export type ReadConnection = {
   readonly cardIds: readonly CardId[];
 };
 
+// Bound per-call graph checks even when every selected Card has since lost authority.
+export const MAX_SHARED_CARDS = 100;
+export function currentSelection(connection: ReadConnection, now: number) {
+  const { cardIds, revokedAt, expiresAt } = connection;
+  return (
+    revokedAt === null &&
+    Number.isFinite(now) &&
+    now >= 0 &&
+    Number.isFinite(expiresAt) &&
+    now < expiresAt &&
+    Array.isArray(cardIds) &&
+    cardIds.length > 0 &&
+    cardIds.length <= MAX_SHARED_CARDS &&
+    cardIds.every((id) => typeof id === "string" && REQUEST_ID.test(id))
+  );
+}
+
 /** The caller authenticates the token and loads its connection and the current validated graph on every call. */
 export function canReadCard(graph: Graph, connection: ReadConnection, cardId: CardId, now: number): boolean {
-  const { memberId, grantorId, expiresAt, revokedAt, cardIds } = connection;
-  if (
-    revokedAt !== null ||
-    !Number.isFinite(now) ||
-    now < 0 ||
-    !Number.isFinite(expiresAt) ||
-    now >= expiresAt ||
-    !Array.isArray(cardIds) ||
-    !cardIds.includes(cardId) ||
-    !graph.cards.has(cardId)
-  )
+  const { memberId, grantorId, expiresAt, cardIds } = connection;
+  if (!currentSelection(connection, now) || !cardIds.includes(cardId) || !graph.cards.has(cardId))
     return false;
 
   const grantor = graph.members.get(grantorId);
