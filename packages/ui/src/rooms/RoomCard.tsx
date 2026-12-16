@@ -1,4 +1,5 @@
-import { cardLook } from "@kitshn/core/client";
+import { useMachineBadge } from "../panels/Connection.tsx";
+import { cardLook, isMachineCard } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import { memo, type CSSProperties, type PointerEvent, type ReactElement, type ReactNode } from "react";
 import { useUiPrefs } from "../lib/prefs.ts";
@@ -34,6 +35,9 @@ import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./sit
 
 /** The machine card kind: its wide tile renders as a dark rack. */
 const MACHINE_KIND = "place";
+// Stored plugin status cannot prove current Session connectivity.
+const tileStatus = (card: Card, face: CardFace, health?: CardHealth) =>
+  isMachineCard(card) ? "unknown" : effectiveStatus(face.status, health);
 
 /** A press on the corner knob of a tile in the grid of `roomId`. */
 type ResizeStart = (roomId: RoomId, rect: GridRect, event: PointerEvent<HTMLElement>) => void;
@@ -339,9 +343,14 @@ export function TileFace(props: TileFaceProps) {
       <CardMark card={card} meta={meta} fallback={face.icon} />
     </span>,
   );
-  const dot = effectiveStatus(face.status, props.health);
-  const status = tip(tips, DOT_TEXT[dot], <Dot state={dot} label={`${face.title} is ${dot}`} />);
-  const kindTag = <span className="kind-tag">{lookOf(card)}</span>;
+  const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
+  const dot = detail?.dot ?? tileStatus(card, face, props.health);
+  const status = tip(
+    tips,
+    detail?.label ?? DOT_TEXT[dot],
+    <Dot state={dot} label={detail?.label ?? `${face.title} is ${dot}`} />,
+  );
+  const kindTag = <span className="kind-tag">{detail?.label ?? lookOf(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
@@ -357,7 +366,13 @@ export function TileFace(props: TileFaceProps) {
         </span>
         {icon}
         {name}
-        {activity ? jobTag(activity, false) : driftTag(card, tips)}
+        {activity ? (
+          jobTag(activity, false)
+        ) : detail ? (
+          <span className="tile-sub">{detail.label}</span>
+        ) : (
+          driftTag(card, tips)
+        )}
       </>
     );
   if (h === 1)
@@ -552,7 +567,8 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   /** Settings → "Show card part tooltips". */
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
-  const dot = effectiveStatus(face.status, props.health);
+  const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
+  const dot = detail?.dot ?? tileStatus(card, face, props.health);
   return (
     <>
       <div
@@ -561,7 +577,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         aria-label={[
           face.title,
           cardLook(card),
-          dot,
+          detail?.label ?? dot,
           ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
           ...(props.alerts ? [alertBadge(props.alerts).text] : []),
           ...(props.lit ? [] : ["private"]),
@@ -683,6 +699,11 @@ export interface FolderFaceProps {
   readonly onCardDown?: (card: Card, event: PointerEvent<HTMLElement>) => void;
 }
 
+function FolderMachineDot({ id }: { id: CardId }) {
+  const badge = useMachineBadge(id);
+  return <Dot state={badge?.dot ?? "unknown"} />;
+}
+
 /**
  * The inside of a Folder tile, like a Florb launcher folder. At `1×1`: a 2×2 preview of its cards and a count. Larger:
  * its cards in `folderSlots` slots on each axis over a title bar, and when they do not all fit, the last slot previews
@@ -726,7 +747,11 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
               <span className="tile-icon">
                 <SiteCardMark card={card} siteMeta={siteMeta} />
               </span>
-              <Dot state={face.status} />
+              {isMachineCard(card) ? (
+                <FolderMachineDot id={card.id} />
+              ) : (
+                <Dot state={tileStatus(card, face)} />
+              )}
               <span className="folder-slot-name clip" data-rename-card={card.id}>
                 {face.title}
               </span>

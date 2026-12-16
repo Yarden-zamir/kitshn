@@ -1,6 +1,7 @@
 import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { getJson } from "../lib/kernel.ts";
 import { OpTransportError } from "../lib/op.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -23,6 +24,28 @@ function held<T>() {
 }
 
 describe("useRooms", () => {
+  it("follows a winning refresh and distinguishes a same-origin Access redirect", async () => {
+    const { source, hook } = await mountDemo();
+    const first = held<RoomsSnapshot>();
+    const winner = await source.load();
+    const load = vi.spyOn(source, "load").mockReturnValueOnce(first.promise).mockResolvedValueOnce(winner);
+    await act(async () => {
+      const check = hook.result.current.refresh();
+      await hook.result.current.refresh();
+      first.release({ ...winner, connections: {} });
+      expect(await check).toBe(winner);
+    });
+    vi.stubGlobal("fetch", async () => ({ type: "opaqueredirect", status: 0 }));
+    try {
+      load.mockImplementationOnce(async () => {
+        await getJson("/api/state");
+        return winner;
+      });
+      expect(await hook.result.current.refresh()).toBe("login");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("draws every room that one batch creates as pending, and shows none of them before the Worker answers", async () => {
     const { source, hook } = await mountDemo();
     const gate = held<void>();
@@ -779,6 +802,38 @@ describe("moveCards", () => {
 });
 
 describe("card health", () => {
+  it("accepts tunnel samples for the current generation without polling or reviving a disconnected agent", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {};
+    const source: RoomsSource = {
+      ...demo,
+      load: vi.fn(demo.load),
+      subscribe(onEvent) {
+        push = onEvent;
+        return () => {};
+      },
+    };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    const current = () => hook.result.current.snapshot?.connections?.studio;
+    await waitFor(() => expect(current()?.generation).toBe("demo"));
+    const loads = vi.mocked(source.load).mock.calls.length;
+    const connection = {
+      agent: "connected",
+      generation: "demo",
+      lastSeen: 500,
+      tunnel: { state: "down", observedAt: 500 },
+    } as const;
+    const event = { type: "place.connection", placeId: "studio", connection } as const;
+    act(() => push(event));
+    expect(current()).toEqual(connection);
+    act(() => push({ ...event, connection: { ...connection, generation: "old" } }));
+    expect(current()).toEqual(connection);
+    act(() => push({ type: "place.status", placeId: "studio", status: null }));
+    act(() => push(event));
+    expect(current()).toMatchObject({ agent: "disconnected", lastSeen: 500, tunnel: null });
+    expect(source.load).toHaveBeenCalledTimes(loads);
+  });
+
   it("patches the badge of a card on card.health with no reload, and drops it when the card is healthy", async () => {
     const demo = demoRoomsSource({ latencyMs: 0, live: false });
     let push: (event: LiveEvent) => void = () => {};

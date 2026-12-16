@@ -41,6 +41,7 @@ import {
   speaksEvents,
   speaksPolicy,
   speaksStats,
+  speaksTunnel,
   type WorkerMessage,
   decodeDaemonMessage,
   decodeWorkerMessage,
@@ -396,6 +397,11 @@ export interface Transport {
 export const PROTOCOL_ERROR = 4400;
 
 export class Connection {
+  readonly generation = crypto.randomUUID();
+  #reportsTunnel = false;
+  reportTunnel(sample: import("@kitshn/core/client").TunnelReport) {
+    if (this.accepted && this.#reportsTunnel) this.#send({ type: "session-health", sample });
+  }
   #phase: "challenged" | "answered" | "accepted" | "closed" = "challenged";
   /** kitshn has no key for this machine: it sent its challenge and waits for nothing more (K-1708). */
   #keyless = false;
@@ -459,9 +465,12 @@ export class Connection {
       version: this.deps.version,
       os: this.deps.os,
       bootId: this.deps.bootId,
+      ...(this.#reportsTunnel ? { generation: this.generation } : {}),
       plugins: this.deps.host.report(),
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
-      ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
+      ...(this.#reportsTunnel || this.deps.sessionProblem === undefined
+        ? {}
+        : { sessionProblem: this.deps.sessionProblem() }),
       ...(sshProblem === undefined ? {} : { sshProblem }),
       ...(facts === null ? {} : { facts: { docker: facts.docker, gpu: facts.gpu } }),
     });
@@ -520,6 +529,7 @@ export class Connection {
         return this.#refuse("the Worker accepted a connection that did not answer");
       this.#phase = "accepted";
       this.#workerPings = Number(message.protocol.split(".")[0]) >= 4;
+      this.#reportsTunnel = speaksTunnel(message.protocol);
       this.#workerStats = speaksStats(message.protocol);
       this.#leased = speaksPolicy(message.protocol);
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;

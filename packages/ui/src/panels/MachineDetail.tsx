@@ -2,6 +2,7 @@
 // connection, daemon version and OS, the Member sets that hold it, the plugins its daemon loaded, the cards that run
 // on it, and Reset key (K-1706) and Remove. The admin routes behind it answer an admin only.
 import type { Card, CardId, Graph, OpName, OpResult, RoomId } from "@kitshn/core/client";
+import { ConnectionDetails, useConnection } from "./Connection.tsx";
 import { useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import type { StatsRead } from "../lib/passive.ts";
@@ -80,19 +81,26 @@ export function MachineDetail({
     const notice = resultNotice(await run(machine.id));
     setConfirm(notice === null ? { status: "idle" } : { status: "failed", message: notice });
   };
-  const status = machine.online ? "online" : "offline";
+  const detail = useConnection(machine.id);
+  const online = detail ? detail.info.agent === "connected" : machine.online;
+  const status = detail?.dot ?? (online ? "unknown" : "offline");
   return (
     <div className="machine-detail" role="group" aria-label={`Machine ${machine.name}`}>
       <div className="ops-row">
-        <Dot state={status} label={status} />
-        <strong>{machine.online ? "Online" : "Offline"}</strong>
+        {!detail && (
+          <>
+            <Dot state={status} label={status} />
+            <strong>{online ? "Agent connected" : "Agent disconnected"}</strong>
+          </>
+        )}
         {machine.version !== null && <Tag>daemon {machine.version}</Tag>}
         {machine.os !== null && <Tag tone="stone">{machine.os}</Tag>}
         <span className="grow" />
         {room && <RoomChip room={room} nav={nav} />}
       </div>
 
-      {machine.online && (
+      <ConnectionDetails id={machine.id} />
+      {online && (
         <PlaceStats placeId={machine.id} name={machine.name} stats={source.stats} read={statsRead} />
       )}
 
@@ -103,7 +111,7 @@ export function MachineDetail({
 
       <section className="machine-section" aria-label={`Plugins of ${machine.name} section`}>
         <span className="label">Plugins</span>
-        <MachinePlugins plugins={plugins} online={machine.online} />
+        <MachinePlugins plugins={plugins} online={online} />
       </section>
 
       <HostedCards name={machine.name} cards={hosted} nav={nav} />
@@ -255,6 +263,7 @@ export function PlaceDetail(props: PlaceDetailProps) {
     <AdminPlaceDetail {...props} />
   ) : (
     <>
+      <ConnectionDetails id={props.place.id} />
       {/* `place.stats` needs only `view`, so a viewer who is no admin sees the metrics too. */}
       <PlaceStats
         placeId={props.place.id}

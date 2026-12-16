@@ -100,7 +100,14 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
-import { passHash, sessionHostname } from "@kitshn/core";
+import {
+  passHash,
+  sessionHostname,
+  isMachineCard,
+  disconnected,
+  visibleConnection,
+  canCheckRoute,
+} from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
@@ -1249,11 +1256,49 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return ids;
   }
 
-  /**
-   * RPC of the Worker: where the relay (`/session` on the admin host) sends the WebSocket of a Pass, for a browser
-   * that cannot reach the session host itself. The host comes from the stored Pass, never from the request, and only
-   * the caller of the Pass gets it. The relay adds its own service token; the Pass and its key proof still decide.
-   */
+  /** Resolve a HEAD for the current viewer without creating an identity, Ask, Pass or Job. */
+  async checkRelay(
+    verified: typeof ForwardedCaller.Type,
+    placeId: CardId,
+    viewer: MemberId,
+    generation: string,
+  ) {
+    const sql = this.ctx.storage.sql;
+    const admission = this.admit(sql, verified, true);
+    if (!admission.ok)
+      return admission.status === 401
+        ? ({ outcome: "login", http: 401 } as const)
+        : ({ outcome: "refused" } as const);
+    const identity = admission.caller;
+    const token = await this.relayToken();
+    const graph = loadGraph(sql);
+    const caller = findLeaf(graph, identity.verifier, identity.externalId);
+    const now = Date.now();
+    if (
+      !caller ||
+      caller !== viewer ||
+      caller === EVERYONE_MEMBER_ID ||
+      !seesCard(graph, caller, placeId, now) ||
+      !canCheckRoute(graph, caller, placeId, now)
+    )
+      return { outcome: "refused" } as const;
+    if (pauseModeOf(sql) === "lockdown") return { outcome: "lockdown" } as const;
+    const card = graph.cards.get(placeId);
+    const zone = this.deployment()?.zone;
+    const host = zone && sessionHostname(placeId, zone);
+    if (
+      !card ||
+      !isMachineCard(card) ||
+      !host ||
+      !token ||
+      !generation ||
+      this.bridge()?.connection(placeId).generation !== generation
+    )
+      return { outcome: "unavailable" } as const;
+    return { host, clientId: token.clientId, clientSecret: token.clientSecret } as const;
+  }
+
+  /** Resolve only the original caller’s Pass. Redemption and proof still decide. */
   async sessionRelay(
     verified: typeof ForwardedCaller.Type,
     passId: string,
@@ -3069,7 +3114,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return sampleSql(sql, "map", (measured, json) => json(readState(measured, graph, memberId, now)));
+        return sampleSql(sql, "map", (measured, json) => {
+          const state = readState(measured, graph, memberId, now);
+          const bridge = this.bridge();
+          return json({
+            ...state,
+            connections: Object.fromEntries(
+              state.cards
+                .filter(isMachineCard)
+                .map((card) => [
+                  card.id,
+                  visibleConnection(
+                    bridge?.connection(card.id) ?? disconnected(),
+                    canCheckRoute(graph, memberId, card.id, now),
+                  ),
+                ]),
+            ),
+          });
+        });
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
@@ -3584,6 +3646,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     let graph: Graph | null = null;
     for (const { event, to } of broadcasts) {
+      const restricted = new Set<WebSocket>();
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
@@ -3592,6 +3655,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 graph ??= loadGraph(this.ctx.storage.sql);
                 const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
                   MemberId | undefined;
+                if (
+                  viewer &&
+                  (event.type === "place.connection" || event.type === "place.status") &&
+                  !canCheckRoute(graph, viewer, event.placeId as CardId, Date.now())
+                )
+                  restricted.add(socket);
                 return (
                   viewer !== undefined &&
                   seesCard(graph, viewer, to.card as CardId, Date.now()) &&
@@ -3601,9 +3670,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
+      const limited =
+        restricted.size && event.type === "place.connection"
+          ? JSON.stringify({ ...event, connection: visibleConnection(event.connection, false) })
+          : restricted.size && event.type === "place.status" && event.status?.connection
+            ? JSON.stringify({
+                ...event,
+                status: { ...event.status, connection: visibleConnection(event.status.connection, false) },
+              })
+            : message;
       for (const socket of sockets) {
         try {
-          socket.send(message);
+          socket.send(restricted.has(socket) ? limited : message);
         } catch (sendError) {
           // A tab that closed meanwhile misses the event; it reads fresh state when it opens again.
           console.warn("v3 live event not sent", sendError);

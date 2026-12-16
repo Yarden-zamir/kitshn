@@ -357,7 +357,10 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
             `kitshn   ${linkLine(daemon, Date.now())}`,
             ...(daemon.sessionProblem === undefined
               ? []
-              : [`sessions ${daemon.sessionProblem ?? "ready"}`, `ssh      ${daemon.sshProblem ?? "ready"}`]),
+              : [
+                  `sessions ${daemon.sessionProblem ?? "route not checked from this client"}`,
+                  `ssh      ${daemon.sshProblem ?? "ready"}`,
+                ]),
             `plugins  ${daemon.plugins.map((plugin) => `${plugin.plugin} ${plugin.version}${plugin.external ? " (external)" : ""}`).join(", ")}`,
             `cards    ${daemon.grantsCount}`,
             ...(daemon.mesh === undefined ? [] : [`mesh     ${meshLine(daemon.mesh)}`]),

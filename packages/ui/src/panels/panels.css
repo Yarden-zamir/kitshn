@@ -215,3 +215,19 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
 }
+
+.connection {
+  padding: 10px 12px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  overflow-wrap: anywhere;
+}
+.route-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+}
+.connection code {
+  font: 600 0.76rem var(--mono);
+}

@@ -78,6 +78,7 @@ export function SiteSummary({ meta, title, openHref, actions }: SiteSummaryProps
 }
 
 export interface SiteFrameProps {
+  readonly onAttempt?: (() => void) | undefined;
   readonly src: string;
   readonly title: string;
   /** `tile`: no toolbar, scaled to the tile body. `detail`: a toolbar with Interact. */
@@ -87,7 +88,7 @@ export interface SiteFrameProps {
 }
 
 /** The live frame with its click shield, the double-click unlock, and the `Esc · Done` pill that locks it again. */
-export function SiteFrame({ src, title, variant, actions }: SiteFrameProps) {
+export function SiteFrame({ src, title, variant, actions, onAttempt }: SiteFrameProps) {
   const [unlocked, setUnlocked] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -115,6 +116,7 @@ export function SiteFrame({ src, title, variant, actions }: SiteFrameProps) {
     >
       <iframe
         src={src}
+        onLoad={onAttempt}
         // `aria-label`, not `title`: a native title shows as a browser tooltip (kitshn-ui skill).
         aria-label={`Live preview of ${title}`}
         sandbox={unlocked ? SANDBOX_UNLOCKED : SANDBOX}

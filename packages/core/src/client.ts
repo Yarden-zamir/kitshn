@@ -86,3 +86,4 @@ export * from "./auto-sets.ts";
 
 export * from "./builtin-client.ts";
 export * from "./drivers.ts";
+export * from "./connectivity.ts";

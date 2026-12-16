@@ -212,7 +212,7 @@ const STEPS: readonly { readonly label: string; readonly done: (stage: JoinStage
   { label: "Command ready", done: () => true },
   { label: "Machine registered", done: (stage) => stage !== "command" },
   { label: "Daemon connected", done: (stage) => stage === "online" },
-  { label: "Online", done: (stage) => stage === "online" },
+  { label: "Agent reported", done: (stage) => stage === "online" },
 ];
 
 /** Re-renders every second until `stop`, so the bar creeps while a stage waits. */
