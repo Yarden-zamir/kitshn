@@ -8,5 +8,6 @@ export const atLeast = (have: Level, need: Level) => LEVELS.indexOf(have) >= LEV
 export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
 
 /** Future SSO verifiers extend this union. `everyone` proves nothing: only the built-in `everyone` Member has it. */
-export const VERIFIERS = ["person", "token", "repo", "place", "everyone"] as const;
+export const STANDARD_VERIFIERS = ["person", "token", "repo", "place", "everyone"] as const;
+export const VERIFIERS = [...STANDARD_VERIFIERS, "oauth"] as const;
 export type Verifier = (typeof VERIFIERS)[number];

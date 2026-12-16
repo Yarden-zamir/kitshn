@@ -594,7 +594,7 @@ export type AdapterOperations = {
             readonly grants: globalThis.ReadonlyArray<{
               readonly leafId: string;
               readonly name: string;
-              readonly verifier: "person" | "token" | "repo" | "place" | "everyone";
+              readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth";
               readonly level: "view" | "use" | "control";
               readonly ops: globalThis.ReadonlyArray<string> | null;
               readonly needsPasskey: boolean;
@@ -2510,7 +2510,7 @@ export type AdapterOperations = {
         readonly grants: globalThis.ReadonlyArray<{
           readonly leafId: string;
           readonly name: string;
-          readonly verifier: "person" | "token" | "repo" | "place" | "everyone";
+          readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth";
           readonly level: "view" | "use" | "control";
           readonly ops: globalThis.ReadonlyArray<string> | null;
           readonly needsPasskey: boolean;
@@ -2552,7 +2552,7 @@ export type AdapterOperations = {
         readonly id: string;
         readonly kind: "leaf" | "identity" | "set";
         readonly name: string;
-        readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | null;
+        readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth" | null;
         readonly externalId: string | null;
         readonly memberIds: globalThis.ReadonlyArray<string>;
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;

@@ -3,6 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
+import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
   type BuiltinOperations,
@@ -776,9 +777,7 @@ async function run(
             ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
               ? { wire: call.input.wireId }
               : {}),
-            ...(call.op === "wire.set"
-              ? { subjects: [call.input.who, ...(call.input.asks ? [call.input.asks] : [])] }
-              : {}),
+            ...(call.op === "wire.set" ? { wireChange: call.input } : {}),
             ...(requestedWire ? { requestedWire, oneUse: true } : {}),
             ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
           },
@@ -1042,7 +1041,7 @@ export function gate(
     effects?: readonly string[];
     wire?: string;
     requestedWire?: OpInput<"wire.set">;
-    subjects?: readonly string[];
+    wireChange?: OpInput<"wire.set">;
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
@@ -1121,6 +1120,16 @@ export function gate(
       throw new OpFailure("refused", UNBOUND_UPLOAD);
     throw refusal(graph, caller.memberId, verdict, call.op, now);
   }
+  // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
+  const input = call.memberChange;
+  if (input && "kind" in input) {
+    const children = input.kind === "set" ? input.memberIds : input.kind === "identity" ? input.leafIds : [];
+    if (oauthMember(graph, input.memberId) || children.some((id) => oauthMember(graph, id)))
+      throw invalid(oauthRefusal);
+  }
+  const wire = call.wireChange;
+  if (wire && !allowsWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire))
+    throw invalid(oauthRefusal);
   const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
@@ -1174,6 +1183,7 @@ export function gate(
       caller,
       {
         ...call,
+        ...(wire ? { subjects: [wire.who, ...(wire.asks ? [wire.asks] : [])] } : {}),
         ...(effects ? { oneUse: true, effects: [...(call.effects ?? []), ...effects] } : {}),
         pending: verdict.pending,
         ...(repoRun === undefined ? {} : { repoRun }),
@@ -1534,7 +1544,7 @@ function pluginAskText(
 
 function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
   if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
-  const leaves = callerLeaves(viewer);
+  const leaves = callerLeaves(graph, viewer);
   return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
@@ -1591,7 +1601,7 @@ function needsPasskey(
 ) {
   const asking = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
     (grant) =>
-      callerLeaves(caller.memberId).has(grant.leafId) &&
+      callerLeaves(graph, caller.memberId).has(grant.leafId) &&
       grant.asks !== null &&
       covers(grant, requirement, caller.passkey),
   );
@@ -2343,13 +2353,13 @@ async function answer(
     const existing = new Set<string>();
     for (const need of spec.pending) {
       for (const grant of effectiveAudience(graph, need.requirement, now).grants)
-        if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
+        if (callerLeaves(graph, askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
     }
     const origins = spec.client
       ? approveClient(sql, graph, writer, askId, spec.client, now)
       : grants.map(({ shape }) => {
           for (const grant of effectiveAudience(graph, shape, now).grants)
-            if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
+            if (callerLeaves(graph, askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
           const wire = { id: crypto.randomUUID(), ...shape, who: askCaller, asks: null };
           writer.wire(wire.id, wire);
           return grantOrigin(wire);
@@ -2788,6 +2798,9 @@ export function commit(
   const graph = loadGraph(sql);
   const k105 = checkK105(graph, now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
+  const oauth = checkOAuthChanges(graph, writer.patch);
+  if (oauth === "invalid") throw invalid(oauthRefusal);
+  if (oauth === "reduced") undoBlocked ??= "Undo cannot restore OAuth access.";
   if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
   const id = store.addChange(sql, {
     at: now,
@@ -2870,7 +2883,7 @@ function creatorWire(
   now: number,
 ): Pick<Wire, "needsPasskey" | "endsAt"> | null {
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
-  const leaves = callerLeaves(caller.memberId);
+  const leaves = callerLeaves(graph, caller.memberId);
   const mine = effectiveAudience(graph, roomTarget(roomId), now).grants.filter((grant) =>
     leaves.has(grant.leafId),
   );

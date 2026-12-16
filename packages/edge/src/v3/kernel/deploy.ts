@@ -26,7 +26,6 @@ import {
   linksOf,
   type ChangeId,
   holdsGrant,
-  getLeaf,
   leavesOf,
   roomTarget,
   targetKey,
@@ -85,7 +84,7 @@ import {
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
-import { cardTitle, loadGraph } from "./graph.ts";
+import { cardTitle, loadGraph, daemonCaller } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
@@ -300,12 +299,6 @@ export function previewDeployOf(
   const group = card === null ? null : (previewOf(card) as CardId | null);
   if (group === null || limits === undefined) return {};
   return { previewGroup: group, previewLimits: normalizePreviewLimits(limits) };
-}
-
-/** The caller of a daemon op as the daemon sees it: the leaf and what proves it. */
-function callerOf(graph: Graph, memberId: MemberId) {
-  const leaf = getLeaf(graph, memberId);
-  return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
 }
 
 export interface DeployPluginConfig {
@@ -939,7 +932,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 isAdmin ||
                 effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
                   (grant) =>
-                    callerLeaves(context.caller.memberId).has(grant.leafId) &&
+                    callerLeaves(graph, context.caller.memberId).has(grant.leafId) &&
                     hasFullControl(grant) &&
                     grant.asks === null,
                 );
@@ -1007,7 +1000,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const audience = effectiveAudience(after, cardTarget(previewId), context.now);
             const alreadyControls = audience.grants.some(
               (grant) =>
-                callerLeaves(context.caller.memberId).has(grant.leafId) &&
+                callerLeaves(graph, context.caller.memberId).has(grant.leafId) &&
                 hasFullControl(grant) &&
                 grant.asks === null,
             );
@@ -1194,7 +1187,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 kind: "op",
                 op,
                 cardId: input.cardId,
-                caller: callerOf(loadGraph(sql), caller.memberId),
+                caller: daemonCaller(loadGraph(sql), caller.memberId),
                 input: {
                   ...bundle,
                   hostnames: [...input.hostnames],

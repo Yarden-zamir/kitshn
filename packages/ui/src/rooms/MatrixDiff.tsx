@@ -22,9 +22,16 @@ export const memberIcon = (member: Member): IconName =>
     ? "people"
     : member.kind === "identity"
       ? "key"
-      : ({ person: "person", token: "token", repo: "branch", place: "machine", everyone: "globe" } as const)[
-          member.verifier
-        ];
+      : (
+          {
+            person: "person",
+            token: "token",
+            repo: "branch",
+            place: "machine",
+            everyone: "globe",
+            oauth: "plug",
+          } as const
+        )[member.verifier];
 
 /** `44m`, `2h 5m`, `3d`: the time left on a timed Wire. */
 export function timeLeft(endsAt: number, now: number): string {

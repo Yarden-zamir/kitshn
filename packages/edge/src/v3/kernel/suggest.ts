@@ -21,6 +21,7 @@ import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
+import { oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { cardTitle, findLeaf, nameOf } from "./graph.ts";
 
 /** One suggested Wire after resolution: for an existing Member, for a leaf that an approval may create, or skipped. */
@@ -93,6 +94,8 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
         ...entry,
         skipped:
           entry.skipped ??
+          (oauthMember(graph, entry.memberId) ? "Connected apps cannot receive new Wires" : null) ??
+          (oauthMember(graph, asks) ? "Connected apps cannot approve requests" : null) ??
           (wire.asks !== undefined && asks === null
             ? `no Member ${wire.asks} to ask`
             : asks !== null && isSelfReportedSet(graph.members.get(asks))
@@ -201,9 +204,11 @@ export const defaultWires = (wires: readonly SuggestedWireView[]): ApprovedWire[
 export function approvedWireProblem(graph: Graph, wire: ApprovedWire): string | null {
   if ("memberId" in wire.who && !graph.members.has(wire.who.memberId))
     return `No Member ${wire.who.memberId}.`;
-  for (const memberId of ["memberId" in wire.who ? wire.who.memberId : null, wire.asks])
+  for (const memberId of ["memberId" in wire.who ? wire.who.memberId : null, wire.asks]) {
+    if (oauthMember(graph, memberId)) return oauthRefusal;
     if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
       return `${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`;
+  }
   if ("create" in wire.who) {
     const { verifier, externalId } = wire.who.create;
     if (verifier === "person" && !/^[^\s@]{1,64}@[^\s@]{1,253}$/.test(externalId))

@@ -5,7 +5,6 @@ import {
   LEVELS,
   canUsePasskey,
   getLeaf,
-  isSelfReportedSet,
   leavesOf,
   type Graph,
   type Level,
@@ -20,7 +19,14 @@ import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { wireSetInput } from "./apply.ts";
-import { LEVEL_MARK, holdsEveryone, onTopRoom, opensToAnyone } from "./model.ts";
+import {
+  isConnectedApp,
+  canAssignMember,
+  LEVEL_MARK,
+  holdsEveryone,
+  onTopRoom,
+  opensToAnyone,
+} from "./model.ts";
 import type { Call } from "./source.ts";
 
 const MINUTE = 60_000;
@@ -198,7 +204,7 @@ export function WireEditor(props: WireEditorProps) {
 
   // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
   const members = [...graph.members.values()]
-    .filter((member) => !isSelfReportedSet(member))
+    .filter((member) => canAssignMember(member))
     .sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
   const passkeyOk = who !== null && passkeyHelps(graph, who);
@@ -224,6 +230,36 @@ export function WireEditor(props: WireEditorProps) {
       props.onSend({ name: "wire.set", input: wireSetInput(target, wire.id, { ...fieldsOf(wire), endsAt }) });
   };
 
+  const dismiss = (
+    <>
+      {wire && (
+        <Button
+          size="sm"
+          variant="danger"
+          onClick={() => {
+            props.onSend({ name: "wire.delete", input: { wireId: wire.id } });
+            props.onClose();
+          }}
+        >
+          Revoke
+        </Button>
+      )}
+      <Button size="sm" onClick={props.onClose}>
+        Cancel
+      </Button>
+    </>
+  );
+  if (wire && isConnectedApp(graph.members.get(wire.who))) {
+    return (
+      <div className="wire-editor" role="group" aria-label={`Wire of ${memberName(wire.who)}`}>
+        <strong>{memberName(wire.who)}</strong>
+        <p className="matrix-note">
+          This app’s access comes from its connection. You can revoke this Wire here.
+        </p>
+        <div className="matrix-actions">{dismiss}</div>
+      </div>
+    );
+  }
   const expiryOptions = [
     ...(wire ? [{ value: "keep" as const, label: "Keep" }] : []),
     ...EXPIRY_PRESETS.map(({ value, label }) => ({ value, label })),
@@ -305,21 +341,7 @@ export function WireEditor(props: WireEditorProps) {
         <Button size="sm" variant="primary" disabled={who === null} onClick={save}>
           {wire ? "Save" : "Add Wire"}
         </Button>
-        {wire && (
-          <Button
-            size="sm"
-            variant="danger"
-            onClick={() => {
-              props.onSend({ name: "wire.delete", input: { wireId: wire.id } });
-              props.onClose();
-            }}
-          >
-            Revoke
-          </Button>
-        )}
-        <Button size="sm" onClick={props.onClose}>
-          Cancel
-        </Button>
+        {dismiss}
       </div>
     </div>
   );

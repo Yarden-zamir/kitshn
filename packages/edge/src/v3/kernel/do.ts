@@ -1390,6 +1390,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ):
     | { readonly ok: true; readonly caller: typeof ForwardedCaller.Type }
     | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
+    // Recognizing a stored connection must never admit it to generic routes or RPCs.
+    if (caller.verifier === "oauth")
+      return { ok: false, status: 403, message: "OAuth connections cannot use this route." };
     if (caller.verifier === "person" && (caller.issuedAt ?? 0) * 1000 < signedOutAt(sql))
       return {
         ok: false,
@@ -3413,7 +3416,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const card = graph.cards.get(route.cardId as CardId);
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
     const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
-    const mine = audience?.grants.filter((grant) => callerLeaves(viewer).has(grant.leafId)) ?? [];
+    const mine = audience?.grants.filter((grant) => callerLeaves(graph, viewer).has(grant.leafId)) ?? [];
     if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
     if (route.what === "icon") {

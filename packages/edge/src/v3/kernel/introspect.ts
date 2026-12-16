@@ -235,7 +235,10 @@ function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number) {
 const controls = (scope: Scope, target: Target) =>
   scope.admin ||
   effectiveAudience(scope.graph, target, scope.now).grants.some(
-    (grant) => callerLeaves(scope.viewer).has(grant.leafId) && hasFullControl(grant) && grant.asks === null,
+    (grant) =>
+      callerLeaves(scope.graph, scope.viewer).has(grant.leafId) &&
+      hasFullControl(grant) &&
+      grant.asks === null,
   );
 
 function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView.Type {
@@ -259,7 +262,7 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
     status: cardStatus(registry, card),
     wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope.graph, wire)),
     grants: audience.grants
-      .filter((grant) => all || callerLeaves(scope.viewer).has(grant.leafId))
+      .filter((grant) => all || callerLeaves(scope.graph, scope.viewer).has(grant.leafId))
       .map((grant) => ({
         leafId: grant.leafId,
         name: nameOf(scope.graph, grant.leafId),

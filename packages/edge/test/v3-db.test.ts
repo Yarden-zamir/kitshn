@@ -280,6 +280,30 @@ it("reuses the graph without retaining a rolled-back grant or skipping a cascade
   }));
 
 describe("migrateV3", () => {
+  it("guards OAuth membership on an existing store without rewriting legacy leaves or raising the version", () =>
+    withDb((sql, storage) => {
+      sql.exec("DROP TRIGGER member_edges_no_oauth");
+      sql.exec("DROP TRIGGER members_no_oauth_conversion");
+      const version = getMeta(sql, "v3_schema_version");
+      putMember(sql, leaf("legacy"));
+      putMember(sql, set("group"));
+      putMember(sql, { id: "identity", kind: "identity", body: {} });
+      addMemberEdge(sql, "group", "legacy");
+      migrateV3(storage);
+      migrateV3(storage);
+      expect(getMeta(sql, "v3_schema_version")).toBe(version);
+      const app = { id: "app", kind: "leaf", verifier: "oauth", externalId: "app", body: {} } as const;
+      putMember(sql, app);
+      expect(getMember(sql, "app")).toEqual(app);
+      expect(() => putMember(sql, { ...app, id: "legacy", externalId: "other" })).toThrow("cannot change");
+      expect(() => putMember(sql, leaf("app"))).toThrow("cannot change");
+      for (const holder of ["group", "identity"])
+        expect(() => addMemberEdge(sql, holder, "app")).toThrow("cannot join");
+      expect(store.membersOf(sql, "group")).toEqual(["legacy"]);
+      expect(getMember(sql, "legacy")).toEqual(leaf("legacy"));
+      expect(sql.exec("SELECT set_id FROM member_edges WHERE member_id='app'").toArray()).toEqual([]);
+    }));
+
   it("preserves legacy icon values and allows text choices without a blob", () =>
     withDbAt(17, (sql, storage) => {
       store.putBlob(sql, { id: "old", contentType: "image/png", bytes: new Uint8Array([1]).buffer });

@@ -243,6 +243,7 @@
 .who-tile.k-repo {
   background: color-mix(in srgb, var(--pink) 48%, var(--surface));
 }
+.who-tile.k-oauth,
 .who-tile.k-place {
   color: var(--ink);
 }

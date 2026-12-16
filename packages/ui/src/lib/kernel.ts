@@ -2,7 +2,7 @@
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
 import {
   LEVELS,
-  VERIFIERS,
+  STANDARD_VERIFIERS,
   type AskDuration,
   type AskId,
   type Card,
@@ -166,7 +166,7 @@ export function decodeAsk(value: unknown): KernelAsk {
     ["cardId", "cardName", "roomId", "roomName", "intent", "answeredBy", "answeredByName"].every((key) =>
       stringOrNull(value[key]),
     ) &&
-    (value.callerVerifier === null || VERIFIERS.some((each) => each === value.callerVerifier)) &&
+    (value.callerVerifier === null || STANDARD_VERIFIERS.some((each) => each === value.callerVerifier)) &&
     isDuration(value.requestedDuration) &&
     (value.chosenDuration === null || isDuration(value.chosenDuration)) &&
     typeof value.createdAt === "number" &&

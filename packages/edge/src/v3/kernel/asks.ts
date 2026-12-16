@@ -56,6 +56,7 @@ import { automaticMemberships } from "../db/schema.ts";
 import { cardTitle, nameOf, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
+import { isOAuth } from "./oauth-members.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
 
 /** A pending Ask expires after a day. */
@@ -544,12 +545,14 @@ function deployView(
         })
       : [],
     members: approver
-      ? [...graph.members.values()].map((member) => ({
-          id: member.id,
-          name: nameOf(graph, member.id),
-          kind: member.kind,
-          verifier: member.kind === "leaf" ? member.verifier : null,
-        }))
+      ? [...graph.members.values()]
+          .filter((member) => !isOAuth(member))
+          .map((member) => ({
+            id: member.id,
+            name: nameOf(graph, member.id),
+            kind: member.kind,
+            verifier: member.kind === "leaf" ? member.verifier : null,
+          }))
       : [],
   };
 }
@@ -601,7 +604,7 @@ export type AskView = ReturnType<typeof askView>;
  */
 export function answersAsk(graph: Graph, ask: store.Ask, viewer: MemberId, now: number): boolean {
   const leaf = graph.members.get(viewer);
-  if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf") return false;
+  if (viewer === EVERYONE_MEMBER_ID || leaf?.kind !== "leaf" || isOAuth(leaf)) return false;
   const approvers = leavesOf(graph, ask.approver as MemberId);
   if (approvers.has(viewer)) return true;
   if (!approvers.has(EVERYONE_MEMBER_ID)) return false;

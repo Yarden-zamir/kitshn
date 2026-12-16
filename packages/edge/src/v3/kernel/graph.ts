@@ -2,6 +2,7 @@
 import {
   VERIFIERS,
   buildGraph,
+  getLeaf,
   type Card,
   type CardId,
   type Graph,
@@ -13,6 +14,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
+import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
 
 export const toRoom = (row: store.Room): Room => ({
@@ -167,4 +169,12 @@ export function findLeaf(graph: Graph, verifier: Verifier, externalId: string): 
     if (member.kind === "leaf" && member.verifier === verifier && member.externalId === externalId)
       return member.id;
   return null;
+}
+
+/** Ordinary daemon calls require an identity the machine protocol can represent. */
+export function daemonCaller(graph: Graph, memberId: MemberId) {
+  const leaf = getLeaf(graph, memberId);
+  if (leaf.verifier === "oauth")
+    throw new PluginError("refused", "An app connection cannot act as a machine caller.");
+  return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
 }

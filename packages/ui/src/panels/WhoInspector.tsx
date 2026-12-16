@@ -39,7 +39,7 @@ import { CardChip, MemberChip, RoomSwatch, type EntityNav } from "../rooms/Entit
 import { cardFace, memberName } from "../rooms/face.ts";
 import { kernelGate, worstGate } from "../rooms/impact.ts";
 import { MatrixDiff, WireTags, memberIcon, timeLeft } from "../rooms/MatrixDiff.tsx";
-import { LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
+import { canAssignMember, isConnectedApp, LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
 import { TargetChip, TargetPicker, targetLabel, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
 import type { PendingAction } from "../rooms/pending-actions.ts";
@@ -65,6 +65,7 @@ import {
 
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
+  oauth: "Connected app",
   identity: "Account",
   set: "Group",
   person: "Person",
@@ -165,11 +166,13 @@ export function WhoInspector(props: WhoInspectorProps) {
   /** An account or a group: the Inspector edits its children. */
   const holder = account ?? group;
   /** An automated set (`all:people`, `place:docker`): its keeper holds its members, so nothing here edits it. */
-  const automated = group?.managedBy !== undefined;
+  const app = isConnectedApp(member);
+  const automated = app || group?.managedBy !== undefined;
+  const dragMember = app ? undefined : props.onDragMember;
   /** A `place` set holds what each daemon reports of itself: it picks machines and takes no Wire. */
   const reported = isSelfReportedSet(group ?? undefined);
   const menu: MenuItem[] = [
-    ...((leaf !== null || account !== null) && !everyone
+    ...((leaf !== null || account !== null) && !everyone && !app
       ? [{ id: "join", label: "Add to group…", onSelect: () => setOpen({ kind: "add-group" }) }]
       : []),
     ...(!everyone && !automated
@@ -208,7 +211,7 @@ export function WhoInspector(props: WhoInspectorProps) {
 
   // `wire.set` needs control on the target, which the composer picks; a Pause refuses it on every target.
   const paused = snapshot.pauseMode !== "off";
-  const grantButton = reported ? (
+  const grantButton = app ? null : reported ? (
     <span className="muted">{`${member.name} picks machines for runOn and holds no Wire.`}</span>
   ) : (
     <Button
@@ -233,8 +236,8 @@ export function WhoInspector(props: WhoInspectorProps) {
       <header className="who-insp-head">
         <div className="who-ident">
           <span
-            className={cx("who-ident-icon", props.onDragMember && "who-drag-handle")}
-            onPointerDown={(event) => props.onDragMember?.(member.id, event)}
+            className={cx("who-ident-icon", dragMember && "who-drag-handle")}
+            onPointerDown={(event) => dragMember?.(member.id, event)}
           >
             <KindTile graph={graph} member={member} large />
           </span>
@@ -243,8 +246,8 @@ export function WhoInspector(props: WhoInspectorProps) {
               <h3
                 id={props.headingId}
                 tabIndex={-1}
-                className={cx(props.onDragMember && "who-drag-handle")}
-                onPointerDown={(event) => props.onDragMember?.(member.id, event)}
+                className={cx(dragMember && "who-drag-handle")}
+                onPointerDown={(event) => dragMember?.(member.id, event)}
               >
                 {member.name}
               </h3>
@@ -259,7 +262,9 @@ export function WhoInspector(props: WhoInspectorProps) {
             </div>
             {external === null && (
               <span className="who-ext">
-                {everyone ? (
+                {app ? (
+                  "Access follows this app’s connection."
+                ) : everyone ? (
                   "Built-in identity"
                 ) : group ? (
                   `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
@@ -304,7 +309,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           </div>
         </div>
         <div className="who-actions" role="group" aria-label="Actions">
-          {paused ? <Tooltip content="kitshn is paused.">{grantButton}</Tooltip> : grantButton}
+          {paused && grantButton ? <Tooltip content="kitshn is paused.">{grantButton}</Tooltip> : grantButton}
           <Button size="sm" pressed={props.focused} onClick={props.onToggleFocus}>
             Focus on map
           </Button>
@@ -428,9 +433,11 @@ export function WhoInspector(props: WhoInspectorProps) {
         {view.global.length === 0 && view.rooms.length === 0 && open?.kind !== "grant" && (
           <div className="panel-note">
             <p>
-              {member.kind === "identity"
-                ? "No wires on this account yet. Grant access on a Room or Card, or add this account to a group (linked sign-ins below may still hold their own wires)."
-                : "No active access yet. Grant access on a Room or Card, or add this member to a group."}
+              {app
+                ? "This app has no active grants."
+                : member.kind === "identity"
+                  ? "No wires on this account yet. Grant access on a Room or Card, or add this account to a group (linked sign-ins below may still hold their own wires)."
+                  : "No active access yet. Grant access on a Room or Card, or add this member to a group."}
             </p>
             {grantButton}
           </div>
@@ -461,7 +468,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           onOpenNewMember={props.onOpenNewMember}
         />
       )}
-      {group === null && !everyone && (
+      {group === null && !everyone && !app && (
         <LeafGroups
           graph={graph}
           snapshot={snapshot}
@@ -624,21 +631,21 @@ function RenameForm(props: {
   const ready = trimmed !== "" && trimmed.length <= 80 && trimmed !== member.name;
   const save = () => {
     if (!ready) return;
-    // A rename keeps the kind, the identity and the members; a token keeps its service token id.
+    const base = { memberId: member.id, name: trimmed };
+    if (member.kind === "leaf") {
+      if (member.verifier === "oauth" || member.verifier === "everyone") return;
+      props.onSave({
+        name: "member.set",
+        input: { ...base, kind: "leaf", verifier: member.verifier, externalId: member.externalId },
+      });
+      return;
+    }
     props.onSave({
       name: "member.set",
       input:
         member.kind === "set"
-          ? { memberId: member.id, name: trimmed, kind: "set", memberIds: [...member.memberIds] }
-          : member.kind === "identity"
-            ? { memberId: member.id, name: trimmed, kind: "identity", leafIds: [...member.leafIds] }
-            : {
-                memberId: member.id,
-                name: trimmed,
-                kind: "leaf",
-                verifier: member.verifier,
-                externalId: member.externalId,
-              },
+          ? { ...base, kind: "set", memberIds: [...member.memberIds] }
+          : { ...base, kind: "identity", leafIds: [...member.leafIds] },
     });
   };
   return (
@@ -732,7 +739,7 @@ function GrantComposer(props: {
   const [needsPasskey, setNeedsPasskey] = useState(false);
   const passkeyOk = passkeyHelps(graph, member.id);
   const approvers = [...graph.members.values()]
-    .filter((each) => each.id !== EVERYONE_MEMBER_ID && !isSelfReportedSet(each))
+    .filter((each) => each.id !== EVERYONE_MEMBER_ID && canAssignMember(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   const callAt = (at: number): Call | null => {
     if (target === null) return null;
@@ -1008,7 +1015,7 @@ function GroupEditor(props: {
         blocked: takenBy === null ? null : `In ${takenBy.name}`,
       }))
     : [...graph.members.values()]
-        .filter((each) => each.id !== group.id && !isSelfReportedSet(each))
+        .filter((each) => each.id !== group.id && canAssignMember(each))
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((each) => ({
           member: each,
@@ -1168,6 +1175,7 @@ function DangerZone(props: {
   readonly onRevoke: () => Promise<void>;
 }) {
   const { graph, snapshot, now, member } = props;
+  if (isConnectedApp(member)) return null;
   if (member.id === EVERYONE_MEMBER_ID)
     return (
       <section className="who-section who-danger" aria-label="Danger zone">

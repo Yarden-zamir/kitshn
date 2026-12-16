@@ -83,13 +83,50 @@ function audiences(graph: Graph, now: number) {
   };
 }
 
+/** The shape of a connection grant. Map reach and connection checks use the same scope. */
+export const isOAuthCardRead = (wire: Wire, now: number) =>
+  wire.targetKind === "card" &&
+  wire.level === "view" &&
+  wire.ops?.length === 1 &&
+  wire.ops[0] === "card.read" &&
+  wire.asks === null &&
+  !wire.needsPasskey &&
+  wire.endsAt !== null &&
+  wire.endsAt > 0 &&
+  isActive(wire, now);
+
+/** Only a direct, expiring Card read is supported. OAuth Wires never enter the ordinary audience. */
+export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: number): Run | Refuse {
+  const caller = graph.members.get(request.caller);
+  const allowed = (need: Requirement) =>
+    caller?.kind === "leaf" &&
+    caller.verifier === "oauth" &&
+    !request.passkey &&
+    need.targetKind === "card" &&
+    need.level === "view" &&
+    need.op === "card.read" &&
+    graph.wiresOn.get(targetKey(need))?.some((wire) => wire.who === caller.id && isOAuthCardRead(wire, now));
+  const missing = request.requirements.filter((need) => !allowed(need));
+  return request.requirements.length && !missing.length ? { verdict: "run" } : refuseWithoutHints(missing);
+}
+
+function refuseWithoutHints(missing: readonly Requirement[]): Refuse {
+  return {
+    verdict: "refuse",
+    reason: "missing",
+    passkeyHelps: false,
+    missing: missing.map((requirement) => ({ requirement, conferredBy: [] })),
+  };
+}
+
 /** Run, Ask or Refuse for one call. */
 export function evaluateRule(graph: Graph, request: CallRequest, now: number): Run | Ask | Refuse {
   getLeaf(graph, request.caller);
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
   const audienceOf = audiences(graph, now);
-  const leaves = callerLeaves(request.caller);
+  const leaves = callerLeaves(graph, request.caller);
+  if (leaves.size === 0) return refuseWithoutHints(request.requirements);
   const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
   const missing: Missing[] = [];
 
@@ -100,7 +137,7 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
     if (mine.some((grant) => grant.asks === null)) continue;
     // An approver set with no leaf can never answer, so it does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
-      (approver) => leavesOf(graph, approver).size > 0,
+      (approver) => [...leavesOf(graph, approver)].some((id) => getLeaf(graph, id).verifier !== "oauth"),
     );
     if (approvers.length > 0) pending.push({ requirement, approvers });
     else missing.push({ requirement, conferredBy: conferringWires(graph, requirement, now) });
@@ -117,6 +154,10 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
 
 function conferringWires(graph: Graph, requirement: Requirement, now: number): WireId[] {
   return effectiveWires(graph, requirement)
+    .filter((wire) => {
+      const recipient = graph.members.get(wire.who);
+      return recipient?.kind !== "leaf" || recipient.verifier !== "oauth";
+    })
     .filter(
       (wire) =>
         isActive(wire, now) && atLeast(wire.level, requirement.level) && opsCover(wire.ops, requirement.op),
@@ -147,7 +188,8 @@ export function holdsGrant(
   now: number,
 ): boolean {
   const target = asTarget(grant);
-  const leaves = callerLeaves(holder);
+  const leaves = callerLeaves(graph, holder);
+  if (leaves.size === 0) return false;
   const mine = effectiveAudience(graph, target, now).grants.filter((held) => leaves.has(held.leafId));
   const ops: readonly (string | null)[] = grant.ops ?? [null];
   return ops.every((op) =>
@@ -196,8 +238,9 @@ export interface AnswerRequest {
  */
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
+  if (!callerLeaves(graph, request.ask.caller).size) return refuseWithoutHints(request.ask.requirements);
   const approvers = leavesOf(graph, request.ask.approverId);
-  if (![...callerLeaves(request.approver)].some((leaf) => approvers.has(leaf)))
+  if (![...callerLeaves(graph, request.approver)].some((leaf) => approvers.has(leaf)))
     return { verdict: "refuse", reason: "not-approver" };
   const asApprover = (requirements: readonly Requirement[]) =>
     evaluateRule(graph, { caller: request.approver, passkey: request.passkey, requirements }, now).verdict ===

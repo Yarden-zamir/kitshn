@@ -11,7 +11,6 @@ import {
   effectiveAudience,
   evaluateAnswer,
   evaluateRule,
-  getLeaf,
   jobSpecHash,
   machinePlace,
   placeIngress,
@@ -58,7 +57,7 @@ import { callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
 import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
-import { loadGraph } from "./graph.ts";
+import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import { commit, gateDeployEnsure, PAUSED_MESSAGE, pauseModeOf, spendApproval } from "./op.ts";
 import { deriveAppCardId, matchingPlaces } from "./placement.ts";
@@ -906,7 +905,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
           requireNoRetirement(card.id);
           config.validateHostnames?.(card.id, hostnames);
           const { spa, autoindex, headers, commit } = input.manifest;
-          const leaf = getLeaf(fresh.graph, caller.memberId);
           const op = "site.deploy_bundle";
           const grant = await bridge.sessionOp(
             placeId,
@@ -924,7 +922,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
                 kind: "op",
                 op,
                 cardId: input.cardId,
-                caller: { leafId: caller.memberId, verifier: leaf.verifier, externalId: leaf.externalId },
+                caller: daemonCaller(fresh.graph, caller.memberId),
                 input: {
                   release: identity(row),
                   previous: previousMachineSite,

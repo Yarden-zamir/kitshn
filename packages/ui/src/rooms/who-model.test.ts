@@ -5,8 +5,10 @@ import {
   type GraphInput,
   type MemberId,
   type SetMember,
+  type WireId,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
+import { canAssignMember, memberReach } from "./model.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import type { TierDiff } from "./impact.ts";
@@ -307,4 +309,46 @@ describe("memberDeleteImpact", () => {
     // sam loses its own Wire on minecraft and the use that family gives it on Games.
     expect(chips(impact.diffs)).toEqual(expect.arrayContaining(["lose control sam", "lose use sam"]));
   });
+});
+
+it("keeps public access out of a connected app's reach and excludes it from manual assignments", () => {
+  const input = demoGraph(NOW);
+  const id = M("connected-app");
+  const graph = buildGraph({
+    ...input,
+    members: [
+      ...input.members,
+      { kind: "leaf", id, name: "Calendar", verifier: "oauth", externalId: "oauth:fixture" },
+    ],
+  });
+  expect(memberReach(graph, EVERYONE_MEMBER_ID, NOW).cards.size).toBeGreaterThan(0);
+  expect(memberReach(graph, id, NOW).cards.size).toBe(0);
+  expect(memberSummaries(graph, [], NOW).find((r) => r.member.id === id)).toMatchObject({
+    kind: "oauth",
+    reach: 0,
+  });
+  const target = input.cards[0]!;
+  const scoped = buildGraph({
+    ...input,
+    members: [...graph.members.values()],
+    wires: [
+      ...input.wires,
+      {
+        id: "app-read" as WireId,
+        who: id,
+        targetKind: "card",
+        targetId: target.id,
+        ops: ["card.read"],
+        level: "view",
+        asks: null,
+        needsPasskey: false,
+        endsAt: NOW + 1,
+      },
+    ],
+  });
+  expect([...memberReach(scoped, id, NOW).cards.keys()]).toEqual([target.id]);
+  expect(memberSummaries(scoped, [], NOW).find((r) => r.member.id === id)?.reach).toBe(1);
+  expect(memberReach(scoped, id, NOW + 1).cards.size).toBe(0);
+  expect(canAssignMember(graph.members.get(id)!)).toBe(false);
+  expect(signInCandidates(graph, null).some(({ leaf }) => leaf.id === id)).toBe(false);
 });

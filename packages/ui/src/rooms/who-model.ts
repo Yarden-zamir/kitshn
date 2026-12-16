@@ -12,7 +12,6 @@ import {
   childrenOf,
   effectiveAudience,
   higherLevel,
-  isActive,
   leavesOf,
   roomTarget,
   targetKey,
@@ -31,14 +30,14 @@ import type { AskView } from "../ask/model.ts";
 import { applyCall, localRefusal } from "./apply.ts";
 import { cardFace } from "./face.ts";
 import { wireTargetDiff, type TierDiff } from "./impact.ts";
-import { cardsInside, memberRoomCounts } from "./model.ts";
+import { activeMapWire, mapGrants, audienceLeaves, cardsInside, memberRoomCounts } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
 /**
  * The kinds of the directory. `everyone` is the built-in leaf; `identity` is an account (one person behind several
  * sign-ins); a token covers paired devices too.
  */
-export type WhoKind = "everyone" | "identity" | "set" | "person" | "token" | "place" | "repo";
+export type WhoKind = "everyone" | "identity" | "set" | "person" | "token" | "place" | "repo" | "oauth";
 
 export const whoKindOf = (member: Member): WhoKind =>
   member.kind === "leaf" ? member.verifier : member.kind;
@@ -58,6 +57,7 @@ export const WHO_KINDS: readonly {
   { kind: "person", label: "People", section: "People" },
   { kind: "token", label: "Devices & Tokens", section: "Devices & Tokens" },
   { kind: "place", label: "Machines", section: "Machines" },
+  { kind: "oauth", label: "Apps", section: "Connected apps" },
   { kind: "repo", label: "Repos", section: "Repos" },
 ];
 
@@ -118,12 +118,12 @@ export interface MemberSummary {
 
 /** The names of the Rooms and Folders that a Member's leaves reach, as `memberReach` reads them. */
 function reachedRoomNames(graph: Graph, member: Member, now: number): string[] {
-  const leaves = new Set([...leavesOf(graph, member.id), EVERYONE_MEMBER_ID]);
+  const leaves = audienceLeaves(graph, member.id);
   const names = new Set<string>();
   const top = (room: Room | undefined) =>
     room === undefined ? undefined : room.parentRoomId === null ? room : graph.rooms.get(room.parentRoomId);
   const reaches = (target: Target) =>
-    effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
+    Array.from(mapGrants(graph, target, now)).some((grant) => leaves.has(grant.leafId));
   // A Folder counts by its own name and by the name of its Room.
   const add = (room: Room | undefined) => {
     if (room === undefined) return;
@@ -141,6 +141,8 @@ function reachedRoomNames(graph: Graph, member: Member, now: number): string[] {
 function subOf(graph: Graph, member: Member): string {
   if (member.kind !== "leaf") return setPreview(graph, member);
   switch (member.verifier) {
+    case "oauth":
+      return "Connected app";
     case "everyone":
       return "Anyone, signed in or not";
     case "token":
@@ -162,7 +164,9 @@ export function memberSummaries(graph: Graph, asks: readonly AskView[], now: num
   const topGrants = graph.rooms.has(KITSHN_ROOM_ID)
     ? effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants
     : [];
-  const passkeyWires = [...graph.wires.values()].filter((wire) => wire.needsPasskey && isActive(wire, now));
+  const passkeyWires = [...graph.wires.values()].filter(
+    (wire) => wire.needsPasskey && activeMapWire(graph, wire, now),
+  );
   return [...graph.members.values()]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((member) => {
@@ -254,7 +258,10 @@ export function memberAccessView(graph: Graph, memberId: MemberId, now: number):
     bypass: wire.who === EVERYONE_MEMBER_ID && wire.ops === null && wire.asks === null && !wire.needsPasskey,
   });
   const wires = [...graph.wires.values()].filter(
-    (wire) => isActive(wire, now) && graph.members.has(wire.who) && wireReaches(graph, wire.who, memberId),
+    (wire) =>
+      activeMapWire(graph, wire, now) &&
+      graph.members.has(wire.who) &&
+      wireReaches(graph, wire.who, memberId),
   );
   const global: ReachWire[] = [];
   const byRoom = new Map<Room["id"], { wires: ReachWire[]; cards: Map<Card["id"], ReachWire[]> }>();
@@ -328,10 +335,12 @@ export interface SignInCandidate {
   readonly takenBy: IdentityMember | null;
 }
 
-/** Every leaf but `everyone` that the account `identityId` may hold, by name. */
+/** Every sign-in leaf that the account `identityId` may hold, by name. */
 export function signInCandidates(graph: Graph, identityId: MemberId | null): SignInCandidate[] {
   return [...graph.members.values()]
-    .filter((member) => member.kind === "leaf" && member.id !== EVERYONE_MEMBER_ID)
+    .filter(
+      (member) => member.kind === "leaf" && member.verifier !== "oauth" && member.id !== EVERYONE_MEMBER_ID,
+    )
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((leaf) => {
       const holder = graph.identityOf.get(leaf.id);
@@ -372,7 +381,11 @@ export interface CallImpact {
 export const reachedTargets = (graph: Graph, memberId: MemberId, now: number): Target[] => {
   const targets = new Map<string, Target>();
   for (const wire of graph.wires.values())
-    if (isActive(wire, now) && graph.members.has(wire.who) && wireReaches(graph, wire.who, memberId))
+    if (
+      activeMapWire(graph, wire, now) &&
+      graph.members.has(wire.who) &&
+      wireReaches(graph, wire.who, memberId)
+    )
       targets.set(targetKey(wire), asTarget(wire));
   return [...targets.values()];
 };

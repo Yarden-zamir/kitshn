@@ -97,7 +97,7 @@ export const onTopRoom = (op: string): Requirement => ({
  */
 export function topRoomGrants(graph: Graph, viewer: MemberId, op: string, now: number) {
   const need = onTopRoom(op);
-  const leaves = callerLeaves(viewer);
+  const leaves = callerLeaves(graph, viewer);
   return effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.filter(
     (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, need, true),
   );
@@ -119,7 +119,7 @@ export const READ_MAP = "state.read";
  */
 export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   const controlled = new Set<string>();
-  const leaves = callerLeaves(viewer);
+  const leaves = callerLeaves(graph, viewer);
   const reach = (target: Target) => {
     const audience = effectiveAudience(graph, target, now);
     const mine = audience.grants.filter((grant) => leaves.has(grant.leafId));
@@ -162,7 +162,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
  * the passkey of its session; the map passes `true`, so a Wire that needs a passkey still shows its key names there.
  */
 function controlRunner(graph: Graph, viewer: MemberId, cardId: CardId, now: number, passkey: boolean) {
-  const leaves = callerLeaves(viewer);
+  const leaves = callerLeaves(graph, viewer);
   const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
     (grant) =>
       leaves.has(grant.leafId) &&

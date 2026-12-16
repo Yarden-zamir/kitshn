@@ -38,11 +38,11 @@ export interface Audience {
 export const isActive = (wire: Pick<Wire, "endsAt">, now: number) =>
   wire.endsAt === null || now < wire.endsAt;
 
-/** Only people receive a Wire that requires a passkey, even inside a nested set. */
+/** OAuth grants are checked separately. Only people receive a Wire that requires a passkey, even inside a nested set. */
 export const receivesWire = (wire: Pick<Wire, "needsPasskey">, verifier: Verifier) =>
-  !wire.needsPasskey || canUsePasskey(verifier);
+  verifier !== "oauth" && (!wire.needsPasskey || canUsePasskey(verifier));
 
-/** Every leaf grant on the target at `now`: expired Wires drop out, and so do non-person leaves of passkey Wires. */
+/** Every ordinary leaf grant on the target at `now`: expired Wires drop out, and so do non-person leaves of passkey Wires. */
 export function effectiveAudience(graph: Graph, target: Target, now: number): Audience {
   const grants: Grant[] = [];
   for (const wire of effectiveWires(graph, target)) {

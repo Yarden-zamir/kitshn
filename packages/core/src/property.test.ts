@@ -78,9 +78,12 @@ function oracle(input: GraphInput) {
     now: number,
     ownOnly = false,
   ) => {
+    if (verifierOf(leaf) === "oauth") return "refuse";
     const wires = covering(leaf, need, passkey, now, ownOnly);
     if (wires.some((w) => w.asks === null)) return "run";
-    return wires.some((w) => w.asks !== null && leaves(w.asks).length > 0) ? "ask" : "refuse";
+    return wires.some((w) => w.asks !== null && leaves(w.asks).some((id) => verifierOf(id) !== "oauth"))
+      ? "ask"
+      : "refuse";
   };
   const inPrivate = (target: Target) =>
     target.targetKind === "room"

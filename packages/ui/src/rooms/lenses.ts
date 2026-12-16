@@ -12,7 +12,6 @@ import {
   higherLevel,
   inheritanceChain,
   isFullGrant,
-  leavesOf,
   roomTarget,
   targetKey,
   type Card,
@@ -37,7 +36,15 @@ import { cardFace } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
 import { effectiveStatus, healthOf } from "./health.ts";
 import { WIN_HEAD } from "./FolderWindow.tsx";
-import { PRIVATE_ROOM_ID, memberReach, type GridItem, type Highlight, type RoomBox } from "./model.ts";
+import {
+  PRIVATE_ROOM_ID,
+  audienceLeaves,
+  mapGrants,
+  memberReach,
+  type GridItem,
+  type Highlight,
+  type RoomBox,
+} from "./model.ts";
 
 // --- state -----------------------------------------------------------------------------------------------------
 
@@ -521,10 +528,10 @@ export function prepareLens(input: LensInput): PreparedLens {
       if (member !== undefined) {
         const reach = memberReach(graph, member.id, now);
         highlight ??= reach;
-        const leaves = new Set([...leavesOf(graph, member.id), EVERYONE_MEMBER_ID]);
+        const leaves = audienceLeaves(graph, member.id);
         for (const card of graph.cards.values()) {
           const tier = reach.cards.get(card.id) ?? null;
-          const mine = effectiveAudience(graph, cardTarget(card.id), now).grants.filter((grant) =>
+          const mine = [...mapGrants(graph, cardTarget(card.id), now)].filter((grant) =>
             leaves.has(grant.leafId),
           );
           tiles.set(card.id, {
@@ -537,7 +544,7 @@ export function prepareLens(input: LensInput): PreparedLens {
       } else {
         let open = 0;
         for (const card of graph.cards.values()) {
-          const grants = effectiveAudience(graph, cardTarget(card.id), now).grants;
+          const grants = [...mapGrants(graph, cardTarget(card.id), now)];
           const everyone = grants.filter((grant) => grant.leafId === EVERYONE_MEMBER_ID);
           const danger = everyone.some((grant) => atLeast(grant.level, "use") || !belowTop(grant));
           // An op-scoped or asks-gated view grant is not a public view: the green pill means anyone can open it.

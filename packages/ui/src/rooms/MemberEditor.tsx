@@ -3,14 +3,12 @@
 // leaves that no other account holds, and every save passes the local K-105 check first. A token
 // leaf goes through `device.revoke`, so kitshn also deletes the Access service token that a device invite made.
 import {
-  VERIFIERS,
+  STANDARD_VERIFIERS,
   childrenOf,
-  isSelfReportedSet,
   type Graph,
   type Member,
   type MemberId,
   type OpInput,
-  type Verifier,
 } from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
@@ -23,10 +21,11 @@ import { localRefusal } from "./apply.ts";
 import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
+import { canAssignMember } from "./model.ts";
 import { holds, signInCandidates } from "./who-model.ts";
 
-/** The kinds a Member can take here. Only the built-in `everyone` Member has the `everyone` verifier. */
-type EditableVerifier = Exclude<Verifier, "everyone">;
+/** The kinds a Member can take here. Built-in and connection identities are managed separately. */
+type EditableVerifier = Exclude<(typeof STANDARD_VERIFIERS)[number], "everyone">;
 type Kind = EditableVerifier | "identity" | "set";
 
 const KIND_LABEL: Record<Kind, string> = {
@@ -38,14 +37,15 @@ const KIND_LABEL: Record<Kind, string> = {
   set: "Set",
 };
 const KIND_OPTIONS = [
-  ...VERIFIERS.filter((verifier): verifier is EditableVerifier => verifier !== "everyone"),
+  ...STANDARD_VERIFIERS.filter((verifier) => verifier !== "everyone"),
   "identity" as const,
   "set" as const,
 ].map((value) => ({ value, label: KIND_LABEL[value] }));
 
 function kindOf(member: Member): Kind {
   if (member.kind !== "leaf") return member.kind;
-  if (member.verifier === "everyone") throw new Error("The built-in everyone Member has no editor");
+  if (member.verifier === "everyone" || member.verifier === "oauth")
+    throw new Error("Managed Members have no editor");
   return member.verifier;
 }
 
@@ -98,7 +98,7 @@ export function MemberEditor({
 
   // A `place:*` set sits in no other set.
   const others = [...graph.members.values()]
-    .filter((each) => each.id !== member.id && !isSelfReportedSet(each))
+    .filter((each) => each.id !== member.id && canAssignMember(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   /** A Member that holds the edited set would close a cycle. */
   const cycles = (id: MemberId) => holds(graph, id, member.id);
