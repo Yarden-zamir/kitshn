@@ -173,6 +173,13 @@ export async function connectSafeUnixSocket(socketPath: string): Promise<Socket>
         closeFd();
         throw new Error("pinned path is not a Unix socket");
       }
+      // Verify the pinned kernel path against the app's socket folder: O_NOFOLLOW protects only the final component,
+      // so without checking `/proc/self/fd/<fd>`, a parent-directory symlink swap could redirect the open outside.
+      const realFdPath = readlinkSync(`/proc/self/fd/${fd}`);
+      if (realFdPath.endsWith(" (deleted)") || !realFdPath.startsWith(folder + sep)) {
+        closeFd();
+        throw new Error("Unix socket escaped its socket folder");
+      }
       return await new Promise<Socket>((resolveSocket, rejectSocket) => {
         const sock = connect({ path: `/proc/self/fd/${fd}` });
         const onError = (error: Error) => {

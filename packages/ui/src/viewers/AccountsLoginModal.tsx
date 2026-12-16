@@ -238,7 +238,9 @@ export default function AccountsLoginModal({
       if (!result.ok) {
         const noSession =
           !("askId" in result) &&
-          (result.error.code === "not-found" || /domain|zone|session/i.test(result.error.message));
+          (result.error.code === "not-found" ||
+            (result.error.code !== "passkey" &&
+              /no custom domain|no zone|opens no remote|no domain/i.test(result.error.message)));
         setPhase({
           kind: "failed",
           text:

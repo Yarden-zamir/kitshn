@@ -290,6 +290,8 @@ import { KERNEL_NAMESPACES as KERNEL_OP_NAMESPACES } from "@kitshn/core";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
+  MAX_ISSUE_PUSH_BATCHES,
+  MAX_ISSUE_PUSH_TARGETS,
   actionFailingPush,
   askPushMessage,
   askPushTargets,
@@ -2260,51 +2262,58 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   // Persisted in `plugin_kv` so the 15-minute push cooldown survives DO hibernation.
                   const cooldownKind = "issue-push-cooldown";
                   const cooldownKey = "all";
-                  const rawBlob = store.getPluginKv(sql, cooldownKind, cooldownKey);
-                  const cooldown: Record<string, number> = {};
-                  if (rawBlob !== null) {
+                  const readCooldown = (): Record<string, number> => {
+                    const rawBlob = store.getPluginKv(sql, cooldownKind, cooldownKey);
+                    const map: Record<string, number> = {};
+                    if (rawBlob === null) return map;
                     try {
                       const parsed = JSON.parse(new TextDecoder().decode(rawBlob)) as Record<string, unknown>;
                       for (const [k, v] of Object.entries(parsed)) {
-                        if (typeof v === "number" && v > now) cooldown[k] = v;
+                        if (typeof v === "number" && v > now) map[k] = v;
                       }
                     } catch {
                       // Ignore malformed cooldown row.
                     }
-                  }
-                  let dirty = false;
+                    return map;
+                  };
+                  const cooldown = readCooldown();
+                  const sentKeys: string[] = [];
                   // K-406: share one target subrequest budget across every card of a single daemon report/sync.
-                  const budget = { remaining: 40 };
+                  const budget = { remaining: MAX_ISSUE_PUSH_TARGETS };
                   for (const { cardId, added } of entries) {
                     if (budget.remaining <= 0) break;
-                    const fresh = added.filter((issue) => {
+                    let cardBatches = 0;
+                    for (const issue of added) {
+                      if (cardBatches >= MAX_ISSUE_PUSH_BATCHES || budget.remaining <= 0) break;
                       const key = `${cardId}\u0000${issue.kind}\u0000${issue.slotId ?? ""}`;
-                      return (cooldown[key] ?? 0) <= now;
-                    });
-                    if (fresh.length === 0) continue;
-                    const pushed = await notifyCardIssues(
-                      sql,
-                      graph,
-                      cardId,
-                      fresh,
-                      now,
-                      (batch, options) => this.deliverPush(batch.targets, batch.message, options),
-                      budget,
-                    );
-                    if (pushed > 0) {
-                      for (const issue of fresh) {
-                        cooldown[`${cardId}\u0000${issue.kind}\u0000${issue.slotId ?? ""}`] =
-                          now + 15 * 60_000;
+                      if ((cooldown[key] ?? 0) > now) continue;
+                      const pushed = await notifyCardIssues(
+                        sql,
+                        graph,
+                        cardId,
+                        [issue],
+                        now,
+                        (batch, options) => this.deliverPush(batch.targets, batch.message, options),
+                        budget,
+                      );
+                      if (pushed > 0) {
+                        cardBatches += pushed;
+                        cooldown[key] = now + 15 * 60_000;
+                        sentKeys.push(key);
                       }
-                      dirty = true;
                     }
                   }
-                  if (dirty) {
+                  if (sentKeys.length > 0) {
+                    // Re-read before writing so concurrent push batches merge rather than clobbering each other.
+                    const merged = readCooldown();
+                    for (const key of sentKeys) {
+                      merged[key] = Math.max(merged[key] ?? 0, now + 15 * 60_000);
+                    }
                     store.putPluginKv(
                       sql,
                       cooldownKind,
                       cooldownKey,
-                      new TextEncoder().encode(JSON.stringify(cooldown)).buffer as ArrayBuffer,
+                      new TextEncoder().encode(JSON.stringify(merged)).buffer as ArrayBuffer,
                     );
                   }
                 });

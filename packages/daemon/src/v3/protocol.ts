@@ -565,6 +565,8 @@ const COMPOSE_HOST_ENV = {
     "LOCPATH",
     "HOSTALIASES",
     "NODE_OPTIONS",
+    "SHELLOPTS",
+    "PS4",
     "PATHEXT",
     "COMSPEC",
     "USERPROFILE",
@@ -573,19 +575,33 @@ const COMPOSE_HOST_ENV = {
     "SYSTEMROOT",
     "WINDIR",
   ]),
-  prefixes: ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "BUILDX_", "BUILDKIT_", "XDG_", "SSH_"] as const,
+  prefixes: ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "BUILDX_", "BUILDKIT_", "XDG_", "SSH_", "GIT_"] as const,
+  /** Harmless CI/build metadata variables that `git` itself does not read as config or execution hooks. */
+  allowedGit: new Set([
+    "GIT_SHA",
+    "GIT_COMMIT",
+    "GIT_COMMIT_SHA",
+    "GIT_BRANCH",
+    "GIT_TAG",
+    "GIT_REF",
+    "GIT_REV",
+    "GIT_VERSION",
+  ]),
 } as const;
 
 /**
  * Why a Compose deploy may not set the variable `name` (K-818), or null when it may. Refuses variables that change how
- * the host runs `docker compose` (`PATH`, `HOME`, `DOCKER_*`, `COMPOSE_*`, `BUILDX_*`, `BUILDKIT_*`, `LD_*`, `DYLD_*`,
- * `XDG_*`, `SSH_*`, `NODE_OPTIONS`, and Windows execution vars) while allowing normal app variables.
+ * the host runs `docker compose` or `git` (`PATH`, `HOME`, `SHELLOPTS`, `PS4`, `DOCKER_*`, `COMPOSE_*`, `BUILDX_*`,
+ * `BUILDKIT_*`, `LD_*`, `DYLD_*`, `XDG_*`, `SSH_*`, `GIT_*` other than harmless metadata, `NODE_OPTIONS`, and Windows
+ * execution vars) while allowing normal app variables.
  */
 export function composeEnvProblem(name: string): string | null {
   if (!ENV_NAME.test(name)) return `the variable name ${JSON.stringify(name)} is not a plain name`;
   const upper = name.toUpperCase();
   const blocked =
-    COMPOSE_HOST_ENV.names.has(upper) || COMPOSE_HOST_ENV.prefixes.some((prefix) => upper.startsWith(prefix));
+    COMPOSE_HOST_ENV.names.has(upper) ||
+    (COMPOSE_HOST_ENV.prefixes.some((prefix) => upper.startsWith(prefix)) &&
+      !COMPOSE_HOST_ENV.allowedGit.has(upper));
   return blocked
     ? `a Compose deploy may not set ${name}, which changes how the machine runs Docker or programs`
     : null;

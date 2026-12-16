@@ -389,6 +389,13 @@ describe("containment hardening regressions (R1)", () => {
       "NODE_EXTRA_CA_CERTS",
       "PYTHONUNBUFFERED",
       "GIT_SHA",
+      "GIT_COMMIT",
+      "GIT_COMMIT_SHA",
+      "GIT_BRANCH",
+      "GIT_TAG",
+      "GIT_REF",
+      "GIT_REV",
+      "GIT_VERSION",
       "HTTP_PROXY",
       "NO_PROXY",
       "TMPDIR",
@@ -404,10 +411,18 @@ describe("containment hardening regressions (R1)", () => {
       "BUILDX_CONFIG",
       "BUILDKIT_PROGRESS",
       "HOME",
+      "SHELLOPTS",
+      "PS4",
       "LD_PRELOAD",
       "DYLD_INSERT_LIBRARIES",
       "XDG_CONFIG_HOME",
       "SSH_AUTH_SOCK",
+      "GIT_SSH_COMMAND",
+      "GIT_SSH",
+      "GIT_EXEC_PATH",
+      "GIT_CONFIG_COUNT",
+      "GIT_ASKPASS",
+      "GIT_PROXY_COMMAND",
       "NODE_OPTIONS",
       "PATHEXT",
       "COMSPEC",
@@ -550,5 +565,13 @@ describe("containment hardening regressions (R1)", () => {
     );
     expect(risksOf({ web: { image: "mongo-express:latest" } })).toEqual([]);
     expect(risksOf({ web: { image: "hello-world" } })).toEqual([]);
+  });
+
+  it("refuses YAML 1.1 Unicode line breaks (NEL, LS, PS) that could split comments in Go yaml.v3", () => {
+    for (const sep of ["\u0085", "\u2028", "\u2029"]) {
+      expect(() =>
+        rawRisks(`# harmless${sep}include:${sep}  - /etc/passwd${sep}services:\n  web:\n    image: nginx\n`),
+      ).toThrow(/Unicode line breaks/);
+    }
   });
 });

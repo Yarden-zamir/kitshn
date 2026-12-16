@@ -454,14 +454,29 @@ export type Target = { readonly unix: string } | { readonly port: number };
 /** One probe: an HTTP GET that answers 200 to 399 when `path` is set, else a connection that opens. */
 async function probe(target: Target, path: string | undefined, timeoutMs: number): Promise<boolean> {
   if ("unix" in target) {
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     let socket: Socket;
     try {
       socket = await Promise.race([
-        connectSafeUnixSocket(target.unix),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), timeoutMs)),
+        connectSafeUnixSocket(target.unix).then((sock) => {
+          if (timedOut) {
+            sock.destroy();
+            throw new Error("timeout");
+          }
+          return sock;
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(new Error("timeout"));
+          }, timeoutMs);
+        }),
       ]);
     } catch {
       return false;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
     if (path === undefined) {
       socket.destroy();
@@ -731,10 +746,14 @@ async function runningWritableBinds(runner: Runner, cardId: CardId): Promise<str
       try {
         parsed = JSON.parse(trimmed) as unknown;
       } catch {
-        // Ignore unparseable mock/runner inspect output that is not JSON arrays (e.g. non-Mounts test stubs).
-        continue;
+        throw new Error(
+          `kitshn could not parse docker inspect mounts for ${cardId} (K-818): unexpected output.`,
+        );
       }
-      if (!Array.isArray(parsed)) continue;
+      if (!Array.isArray(parsed))
+        throw new Error(
+          `kitshn could not parse docker inspect mounts for ${cardId} (K-818): expected array.`,
+        );
       for (const each of parsed) {
         if (
           typeof each === "object" &&
@@ -772,9 +791,31 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   const project = slotProject(cardId, slot);
   const fromProject = slotProject(cardId, fromSlot);
   const socketDir = slotSockets(sockets, slot);
+
+  // K-818: check raw Compose YAML (tags, directives, Unicode line breaks, unapproved `include`/`extends`, and
+  // forbidden `kitshn-mesh`) BEFORE creating/chmodding slot directories or executing `docker compose config`.
+  const previewGroup =
+    source.release === null
+      ? (plan.previewGroup ?? plan.record.preview?.group ?? null)
+      : (previous?.previewGroup ?? plan.previewGroup ?? plan.record.preview?.group ?? null);
+  const allowed = previewGroup !== null ? [] : (containment?.hostAccess(cardId) ?? []);
+  const rawFile = source.file ?? join(source.projectDir, "compose.yaml");
+  if (!existsSync(rawFile))
+    throw new Error(`kitshn cannot check the Compose file of ${cardId}: ${rawFile} is missing (K-818).`);
+  const rawText = readFileSync(rawFile, "utf8");
+  const preRefused = unapproved(rawRisks(rawText), allowed);
+  if (preRefused.length > 0) throw new ContainmentRefused(cardId, preRefused, previewGroup !== null);
+
+  const isSymlink = (path: string): boolean => {
+    try {
+      return lstatSync(path).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  };
+  if (isSymlink(socketDir))
+    throw new Error(`kitshn refuses to use symlinked socket folder ${socketDir} (K-818).`);
   mkdirSync(socketDir, { recursive: true });
-  // Rootless Docker writes the socket as another user (prepareAppFolders).
-  if (process.platform !== "win32" && slot !== null) chmodSync(socketDir, 0o777);
   // A blue/green port app listens on a port of its own, behind the proxy on the recipe port. A recreate app listens on
   // the recipe port itself, so the proxy of an earlier blue/green deploy stops before `up` (below).
   const slotPort = plan.port === null ? null : blueGreen ? await freePort() : plan.port;
@@ -788,16 +829,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   const settings = await source.config(project, env);
   const kept = await source.keep(project);
 
-  // K-818: the guard, before anything of this rollout starts or stops.
-  const previewGroup =
-    source.release === null
-      ? (plan.previewGroup ?? plan.record.preview?.group ?? null)
-      : (previous?.previewGroup ?? plan.previewGroup ?? plan.record.preview?.group ?? null);
-  const allowed = previewGroup !== null ? [] : (containment?.hostAccess(cardId) ?? []);
-  const rawFile = source.file ?? join(source.projectDir, "compose.yaml");
-  if (!existsSync(rawFile))
-    throw new Error(`kitshn cannot check the Compose file of ${cardId}: ${rawFile} is missing (K-818).`);
-  const rawText = readFileSync(rawFile, "utf8");
+  // K-818: the full guard, before anything of this rollout starts or stops.
   const interpolated = withoutPreviewParent(JSON.parse(settings) as unknown, plan.record.preview ?? null);
   const appFolder = appFolderOf(data, cardId);
   const dataDir = join(appFolder, "data");
@@ -867,6 +899,20 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     (plan.healthcheck?.timeoutMs ?? HEALTHCHECK_LIMITS.timeoutMs.default) / 1000,
   );
   if (stopRecreateForBlueGreen) await down(runner, fromProject, emit);
+  // Rootless Docker writes the socket as another user (prepareAppFolders). Verify `socketDir` is still a real folder
+  // directly under `sockets` after any recreate container has stopped, before chmod or `up` (K-818).
+  if (slot !== null) {
+    if (
+      isSymlink(socketDir) ||
+      !existsSync(socketDir) ||
+      !lstatSync(socketDir).isDirectory() ||
+      realpathOnDisk(socketDir) !== join(realpathOnDisk(sockets), slot)
+    ) {
+      clearPending();
+      throw new Error(`kitshn refuses to chmod socket folder ${socketDir} outside ${sockets} (K-818).`);
+    }
+    if (process.platform !== "win32") chmodSync(socketDir, 0o777);
+  }
   // K-818: the bind and file sources once more, right before `up`: a link that changed since the guard is refused.
   const lateWritable = stopRecreateForBlueGreen ? await runningWritableBinds(runner, cardId) : extraWritable;
   const late = unapproved(sourceRisks(interpolated, bindRoots, realpathOnDisk, lateWritable), allowed);
@@ -898,7 +944,13 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
       if (logs.stdout.trim() !== "") emit(`kitshn: the last lines of ${project}:\n${logs.stdout}\n`);
       await down(runner, project, emit);
       clearPending();
-      throw new Error(previous === null ? why : `${why} ${fromProject} still serves.`);
+      throw new Error(
+        previous === null
+          ? why
+          : stopRecreateForBlueGreen
+            ? `${why} ${fromProject} was stopped for the blue/green switch and is not running; redeploy or roll back to bring it back.`
+            : `${why} ${fromProject} still serves.`,
+      );
     }
     throw new Error(why);
   };

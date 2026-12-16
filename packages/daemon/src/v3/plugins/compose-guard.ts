@@ -585,6 +585,10 @@ function stripDefaultRegistry(image: string): string {
  * YAML tag token and pass cleanly.
  */
 export function yamlTagOrDirectiveProblem(text: string): string | null {
+  // YAML 1.1 parsers (including Docker Compose's Go yaml.v3) treat U+0085, U+2028 and U+2029 as line breaks, while
+  // YAML 1.2 parsers (yaml@2 and Bun.YAML) treat them as ordinary characters inside comments/scalars.
+  if (/[\u0085\u2028\u2029]/.test(text))
+    return "a Compose file may not contain Unicode line breaks (U+0085, U+2028, U+2029) (K-818)";
   let hasTagToken = false;
   const walkCst = (node: unknown): void => {
     if (hasTagToken || node === null || typeof node !== "object") return;
