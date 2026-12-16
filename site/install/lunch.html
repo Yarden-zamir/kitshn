@@ -61,10 +61,7 @@
       }
       button:active { transform: translate(3px, 3px); box-shadow: 1px 1px; }
       button:focus-visible { outline: 3px solid #3f51b5; outline-offset: 5px; }
-      footer { margin-top: 1.6rem; flex-wrap: wrap; gap: 1.2rem; }
-      #invite { display: none; }
-      #status.live + #invite { display: block; }
-      footer button { background: #fff; border-radius: 10px; box-shadow: 3px 3px; }
+      footer { margin-top: 1.6rem; }
       #status, .note { font-size: .9rem; font-weight: 650; }
       #status::before {
         content: ""; display: inline-block; width: .6rem; height: .6rem;
@@ -96,7 +93,6 @@
       </section>
       <footer>
         <span id="status" role="status">Solo picker</span>
-        <button id="invite" type="button" hidden>Copy invite link</button>
       </footer>
     </main>
     <script>
@@ -108,7 +104,7 @@
       const table = document.querySelector("#table");
       const mine = document.querySelector("#mine");
       const statusLine = document.querySelector("#status");
-      const invite = document.querySelector("#invite");
+      let connected = false;
       const guests = new Map();
       let choice = 0;
       let socket, retry, heartbeat, queued, failures = 0, lastSent = -150;
@@ -160,8 +156,8 @@
           seat(card, number, false);
           draw(card, player.choice);
         }
-        if (invite.hidden) {
-          invite.hidden = false;
+        if (!connected) {
+          connected = true;
           failures = 0;
           if (choice) send();
         }
@@ -171,7 +167,7 @@
 
       function send() {
         clearTimeout(queued);
-        if (invite.hidden || socket?.readyState !== WebSocket.OPEN) return;
+        if (!connected || socket?.readyState !== WebSocket.OPEN) return;
         const wait = lastSent + 150 - performance.now();
         if (wait > 0) { queued = setTimeout(send, wait); return; }
         socket.send(JSON.stringify({ type: "pick", choice }));
@@ -183,25 +179,14 @@
         draw(mine, choice);
         send();
       };
-      invite.onclick = async () => {
-        const link = location.origin + location.pathname + location.hash;
-        try {
-          await navigator.clipboard.writeText(link);
-          invite.textContent = "Link copied ✓";
-          setTimeout(() => { invite.textContent = "Copy invite link"; }, 1800);
-        } catch {
-          prompt("Share this link with someone who can open the site", link);
-        }
-      };
 
       function connect() {
         if (socket || !/^https?:$/.test(location.protocol)) return;
-        const id = /^#[a-f0-9]{32}$/.test(location.hash) ? location.hash.slice(1) : Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
-        if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
-        statusLine.textContent = failures ? "Reconnecting…" : "Joining the table…";
+        statusLine.textContent = failures ? "Reconnecting…" : "Connecting…";
         const url = new URL("/_kitshn/live", location.href);
         url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-        url.searchParams.set("table", id);
+        // Every visitor to this Site shares one table. Other Sites have their own.
+        url.searchParams.set("table", "0".repeat(32));
         let ws;
         try { ws = socket = new WebSocket(url); } catch { leave(); return; }
         let waiting = false;
@@ -209,10 +194,10 @@
           if (ws !== socket) return;
           leave();
           if (failures < 6) retry = setTimeout(connect, 1000 * 2 ** failures++);
-          else statusLine.textContent = "Solo picker · Reload to rejoin";
+          else statusLine.textContent = "Solo picker · Reload to reconnect";
         };
         heartbeat = setInterval(() => {
-          if (ws.readyState !== WebSocket.OPEN || waiting || invite.hidden) return disconnected();
+          if (ws.readyState !== WebSocket.OPEN || waiting || !connected) return disconnected();
           waiting = true;
           ws.send("ping");
         }, 30000);
@@ -231,7 +216,7 @@
         clearInterval(heartbeat);
         if (socket) { socket.onclose = null; socket.close(); }
         socket = null;
-        invite.hidden = true;
+        connected = false;
         statusLine.className = "";
         statusLine.textContent = "Offline · Solo picker";
         for (const card of guests.values()) card.remove();
@@ -241,7 +226,6 @@
       addEventListener("online", () => { if (!socket) { clearTimeout(retry); failures = 0; connect(); } });
       addEventListener("pagehide", leave);
       addEventListener("pageshow", connect);
-      addEventListener("hashchange", () => { leave(); location.reload(); });
     </script>
   </body>
 </html>
