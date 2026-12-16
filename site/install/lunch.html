@@ -111,7 +111,7 @@
       const invite = document.querySelector("#invite");
       const guests = new Map();
       let choice = 0;
-      let socket, retry, heartbeat, queued, failures = 0, lastSent = 0;
+      let socket, retry, heartbeat, queued, failures = 0, lastSent = -150;
 
       function draw(card, index) {
         const output = card.querySelector("output");
@@ -184,17 +184,18 @@
         send();
       };
       invite.onclick = async () => {
+        const link = location.origin + location.pathname + location.hash;
         try {
-          await navigator.clipboard.writeText(location.href);
+          await navigator.clipboard.writeText(link);
           invite.textContent = "Link copied ✓";
           setTimeout(() => { invite.textContent = "Copy invite link"; }, 1800);
         } catch {
-          prompt("Share this link with someone who can open the site", location.href);
+          prompt("Share this link with someone who can open the site", link);
         }
       };
 
       function connect() {
-        if (!/^https?:$/.test(location.protocol)) return;
+        if (socket || !/^https?:$/.test(location.protocol)) return;
         const id = /^#[a-f0-9]{32}$/.test(location.hash) ? location.hash.slice(1) : Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
         if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
         statusLine.textContent = failures ? "Reconnecting…" : "Joining the table…";
@@ -203,23 +204,32 @@
         url.searchParams.set("table", id);
         let ws;
         try { ws = socket = new WebSocket(url); } catch { leave(); return; }
-        ws.onopen = () => { heartbeat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send("ping"); }, 30000); };
-        ws.onmessage = event => {
-          if (ws !== socket || event.data === "pong") return;
-          const message = JSON.parse(event.data);
-          if (message.type === "table") showTable(message);
-        };
-        ws.onclose = () => {
+        let waiting = false;
+        const disconnected = () => {
           if (ws !== socket) return;
           leave();
           if (failures < 6) retry = setTimeout(connect, 1000 * 2 ** failures++);
+          else statusLine.textContent = "Solo picker · Reload to rejoin";
         };
+        heartbeat = setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN || waiting || invite.hidden) return disconnected();
+          waiting = true;
+          ws.send("ping");
+        }, 30000);
+        ws.onmessage = event => {
+          if (ws !== socket) return;
+          waiting = false;
+          if (event.data === "pong") return;
+          const message = JSON.parse(event.data);
+          if (message.type === "table") showTable(message);
+        };
+        ws.onclose = disconnected;
       }
       function leave() {
         clearTimeout(retry);
         clearTimeout(queued);
         clearInterval(heartbeat);
-        socket?.close();
+        if (socket) { socket.onclose = null; socket.close(); }
         socket = null;
         invite.hidden = true;
         statusLine.className = "";
@@ -227,6 +237,7 @@
         for (const card of guests.values()) card.remove();
         guests.clear();
       }
+      addEventListener("offline", leave);
       addEventListener("online", () => { if (!socket) { clearTimeout(retry); failures = 0; connect(); } });
       addEventListener("pagehide", leave);
       addEventListener("pageshow", connect);
