@@ -1,6 +1,52 @@
 // One behavior suite for the Worker, Bun and local try. The host supplies the identity and transport.
 import type { ActiveConfig } from "@kitshn/core/active-site";
 import { expect } from "vitest";
+import type { SiteData } from "../src/v3/shared/site-data.ts";
+
+/** Recreate the previous storage layout before opening a database with the new adapter. */
+export function removeUsageSchema(run: (statement: string) => void) {
+  for (const trigger of ["site_row_added", "site_row_removed", "site_upload_added", "site_upload_removed"])
+    run(`DROP TRIGGER ${trigger}`);
+  run("DROP TABLE site_usage");
+}
+
+export async function checkDiskQuotas(
+  open: () => Promise<{ data: SiteData; close(): Promise<void> | void }>,
+) {
+  const legacy = await open();
+  try {
+    removeUsageSchema((text) => legacy.data.sql.all(text));
+    legacy.data.sql.all("INSERT INTO rows VALUES ('items','old','{}',1,'a',1,1)");
+    legacy.data.sql.all("INSERT INTO uploads VALUES ('file','k','name','text/plain',5,'a',1)");
+  } finally {
+    await legacy.close();
+  }
+  const db = await open();
+  try {
+    const { data } = db;
+    const caller = { level: "use", principalId: "a" } as const;
+    const guard = { caller, read: "view", allow: "use" } as const;
+    const base = { collection: "items", guard, ifMatch: null, indexes: [] };
+    const count = () => data.sql.all("SELECT items FROM site_usage WHERE scope='items'")[0]?.["items"];
+    expect(data.writeRow({ ...base, change: { kind: "create", id: "second", data: {} } }).ok).toBe(true);
+    expect(count()).toBe(2);
+    expect(data.writeRow({ ...base, change: { kind: "delete", id: "second" } }).ok).toBe(true);
+    expect(count()).toBe(1);
+    expect(data.recordUpload({ ...data.getUpload("file")!, id: "second" }, 9)).toBe("quota");
+    expect(data.deleteUpload("file", "author", caller).ok).toBe(true);
+    expect(data.uploadStats()).toEqual({ count: 0, totalBytes: 0 });
+    const row = data.getRow("items", "old")!;
+    expect(data.importSite({ version: 1, rows: [row, { ...row, id: "added" }] })).toBeNull();
+    expect(count()).toBe(2);
+    data.sql.all("CREATE TRIGGER fail_restore BEFORE INSERT ON rows BEGIN SELECT RAISE(ABORT,'stop'); END");
+    expect(() => data.importSite({ version: 1, rows: [row] })).toThrow();
+    expect(count()).toBe(2);
+    expect(data.getRow("items", "added")).not.toBeNull();
+    expect(data.runQuery("SELECT * FROM site_usage", {})).toHaveProperty("problem");
+  } finally {
+    await db.close();
+  }
+}
 
 export const testConfig = {
   state: true,

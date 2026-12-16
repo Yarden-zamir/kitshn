@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { drainSubmissions } from "../src/v3/site/submissions.ts";
 import { MAX_ROWS_PER_COLLECTION, type RowWrite, type SiteUpload } from "@kitshn/core/active-site";
 import { MAX_UPLOADS, SiteData } from "../src/v3/shared/site-data.ts";
+import { removeUsageSchema } from "./site-conformance.ts";
 
 const caller = { level: "use", principalId: "writer" } as const;
 const create = (id: string, collection = "tasks"): RowWrite => ({
@@ -92,7 +93,7 @@ it("bounds the count and byte checks for a full upload directory", async () => {
 it("seeds old data once, tracks prior writers, and rolls back a failed write", async () => {
   await runInDurableObject(env.SITE_DO!.getByName("upgrade"), (_, { storage }) => {
     const { sql } = storage;
-    // A legacy writer doesn't know about usage. An uninitialized scope has no aggregate yet.
+    removeUsageSchema(sql.exec.bind(sql));
     sql.exec(
       `WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < ?)
       INSERT INTO rows SELECT 'tasks', 'old'||i, '{}', 1, 'writer', 1, 1 FROM ids`,
@@ -130,6 +131,7 @@ it("replaces only imported collections' accounting in the same transaction and r
     const { data, cost, clear } = measured(storage);
     expect(data.recordUpload(upload("saved", 5))).toBe("ok");
     expect(data.writeRow(create("old")).ok).toBe(true);
+    expect(data.writeRow(create("removed", "retired")).ok).toBe(true);
     const rows = Array.from({ length: 100 }, (_, i) => ({
       collection: "tasks",
       id: String(i),
@@ -142,7 +144,8 @@ it("replaces only imported collections' accounting in the same transaction and r
     clear();
     expect(data.importSite({ version: 1, rows })).toBeNull();
     // Three writes per row (table + two indexes). Only a constant number of tally writes.
-    expect(cost().writes).toBeLessThanOrEqual(3 * rows.length + 5);
+    expect(cost().writes).toBeLessThanOrEqual(3 * rows.length + 9);
+    expect(storage.sql.exec("SELECT items FROM site_usage WHERE scope='retired'").toArray()).toEqual([]);
     expect(data.importSite({ version: 1, kv: [] })).toBeNull();
     expect(data.uploadStats()).toEqual({ count: 1, totalBytes: 5 });
     const tally = () =>
@@ -169,11 +172,10 @@ it("accounts for the edge outbox and alarm separately from the collection", asyn
     const sample = await runInDurableObject(env.SITE_DO!.getByName(id), async (instance, { storage }) => {
       const sql = storage.sql,
         exec = sql.exec.bind(sql);
-      const measured = { writes: 0, outbox: 0, alarms: 0 };
+      const cursors: { outbox: boolean; cursor: { readonly rowsWritten: number } }[] = [];
       const trace = vi.spyOn(sql, "exec").mockImplementation((statement, ...args) => {
         const c = exec(statement, ...args);
-        measured.writes += c.rowsWritten;
-        if (statement.includes("site_outbox")) measured.outbox += c.rowsWritten;
+        cursors.push({ outbox: statement.includes("site_outbox"), cursor: c });
         return c;
       });
       // Simulate one burst before the first wake. Keep the event timestamp and its alarm identical.
@@ -185,7 +187,11 @@ it("accounts for the edge outbox and alarm separately from the collection", asyn
           if (!r.ok) throw new Error("early refusal");
         }
         await drainSubmissions(sql, async () => "ack", perSite);
-        measured.alarms = alarm.mock.calls.length;
+        const measured = { writes: 0, outbox: 0, alarms: alarm.mock.calls.length };
+        for (const { outbox, cursor } of cursors) {
+          measured.writes += cursor.rowsWritten;
+          if (outbox) measured.outbox += cursor.rowsWritten;
+        }
         return measured;
       } finally {
         alarm.mockRestore();
@@ -199,5 +205,5 @@ it("accounts for the edge outbox and alarm separately from the collection", asyn
   }
   expect(total.outbox).toBe(2 * sites * perSite);
   expect(total.alarms).toBe(sites);
-  expect(total.writes).toBeLessThanOrEqual(sites * (6 * perSite + 1));
+  expect(total.writes).toBe(sites * (6 * perSite + 1));
 });
