@@ -180,6 +180,16 @@ describe("the site plugin (a site on a machine)", () => {
     expect(await act()).toEqual({ ...release, socket: siteSocketOf(data, cardId) });
     expect((await get(data, "docs", "/other")).text).toBe("hello");
     expect(currentRelease(data, cardId)).toBe(release.revision);
+    const cleared = { ...release, revision: "20270101010102-cccc", manifestDigest: "c".repeat(64) };
+    const stage = await deploy(
+      host,
+      "docs",
+      { hostnames, release: cleared, previous: release.revision, spa: false },
+      await bundle({ "index.html": "hello" }),
+    );
+    expect(stage.status.code).toBe(0);
+    await host.call("site.activate_release", { ...context, input: cleared });
+    expect((await get(data, "docs", "/other")).status).toBe(404);
     await host.call("site.rollback", { ...context, input: { release: before } });
     expect((await get(data, "docs", "/other")).status).toBe(404);
     expect((await get(data, "docs", "/")).text).toBe("old");

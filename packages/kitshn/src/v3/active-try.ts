@@ -267,10 +267,14 @@ function serveLive(site: ActiveTrySite, viewer: LiveViewer, socket: Socket, key:
 }
 
 /** A Web `Request` of a Node request, with its body as a stream. */
-function webRequest(req: IncomingMessage, origin: string): Request {
+function webHeaders(req: IncomingMessage) {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers))
     if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+  return headers;
+}
+function webRequest(req: IncomingMessage, origin: string): Request {
+  const headers = webHeaders(req);
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
   return new Request(new URL(req.url ?? "/", origin).href, {
     method: req.method ?? "GET",
@@ -302,7 +306,9 @@ function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL, fallbac
         fallback &&
         answer.statusCode === 404 &&
         (req.method === "GET" || req.method === "HEAD") &&
-        siteNavigation(webRequest(req, upstream.origin))
+        req.url?.startsWith("/") &&
+        !req.url.startsWith("//") &&
+        siteNavigation({ url: upstream.origin + req.url, method: req.method, headers: webHeaders(req) })
       ) {
         answer.resume();
         res.writeHead(200, {

@@ -9,6 +9,9 @@ it("requires document navigation and keeps reserved and asset paths out of the f
       headers: new Headers({ accept: "text/html", ...headers }),
     });
   for (const path of [
+    "/",
+    "%2f",
+    "/app.js",
     "_kitshn",
     "%5fkitshn/unknown",
     "_uploads/item",

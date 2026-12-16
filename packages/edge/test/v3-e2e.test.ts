@@ -2040,7 +2040,13 @@ describe("hosts of the production Worker", () => {
     expect((await get("/tasks/1", {}, "POST")).status).toBe(405);
     for (const path of ["/app.js", "/assets/chunk", "/api/items", "/_uploads/a", "/_kitshn/missing"])
       expect((await get(path)).status, path).toBe(404);
-    expect((await get("/foo", { "sec-fetch-mode": "cors" })).status).toBe(404);
+    const miss = await get("/foo", { "sec-fetch-mode": "cors" });
+    expect(miss.status).toBe(404);
+    expect(miss.headers.get("vary")).toContain("Sec-Fetch-Mode");
+    expect(miss.headers.get("cache-control")).toBe("no-store");
+    expect(miss.headers.get("x-kitshn-release")).toBe("rev1");
+    expect(await (await get("/foo")).text()).toBe("shell.html");
+    for (const path of ["//", "/%2f"]) expect((await get(path)).status).toBe(404);
     const shell = await get("/tasks/1.2?a=b");
     expect(await shell.text()).toBe("shell.html");
     expect(shell.headers.get("x-kitshn-release")).toBe("rev1");

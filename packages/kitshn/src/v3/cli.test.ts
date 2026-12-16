@@ -593,6 +593,7 @@ describe("kitshn deploy", () => {
       },
     });
     expect(requests[1]?.input).not.toHaveProperty("manifest.active");
+    expect(requests[1]?.input).toHaveProperty("manifest.spa", false);
     expect(
       server.calls.filter((call) => call.path.startsWith("/op/release.")).map((call) => call.path),
     ).toEqual(Array(2).fill(["/op/release.deploy", "/op/release.upload", "/op/release.activate"]).flat());

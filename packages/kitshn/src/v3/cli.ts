@@ -1031,7 +1031,8 @@ async function deployApp(
         hostnames,
         runsOn: site.runsOn,
         active: site.active,
-        spa: site.spa,
+        // A recipe describes the whole release. Removing spa clears an earlier machine fallback.
+        spa: site.spa ?? false,
         autoindex: site.autoindex,
         headers: site.headers,
         commit: commitOf(dir, io.env),

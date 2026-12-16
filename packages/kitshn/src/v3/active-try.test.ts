@@ -45,7 +45,7 @@ const logs: string[] = [];
 
 beforeAll(async () => {
   upstream = createServer((req, res) => {
-    if (req.url?.startsWith("/missing")) res.statusCode = 404;
+    if (req.url?.startsWith("/missing") || req.url?.startsWith("//")) res.statusCode = 404;
     if (req.url === "/offline") res.statusCode = 503;
     res.end("<h1>static</h1>");
   });
@@ -92,7 +92,7 @@ it("previews document misses without hiding missing assets or upstream errors", 
     });
   expect(await visit("/missing/1.2?tab=a")).toEqual({ status: 200, body: "shell" });
   expect(await visit("/missing", "HEAD")).toEqual({ status: 200, body: "" });
-  expect((await visit("/missing.js")).status).toBe(404);
+  for (const path of ["/missing.js", "//", "//app.js"]) expect((await visit(path)).status).toBe(404);
   expect((await visit("/offline")).status).toBe(503);
   expect((await get("/missing")).status).toBe(404);
 });

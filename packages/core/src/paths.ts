@@ -36,7 +36,9 @@ export function siteNavigation(request: Pick<Request, "url" | "method" | "header
   if (request.method !== "GET" && request.method !== "HEAD") return false;
   let path: string;
   try {
-    path = decodeURIComponent(new URL(request.url).pathname.slice(1)).replace(/\/$/, "");
+    const decoded = decodeURIComponent(new URL(request.url).pathname.slice(1));
+    if (decoded.startsWith("/")) return false;
+    path = decoded.replace(/\/$/, "");
   } catch {
     return false;
   }
