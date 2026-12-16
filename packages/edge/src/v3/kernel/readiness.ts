@@ -324,12 +324,16 @@ export const readiness = (source: IntrospectSource) =>
         if (issue) return issue;
         if (workloadDriver(target) !== "site" || target.placeId !== PLACE_EDGE_ID)
           return answer("destination");
-        if (!call.input.path) return answer("path");
         try {
-          siteDestinations({
+          const sites = siteDestinations({
             cards: { get: (id) => graph.cards.get(id) ?? null },
             revision: (id) => activeSiteRevision(sql, id),
-          }).destination(cardId, call.input.path);
+          });
+          if (!call.input.path) {
+            sites.edgeSite(cardId);
+            return answer("path");
+          }
+          sites.destination(cardId, call.input.path);
         } catch (error) {
           if (error instanceof PluginError) return answer("destination");
           throw error;
@@ -340,9 +344,9 @@ export const readiness = (source: IntrospectSource) =>
       }
       if (call.op === "exec.run" || call.op === "exec.forward") {
         if (!isMachineCard(target)) return answer("machine");
-        if (call.op === "exec.forward" && call.input.port === undefined) return answer("port");
         const issue = access([{ ...cardTarget(cardId), level: execOps[call.op].level, op: call.op }]);
         if (issue) return issue;
+        if (call.op === "exec.forward" && call.input.port === undefined) return answer("port");
         const hosts = source.deployment();
         if (!hosts || typeof sessionUrls(cardId, "", hosts) === "string")
           return ownerAction("session-config", ["control"]);

@@ -31,10 +31,11 @@ function fixture(wires: Wire[] = [], pause = "off") {
     world([owner, ...wires], { cards: [site, card(PLACE_EDGE_ID, "private", { place: true })] }),
   );
   vi.spyOn(graph, "loadGraph").mockReturnValue(snapshot);
+  const heads: { revision: string }[] = [];
   const sql = {
     exec(query: string) {
       if (query.startsWith("SELECT value FROM meta")) return { toArray: () => [{ value: pause }] };
-      if (query.startsWith("SELECT revision FROM site_heads")) return { toArray: () => [] };
+      if (query.startsWith("SELECT revision FROM site_heads")) return { toArray: () => heads };
       throw new Error("Unexpected query");
     },
   } as unknown as SqlStorage;
@@ -85,6 +86,7 @@ function fixture(wires: Wire[] = [], pause = "off") {
     installed,
     machine,
     inspectRelease,
+    heads,
     disableStorage: () => {
       registry = createRegistry(plugins);
     },
@@ -230,6 +232,16 @@ describe("state.readiness", () => {
       reason: "stale-route",
       observedAt: 100,
       checkedAt: 60100,
+    });
+  });
+  it("checks access and immutable destinations before asking for a port or path", async () => {
+    const { check, heads } = fixture([wire("view", onCard("box"), "bob")]);
+    expect(await check({ op: forward.op, input: run.input }, "bob")).toMatchObject({
+      reason: "missing-access",
+    });
+    heads.push({ revision: "rev1" });
+    expect(await check({ op: publish.op, input: { cardId: "menu" } })).toMatchObject({
+      reason: "destination",
     });
   });
   it("validates paths with the write handler and rechecks binding availability", async () => {
