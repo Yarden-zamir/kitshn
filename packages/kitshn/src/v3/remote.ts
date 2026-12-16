@@ -134,6 +134,8 @@ export function githubMasked(client: OpClient, io: CliIo): OpClient {
 // ── Machines and cards ──────────────────────────────────────────────────────
 
 export interface Place {
+  readonly connection?: import("@kitshn/core/client").MachineConnection;
+  readonly checkAllowed?: boolean;
   readonly placeId: string;
   readonly name: string;
   readonly connected: boolean;
@@ -191,6 +193,7 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
   return {
     /** The Member id of the caller, or empty when the answer names none. */
     viewerId: text(viewer["memberId"]),
+    lockdown: state["pauseMode"] === "lockdown",
     viewerName: text(viewer["name"]),
     wireViews: list(state["cards"]).flatMap((card) =>
       list(card["wires"]).filter((wire) => wire["targetKind"] === "card" && wire["targetId"] === card["id"]),
@@ -200,6 +203,12 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
       placeId: text(place["placeId"]),
       name: text(place["name"]),
       connected: place["connected"] === true,
+      ...(isRecord(place["connection"])
+        ? {
+            connection: place["connection"] as unknown as import("@kitshn/core/client").MachineConnection,
+            checkAllowed: place["checkAllowed"] === true,
+          }
+        : {}),
       protocol: text(place["protocol"]),
       os: typeof place["os"] === "string" ? place["os"] : null,
     })),
@@ -293,6 +302,15 @@ async function cardOf(client: OpClient, target: string): Promise<string> {
  * token, so a run dials the relay with the OIDC token of the same `--server` origin that its ops use (K-811, K-1209).
  */
 export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
+  return (
+    (await availableSessionRoute(remote)) ??
+    fail(
+      `opening a Session needs KITSHN_TOKEN, or kitshn login as a person to ${new URL(remote.client.server).origin}.`,
+    )
+  );
+}
+
+export async function availableSessionRoute(remote: Remote): Promise<SessionRoute | null> {
   const { io } = remote;
   if (io.linkSocket !== undefined) return { kind: "link", socket: io.linkSocket };
   const token = serviceToken(io.env);
@@ -311,7 +329,7 @@ export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
   const origin = new URL(remote.client.server).origin;
   const sessions = liveToken((await remote.login.read(origin))?.sessions ?? null);
   if (sessions !== null) return { kind: "direct", headers: { [ACCESS_TOKEN_HEADER]: sessions } };
-  return fail(`opening a Session needs KITSHN_TOKEN, or kitshn login as a person to ${origin}.`);
+  return null;
 }
 
 /** The Pass of an answer, or a failure that names the op. */

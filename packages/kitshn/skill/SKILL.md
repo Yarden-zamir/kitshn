@@ -16,6 +16,7 @@ Identify the caller, target Card, environment, intended audience and result the 
 - **Unexpected manual step.** Trace the workflow from the affected person’s starting point. Check whether Kitshn can send the request or resume the operation. Preserve the person’s consent. If a product you maintain forces routine users through an avoidable workaround, fix the cause within scope. Otherwise record the failing step, intended experience, owner and decision needed.
 - **Missing access.** Check the effective Wires and the actual response. A refusal without an Ask leaves no pending approval. For a new grant to another Member, check for duplicates and specify the recipient, Card, rights and lifetime. If your Wire requires approval for `wire.set`, you can [propose the grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals) with `wireId: null` even beyond your own access. The approver must hold those rights. Replacing an existing Wire requires you to hold them yourself.
 - **Pending Ask.** Share the actual review link. Read `ask.read.nextAction`. On `followJob`, check that card and Job. On `verify` or missing guidance, inspect the target without resubmitting. Only the original client can continue on `retryExact` with the same input and artifact. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
+- **Machine connectivity.** Use `kitshn connection <machine> --json` to check the Session endpoint from the intended client. Treat stale results as unknown. A connected agent or successful stats read proves only the control link. Retry a route check without repeating the original command or transfer.
 - **Lost reply.** Check the [command receipt](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals), Job or release and the target. A write can succeed before the response is lost. Verify the effect before retrying.
 - **Verify the outcome.** Exercise the original action with the intended permissions. For an [external app](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md#connect-an-external-app), Kitshn enforces routing and grants. T3 handles OAuth. Check that a fresh connection finishes and the requested action works on the selected destination. Discovery and saved grants alone cannot establish that.
 
@@ -326,6 +327,7 @@ kitshn jobs stop box job-123
 
 | Task | Example |
 | --- | --- |
+| Check the Session route without executing a command | `kitshn connection box --json` |
 | Build a local folder remotely and copy back the result | `kitshn run box --sync --out dist -- make build` |
 | Open an SSH session with a short-lived certificate | `kitshn ssh box` |
 | Forward a loopback port or connect to a TCP card | `kitshn forward box 8080:8888` or `kitshn connect game` |
@@ -368,7 +370,7 @@ SSH is optional. `kitshn run` and `kitshn cp` work without it. For a shell you n
 2. Select the target OS. Copy the command to a private terminal on the target. The code works once for one hour. Keep it out of chat, logs and saved shell history.
 3. Run the command as the account that will run the daemon. Use a normal PowerShell window on Windows. Leave the dialog open to follow progress. The installer downloads the daemon, checks its checksum, registers the machine, installs the daemon and tunnel services and installs the agent skill.
 4. On the target, run `kitshn status`. On Linux or macOS, use `~/.local/bin/kitshn` if the shell cannot find it. On Windows, open a new PowerShell window.
-5. Wait for **Online** on the map. This confirms the daemon connection. From an authorized client, test the tunnel separately with `kitshn run box -- whoami`. Replace `box` with the machine name or card ID. Check that the result names the expected OS account.
+5. Wait for **Agent connected**. Open the machine and select **Check again** to check the Session relay from this browser. For terminal access, run `kitshn connection box` from the intended client. Replace `box` with the machine name or Card ID.
 
 The map command includes all install steps. With an existing daemon binary, `kitshn join <code> --server <address>` only registers the machine. Then run `kitshn service install` and `kitshn skill install` as the same user.
 
@@ -412,9 +414,9 @@ Open the connection page to remove one destination or withdraw the whole connect
 ### If setup stops
 
 - **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.
-- **You reset the machine key.** The map can show **Online** while `kitshn status` says `not connected`. Until the daemon proves its new key, it sends no status updates and receives no Jobs. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
+- **You reset the machine key.** The map can show **Legacy agent** while `kitshn status` says `not connected`. Until the daemon proves its new key, it sends no status updates and receives no Jobs. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
 - **Registered but offline.** Check `kitshn status` and `kitshn service logs` locally. If registration succeeded but service installation failed, run `kitshn service install` as the original user. Reuse the saved registration. A new join creates another machine.
-- **Online but commands fail.** Check the caller’s Wire, the Session details in `kitshn status` and the output of `kitshn service logs`. On Linux and macOS, also check `kitshn service logs --tunnel`. Windows keeps no tunnel log. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
+- **Agent connected but commands fail.** Check the caller’s Wire, the Session details in `kitshn status` and the output of `kitshn service logs`. On Linux and macOS, also check `kitshn service logs --tunnel`. Windows keeps no tunnel log. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
 - **The code expired or the reply was lost.** Check the map and local status before you request a new code. A machine card can exist even if the installer never received its credentials. Resolve any incomplete registration before you retry.
 
 ### Retire a machine

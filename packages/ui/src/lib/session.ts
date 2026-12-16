@@ -1,6 +1,7 @@
 // The browser side of a Session (docs/v3/architecture.md section 3): an op answers a Pass, and the page opens the
 // Worker proxy on its own origin (`/session?pass=…`), proves that it holds the key that the Pass names, and reads the
 // frames of the Job. `session.ts` of `@kitshn/core` holds the wire; this file holds what a browser does with it.
+import { startSessionObservation } from "./route-activity.ts";
 import type { SessionGrant } from "@kitshn/core/client";
 import {
   INITIAL_CREDIT_BYTES,
@@ -90,6 +91,7 @@ export interface SessionHandlers {
 }
 
 export interface SessionOptions {
+  readonly operation?: "session" | "transfer";
   /**
    * What the page sends on the stdin of the Job, once the Session is ready, within the credit that the machine grants;
    * a `close` follows its end. Missing: the page sends no stdin.
@@ -103,6 +105,7 @@ export interface SessionOptions {
 
 /** The stream of the Job in a Session; `dial` streams (TCP) are for the CLI. */
 const JOB_STREAM = 0;
+
 /** The most stdin bytes of one frame. */
 const STDIN_FRAME_BYTES = 32 * 1024;
 
@@ -116,6 +119,7 @@ export function openSession(
   handlers: SessionHandlers,
   options: SessionOptions = {},
 ): () => void {
+  const observe = startSessionObservation(grant.placeId, options.operation);
   const open = options.socket ?? ((url: string) => new WebSocket(url));
   const socket = open(relayUrl(options.location ?? window.location, grant.pass));
   socket.binaryType = "arraybuffer";
@@ -148,6 +152,8 @@ export function openSession(
   /** Ends once. `close`: the code that this side closes with; null when the socket closed already. */
   const finish = (end: SessionEnd | null, close: number | null) => {
     if (phase === "ended") return;
+    if (end?.kind === "closed" && (phase !== "ready" || end.why === "network" || end.why === "revoked"))
+      observe?.({ outcome: end.why === "revoked" ? "refused" : "unknown" });
     phase = "ended";
     wake();
     if (keepalive !== null) clearInterval(keepalive);
@@ -189,6 +195,7 @@ export function openSession(
     }
     if (phase === "proving" && parseHandshake(text, "ready") !== null) {
       phase = "ready";
+      observe?.({ outcome: "reached" });
       keepalive = setInterval(
         () => send(encodeFrame({ channel: "keepalive", stream: JOB_STREAM })),
         KEEPALIVE_MS,

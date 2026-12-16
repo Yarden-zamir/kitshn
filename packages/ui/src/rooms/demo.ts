@@ -721,6 +721,16 @@ export function demoRoomsSource({
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     recipeCards: Object.values(DEMO_RECIPE.current.cards) as CardId[],
+    connections: {
+      studio: {
+        agent: "connected",
+        generation: "demo",
+        lastSeen: Date.now(),
+        tunnel: { state: "ready", observedAt: Date.now() },
+      },
+      pi: { agent: "disconnected", generation: null, lastSeen: null, tunnel: null },
+      attic: { agent: "connected", generation: null, lastSeen: null, tunnel: null },
+    },
     cardHealth: demoHealth(Date.now()),
     siteReleases: {
       "trek-site": {
@@ -1212,6 +1222,7 @@ export function demoRoomsSource({
   };
 
   return {
+    checkRoute: async () => ({ outcome: "unavailable" }),
     load: async () => ({ ...snapshot, layout, recipeNeeds: demoRecipeNeeds(snapshot.graph) }),
     async saveLayout(next) {
       layout = next;

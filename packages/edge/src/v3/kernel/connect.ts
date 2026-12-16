@@ -73,6 +73,9 @@ import {
   SESSION_HOST_PREFIX,
   jsonSchemaProblem,
   sessionHostname,
+  disconnected,
+  type MachineConnection,
+  type TunnelReport,
   validateJsonSchema,
   type JsonSchema,
 } from "@kitshn/core";
@@ -183,7 +186,7 @@ export interface ExposureRules {
 /**
  * Why a card may not hold `hostname` on a tunnel, or null when it may: a DNS name inside the primary zone
  * (`*.<zone>`) or a further zone of `KITSHN_ZONES` (`<extra>` or `*.<extra>`, K-817) that is no host of kitshn.
- * `zone` null takes no hostname. `reserved` holds lowercase hosts.
+ * Without a primary zone only attached publishing domains qualify. `reserved` holds lowercase hosts.
  */
 export function tunnelHostProblem(
   hostname: string,
@@ -193,14 +196,15 @@ export function tunnelHostProblem(
 ): string | null {
   const host = hostname.toLowerCase();
   const inZone = zone?.toLowerCase() ?? null;
-  if (inZone === null) return "this kitshn names no zone, so it takes no tunnel exposure";
+  if (inZone === null && !extraZones.length)
+    return "this kitshn names no zone, so it takes no tunnel exposure";
   if (!HOSTNAME.test(host)) return `${host} is no DNS name`;
-  const inPrimary = host.endsWith(`.${inZone}`);
+  const inPrimary = inZone !== null && host.endsWith(`.${inZone}`);
   const inExtra = extraZones.some((extra) => {
     const z = extra.toLowerCase();
     return host === z || host.endsWith(`.${z}`);
   });
-  if (!inPrimary && !inExtra) return `${host} is not inside ${inZone}`;
+  if (!inPrimary && !inExtra) return `${host} is not inside ${inZone ?? "a publishing domain"}`;
   if (reserved.has(host)) return `${host} is a host of kitshn itself`;
   if (isSessionHost(host)) return `${host} is a session host of a machine (${SESSION_HOST_PREFIX}*)`;
   return null;
@@ -343,6 +347,7 @@ export function placeOfClient(
 
 /** How the daemon of a place is connected (`ConnectBridge.report`). */
 export interface MachineReport {
+  readonly connection?: MachineConnection;
   readonly protocol: "v3" | "legacy" | "offline";
   readonly version: string | null;
   /** The platform and architecture that the daemon reported, such as `win32 x64`. */
@@ -372,6 +377,9 @@ export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: 
 
 /** What a daemon socket keeps across hibernation. */
 interface Attachment {
+  readonly generation?: string;
+  readonly tunnel?: TunnelReport;
+  readonly lastSeen?: number;
   readonly placeId: CardId;
   readonly challenge: string;
   /**
@@ -431,6 +439,16 @@ function readUpdateAttempt(
     // A bare release string written by an older build has no job id.
   }
   return { release: raw, id: -1 };
+}
+
+function evidence(a: Attachment): MachineConnection {
+  return {
+    agent: a.phase === "v3" ? "connected" : "legacy",
+    generation: a.generation ?? null,
+    tunnel: a.tunnel ?? null,
+    ...(a.tunnel ? { tunnelAgeMs: Math.max(0, Date.now() - a.tunnel.observedAt) } : {}),
+    lastSeen: a.lastSeen ?? null,
+  };
 }
 
 const attachmentOf = (socket: WebSocket) => socket.deserializeAttachment() as Attachment | null;
@@ -588,7 +606,7 @@ export class ConnectBridge {
   } {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const attachment = attachmentOf(socket);
-      if (attachment !== null && attachment.phase !== "challenged")
+      if (socket.readyState === WebSocket.OPEN && attachment !== null && attachment.phase !== "challenged")
         return { online: true, version: attachment.version, os: attachment.os ?? null };
     }
     return { online: false, version: null, os: null };
@@ -604,24 +622,38 @@ export class ConnectBridge {
     return this.socketOf(placeId)?.attachment.user ?? null;
   }
 
-  /**
-   * How the daemon of a place is connected now, its version and the plugins that it reported. A keyless v3 daemon
-   * can appear online without any status report (K-1708).
-   */
+  // The last verified report is useful after disconnect. Hibernation may discard it. Never infer a timestamp.
+  private readonly seen = new Map<CardId, number>();
+  connection(placeId: CardId): MachineConnection {
+    for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
+      const a = attachmentOf(socket);
+      if (socket.readyState === WebSocket.OPEN && a && a.phase !== "challenged") return evidence(a);
+    }
+    return disconnected(this.seen.get(placeId) ?? null);
+  }
+  /** A keyless daemon can appear connected without any report (K-1708). */
   report(placeId: CardId): MachineReport {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const attachment = attachmentOf(socket);
-      if (attachment === null || attachment.phase === "challenged") continue;
+      if (socket.readyState !== WebSocket.OPEN || attachment === null || attachment.phase === "challenged")
+        continue;
       return attachment.phase === "v3"
         ? {
             protocol: "v3",
+            connection: evidence(attachment),
             version: attachment.version,
             os: attachment.os ?? null,
             plugins: attachment.plugins,
           }
-        : { protocol: "legacy", version: attachment.version, os: attachment.os ?? null, plugins: [] };
+        : {
+            protocol: "legacy",
+            connection: evidence(attachment),
+            version: attachment.version,
+            os: attachment.os ?? null,
+            plugins: [],
+          };
     }
-    return OFFLINE;
+    return { ...OFFLINE, connection: disconnected(this.seen.get(placeId) ?? null) };
   }
 
   /** The plugins that every connected v3 daemon reports, for the rules of external capabilities. */
@@ -669,7 +701,10 @@ export class ConnectBridge {
     server.serializeAttachment(attachment);
     send(server, { type: "challenge", challenge, fingerprint: place.key?.fingerprint ?? null });
     // K-1708: a keyless machine has no challenge to pass, so it counts as online once its socket opens.
-    if (attachment.phase === "keyless") this.cameOnline(place.placeId);
+    if (attachment.phase === "keyless") {
+      this.cameOnline(place.placeId);
+      this.publishConnection(attachment);
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -732,6 +767,7 @@ export class ConnectBridge {
     };
     socket.serializeAttachment(accepted);
     this.cameOnline(attachment.placeId);
+    this.publishConnection(accepted);
     const handshake = { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL } as const;
     if (accepted.phase !== "v3") return send(socket, handshake);
     const sshCaPublicKey = await this.sessions.sshCaPublicKey().catch((caError: unknown) => {
@@ -759,6 +795,15 @@ export class ConnectBridge {
     }
     // A Wire that went away, or a lockdown that began, while this daemon was away still closes its Sessions.
     this.closeSessions(graph(), Date.now(), attachment.placeId);
+  }
+
+  private publishConnection(attachment: Attachment) {
+    this.publish([
+      {
+        event: { type: "place.connection", placeId: attachment.placeId, connection: evidence(attachment) },
+        to: { card: attachment.placeId },
+      },
+    ]);
   }
 
   /** K-724: a daemon of another protocol, or one with no key, only reports its version and takes its update. */
@@ -796,9 +841,24 @@ export class ConnectBridge {
     switch (message.type) {
       case "answer":
         return refuse(socket, "A second answer.");
+      case "session-health": {
+        if (this.socketOf(attachment.placeId)?.socket !== socket || !attachment.generation) return;
+        const now = Date.now();
+        // The accepted socket orders frames even when the daemon clock steps back.
+        const next = {
+          ...attachment,
+          lastSeen: now,
+          tunnel: { state: message.sample.state, observedAt: now },
+        };
+        socket.serializeAttachment(next);
+        this.publishConnection(next);
+        return;
+      }
       case "status": {
         const nextBase = {
           ...attachment,
+          lastSeen: Date.now(),
+          ...(message.generation && !attachment.generation ? { generation: message.generation } : {}),
           version: message.version,
           os: message.os,
           user: message.user ?? null,
@@ -831,6 +891,7 @@ export class ConnectBridge {
               type: "place.status",
               placeId: attachment.placeId,
               status: {
+                connection: evidence(nextBase),
                 version: message.version,
                 os: message.os,
                 plugins: message.plugins.map((plugin) => plugin.plugin),
@@ -1199,6 +1260,7 @@ export class ConnectBridge {
     if (others.length > 0) return;
     // A socket that never passed the challenge was never online, so its close starts no offline episode.
     if (attachment.phase !== "challenged") {
+      if (attachment.lastSeen) this.seen.set(attachment.placeId, attachment.lastSeen);
       this.wentOffline(attachment.placeId);
       this.publish([
         {
@@ -1797,7 +1859,7 @@ export class ConnectBridge {
       if (target === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
       checkActions(graph, caller, target, actions, Date.now(), {
         hosts: [...this.reservedHosts()],
-        zones: [this.config.zone ?? "", ...(this.config.extraZones ?? [])],
+        zones: [this.config.zone ?? "", ...(this.config.extraZones ?? [])].filter(Boolean),
       });
     }
     // K-906: the caller never names the group; the Worker sets it only for a preview card.

@@ -58,6 +58,11 @@ const coverage: Record<string, Coverage> = {
     "Match the card, provider and timestamps to the event.",
     "Live output and line limits depend on the provider.",
   ],
+  "app:connection": [
+    "Checks one Session endpoint without starting a Job.",
+    "Read agent status, tunnel sample time and the result for this route.",
+    "A route check cannot prove command permission or application health.",
+  ],
   "app:stats": [
     "Reads recorded resource usage.",
     "Check the card, sample times and window.",

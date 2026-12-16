@@ -49,6 +49,7 @@ export type PreviewLimitMode = (typeof PREVIEW_LIMIT_MODES)[number];
  * is null when the daemon tells nothing of SSH (an older daemon). Not part of `/api/state`.
  */
 export interface PlaceLive {
+  readonly connection?: import("./connectivity.ts").MachineConnection;
   readonly version: string;
   readonly os: string;
   readonly plugins: readonly string[];
