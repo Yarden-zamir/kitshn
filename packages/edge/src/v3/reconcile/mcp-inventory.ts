@@ -33,9 +33,12 @@ export async function mcpInventory(token: string, account: string, budget: numbe
         (total !== undefined && total !== count) ||
         rows.length !== (page - 1) * size ||
         result.length !== Math.min(size, count - rows.length) ||
-        (info.total_pages !== Math.ceil(count / size) && !(count === 0 && info.total_pages === 1))
+        (info.total_pages !== undefined &&
+          info.total_pages !== Math.ceil(count / size) &&
+          !(count === 0 && info.total_pages === 1))
       )
         return null;
+      if (Math.ceil(count / size) - page + (collection === "apps" ? 1 : 0) > limit - calls) return null;
       total = count;
       for (const row of result) {
         if (typeof row?.id !== "string" || !row.id || ids.has(row.id)) return null;

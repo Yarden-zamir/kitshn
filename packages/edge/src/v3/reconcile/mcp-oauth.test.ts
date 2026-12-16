@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcile } from "./engine.ts";
-import { partitionMcpStore, planMcpOAuth } from "./mcp-oauth.ts";
+import { partitionMcpStore, planMcpOAuth, retireMissingMcpRows } from "./mcp-oauth.ts";
 import { FakeCloudflare, MemoryStore, T0, plan, wire, world } from "./testkit.ts";
 
 const host = "kitshn.example.com";
@@ -263,4 +263,108 @@ it("holds managed rows during ordinary cleanup and preserves unrelated rows on O
   expect(() => ordinary.put(managed[0]!)).toThrow("scope");
   await reconcile({ desired: [], client, store: oauth, now: T0 });
   expect([...store.rows.values()]).toEqual([peer]);
+});
+
+it("handles mixed Access accounts without skipping public destinations or policy links", () => {
+  const peers = [
+    { id: "warp", type: "warp" },
+    { id: "bookmark", type: "bookmark", domain: "https://docs.example.org" },
+    { id: "private", type: "infra", destinations: [{ type: "private", hostname: "internal" }] },
+    { id: "saas", type: "saas" },
+    { ...foreign, domain: "other.example.org:8443" },
+  ];
+  const listing = (extra: unknown[] = []) =>
+    inventory(
+      [
+        admin(host.toUpperCase()),
+        { ...app, domain: host.toUpperCase() + paths[0], destinations: destinations(host.toUpperCase()) },
+        ...peers,
+        ...extra,
+      ],
+      [policy],
+    );
+  for (const ownerEnabled of [true, false]) {
+    const request = { ...input, ownerEnabled, applied };
+    expect(planMcpOAuth({ ...request, inventory: listing() }).status).toBe("planned");
+    expect(
+      planMcpOAuth({ ...request, inventory: listing([{ type: "warp", id: "peer", policies: [policy] }]) })
+        .status,
+    ).toBe("blocked");
+  }
+  for (const uri of ["https://" + host + "/oauth", host + ":443/oauth/token"])
+    expect(
+      planMcpOAuth({
+        ...input,
+        applied,
+        inventory: listing([{ id: "peer", type: "infra", destinations: [{ type: "public", uri }] }]),
+      }).status,
+    ).toBe("blocked");
+});
+
+it("accepts the recorded previous host only and never accepts mixed or unrecorded destinations", () => {
+  const next = "kitshn.account.workers.dev";
+  const move = {
+    ...input,
+    adminHost: next,
+    applied: { ...applied, host },
+    inventory: inventory([admin(next), app], [policy]),
+  };
+  expect(planMcpOAuth(move)).toEqual(
+    planMcpOAuth({ ...input, adminHost: next, inventory: inventory([admin(next)]) }),
+  );
+  expect(planMcpOAuth({ ...move, pauseMode: "lockdown" })).toEqual({ status: "planned", objects: [] });
+  expect(planMcpOAuth({ ...move, applied }).status).toBe("blocked");
+  expect(
+    planMcpOAuth({
+      ...move,
+      inventory: inventory([admin(next), { ...app, domain: next + paths[0] }], [policy]),
+    }).status,
+  ).toBe("blocked");
+});
+it("identifies only confirmed missing rows after an interrupted delete", () => {
+  for (const ownerEnabled of [true, false]) {
+    const request = { ...input, ownerEnabled, applied };
+    expect(planMcpOAuth({ ...request, inventory: inventory([admin()], [policy]) })).toMatchObject({
+      status: "planned",
+      absent: { app: "app" },
+    });
+    expect(planMcpOAuth({ ...request, inventory: inventory([admin()]) })).toMatchObject({
+      status: "planned",
+      absent: applied,
+    });
+    expect(
+      planMcpOAuth({ ...request, inventory: inventory([admin(), { ...app, id: "replacement" }], [policy]) })
+        .status,
+    ).toBe("blocked");
+  }
+});
+
+it("recovers a missing workers.dev app without deleting it or touching a newer policy", async () => {
+  const domain = "kitshn.account.workers.dev";
+  const request = { ...input, adminHost: domain, inventory: inventory([admin(domain)]) };
+  const raw = new MemoryStore();
+  const { ordinary, oauth } = partitionMcpStore(raw);
+  ordinary.get = () => null;
+  ordinary.list = () => [];
+  const client = new FakeCloudflare();
+  const first = planMcpOAuth(request);
+  if (first.status === "blocked") throw new Error(first.reason);
+  await reconcile({ desired: first.objects, store: oauth, client, now: T0 });
+  client.take();
+  const id = (kind: string) => (oauth.list(kind)[0]!.applied as { id: string }).id;
+  const ids = { app: id("access_app"), policy: id("access_policy") };
+  const stale = planMcpOAuth({ ...request, applied: { ...ids, policy: "old" } });
+  if (stale.status === "blocked") throw new Error(stale.reason);
+  expect(retireMissingMcpRows(oauth, stale)).toBe(false);
+  expect(id("access_app")).toBe(ids.app);
+  const retry = planMcpOAuth({
+    ...request,
+    applied: ids,
+    inventory: inventory([admin(domain)], [{ ...policy, id: ids.policy }]),
+  });
+  if (retry.status === "blocked") throw new Error(retry.reason);
+  expect(retireMissingMcpRows(oauth, retry)).toBe(true);
+  await reconcile({ desired: retry.objects, store: oauth, client, now: T0 });
+  expect(client.calls).toEqual([expect.objectContaining({ op: "put", kind: "access_app", id: null })]);
+  expect(id("access_policy")).toBe(ids.policy);
 });

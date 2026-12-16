@@ -48,6 +48,18 @@ it.each([
 it("never spends the rest of the run on a partial inventory", async () => {
   const get = pages(page("a", 1, 2), page("b", 2, 2), page("policy"));
   expect(await mcpInventory("test", "account", 1)).toEqual({ calls: 0, inventory: null });
-  expect(await mcpInventory("test", "account", 2)).toEqual({ calls: 2, inventory: null });
-  expect(get).toHaveBeenCalledTimes(2);
+  expect(await mcpInventory("test", "account", 2)).toEqual({ calls: 1, inventory: null });
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("derives page count when omitted but rejects contradictory totals", async () => {
+  const first = page("a", 1, 2);
+  pages(
+    { ...first, result_info: { ...first.result_info, total_pages: undefined } },
+    page("b", 2, 2),
+    page("p"),
+    { ...first, result_info: { ...first.result_info, total_pages: 1 } },
+  );
+  expect((await mcpInventory("test", "account", 3)).inventory?.listing.apps).toHaveLength(2);
+  expect((await mcpInventory("test", "account", 3)).inventory).toBeNull();
 });
