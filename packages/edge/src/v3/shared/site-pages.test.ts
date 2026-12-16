@@ -135,3 +135,17 @@ it("issues site-specific cursors lazily and keeps the signing key private", () =
   expect(b.data.runQuery("SELECT * FROM site_import_epoch", {})).toHaveProperty("problem");
   expect(a.list().cursor).toBe(cursor);
 });
+
+it("resumes on an older field index, including after rolled-back index creation", () => {
+  const { data, add, list } = board();
+  for (const id of ["1", "2", "3", "4"]) add(id, Number(id));
+  const indexes = ["rank"];
+  const { cursor } = list({ indexes });
+  const resume = () => list({ indexes, cursor }).rows.map((row) => row.id);
+  data.sql.all("DROP INDEX idx_rows_72616e6b");
+  expect(resume()).toEqual(["3", "4"]);
+  data.sql.all("DROP INDEX idx_rows_72616e6b");
+  data.sql.all("CREATE INDEX idx_rows_72616e6b ON rows(collection,json_extract(data_json, '$.rank'))");
+  expect(resume()).toEqual(["3", "4"]);
+  expect(data.sql.all("PRAGMA index_info(idx_rows_72616e6b)")).toHaveLength(2);
+});

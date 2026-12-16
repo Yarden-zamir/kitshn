@@ -211,6 +211,10 @@ const uploadOf = (record: UploadRecord): SiteUpload => ({
 
 type KvRow = { value_json: string; version: number; updated_at: number; updated_by: string | null };
 
+function fieldIndex(field: string) {
+  return "idx_rows_" + [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+}
+
 const bindable = (value: SqlParam): string | number | null =>
   typeof value === "boolean" ? (value ? 1 : 0) : value;
 
@@ -343,12 +347,12 @@ export class SiteData {
    * One expression index per declared field, shared by every collection (`collection` leads it). Known limit: an index
    * that a config no longer declares stays until the site is purged; revisit if index storage matters.
    */
-  #ensureIndexes(fields: readonly string[]): void {
+  #ensureIndexes(fields: readonly string[], required?: string): void {
     for (const field of fields) {
-      if (this.#indexed.has(field)) continue;
-      const name = [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+      // A surrounding write can roll back DDL without rolling back the in-memory cache.
+      if (field !== required && this.#indexed.has(field)) continue;
       this.sql.all(
-        `CREATE INDEX IF NOT EXISTS idx_rows_${name} ON rows (collection, ${fieldSql(field)}, id)`,
+        `CREATE INDEX IF NOT EXISTS ${fieldIndex(field)} ON rows (collection, ${fieldSql(field)}, id)`,
       );
       this.#indexed.add(field);
     }
@@ -388,7 +392,12 @@ export class SiteData {
       lookup: (id) => this.getRow(query.collection, id),
     });
     if ("problem" in page) return page;
-    this.#ensureIndexes(query.indexes);
+    const by = query.sort.by;
+    const required =
+      query.cursor !== null && typeof by === "object" && query.indexes.includes(by.field)
+        ? by.field
+        : undefined;
+    this.#ensureIndexes(query.indexes, required);
     const where = ["collection = ?"];
     const bindings: (string | number | null)[] = [query.collection];
     if (query.scope === "own") {
@@ -417,10 +426,13 @@ export class SiteData {
     const rows: SiteRow[] = [];
     let pageBytes = 0;
     let more = false;
+    // On older two-column expression indexes SQLite prefers an ID scan to sorting
+    // the few equal keys. A second filter index can cause the same full-page rescan.
+    const source = required === undefined ? "rows" : `rows INDEXED BY ${fieldIndex(required)}`;
     ranges: for (const range of page.ranges) {
       const conditions = range.after ? [...where, range.after] : where;
       const records = this.sql.iterate(
-        `SELECT * FROM rows WHERE ${conditions.join(" AND ")} ORDER BY ${range.orderBy} LIMIT ?`,
+        `SELECT * FROM ${source} WHERE ${conditions.join(" AND ")} ORDER BY ${range.orderBy} LIMIT ?`,
         ...bindings,
         ...range.bindings,
         query.limit + 1 - rows.length,

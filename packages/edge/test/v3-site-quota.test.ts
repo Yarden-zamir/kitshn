@@ -216,38 +216,58 @@ it("accounts for the edge outbox and alarm separately from the collection", asyn
   expect(total.writes).toBe(sites * (6 * perSite + 1));
 });
 
-it("seeks through indexed ranks, ties and missing fields in both directions", async () => {
-  await runInDurableObject(env.SITE_DO!.getByName("page-cost"), (_, { storage }) => {
-    const { data, cost, clear } = measured(storage);
-    const n = 10000;
-    storage.sql.exec(
-      `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?)
-      INSERT INTO rows SELECT 'tasks',printf('%05d',i),json_object('rank',CASE WHEN i>2000 THEN i/100 END),1,'writer',1,1 FROM c`,
-      n,
-    );
-    for (const dir of ["asc", "desc"] as const) {
-      clear();
-      let cursor: string | null = null;
-      let seen = 0;
-      do {
-        const result = data.listRows({
+it.each(["legacy", "fresh", "filtered"])(
+  "seeks through %s indexed ranks in both directions",
+  async (variant) => {
+    await runInDurableObject(env.SITE_DO!.getByName("page-cost-" + variant), (_, { storage }) => {
+      const { data, cost, clear } = measured(storage);
+      const n = 10000;
+      storage.sql.exec(
+        `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?)
+      INSERT INTO rows SELECT 'tasks',printf('%05d',i),json_object('rank',CASE WHEN ? THEN i WHEN i>2000 THEN i/100 END, 'open',1),1,'writer',1,1 FROM c`,
+        n,
+        variant === "legacy" ? 1 : 0,
+      );
+      if (variant === "legacy")
+        storage.sql.exec(
+          "CREATE INDEX idx_rows_72616e6b ON rows(collection, json_extract(data_json, '$.rank'))",
+        );
+      if (variant === "filtered")
+        data.listRows({
           collection: "tasks",
           scope: "all",
           principalId: null,
           where: [],
-          indexes: ["rank"],
-          sort: { by: { field: "rank" }, dir },
-          limit: 50,
-          cursor,
+          indexes: ["rank", "open"],
+          sort: { by: "createdAt", dir: "asc" },
+          limit: 1,
+          cursor: null,
         });
-        if ("problem" in result) throw Error(result.problem);
-        seen += result.rows.length;
-        cursor = result.cursor;
-      } while (cursor && seen <= n);
-      expect(seen).toBe(n);
-      const reads = cost().reads;
-      expect(reads).toBeGreaterThanOrEqual(n);
-      expect(reads).toBeLessThan(5 * n);
-    }
-  });
-});
+      for (const dir of ["asc", "desc"] as const) {
+        clear();
+        let cursor: string | null = null;
+        let seen = 0;
+        do {
+          const result = data.listRows({
+            collection: "tasks",
+            scope: "all",
+            principalId: null,
+            where: variant === "filtered" ? [{ field: "open", value: true }] : [],
+            indexes: variant === "filtered" ? ["rank", "open"] : ["rank"],
+            sort: { by: { field: "rank" }, dir },
+            limit: 50,
+            cursor,
+          });
+          if ("problem" in result) throw Error(result.problem);
+          seen += result.rows.length;
+          cursor = result.cursor;
+        } while (cursor && seen <= n);
+        expect(seen).toBe(n);
+        const reads = cost().reads;
+        if (variant === "legacy") expect(cost().writes).toBe(dir === "asc" ? 1 : 0);
+        expect(reads).toBeGreaterThanOrEqual(n);
+        expect(reads).toBeLessThan(5 * n);
+      }
+    });
+  },
+);
