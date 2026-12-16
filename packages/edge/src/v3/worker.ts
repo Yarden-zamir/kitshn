@@ -337,7 +337,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   pauseModeOf(sql) === "lockdown",
                   Date.now(),
                 ),
-              memberExists: (memberId) => loadGraph(sql).members.has(memberId as MemberId),
+              graph: () => loadGraph(sql),
               configure: (cardId, active, memberId, authorize) =>
                 this.configureSite(cardId, active, memberId, authorize),
             }))(env.SITE_DO),

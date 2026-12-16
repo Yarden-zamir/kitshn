@@ -1249,6 +1249,26 @@ describe("an Active Site hook", () => {
       );
       return (await response.json()) as OpBody;
     };
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: "app-config",
+        who: leaves.bob,
+        level: "use",
+        ops: ["site.configure"],
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const input = { cardId: siteId, active: { hooks: { ping: toApp("app-config") } } };
+    const denied = await asBob("site.configure", input);
+    expect(denied.error?.message).toContain("site.hook");
+    await wire("app-config", leaves.bob, "use");
+    expect((await asBob("site.configure", input)).ok).toBe(true);
     expect(
       (await asBob("card.set_capability", { cardId: siteId, capability: "data", config: forgedActive })).error
         ?.code,

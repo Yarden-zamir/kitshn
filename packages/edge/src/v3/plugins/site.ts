@@ -1,7 +1,15 @@
 // The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
 // read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
-import { PLACE_EDGE_ID, atLeast, higherLevel, type CardId, type Level, type MemberId } from "@kitshn/core";
+import {
+  PLACE_EDGE_ID,
+  atLeast,
+  higherLevel,
+  type CardId,
+  type Graph,
+  type Level,
+  type MemberId,
+} from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
 import { configureNeeds, siteGrants } from "./site-config.ts";
@@ -56,8 +64,8 @@ export interface SiteConfig {
   readonly principalOf: (memberId: MemberId) => string | null;
   /** The highest full level of a caller leaf on a card (as `/_kitshn/me` shows it), or null with none. */
   readonly levelOf: (cardId: CardId, memberId: MemberId, passkey: boolean) => Level | null;
-  /** Whether a Member exists, for the recipients of `notify`. */
-  readonly memberExists: (memberId: string) => boolean;
+  /** Read current membership and unattended hook permissions before committing. */
+  readonly graph: () => Graph;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (
     cardId: CardId,

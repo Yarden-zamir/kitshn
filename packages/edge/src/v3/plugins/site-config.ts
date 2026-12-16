@@ -1,5 +1,13 @@
-import { cardTarget, secretReadOp, type CardId, type MemberId } from "@kitshn/core";
-import { hookStores, hookTargetCards, inboundStore, type ActiveConfig } from "@kitshn/core/active-site";
+import { cardTarget, secretReadOp, type CardId, type Graph, type MemberId } from "@kitshn/core";
+import {
+  grantUses,
+  grantReadsSecret,
+  HOOK_TARGET_OP,
+  hookStores,
+  hookTargetCards,
+  inboundStore,
+  type ActiveConfig,
+} from "@kitshn/core/active-site";
 import { PluginError, type CardReader, type Need } from "./contract.ts";
 /**
  * What configuring needs besides `control` on the site: `use` on every card that a hook calls and on the card of every
@@ -29,15 +37,18 @@ export function configureNeeds(input: { readonly cardId: CardId; readonly active
   return needs;
 }
 
-export function siteGrants(config: {
-  readonly cards: CardReader;
-  readonly memberExists: (memberId: string) => boolean;
-}) {
+export function siteGrants(config: { readonly cards: CardReader; readonly graph: () => Graph }) {
   /**
    * The checks that the schema cannot make: each target card and store exists (and is no site-to-itself loop), then
    * every hook records the caller as its grant.
    */
-  return function withGrants(cardId: CardId, active: ActiveConfig, memberId: MemberId): ActiveConfig {
+  return function withGrants(
+    cardId: CardId,
+    active: ActiveConfig,
+    memberId: MemberId,
+    snapshot?: Graph,
+  ): ActiveConfig {
+    const graph = () => (snapshot ??= config.graph());
     const isStore = (storeId: string) => config.cards.get(storeId as CardId) !== null;
     const ops: Record<string, NonNullable<ActiveConfig["ops"]>[string]> = {};
     for (const [name, button] of Object.entries(active.ops ?? {})) {
@@ -70,7 +81,7 @@ export function siteGrants(config: {
       inbound[name] = { ...each, grantedBy: memberId };
     }
     for (const recipient of active.notify?.recipients ?? [])
-      if (!config.memberExists(recipient))
+      if (!graph().members.has(recipient as MemberId))
         throw new PluginError("not-found", `The notify recipient ${recipient} is no Member.`);
     for (const [name, cron] of Object.entries(active.crons ?? {}))
       if (!Object.hasOwn(active.hooks ?? {}, cron.hook))
@@ -84,28 +95,41 @@ export function siteGrants(config: {
       ...(active.inbound === undefined ? {} : { inbound }),
     };
     if (granted.hooks === undefined) return granted;
-    return { ...granted, hooks: withHookGrants(cardId, granted.hooks, memberId) };
+    return { ...granted, hooks: withHookGrants(cardId, granted.hooks, memberId, graph()) };
   };
 
   function withHookGrants(
     cardId: CardId,
     given: NonNullable<ActiveConfig["hooks"]>,
     memberId: MemberId,
+    graph: Graph,
   ): NonNullable<ActiveConfig["hooks"]> {
+    const now = Date.now();
     const hooks: Record<string, (typeof given)[string]> = {};
     for (const [name, hook] of Object.entries(given)) {
       if (hook.target.kind === "card") {
         if (hook.target.cardId === cardId)
           throw new PluginError("invalid", `The hook ${name} calls the site itself.`);
-        if (config.cards.get(hook.target.cardId as CardId) === null)
+        if (!graph.cards.has(hook.target.cardId as CardId))
           throw new PluginError(
             "not-found",
             `The hook ${name} calls ${hook.target.cardId}, which does not exist.`,
           );
+        if (!grantUses(graph, memberId, hook.target.cardId, HOOK_TARGET_OP, now))
+          throw new PluginError(
+            "refused",
+            `Hook ${name} needs use for site.hook on ${hook.target.cardId} without an Ask or passkey.`,
+          );
       }
-      for (const ref of hookStores(hook))
-        if (config.cards.get(ref.storeId as CardId) === null)
+      for (const ref of hookStores(hook)) {
+        if (!graph.cards.has(ref.storeId as CardId))
           throw new PluginError("invalid", `The hook ${name} reads ${ref.storeId}, which is no card.`);
+        if (!grantReadsSecret(graph, memberId, ref, now))
+          throw new PluginError(
+            "refused",
+            `Hook ${name} needs permission to read ${ref.key} of ${ref.storeId} without an Ask or passkey.`,
+          );
+      }
       hooks[name] = { ...hook, grantedBy: memberId };
     }
     return hooks;
