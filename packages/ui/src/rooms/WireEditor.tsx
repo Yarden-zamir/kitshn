@@ -174,10 +174,12 @@ function MemberChoices({
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE);
   const crowded = members.length > PAGE;
-  const [collapsed, setCollapsed] = useState(selected !== null);
+  const [collapsed, setCollapsed] = useState<"initial" | "picked" | false>(
+    selected !== null ? "initial" : false,
+  );
   const select = (id: MemberId) => {
     choose(id);
-    setCollapsed(true);
+    setCollapsed("picked");
   };
   const needle = query.trim().toLowerCase();
   const matches = members.filter((m) =>
@@ -208,7 +210,7 @@ function MemberChoices({
     return (
       <>
         {choice(current)}
-        <Button size="sm" onClick={() => setCollapsed(false)}>
+        <Button size="sm" autoFocus={collapsed === "picked"} onClick={() => setCollapsed(false)}>
           Change {graph ? "recipient" : "approver"}
         </Button>
       </>
