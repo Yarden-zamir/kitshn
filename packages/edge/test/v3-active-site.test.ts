@@ -1234,6 +1234,51 @@ describe("an Active Site collection", () => {
       expect((await visit(host, `/_kitshn/data/items?${bad}`, null)).status, bad).toBe(400);
   });
 
+  it("keeps an agent's total scoped to all matching rows while paging past intervening changes", async () => {
+    const { cardId, host, emails } = await board("page-total", {
+      collections: { items: { rules: { read: "author" } } },
+    });
+    const list = (cursor?: string) =>
+      op("site.rows_list", {
+        cardId,
+        collection: "items",
+        where: { done: false },
+        sort: "data.rank",
+        dir: "asc",
+        limit: 2,
+        includeTotal: true,
+        ...(cursor ? { cursor } : {}),
+      });
+    const add = (rank: number, done = false) =>
+      op("site.rows_mutate", {
+        cardId,
+        collection: "items",
+        action: "create",
+        id: "row" + rank,
+        data: { rank, done },
+      });
+    for (const rank of [1, 2, 3, 4]) expect((await add(rank)).ok).toBe(true);
+    await add(5, true);
+    expect(
+      (await write(host, "/_kitshn/data/items", emails.ana, "POST", { rank: 0, done: false })).status,
+    ).toBe(201);
+    const first = await list();
+    expect(first.data).toMatchObject({ total: 4, rows: [{ id: "row1" }, { id: "row2" }] });
+    const cursor = String(first.data!["cursor"]);
+    await add(0);
+    expect((await list(cursor)).data).toMatchObject({
+      total: 5,
+      rows: [{ id: "row3" }, { id: "row4" }],
+      cursor: null,
+    });
+    for (const id of ["row1", "row2", "row3", "row4"])
+      expect((await op("site.rows_mutate", { cardId, collection: "items", action: "delete", id })).ok).toBe(
+        true,
+      );
+    expect((await list(cursor)).data).toEqual({ total: 1, rows: [], cursor: null });
+    expect((await list(btoa("o:2"))).error?.message).toMatch(/restart/i);
+  });
+
   it("keeps author rows to their author, in lists, reads and live events", async () => {
     const { host, emails } = await board("rows-author", {
       live: true,

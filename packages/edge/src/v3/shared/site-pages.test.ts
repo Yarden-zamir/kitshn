@@ -1,0 +1,125 @@
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it } from "vitest";
+import { MAX_ROW_CURSOR_LENGTH, MAX_VALUE_BYTES, type RowListQuery } from "@kitshn/core/active-site";
+import { MAX_PAGE_BYTES, SiteData } from "./site-data.ts";
+
+const defaults: RowListQuery = {
+  collection: "work",
+  principalId: "a",
+  scope: "all",
+  where: [],
+  sort: { by: { field: "rank" }, dir: "asc" },
+  limit: 2,
+  cursor: null,
+  indexes: [],
+};
+const databases: DatabaseSync[] = [];
+afterEach(() => {
+  for (const db of databases.splice(0)) db.close();
+});
+
+function board() {
+  const db = new DatabaseSync(":memory:");
+  databases.push(db);
+  const data = new SiteData(
+    {
+      all: (sql, ...params) => db.prepare(sql).all(...params) as never,
+      iterate: (sql, ...params) => db.prepare(sql).iterate(...params) as never,
+      transaction: (body) => {
+        db.exec("BEGIN");
+        try {
+          body();
+          db.exec("COMMIT");
+        } catch (e) {
+          db.exec("ROLLBACK");
+          throw e;
+        }
+      },
+    },
+    () => [],
+  );
+  const list = (options: Partial<RowListQuery> = {}) => {
+    const result = data.listRows({ ...defaults, ...options });
+    if ("problem" in result) throw Error(result.problem);
+    return result;
+  };
+  const add = (id: string, rank: string | number, author = "a", done = false) => {
+    const result = data.writeRow({
+      collection: "work",
+      indexes: [],
+      guard: { caller: { level: "use", principalId: author }, read: "view", allow: "use" },
+      ifMatch: null,
+      change: { kind: "create", id, data: { rank, done } },
+    });
+    if (!result.ok) throw Error(result.reason);
+  };
+  return { data, list, add, remove: (id: string) => db.prepare("DELETE FROM rows WHERE id=?").run(id) };
+}
+
+it("continues after the last returned value when earlier rows appear or disappear", () => {
+  const { list, add, remove } = board();
+  for (let i = 1; i <= 4; i++) add(String(i), i);
+  const initial = list();
+  expect(initial).not.toHaveProperty("total");
+  add("new", 0);
+  const remaining = () => list({ cursor: initial.cursor, includeTotal: true });
+  expect(remaining()).toMatchObject({ rows: [{ id: "3" }, { id: "4" }], total: 5, cursor: null });
+  remove("1");
+  remove("new");
+  expect(remaining()).toMatchObject({ rows: [{ id: "3" }, { id: "4" }], total: 3, cursor: null });
+  remove("3");
+  remove("4");
+  expect(remaining()).toEqual({ rows: [], total: 1, cursor: null });
+});
+
+it("applies author and filter rules before counting, including an empty page", () => {
+  const { list, add } = board();
+  add("mine", 1);
+  add("other", 2, "b");
+  add("closed", 3, "a", true);
+  const options = { includeTotal: true, where: [{ field: "done", value: false }], scope: "own" } as const;
+  expect(list(options)).toMatchObject({ total: 1, rows: [{ id: "mine" }] });
+  expect(list({ ...options, principalId: "b" })).toMatchObject({ total: 1, rows: [{ id: "other" }] });
+  for (const principalId of [null, "c"])
+    expect(list({ ...options, principalId })).toEqual({ total: 0, rows: [], cursor: null });
+});
+
+it("shortens a page at its byte budget with a bounded cursor, and rejects a changed oversized boundary", () => {
+  const { add, list, remove } = board();
+  const count = 1 + Math.ceil(MAX_PAGE_BYTES / MAX_VALUE_BYTES);
+  for (let i = 0; i < count; i++) add(String(i).padStart(2, "0"), "x".repeat(MAX_VALUE_BYTES - 100));
+  const first = list({ limit: count, includeTotal: true });
+  expect(first.total).toBe(count);
+  expect(first.rows.length).toBeLessThan(count);
+  expect(first.cursor).not.toBeNull();
+  expect(first.cursor!.length).toBeLessThanOrEqual(MAX_ROW_CURSOR_LENGTH);
+  const second = list({ cursor: first.cursor, limit: count });
+  expect([...first.rows, ...second.rows].map((r) => r.id)).toEqual(
+    Array.from({ length: count }, (_, i) => String(i).padStart(2, "0")),
+  );
+  remove(first.rows.at(-1)!.id);
+  expect(() => list({ cursor: first.cursor })).toThrow(/restart/i);
+});
+
+it("rejects cursors across a replacement of data and preserves them across a key-only import", () => {
+  const { data, list, add } = board();
+  for (let i = 0; i < 3; i++) add(String(i), i);
+  const { cursor } = list();
+  expect(data.importSite({ version: 1, kv: [] })).toBeNull();
+  expect(list({ cursor }).rows).toHaveLength(1);
+  const saved = data.exportSite()!;
+  expect(data.importSite({ version: 1, rows: saved.rows })).toBeNull();
+  expect(() => list({ cursor })).toThrow(/restart/i);
+  expect(list({ cursor: list().cursor }).rows).toHaveLength(1);
+});
+
+it("keeps short JSON values out of URLs and requires restart when the boundary moves", () => {
+  const { list, add, remove } = board();
+  add("1", "private");
+  add("2", "z");
+  const { cursor } = list({ limit: 1 });
+  expect(Buffer.from(cursor!, "base64url").toString()).not.toContain("private");
+  remove("1");
+  add("1", "zz");
+  expect(() => list({ cursor })).toThrow(/restart/i);
+});
