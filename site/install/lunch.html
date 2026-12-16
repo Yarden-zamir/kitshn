@@ -2,57 +2,235 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="kitshn" content="visitor-choices" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
     <title>Where should we eat?</title>
     <style>
+      * { box-sizing: border-box; }
       body {
         display: grid;
         min-height: 100svh;
         margin: 0;
+        padding: 1.5rem 1rem;
         place-items: center;
-        font: 1.1rem system-ui, sans-serif;
+        font: 1rem system-ui, sans-serif;
         color: #19191b;
         background: radial-gradient(#19191b22 1px, transparent 1px) 0 0 / 16px 16px #fff7d1;
       }
-      main, button {
+      main { width: min(100%, 62rem); text-align: center; }
+      h1 { font-size: clamp(1.55rem, 5vw, 2.25rem); letter-spacing: -.055em; margin: 0 0 1.2rem; }
+      #table { display: flex; flex-wrap: wrap; justify-content: center; gap: 1.25rem; }
+      article, button {
         border: 2px solid;
         border-radius: 14px;
         box-shadow: 4px 4px;
       }
-      main {
-        text-align: center;
-        background: white;
-        width: min(24rem, 72vw);
-        padding: 2rem 1.25rem;
+      article {
+        display: grid;
+        justify-items: center;
+        align-content: space-between;
+        gap: 1rem;
+        width: min(100%, 19rem);
+        padding: 1.2rem;
+        background: var(--color, #98e8c3);
         overflow-wrap: anywhere;
       }
-      h1 { font-size: 1.25rem; }
-      output { display: block; font-size: 2.5rem; font-weight: 900; margin: 1em 0; }
+      header, footer { display: flex; align-items: center; justify-content: center; gap: .55rem; }
+      header { font-weight: 800; }
+      .face {
+        display: grid;
+        place-items: center;
+        width: 2.2rem;
+        height: 2rem;
+        border-radius: 50% 50% 44% 44%;
+        border: 2px solid;
+        background: #fff;
+        transform: rotate(-8deg);
+        font: 900 1rem/1 system-ui;
+      }
+      output { display: grid; justify-items: center; font-size: 2.3rem; font-weight: 900; letter-spacing: -.04em; }
+      output span { font-size: 3.25rem; line-height: 1.25; }
       button {
-        padding: 0.7rem 1.4rem;
+        padding: .7rem 1.15rem;
         font: inherit;
-        font-weight: 700;
+        font-weight: 750;
         background: #ffd23f;
         color: inherit;
         cursor: pointer;
       }
       button:active { transform: translate(3px, 3px); box-shadow: 1px 1px; }
+      button:focus-visible { outline: 3px solid #3f51b5; outline-offset: 5px; }
+      footer { margin-top: 1.6rem; flex-wrap: wrap; gap: 1.2rem; }
+      #invite { display: none; }
+      #status.live + #invite { display: block; }
+      footer button { background: #fff; border-radius: 10px; box-shadow: 3px 3px; }
+      #status, .note { font-size: .9rem; font-weight: 650; }
+      #status::before {
+        content: ""; display: inline-block; width: .6rem; height: .6rem;
+        background: #fff; border: 2px solid; border-radius: 50%; margin-right: .45rem;
+      }
+      #status.live::before { background: #72e39b; }
+      .note { padding: .8rem 0; }
+      @media (prefers-reduced-motion: no-preference) {
+        article, .pop { animation: pop .28s ease-out; }
+        @keyframes pop { 0% { transform: scale(.92) rotate(-3deg); } 65% { transform: scale(1.04); } }
+      }
+      @media (max-height: 360px) {
+        body { padding: .5rem; }
+        h1,footer { margin: .5rem; }
+        article { gap: .35rem; padding: .7rem; }
+        output { display: flex; align-items: center; gap: .5rem; }
+      }
     </style>
   </head>
   <body>
     <main>
       <h1>Where should we eat?</h1>
-      <output>Falafel</output>
-      <button type="button">Pick another</button>
+      <section id="table" aria-label="Lunch picks">
+        <article id="mine">
+          <header><span class="face" aria-hidden="true">•ᴗ•</span><span>You</span></header>
+          <output><span aria-hidden="true">🧆</span>Falafel</output>
+          <button id="pick" type="button">Pick another</button>
+        </article>
+      </section>
+      <footer>
+        <span id="status" role="status">Solo picker</span>
+        <button id="invite" type="button" hidden>Copy invite link</button>
+      </footer>
     </main>
     <script>
-      const result = document.querySelector("output");
-      // Edit the first choice above and the rest here.
-      const choices = [result.textContent, "Tacos", "Noodles", "Pizza"];
-      document.querySelector("button").onclick = () => {
-        const others = choices.filter((choice) => choice !== result.textContent);
-        result.textContent = others[Math.floor(Math.random() * others.length)] ?? choices[0];
+      // Change the menu here. Each visitor shares only the number of their pick.
+      const menu = [["🧆","Falafel"], ["🌮","Tacos"], ["🍜","Noodles"], ["🍕","Pizza"]];
+      const faces = ["•ᴗ•", "ᵔ◡ᵔ", "•‿•", "•ᴥ•", "˙ᵕ˙", "•◡•"];
+      const colors = ["#ffdb70", "#ffbcd4", "#98e8c3", "#b8d9ff", "#d5baff", "#ffbd92"];
+      const names = ["Mango", "Berry", "Kiwi", "Blueberry", "Plum", "Peach"];
+      const table = document.querySelector("#table");
+      const mine = document.querySelector("#mine");
+      const statusLine = document.querySelector("#status");
+      const invite = document.querySelector("#invite");
+      const guests = new Map();
+      let choice = 0;
+      let socket, retry, heartbeat, queued, failures = 0, lastSent = 0;
+
+      function draw(card, index) {
+        const output = card.querySelector("output");
+        if (output.dataset.pick === String(index)) return;
+        const [emoji, food] = menu[index] || ["🍴", "Choosing…"];
+        const icon = document.createElement("span");
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = emoji;
+        output.replaceChildren(icon, food);
+        output.dataset.pick = index;
+        output.classList.remove("pop");
+        requestAnimationFrame(() => output.classList.add("pop"));
+      }
+
+      function seat(card, seatNumber, own) {
+        const color = seatNumber % colors.length;
+        const round = Math.floor(seatNumber / colors.length);
+        const paint = round ? "hsl(" + (seatNumber * 137.5 % 360) + " 80% 80%)" : colors[color];
+        card.style.setProperty("--color", paint);
+        card.querySelector(".face").textContent = faces[color];
+        card.querySelector("header span:last-child").textContent = names[color] + (round ? " " + (round + 1) : "") + (own ? " · You" : "");
+      }
+
+      function showTable({ self, players }) {
+        const here = new Set(players.map(p => p.id));
+        for (const [id, card] of guests) {
+          if (!here.has(id)) { card.remove(); guests.delete(id); }
+        }
+        // Resolve color collisions in the same order on every device.
+        const seats = new Set();
+        for (const player of players.sort((a, b) => a.id < b.id ? -1 : 1)) {
+          let number = (parseInt(player.id.slice(0, 8), 16) || 0) % colors.length;
+          while (seats.has(number)) number = seats.size < colors.length ? (number + 1) % colors.length : number + 1;
+          seats.add(number);
+          if (player.id === self) {
+            seat(mine, number, true);
+            continue;
+          }
+          let card = guests.get(player.id);
+          if (!card) {
+            card = document.createElement("article");
+            card.innerHTML = '<header><span class="face" aria-hidden="true"></span><span></span></header><output></output><span class="note">Their pick</span>';
+            guests.set(player.id, card);
+            table.append(card);
+          }
+          seat(card, number, false);
+          draw(card, player.choice);
+        }
+        if (invite.hidden) {
+          invite.hidden = false;
+          failures = 0;
+          if (choice) send();
+        }
+        statusLine.className = "live";
+        statusLine.textContent = players.length === 1 ? "Live · Just you" : "Live · " + players.length + " at the table";
+      }
+
+      function send() {
+        clearTimeout(queued);
+        if (invite.hidden || socket?.readyState !== WebSocket.OPEN) return;
+        const wait = lastSent + 150 - performance.now();
+        if (wait > 0) { queued = setTimeout(send, wait); return; }
+        socket.send(JSON.stringify({ type: "pick", choice }));
+        lastSent = performance.now();
+      }
+      draw(mine, choice);
+      document.querySelector("#pick").onclick = () => {
+        choice = (choice + 1 + Math.floor(Math.random() * (menu.length - 1))) % menu.length;
+        draw(mine, choice);
+        send();
       };
+      invite.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(location.href);
+          invite.textContent = "Link copied ✓";
+          setTimeout(() => { invite.textContent = "Copy invite link"; }, 1800);
+        } catch {
+          prompt("Share this link with someone who can open the site", location.href);
+        }
+      };
+
+      function connect() {
+        if (!/^https?:$/.test(location.protocol)) return;
+        const id = /^#[a-f0-9]{32}$/.test(location.hash) ? location.hash.slice(1) : Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+        if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
+        statusLine.textContent = failures ? "Reconnecting…" : "Joining the table…";
+        const url = new URL("/_kitshn/live", location.href);
+        url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        url.searchParams.set("table", id);
+        let ws;
+        try { ws = socket = new WebSocket(url); } catch { leave(); return; }
+        ws.onopen = () => { heartbeat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send("ping"); }, 30000); };
+        ws.onmessage = event => {
+          if (ws !== socket || event.data === "pong") return;
+          const message = JSON.parse(event.data);
+          if (message.type === "table") showTable(message);
+        };
+        ws.onclose = () => {
+          if (ws !== socket) return;
+          leave();
+          if (failures < 6) retry = setTimeout(connect, 1000 * 2 ** failures++);
+        };
+      }
+      function leave() {
+        clearTimeout(retry);
+        clearTimeout(queued);
+        clearInterval(heartbeat);
+        socket?.close();
+        socket = null;
+        invite.hidden = true;
+        statusLine.className = "";
+        statusLine.textContent = "Offline · Solo picker";
+        for (const card of guests.values()) card.remove();
+        guests.clear();
+      }
+      addEventListener("online", () => { if (!socket) { clearTimeout(retry); failures = 0; connect(); } });
+      addEventListener("pagehide", leave);
+      addEventListener("pageshow", connect);
+      addEventListener("hashchange", () => { leave(); location.reload(); });
     </script>
   </body>
 </html>

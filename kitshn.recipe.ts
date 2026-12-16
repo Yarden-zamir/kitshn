@@ -7,5 +7,6 @@ export default defineApps({
     output: "site",
     hostname: ["kitshn-site", "kitshn.com"],
     previews: true,
+    visitorChoices: true,
   }),
 });
