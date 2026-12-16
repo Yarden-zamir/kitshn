@@ -249,6 +249,31 @@ export async function handleMcp(
   tools: readonly McpTool[],
   run: McpRun,
 ): Promise<object | null> {
+  return handleMcpMessage(body, tools, {
+    instructions: INSTRUCTIONS,
+    discoveryScope: () => run.discoveryScope?.() ?? null,
+    async call(name, args) {
+      if (!tools.some((each) => each.name === name)) return null;
+      const split = splitArguments(args ?? {});
+      // A wrong argument is a tool error, so the agent can correct it (MCP 2025-11-25).
+      if (typeof split === "string")
+        return toolResult({ ok: false, error: { code: "invalid", message: split } }, run.askUrl);
+      const { result } = await run.call(name, split.input, split.hint);
+      return toolResult(result, run.askUrl);
+    },
+  });
+}
+
+/** Shared JSON-RPC framing. Each surface owns its catalog, arguments and dispatch. */
+export async function handleMcpMessage(
+  body: unknown,
+  tools: readonly McpTool[],
+  run: {
+    instructions: string;
+    discoveryScope?: () => string | null;
+    call(name: string, args: unknown): Promise<object | null>;
+  },
+): Promise<object | null> {
   const request = Schema.decodeUnknownOption(JsonRpcRequest)(body);
   if (Option.isNone(request)) return failure(null, -32600, "Invalid JSON-RPC request.");
   const { method, params } = request.value;
@@ -260,7 +285,7 @@ export async function handleMcp(
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "kitshn", version: "3.0.0" },
-        instructions: INSTRUCTIONS,
+        instructions: run.instructions,
       });
     case "ping":
       return success(id, {});
@@ -272,13 +297,8 @@ export async function handleMcp(
       const decoded = Schema.decodeUnknownOption(CallParams)(params);
       if (Option.isNone(decoded)) return failure(id, -32602, "tools/call needs a tool name.");
       const name = decoded.value.name;
-      if (!tools.some((each) => each.name === name)) return failure(id, -32602, `Unknown tool ${name}.`);
-      const split = splitArguments(decoded.value.arguments ?? {});
-      // A wrong argument is a tool error, so the agent can correct it (MCP 2025-11-25).
-      if (typeof split === "string")
-        return success(id, toolResult({ ok: false, error: { code: "invalid", message: split } }, run.askUrl));
-      const { result } = await run.call(name, split.input, split.hint);
-      return success(id, toolResult(result, run.askUrl));
+      const result = await run.call(name, decoded.value.arguments);
+      return result === null ? failure(id, -32602, `Unknown tool ${name}.`) : success(id, result);
     }
     default:
       return failure(id, -32601, `Unknown method ${method}.`);
