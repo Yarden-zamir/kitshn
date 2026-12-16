@@ -269,6 +269,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   };
   useEffect(() => {
     let active = true;
+    if (error) return;
     const load = async () => {
       if (intent) {
         const result = await reviewAccess(read, snapshot.viewer, target, intent);
@@ -306,6 +307,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
     target.targetId,
     version,
     intent,
+    error,
     pending?.impactId,
     intent ? null : snapshot.graph,
   ]);
@@ -332,12 +334,19 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
     saveShares(key, next);
     setRetry(false);
   };
+  const dismiss = (id: AskId) => {
+    remember(null, id);
+    setStatus(
+      "Dismissed in this tab. No sharing change was sent. The approval remains valid until it expires.",
+    );
+    refresh();
+  };
   const cancel = async (id: AskId) => {
     setBusy(true);
     try {
       const result = await runCall({ name: "ask.cancel", input: { askId: id } });
       if (!result.ok && "error" in result && result.error.code === "invalid") {
-        await check(id);
+        await check(id, true);
         return;
       }
       if (!result.ok && !("error" in result && result.error.code === "not-found")) {
@@ -353,7 +362,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
       setBusy(false);
     }
   };
-  const check = async (id: AskId) => {
+  const check = async (id: AskId, cancelling = false) => {
     setBusy(true);
     try {
       const answer = await runCall({ name: "ask.read", input: { askId: id } });
@@ -374,8 +383,8 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
       if (action?.kind === "stop" || (action?.kind === "verify" && action.reason !== "paused")) {
         remember(null, id);
         refresh();
-      } else if (action?.kind === "retryExact" && !pending) {
-        setStatus("Already approved. Resume the request to check the change.");
+      } else if (action?.kind === "retryExact" && cancelling) {
+        dismiss(id);
       } else if (action?.kind === "retryExact" && pending) {
         setStatus("");
         if (
@@ -500,6 +509,11 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
             {error}
           </p>
           {pending && (
+            <Button disabled={busy} onClick={() => void cancel(pending.askId)}>
+              Cancel request
+            </Button>
+          )}
+          {pending && (
             <Button disabled={busy} onClick={() => void check(pending.askId)}>
               Check approval
             </Button>
@@ -545,6 +559,11 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
                 {!retry && (
                   <Button disabled={busy} onClick={() => void cancel(openAsk as AskId)}>
                     Cancel request
+                  </Button>
+                )}
+                {pending && retry && (
+                  <Button disabled={busy} onClick={() => dismiss(pending.askId)}>
+                    Dismiss in this tab
                   </Button>
                 )}
                 {pending && !retry && (

@@ -1425,7 +1425,23 @@ it.each([null, "lunch.example.com"])(
     await (await upload(object, ana, cardId, revision)).text();
     const result = await op(object, ana, "release.activate", { cardId, revision, manifest });
     expect(result.body.data).toMatchObject({ state: hostname ? "routing" : "confirmed" });
-    if (hostname) await routed(object, cardId);
+    if (hostname) {
+      // Reproduce a new audience between activation and a fresh provider observation.
+      await inDb(object, (sql) => {
+        sql.exec(
+          "UPDATE site_releases SET state='routing',routed_at=NULL WHERE card_id=? AND current=1",
+          cardId,
+        );
+      });
+      const { id: _id, ...grant } = wire("added", {
+        targetKind: "card",
+        targetId: cardId,
+        who: "everyone",
+        level: "view",
+      });
+      expect((await op(object, ana, "wire.set", { ...grant, wireId: null })).body.ok).toBe(true);
+      await routed(object, cardId);
+    }
     expect((await op(object, ana, "release.inspect", { requestId })).body.data).toMatchObject([
       { state: "confirmed", routedAt: hostname ? expect.any(Number) : null },
     ]);

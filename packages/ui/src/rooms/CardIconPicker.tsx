@@ -20,7 +20,8 @@ import { Field } from "../primitives/Field.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { GateTag } from "./ActionGate.tsx";
-import { cardFace, cardWebsite, lookName, lookOf } from "./face.ts";
+import { useSiteFace } from "./site-face.ts";
+import { cardWebsite, lookName, lookOf } from "./face.ts";
 import { worstGate, type Gate } from "./impact.ts";
 import { glyph, iconUrl, faviconUrl } from "./CardMark.tsx";
 import { readyMeta, useSiteMeta, type SiteMetaStore } from "./site-meta.ts";
@@ -47,8 +48,8 @@ const custom = (source: Source) =>
 const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSave }: CardIconPickerProps) {
-  const { title, icon, address } = cardFace(card);
-  const website = cardWebsite(card);
+  const { title, icon, address } = useSiteFace(card);
+  const website = address ? cardWebsite(card) : null;
   const { favicons } = useUiPrefs();
   const supplied = capabilityKeys(card).filter((key) => suppliedIcon(card, key));
   const defaultSource = lookName(lookOf(card));

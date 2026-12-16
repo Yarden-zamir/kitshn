@@ -3937,6 +3937,7 @@ describe("demo seed and /api/state", () => {
         "rooms",
         "siteMeta",
         "siteReleases",
+        "reservedSites",
         "siteStorageBound",
         "uiLayout",
         "wires",

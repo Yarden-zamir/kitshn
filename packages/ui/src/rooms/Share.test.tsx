@@ -426,3 +426,25 @@ it("refreshes a failed review on wait and reconciles cancellation with a termina
   expect(screen.queryByText("Resume approval")).toBeNull();
   expect(sessionStorage.length).toBe(0);
 });
+
+it("dismisses a request approved during cancellation without applying the Wire", async () => {
+  const { open, click, runCall } = fixture(false, true);
+  open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await click("View access");
+  runCall
+    .mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "Already approved" } })
+    .mockResolvedValueOnce({
+      ok: true,
+      data: { next: "Retry now", nextAction: { kind: "retryExact" } } as OpOutput<"ask.read">,
+    });
+  await click("Cancel request");
+  await screen.findByText(/Dismissed in this tab/);
+  expect(screen.queryByText("Resume approval")).toBeNull();
+  expect(sessionStorage.length).toBe(0);
+  expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.set", "ask.cancel", "ask.read"]);
+});

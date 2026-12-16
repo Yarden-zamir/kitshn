@@ -135,13 +135,17 @@ export function observeSiteRoutes(
       !retire &&
       !managesData &&
       placeId === PLACE_EDGE_ID &&
-      fresh?.cards.has(row.card_id) &&
+      fresh?.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
+      activeSiteRevision(sql, row.card_id) === row.revision &&
       routeEvidence(fresh, row.card_id, Date.now()) === evidence
     ) {
       if (
         sql.exec(
-          "UPDATE site_releases SET state='confirmed',routed_at=? WHERE revision=? AND current=1 AND state='routing' AND activated=? AND (routed_at IS NULL OR routed_at<=?)",
+          // A later Wire change is safe only after the current access plan was verified.
+          // Keep the activation fence on workload, data, placement and ingress.
+          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
           now,
+          evidence,
           row.revision,
           evidence,
           now,
