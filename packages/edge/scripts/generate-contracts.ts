@@ -184,7 +184,7 @@ const recipes = Object.entries({
   EventFields: Schema.Struct(envelope),
   Outcome: OutcomeSchema,
   RecipeAction: Schema.Struct(actionFields),
-  ActiveSite: Schema.Struct({
+  SiteConfig: Schema.Struct({
     ...ActiveConfigSchema.fields,
     hooks: authored(HookConfigSchema.fields),
     ops: authored(OpButtonConfigSchema.fields),
@@ -201,6 +201,7 @@ const recipes = Object.entries({
       .replaceAll("globalThis.ReadonlyArray", "ReadonlyArray"),
   )
   .join("\n")
+  .replace("export type SiteConfig =", "type SiteConfig =")
   .replace("export type RecipeAction =", "type RecipeAction =")
   .replace("export type EventFields =", "type EventFields =");
 if (recipes.includes("import ") || recipes.includes("Schema."))

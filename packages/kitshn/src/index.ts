@@ -409,7 +409,7 @@ type RecipeAction = {
   readonly secrets?: ReadonlyArray<string>;
 };
 
-export type ActiveSite = {
+type SiteConfig = {
   readonly state?: boolean;
   readonly kv?: boolean;
   readonly live?: boolean;
@@ -417,13 +417,6 @@ export type ActiveSite = {
   readonly hooks?: {
     readonly [x: string]: {
       readonly target:
-        | {
-            /** Resolve this app's deployed card in the same environment. */
-            readonly kind: "app";
-            readonly app: AppSpec;
-            readonly path: string;
-            readonly method?: "POST" | "PUT" | "PATCH";
-          }
         | {
             readonly kind: "card";
             readonly cardId: string;
@@ -914,7 +907,17 @@ export interface SecretRef {
   readonly key: string;
 }
 
-export type SiteHook = NonNullable<ActiveSite["hooks"]>[string];
+type DirectHook = NonNullable<SiteConfig["hooks"]>[string];
+type SiblingHookTarget = Omit<Extract<DirectHook["target"], { kind: "card" }>, "kind" | "cardId"> & {
+  readonly kind: "app";
+  readonly app: AppSpec;
+};
+export type SiteHook = Omit<DirectHook, "target"> & {
+  readonly target: DirectHook["target"] | SiblingHookTarget;
+};
+export type ActiveSite = Omit<SiteConfig, "hooks"> & {
+  readonly hooks?: Readonly<Record<string, SiteHook>>;
+};
 
 /**
  * Every file under `output`, except dot files, to a `site` card. Any Active Site field turns on its runtime at
