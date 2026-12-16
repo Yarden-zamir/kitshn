@@ -42,7 +42,7 @@ Put the features on `site()` next to `output`. Every field is optional.
 
 To share temporary picks, enable **Visitor choices** on the Active Site tab or set `visitorChoices: true` in your Site recipe. A visitor needs VIEW. Generate a random 32-character lowercase hexadecimal table ID and include it in the invite link’s fragment. Open the table WebSocket from the Site’s own origin. A table ID groups visitors and grants no access.
 
-On join, change or departure, each tab receives `{"type":"table","self":"…","players":[{"id":"…","choice":0}]}`. Send `{"type":"pick","choice":2}` to change your own number. Choices range from 0 to 255, start at 0 and disappear on disconnect. Each socket accepts up to eight changes per second. Tables use temporary IDs and work independently of named presence and storage.
+On join, change or departure, each tab receives `{"type":"table","self":"…","players":[{"id":"…","choice":0}]}`. Send `{"type":"pick","choice":2}` to change your own number. Choices range from 0 to 255, start at 0 and disappear on disconnect. Each table holds up to 24 tabs. Each socket accepts up to eight changes per second. Pause closes the table. Tables use temporary IDs and work independently of named presence and storage.
 
 For a public form, give `everyone` only `view`. This recipe lets guests submit requests. Only callers with `control` can list or read them.
 

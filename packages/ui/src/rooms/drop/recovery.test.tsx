@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DropDialog } from "./DropDialog.tsx";
-import { deployLocalhost, deployRepo, DropApproval, DropFailed } from "./deploy.ts";
+import { deployLocalhost, deployRepo, deploySite, DropApproval, DropFailed } from "./deploy.ts";
 import { demoDropOps, DEMO_DROP } from "./pipeline.ts";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import type { DropOps } from "./types.ts";
@@ -42,6 +42,23 @@ function fixture() {
 }
 
 describe("permanent map drops", () => {
+  it("keeps the Active Site through review and a lost publish reply", async () => {
+    const { ops, kernel, plugin } = fixture();
+    kernel.mockResolvedValueOnce(ok({ cardId })).mockResolvedValueOnce(ok(approval("site.configure")));
+    plugin
+      .mockResolvedValueOnce(ask)
+      .mockResolvedValueOnce(ok({}))
+      .mockRejectedValueOnce(new Error("offline"));
+    const page = { path: "index.html", type: "text/html", data: new Blob(["lunch"]) };
+    const pending = await deploySite([page], input, ops, true).catch((error: unknown) => error);
+    if (!(pending instanceof DropApproval)) throw new Error("Missing configuration Ask");
+    expect(pending.leftCardIds).toEqual([cardId]);
+    expect(plugin).toHaveBeenCalledTimes(1);
+    await expect(pending.check()).rejects.toMatchObject({ leftCardIds: [cardId] });
+    expect(plugin.mock.calls[0]).toEqual(plugin.mock.calls[1]);
+    expect(plugin.mock.calls[2]?.[2]).toBe(page.data);
+    expect(kernel.mock.calls.map(([name]) => name)).toEqual(["card.create", "ask.read"]);
+  });
   it("leaves failed lookups and demo drops retryable without claiming an uncertain write", async () => {
     const { ops, kernel, plugin } = fixture();
     plugin

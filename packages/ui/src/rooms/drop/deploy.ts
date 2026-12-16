@@ -169,7 +169,20 @@ export async function deploySite(
   const publish = async (cardId: CardId) => {
     for (const [index, page] of pages.entries()) {
       ops.progress?.(`Uploading ${index + 1} of ${pages.length}: ${page.path}`);
-      await call(ops, "files.publish", { cardId, path: page.path, contentType: page.type }, page.data);
+      const result = await ops
+        .plugin("files.publish", { cardId, path: page.path, contentType: page.type }, page.data)
+        .catch((error: unknown) => {
+          if (error instanceof PluginOpRefused) throw error;
+          throw new DropFailed(
+            "Upload unconfirmed. Check the Site before trying again.",
+            [cardId],
+            undefined,
+            error,
+          );
+        });
+      if (!result.ok && "error" in result && result.error.unconfirmed)
+        throw new DropFailed(result.error.message, [cardId]);
+      publishData(result);
     }
     return { cardIds: [cardId] };
   };

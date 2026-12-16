@@ -476,6 +476,7 @@ Put the features on `site()` next to `output`. Every field is optional.
 | --- | --- | --- |
 | `state: true` | `/_kitshn/state` | One shared JSON document. |
 | `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys, and keys of the signed-in person. |
+| `visitorChoices: true` | `/_kitshn/live?table=<id>` | Visitors at one table share temporary picks. Each tab controls its own pick. |
 | `live: true` | `/_kitshn/live` | A WebSocket with `kv`, `row`, `hook` and `presence` events. |
 | `collections` | `/_kitshn/data/<name>` | JSON rows with row rules, filters, sorts and pages. |
 | `queries` | `/_kitshn/query/<name>` | Named read-only SQL over the tables `rows`, `kv` and `uploads`. |
@@ -489,6 +490,10 @@ Put the features on `site()` next to `output`. Every field is optional.
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
 `site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
+
+To share temporary picks, enable **Visitor choices** on the Active Site tab or set `visitorChoices: true` in your Site recipe. A visitor needs VIEW. Generate a random 32-character lowercase hexadecimal table ID and include it in the invite link’s fragment. Open the table WebSocket from the Site’s own origin. A table ID groups visitors and grants no access.
+
+On join, change or departure, each tab receives `{"type":"table","self":"…","players":[{"id":"…","choice":0}]}`. Send `{"type":"pick","choice":2}` to change your own number. Choices range from 0 to 255, start at 0 and disappear on disconnect. Each table holds up to 24 tabs. Each socket accepts up to eight changes per second. Pause closes the table. Tables use temporary IDs and work independently of named presence and storage.
 
 For a public form, give `everyone` only `view`. This recipe lets guests submit requests. Only callers with `control` can list or read them.
 

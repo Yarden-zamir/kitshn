@@ -31,3 +31,23 @@ it("bounds picks per socket across attachment reloads without touching SQL", () 
     now.mockRestore();
   }
 });
+
+it("limits a table independently of other visitors", () => {
+  const sql = vi.fn(() => []);
+  const viewer = (table: string) => ({
+    principalId: null,
+    name: null,
+    level: "view" as const,
+    player: { table, id: crypto.randomUUID(), choice: 0, windowStart: 0, changes: 0 },
+  });
+  const table = "a".repeat(32);
+  const sockets: LiveSocket[] = [];
+  const data = new SiteData({ all: sql, iterate: sql, transaction: sql }, () => sockets);
+  for (let n = 0; n < 24; n++) {
+    const guest = viewer(table);
+    expect(data.admitProblem(guest)).toBeNull();
+    sockets.push({ viewer: guest, send: vi.fn(), close: vi.fn() });
+  }
+  expect(data.admitProblem(viewer(table))).toContain("full");
+  expect(data.admitProblem(viewer("b".repeat(32)))).toBeNull();
+});

@@ -340,9 +340,18 @@ describe("local test identities", () => {
 
   it("keeps reads in Pause, refuses writes and rejects an unknown identity", async () => {
     await expect(startActiveTry(options("unknown"))).rejects.toThrow("KITSHN_TRY_AS");
-    const preview = await startActiveTry(options("paused"));
+    const preview = await startActiveTry({ ...options("paused"), config });
     const origin = "http://127.0.0.1:" + preview.port;
     try {
+      const socket = new WebSocket(origin.replace("http", "ws") + "/_kitshn/live?table=" + "a".repeat(32), {
+        headers: { origin },
+      } as never);
+      const opened = await new Promise<boolean>((resolve) => {
+        socket.onopen = () => resolve(true);
+        socket.onerror = () => resolve(false);
+      });
+      socket.close();
+      expect(opened).toBe(false);
       const state = origin + "/_kitshn/state";
       expect((await fetch(state)).status).toBe(200);
       expect(
