@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculate, requestTotal } from "./calculator.mjs";
+import { calculate, requestTotal } from "./site/calculator.js";
 import worker from "./worker.mjs";
 
 const receive = (payload) =>

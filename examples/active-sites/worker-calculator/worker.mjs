@@ -1,4 +1,4 @@
-import { calculate } from "./calculator.mjs";
+import { calculate } from "./site/calculator.js";
 
 export default {
   async fetch(request) {
