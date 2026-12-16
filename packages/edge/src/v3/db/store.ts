@@ -1261,6 +1261,10 @@ export const putSecretIfAbsent = (sql: SqlStorage, name: string, value: string):
 /** Tables that never leave the Durable Object in the R2 state export. */
 export const EXPORT_EXCLUDED = [
   "client_connections",
+  "oauth_clients",
+  "oauth_auth_requests",
+  "oauth_connections",
+  "oauth_tokens",
   "values",
   "passes",
   "secrets",
@@ -1279,13 +1283,21 @@ export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<stri
 
 const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 
-/** Every row of every v3 table but those of `EXPORT_EXCLUDED`. It reads only the v3 tables, also when v2 tables share the DO. */
+// An ordinary restore must not recreate a delegated identity or its grants, even after
+// its connection disappears. Keep unrelated sets (NULL verifier) and ordinary Wires.
+const exportFilter: Partial<Record<ExportedTable, string>> = {
+  members: "WHERE verifier IS NOT 'oauth'",
+  wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier = 'oauth')
+    AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier = 'oauth'))`,
+  asks: "WHERE id NOT IN (SELECT ask_id FROM oauth_auth_requests WHERE ask_id IS NOT NULL)",
+};
+
 export function stateRows(sql: SqlStorage): StateRows {
   const names = (Object.keys(TABLES) as Array<TableName>).filter(
     (name): name is ExportedTable => !excluded.has(name),
   );
   return Object.fromEntries(
-    names.map((name) => [name, sql.exec(`SELECT * FROM "${name}"`).toArray()]),
+    names.map((name) => [name, sql.exec(`SELECT * FROM "${name}" ${exportFilter[name] ?? ""}`).toArray()]),
   ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
 }
 
