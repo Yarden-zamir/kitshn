@@ -7,13 +7,14 @@ import {
   atLeast,
   buildGraph,
   cardTarget,
+  roomTarget,
   inheritanceChain,
   canUsePasskey,
   canonicalJson,
   checkK105,
   compileAccess,
   daemonGrants,
-  effectiveAudience,
+  mapGrants,
   evaluateAnswer,
   evaluateRule,
   holdsGrant,
@@ -32,7 +33,7 @@ import {
 } from "@kitshn/core";
 import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
-import { decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
+import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
 import { pickApprover, type Caller } from "./op.ts";
 import { allowsWireEdit } from "./oauth-members.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
@@ -132,7 +133,7 @@ export function accessAudience(
 ) {
   const { now, memberId } = context;
   return {
-    grants: effectiveAudience(snapshot, target, now).grants.flatMap((grant) => {
+    grants: [...mapGrants(snapshot, target, now)].flatMap((grant) => {
       const { source, leafId, level, ops, asks, endsAt, needsPasskey } = grant;
       const proposed = change !== undefined && source.wireId === change.id;
       if (!proposed && !wires.has(source.wireId)) return [];
@@ -159,6 +160,22 @@ export function accessAudience(
 
 const blocked = <R extends string>(reason: R) => ({ kind: "blocked", reason }) as const;
 const unavailable = { kind: "unavailable" } as const;
+
+/** A visible Room may only be the parent of one visible Card. */
+export function visibleDescendants(
+  graph: Graph,
+  roots: ReadonlySet<string>,
+  visible: ReturnType<typeof visibleGraph> | null,
+) {
+  return [
+    ...[...(visible?.rooms ?? graph.rooms.values())].map((room) => roomTarget(room.id)),
+    ...[...(visible?.cards ?? graph.cards.values())].map((card) => cardTarget(card.id)),
+  ].filter((target) =>
+    inheritanceChain(graph, target)
+      .slice(1)
+      .some((parent) => roots.has(targetKey(parent))),
+  );
+}
 
 export function previewWire(graph: Graph, call: WireCall, context: WirePreviewContext) {
   const { memberId, now, expectedWire } = context;
@@ -230,18 +247,15 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
   const audience = (snapshot: Graph, target: Target) =>
     accessAudience(snapshot, target, context, full, wires, snapshot === after ? { id, oldId } : undefined);
   const targets = new Map(kernelRequirements(graph, call).map((need) => [targetKey(need), asTarget(need)]));
-  if (full && [...targets.values()].some((target) => target.targetKind === "room")) {
-    for (const card of graph.cards.values()) {
-      if (!activeConfigOf(card)) continue;
-      const target = cardTarget(card.id);
-      if (
-        inheritanceChain(graph, target)
-          .slice(1)
-          .some((parent) => targets.has(targetKey(parent)))
-      )
-        targets.set(targetKey(target), target);
-    }
+  const roots = new Set(targets.keys());
+  if ([...targets.values()].some((target) => target.targetKind === "room")) {
+    for (const child of visibleDescendants(graph, roots, visible)) targets.set(targetKey(child), child);
   }
+  const changes = [...targets.values()].map((target) => ({
+    target,
+    current: audience(graph, target),
+    resulting: audience(after, target),
+  }));
   const recipient = next && graph.members.get(next.who);
   const effects =
     next &&
@@ -271,11 +285,9 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
     proposed: next ?? null,
     effects,
     pendingProposals: pendingProposals ?? null,
-    targets: [...targets.values()].map((target) => ({
-      target,
-      current: audience(graph, target),
-      resulting: audience(after, target),
-    })),
+    targets: changes,
+    // Exclude hidden membership and Ask state. Proof changes the route, not the impact.
+    impactId: fingerprint("sharing-v1", { full, changes, next: next ?? null, old: old ?? null }),
   };
 }
 export type WirePreview = ReturnType<typeof previewWire>;

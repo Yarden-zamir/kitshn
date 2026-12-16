@@ -65,6 +65,36 @@ const spec: AskSpec = {
 };
 
 describe("read-only Wire preview", () => {
+  it("includes nested Everyone grants and keeps explicit public Site policy separate from scoped access", () => {
+    const graph = buildGraph(
+      world([owner], {
+        cards: [journal("first")],
+        members: [set("open", "everyone"), set("crew", "open", "bob")],
+      }),
+    );
+    const preview = previewWire(
+      graph,
+      propose({ ...onRoom("work"), who: M("crew"), level: "view" }),
+      context,
+    );
+    if (preview.kind !== "direct") throw Error("expected direct");
+    const site = preview.targets.find((t) => t.target.targetId === "first");
+    expect(site?.current.site?.public).toBe(false);
+    expect(site?.resulting.site).toMatchObject({
+      public: true,
+      collections: [{ publicRead: true }, { publicRead: false }],
+    });
+    expect(site?.resulting.grants).toContainEqual(
+      expect.objectContaining({ who: "crew", leafId: "everyone", inherited: true }),
+    );
+    const scoped = previewWire(
+      graph,
+      propose({ ...onRoom("work"), who: M("crew"), ops: ["files.write"] }),
+      context,
+    );
+    if (scoped.kind !== "direct") throw Error("expected scoped");
+    expect(scoped.targets.find((t) => t.target.targetId === "first")?.resulting.site?.public).toBe(false);
+  });
   it("keeps the two public journals independent and shares the Ask's effects", () => {
     const graph = graphOf();
     const first = previewWire(graph, propose(), context);

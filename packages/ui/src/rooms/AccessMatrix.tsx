@@ -73,6 +73,8 @@ import { RoomLine, RoomPicker, movePreview, roomLabel } from "./MoveTo.tsx";
 import type { PendingAction } from "./pending-actions.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
+import { Share } from "./Share.tsx";
+import type { Intent } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
 
 /** How far a press on a Wire chip moves before it is a drag and not a click. */
@@ -240,6 +242,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   ref,
   pending,
 }: AccessMatrixProps) {
+  const [sharing, setSharing] = useState<Intent | "open" | null>(null);
   const [selected, setSelected] = useState<Wire["id"] | null>(null);
   const [adding, setAdding] = useState<Level | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
@@ -296,6 +299,13 @@ export const AccessMatrix = memo(function AccessMatrix({
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
   const send = async (call: Call) => {
     if (pending) return false;
+    if (store?.access && (call.name === "wire.set" || call.name === "wire.delete")) {
+      const id = call.input.wireId;
+      const before = id === null ? null : graph.wires.get(id);
+      if (before === undefined) return false;
+      setSharing({ call, before, requestId: crypto.randomUUID() });
+      return false;
+    }
     const refusal = localRefusal(snapshot, call, Date.now());
     if (refusal !== null) {
       setAlert(refusal);
@@ -798,12 +808,30 @@ export const AccessMatrix = memo(function AccessMatrix({
             {wireCounts(graph, direct, inherited)}
           </span>
         )}
+        {store?.access && (
+          <Button size="sm" onClick={() => setSharing("open")}>
+            Share
+          </Button>
+        )}
         {onClose && (
           <Button size="sm" icon aria-label="Close access" onClick={onClose}>
             ✕
           </Button>
         )}
       </header>
+      {sharing && store?.access && (
+        <Share
+          target={target}
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          runCall={runCall}
+          read={store.access}
+          onNewMember={onNewMember}
+          initial={sharing === "open" ? undefined : sharing}
+          onClose={() => setSharing(null)}
+        />
+      )}
       {pending && (
         <p className="matrix-pending" role="status">
           {pending.passkey ? "🔑 Updating access: waits for your passkey…" : "⏳ Updating access…"}
@@ -997,10 +1025,11 @@ export const AccessMatrix = memo(function AccessMatrix({
 
       {!shown && (adding !== null || selectedWire !== null) && (
         <WireEditor
-          key={selectedWire?.id ?? `new-${adding}`}
+          key={selectedWire ? JSON.stringify(selectedWire) : `new-${adding}`}
           graph={graph}
           target={target}
           wire={selectedWire}
+          review={!!store?.access}
           level={selectedWire?.level ?? adding ?? "view"}
           now={now}
           memberIcon={(id) => memberIcon(getMember(graph, id))}

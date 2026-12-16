@@ -149,6 +149,7 @@ import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
+import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { fileSnapshot } from "./file-destination.ts";
@@ -690,6 +691,11 @@ async function run(
       canonicalJson(guard["expectedWire"]) !== canonicalJson(current)
     )
       throw invalid("Access changed. Review the Wire again.");
+    if (Object.hasOwn(guard, "impactId")) {
+      const review = previewWire(graph, call, { ...caller, now, pauseMode: pauseModeOf(sql) });
+      if (!("impactId" in review) || review.impactId !== guard["impactId"])
+        throw invalid("Access changed. Review the affected Cards and Members again.");
+    }
   }
   if (call.op === "organize.createRoomAndMove") {
     if (

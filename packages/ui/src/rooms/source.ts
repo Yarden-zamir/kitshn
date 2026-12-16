@@ -1,5 +1,8 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
 import type {
+  BuiltinInput,
+  BuiltinOutput,
+  Wire,
   Card,
   CardAlerts,
   CardHealth,
@@ -18,7 +21,7 @@ import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/s
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
-import { pluginData, publishData } from "../lib/plugin-op.ts";
+import { callPluginOp, pluginData, publishData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
@@ -96,7 +99,14 @@ export type LiveEvent =
   /** Only to tabs whose viewer sees the place card; null when its machine went offline. */
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
+export interface ReviewedWire {
+  readonly viewerId: MemberId;
+  readonly expectedWire: Wire | null;
+  readonly impactId: string;
+}
+
 export interface RoomsSource {
+  readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
@@ -104,7 +114,9 @@ export interface RoomsSource {
   readonly call: <K extends OpName>(
     name: K,
     input: OpInput<K>,
-    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive">,
+    options?: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "requestId"> & {
+      reviewedWire?: ReviewedWire;
+    },
   ) => Promise<OpResult<K>>;
   /** Calls `onEvent` for each live event and `onStatus` when the socket opens or drops. Returns the unsubscribe. */
   readonly subscribe: (
@@ -246,7 +258,20 @@ export const httpRoomsSource: RoomsSource = {
     });
     if (!response.ok) throw new Error(`/api/layout: HTTP ${response.status}`);
   },
-  call: (name, input, options) => callOp(name, input, { interactive: name !== "ask.read", ...options }),
+  async access(input) {
+    const result = await callPluginOp("state.access", input, null, { interactive: false });
+    if (!result.ok) throw new Error("Access unavailable.");
+    return result.data as BuiltinOutput<"state.access">;
+  },
+  call: (name, input, options) => {
+    const { reviewedWire, ...rest } = options ?? {};
+    // Keep the local pending action typed as a normal Wire. Only the transport nests the guarded write.
+    const body =
+      reviewedWire && (name === "wire.set" || name === "wire.delete")
+        ? ({ input, reviewedWire } as typeof input)
+        : input;
+    return callOp(name, body, { interactive: name !== "ask.read", ...rest });
+  },
   subscribe(onEvent, onStatus) {
     const connection = connectLive({
       url: liveUrl(window.location),

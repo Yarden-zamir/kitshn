@@ -11,8 +11,7 @@ import {
   everyoneViews,
   effectiveWires,
   higherLevel,
-  getLeaf,
-  type Grant,
+  mapGrants,
   isActive,
   isOAuthCardRead,
   targetKey,
@@ -435,21 +434,7 @@ export function audienceLeaves(graph: Graph, memberId: MemberId) {
 export const activeMapWire = (graph: Graph, wire: Wire, now: number) =>
   isConnectedApp(graph.members.get(wire.who)) ? isOAuthCardRead(wire, now) : isActive(wire, now);
 
-/** The map includes managed grants, which confer no ordinary kernel authority. */
-export function* mapGrants(graph: Graph, target: Target, now: number): Iterable<Grant> {
-  yield* effectiveAudience(graph, target, now).grants;
-  for (const wire of directWires(graph, target))
-    if (isConnectedApp(graph.members.get(wire.who)) && isOAuthCardRead(wire, now)) {
-      const { verifier, externalId } = getLeaf(graph, wire.who);
-      yield {
-        ...wire,
-        leafId: wire.who,
-        verifier,
-        externalId,
-        source: { wireId: wire.id, who: wire.who, on: target },
-      };
-    }
-}
+export { mapGrants };
 
 /** Where a Member reaches, by its leaves, read from the audience engine. */
 export function memberReach(graph: Graph, memberId: MemberId, now: number): Highlight {

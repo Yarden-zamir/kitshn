@@ -1,0 +1,112 @@
+.share-sheet[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: min(90dvh, 52rem);
+  overflow: hidden;
+}
+.share-sheet .panel-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 0.83rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.share-sheet :is(p, h3) {
+  margin: 0;
+}
+.share-sheet .panel-head h2 {
+  overflow-wrap: anywhere;
+}
+.share-sheet summary {
+  cursor: pointer;
+  font-weight: 800;
+}
+.share-sheet details[open] summary {
+  margin-bottom: 8px;
+}
+.share-sheet .btn {
+  max-width: 100%;
+  white-space: normal;
+}
+.share-list,
+.share-address,
+.share-note,
+.share-warning {
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.share-list:empty {
+  display: none;
+}
+.share-row,
+.share-note,
+.share-address,
+.share-warning,
+.share-list > p {
+  padding: 10px 12px;
+}
+.share-row + .share-row {
+  border-top: var(--bw) solid var(--hairline);
+}
+.share-row strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.share-row p,
+.share-address p {
+  color: var(--muted);
+  font-size: 0.76rem;
+  margin: 3px 0;
+}
+.share-line {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+}
+.share-line .mono {
+  font-size: 0.75rem;
+}
+.share-note,
+.share-address {
+  background: var(--raised);
+}
+.share-warning {
+  background: var(--tint);
+  border-color: var(--warning);
+  font-weight: 700;
+}
+.share-sheet .matrix-diff {
+  min-width: 0;
+}
+@media (max-width: 540px) {
+  .share-sheet[open] {
+    max-width: calc(100vw - 18px);
+    max-height: calc(100dvh - 24px);
+  }
+  .share-sheet .btn {
+    min-height: 40px;
+  }
+  .share-sheet .panel-body {
+    padding: 10px;
+  }
+}
+.share-sheet .field[type="datetime-local"] {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  color-scheme: inherit;
+}
+.share-sheet details[open] > p {
+  margin-block: 8px;
+}
+.matrix-head:has(.btn) .matrix-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 42%;
+}

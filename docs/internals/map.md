@@ -2,6 +2,10 @@
 
 Map explains relationships and access. The [other views](../v3/architecture.md#62-react-19--vite-frontend) use the same graph and History. The [UI skill](../../.claude/skills/kitshn-ui/SKILL.md) covers interaction and visual checks.
 
+## Sharing
+
+- **sharing/visible-impact** A visible parent can contain hidden Cards. Restrict both sides of a Wire preview to the original viewer’s visible targets and grant sources. A reviewed share binds that projection, the viewer and the previous Wire so a new descendant or changed audience forces another review. The server rechecks authority independently. See the [visibility tests](../../packages/edge/src/v3/kernel/state-access.test.ts), [concurrency and approval tests](../../packages/edge/test/v3-kernel.test.ts) and [signed visitor checks](../../packages/edge/test/v3-active-site.test.ts).
+
 ## Room organization
 
 - **organization/original-authority** A new Room or proposed Wire cannot authorize another part of the same change. Check every move, grant, promotion and Folder removal against the original graph. All pending requirements need a common approver. The [organization tests](../../packages/edge/test/v3-organize.test.ts) check stale sources, inherited grants, lockout, replay and one Undo.

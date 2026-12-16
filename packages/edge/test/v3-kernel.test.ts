@@ -459,12 +459,16 @@ describe("recovering a command", () => {
         _passive: true,
         call: { op: "wire.set", input: change(cardId) },
       });
+    const impacts = new Map<string, unknown>();
     const write = (cardId: string) =>
       send(
         object,
         "agent",
         "wire.set",
-        { reviewedWire: { viewerId: "agent", expectedWire: null }, input: change(cardId) },
+        {
+          reviewedWire: { viewerId: "agent", expectedWire: null, impactId: impacts.get(cardId) },
+          input: change(cardId),
+        },
         cardId,
       );
     const read = (cardId: string) => op(object, "ana", "state.access", { _passive: true, cardId });
@@ -477,7 +481,9 @@ describe("recovering a command", () => {
       ),
     );
     for (const id of ["app", "worker"]) {
-      expect((await preview(id)).body).toMatchObject({
+      const review = (await preview(id)).body;
+      impacts.set(id, review.data?.impactId);
+      expect(review).toMatchObject({
         ok: true,
         data: { kind: "approval", caller: "agent", partial: true },
       });
@@ -724,6 +730,48 @@ describe("/op: Run, Ask, Refuse", () => {
     expect(
       (await op(object, "ana", "state.access", { _passive: true, cardId: "app" })).body.data?.wires,
     ).toEqual([]);
+  });
+
+  it("binds Room sharing to visible descendants and preserves inherited access after direct removal", async () => {
+    const object = await seed();
+    const input = { ...share("team"), targetKind: "room", who: "bob" };
+    const preview = async () =>
+      (await op(object, "ana", "state.access", { _passive: true, call: { op: "wire.set", input } })).body
+        .data;
+    const first = await preview();
+    const commit = (impactId: unknown) =>
+      op(object, "ana", "wire.set", {
+        input,
+        reviewedWire: { viewerId: "ana", expectedWire: null, impactId },
+      });
+    expect(first?.impactId).toEqual(expect.any(String));
+    await inDb(object, (sql) => putRoom(sql, { id: "new-folder", name: "Incoming", parentRoomId: "team" }));
+    expect((await commit(first?.impactId)).body.error?.code).toBe("invalid");
+    const second = await preview();
+    expect((await commit(second?.impactId)).body.ok).toBe(true);
+    expect((await commit(second?.impactId)).body.ok).toBe(false);
+    const direct = await op(object, "ana", "wire.set", {
+      ...share("app"),
+      who: "bob",
+      endsAt: Date.now() + HOUR,
+    });
+    const wireId = direct.body.data?.wireId;
+    const call = { op: "wire.delete", input: { wireId } };
+    const review = (await op(object, "ana", "state.access", { _passive: true, call })).body.data;
+    expect(
+      (
+        await op(object, "ana", call.op, {
+          input: call.input,
+          reviewedWire: { viewerId: "ana", expectedWire: review?.previous, impactId: review?.impactId },
+        })
+      ).body.ok,
+    ).toBe(true);
+    const lookup = (await op(object, "bob", "state.access", { _passive: true, cardId: "app" })).body.data;
+    expect(lookup).toMatchObject({
+      partial: true,
+      wires: [],
+      grants: [{ leafId: "bob", inherited: true, endsAt: null }],
+    });
   });
 
   it("checks the reviewed Wire and viewer again before editing or revoking", async () => {
@@ -991,6 +1039,12 @@ describe("Asks", () => {
       const grants = approval.body.data?.grants as { wireIds: string[] };
       expect(grants.wireIds).toHaveLength(2);
       const [app, lab] = grants.wireIds;
+      const withdrawal = () =>
+        op(object, "ana", "state.access", {
+          _passive: true,
+          call: { op: "wire.delete", input: { wireId: app } },
+        });
+      expect((await withdrawal()).body.data?.approvalId).toBe(askId);
       const revoke = { answer: "revoke", askId };
       expect((await op(object, "bob", "ask.answer", revoke)).status).toBe(403);
       await inDb(object, (sql) => {
@@ -998,6 +1052,7 @@ describe("Asks", () => {
           putWire(sql, wire(app!, { targetKind: "card", targetId: "app", who: "agent", level: "view" }));
         putWire(sql, wire("other", { targetId: "lab", who: "agent", level: "use" }));
       });
+      if (edited) expect((await withdrawal()).body.data?.approvalId).toBeUndefined();
       const result = await op(object, "ana", "ask.answer", revoke);
       expect(result.body).toMatchObject({
         ok: true,

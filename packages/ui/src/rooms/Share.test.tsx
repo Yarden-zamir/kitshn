@@ -1,0 +1,234 @@
+import { buildGraph, type AskId, type ChangeId, type OpOutput, type WireId } from "@kitshn/core/client";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import { M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
+import { App } from "../app/App.tsx";
+import { demoRoomsSource } from "./demo.ts";
+import { Share } from "./Share.tsx";
+import { EMPTY_LAYOUT } from "./grid.ts";
+import { httpRoomsSource } from "./source.ts";
+import type { ReadAccess } from "./sharing.ts";
+import type { useRooms } from "./store.ts";
+
+beforeEach(() => sessionStorage.clear());
+const now = Date.now();
+const target = onCard("app");
+const direct = wire("direct", target, "bob", { endsAt: now + 3600000 });
+const team = wire("inherited", onRoom("work"), "team");
+const inherited = { ...team, on: onRoom("work"), inherited: true, wireId: "inherited", leafId: "bob" };
+const current = {
+  site: null,
+  grants: [inherited, { ...direct, on: target, inherited: false, wireId: "direct", leafId: "bob" }],
+};
+const input = world([direct, team]);
+const graph = buildGraph(input);
+function fixture(partial = false, approval = false, viewer = M("alice")) {
+  const snapshot = {
+    viewer,
+    admin: !partial,
+    pauseMode: "off" as const,
+    graph: input,
+    layout: EMPTY_LAYOUT,
+    recipeNeeds: {},
+    cardHealth: {},
+    cardAlerts: {},
+    siteReleases: {},
+  };
+  const read = vi.fn<ReadAccess>(async (query) => {
+    const common = { caller: viewer, partial };
+    if ("call" in query) {
+      const proposed = query.call.op === "wire.set" ? query.call.input : null;
+      const route = approval
+        ? ({
+            kind: "caller-proof",
+            afterProof: { kind: "approval", approverId: "bob", oneUse: true, approverNeedsPasskey: false },
+          } as const)
+        : ({ kind: "direct" } as const);
+      return {
+        ...common,
+        ...route,
+        previous: query.expectedWire ?? null,
+        proposed,
+        impactId: "review",
+        effects: [],
+        pendingProposals: [],
+        targets: [
+          {
+            target,
+            current,
+            resulting: {
+              site: null,
+              grants: proposed
+                ? [...current.grants, { ...proposed, on: target, inherited: false, leafId: proposed.who }]
+                : [inherited],
+            },
+          },
+        ],
+      };
+    }
+    const base = {
+      ...common,
+      ...current,
+      name: "Lunch",
+      directWiresComplete: !partial,
+      canInvite: !partial,
+      canRemove: !partial,
+      canEnroll: !partial,
+    };
+    return "roomId" in query
+      ? {
+          ...base,
+          kind: "room",
+          roomId: query.roomId,
+          descendants: [{ target, ...current }],
+          wires: [team],
+          inheritedWires: [],
+        }
+      : { ...base, kind: "card", cardId: query.cardId, wires: [direct], inheritedWires: [team] };
+  });
+  const runCall = vi.fn<ReturnType<typeof useRooms>["runCall"]>();
+  const open = () =>
+    render(
+      <Share
+        graph={graph}
+        snapshot={snapshot}
+        target={target}
+        read={read}
+        runCall={runCall}
+        now={now}
+        onClose={() => {}}
+      />,
+    );
+  const user = userEvent.setup();
+  const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
+  return { open, click, read, runCall };
+}
+
+it("opens the same passive sheet from the map and copies the address without a Wire", async () => {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const { read } = fixture(false, false, (await source.load()).viewer);
+  const call = vi.spyOn(source, "call");
+  const user = userEvent.setup();
+  render(<App demo source={{ ...source, access: read }} />);
+  await user.click(await screen.findByRole("button", { name: "Actions for riffle" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Share" }));
+  expect(await screen.findByText("Who has access")).toBeTruthy();
+  await user.click(await screen.findByRole("button", { name: "Copy address" }));
+  expect(await navigator.clipboard.readText()).toMatch(/^https:\/\/riffle\.example\.com/);
+  expect(read).toHaveBeenCalledWith({ _passive: true, cardId: "riffle" });
+  expect(call.mock.calls.filter(([name]) => name.startsWith("wire."))).toHaveLength(0);
+});
+
+it("shows visible sources, no write controls on partial view, and follows the inherited source", async () => {
+  const { open, click, read, runCall } = fixture(true);
+  open();
+  expect(await screen.findByText("Some access is hidden")).toBeTruthy();
+  expect(screen.queryByText("Invite someone")).toBeNull();
+  expect(screen.queryByText("Review removal")).toBeNull();
+  await click("Open work");
+  expect(await screen.findByText(/Current and future Cards/)).toBeTruthy();
+  expect(read).toHaveBeenLastCalledWith({ _passive: true, roomId: "work" });
+  expect(runCall).not.toHaveBeenCalled();
+});
+
+it("reviews surviving access before removing an unchanged direct Wire and recovers a refusal", async () => {
+  const { open, click, read, runCall } = fixture();
+  open();
+  await click("Review removal");
+  expect(await screen.findByText(/bob keeps view through team on work/)).toBeTruthy();
+  expect(read).toHaveBeenLastCalledWith({
+    _passive: true,
+    call: { op: "wire.delete", input: { wireId: "direct" } },
+    expectedWire: direct,
+  });
+  expect(runCall).not.toHaveBeenCalled();
+  runCall.mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "Access changed." } });
+  await click("Remove Wire");
+  expect(runCall).toHaveBeenCalledWith(
+    { name: "wire.delete", input: { wireId: "direct" } },
+    expect.objectContaining({
+      sharing: {
+        requestId: expect.any(String),
+        reviewedWire: { expectedWire: direct, viewerId: "alice", impactId: "review" },
+      },
+    }),
+  );
+  await click("Check access again");
+  expect(await screen.findByText("Who has access")).toBeTruthy();
+  expect(runCall).toHaveBeenCalledTimes(1);
+});
+
+it("requires explicit Everyone review. An ordinary invite lists only people", async () => {
+  const { open, click, runCall } = fixture();
+  open();
+  await click("Invite someone");
+  expect(screen.queryByRole("button", { name: "everyone" })).toBeNull();
+  await click("Cancel");
+  await userEvent.click(await screen.findByText("Manage access"));
+  await click("Make public");
+  expect(await screen.findByText(/Anyone on the internet/)).toBeTruthy();
+  expect(runCall).not.toHaveBeenCalled();
+});
+
+it("retains the exact deadline and request ID across an Ask and reload and only retries on retryExact", async () => {
+  const { open, click, runCall, read } = fixture(false, true);
+  const first = open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  const preview = read.mock.calls.at(-1)?.[0];
+  expect(preview).toMatchObject({
+    call: { input: { level: "view", who: "bob", endsAt: expect.any(Number) } },
+  });
+  expect(runCall).not.toHaveBeenCalled();
+  runCall.mockResolvedValueOnce({ ok: false, askId: "grant" as AskId });
+  await click("Request approval");
+  expect(runCall.mock.calls[0]?.[1]).toMatchObject({ click: true, passkey: true });
+  await screen.findByText("Open approval");
+  first.unmount();
+  open();
+  const guidance = (kind: string) => ({
+    ok: true as const,
+    data: { next: kind, nextAction: { kind } } as OpOutput<"ask.read">,
+  });
+  runCall
+    .mockResolvedValueOnce(guidance("wait"))
+    .mockResolvedValueOnce(guidance("retryExact"))
+    .mockResolvedValueOnce({ ok: true, data: { wireId: "saved" as WireId, changeId: "1" as ChangeId } });
+  await click("Check approval");
+  expect(screen.queryByText("Finish sharing")).toBeNull();
+  await click("Check approval");
+  await click("Finish sharing");
+  await screen.findByText(/Map updated/);
+  expect(runCall.mock.calls[3]).toEqual(runCall.mock.calls[0]);
+});
+
+it("sends the nested reviewed input and reads its receipt on a lost HTTP reply", async () => {
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValueOnce(Error("lost"))
+    .mockResolvedValueOnce(
+      Response.json({
+        ok: true,
+        data: { op: "wire.delete", outcome: "confirmed", result: { changeId: "done" } },
+      }),
+    );
+  try {
+    const reviewedWire = { viewerId: M("alice"), expectedWire: direct, impactId: "review" };
+    const result = await httpRoomsSource.call(
+      "wire.delete",
+      { wireId: direct.id },
+      { reviewedWire, requestId: "same" },
+    );
+    expect(result).toEqual({ ok: true, data: { changeId: "done" } });
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      reviewedWire,
+      input: { wireId: "direct" },
+    });
+    expect(fetch.mock.calls[1]?.[0]).toBe("/op/command.status");
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ requestId: "same" });
+  } finally {
+    fetch.mockRestore();
+  }
+});
