@@ -1,4 +1,5 @@
 import { ReadinessCheck } from "../rooms/ReadinessCheck.tsx";
+import { SiteReleases } from "../rooms/site-face.ts";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
@@ -723,11 +724,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (plan === null) return;
     if (plan.kind === "none") {
       report(
-        (taken.looseFiles.length || taken.entries.length) && context.edgePlugins?.has("files") === false
-          ? "Open Settings → Infrastructure to enable R2 or repair Site storage."
-          : picker
-            ? "No plugin on this map can use that file. Choose another file."
-            : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
+        picker
+          ? "No plugin on this map can use that file. Choose another file."
+          : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
       );
       return;
     }
@@ -1389,6 +1388,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <Suspense fallback={null}>
             <DropDialog
               demo={demo}
+              graph={ready}
+              storageBound={snapshot?.siteStorageBound === true}
               candidates={dropChoice.candidates}
               formats={dropChoice.formats}
               fromPicker={dropChoice.fromPicker}
@@ -1593,7 +1594,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       refresh={store.refresh}
       live={demo || store.live === "open"}
     >
-      {shell}
+      <SiteReleases value={snapshot?.siteReleases ?? {}}>{shell}</SiteReleases>
     </Connections>
   );
 }
@@ -2008,18 +2009,22 @@ function CardPanel({
             startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
         )}
-        {source.readiness && site && card.placeId === PLACE_EDGE_ID && !snapshot.siteReleases[card.id] && (
-          <ReadinessCheck
-            key={snapshot.viewer}
-            label="Publish front page"
-            check={source.readiness}
-            reviewStorage={snapshot.admin}
-            call={{
-              op: "files.publish",
-              input: { cardId: card.id, path: "index.html", contentType: "text/html; charset=utf-8" },
-            }}
-          />
-        )}
+        {source.readiness &&
+          site &&
+          !snapshot.reservedSites?.includes(card.id) &&
+          card.placeId === PLACE_EDGE_ID &&
+          !snapshot.siteReleases[card.id] && (
+            <ReadinessCheck
+              key={snapshot.viewer}
+              label="Publish front page"
+              check={source.readiness}
+              reviewStorage={snapshot.admin}
+              call={{
+                op: "files.publish",
+                input: { cardId: card.id, path: "index.html", contentType: "text/html; charset=utf-8" },
+              }}
+            />
+          )}
         {driver === "site" &&
           card.placeId === PLACE_EDGE_ID &&
           snapshot.pauseMode === "off" &&
@@ -2027,9 +2032,14 @@ function CardPanel({
             ...gateOpts,
             requireVisibleWire: true,
           }).kind !== "deny" &&
-          (site && snapshot.siteReleases[card.id] ? (
+          (site && snapshot.reservedSites?.includes(card.id) ? (
+            <p className="muted">
+              This Site has no active release. Continue in Activity or deploy to this Card from the original
+              project. A new drop creates another Card.
+            </p>
+          ) : site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
-          ) : (
+          ) : site && snapshot.siteStorageBound === false ? null : (
             <FileViewer
               key={`upload:${card.id}`}
               frontPage={site}

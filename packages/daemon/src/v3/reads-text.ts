@@ -40,7 +40,7 @@ function machineText(machine: Machine): string {
               " at " +
               time(machine.connection.tunnel.observedAt)
             : "Tunnel not checked",
-          "Session route not checked",
+          ...(machine.connection.agent === "connected" ? ["Session route not checked"] : []),
         ]
       : []),
     ...(plugins.length > 0 ? [plugins.join(", ")] : []),

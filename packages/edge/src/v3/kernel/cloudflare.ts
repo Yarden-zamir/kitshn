@@ -580,6 +580,7 @@ export function sessionsAccess(
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
   readonly pending?: ReturnType<typeof pendingSiteRoutes>;
+  readonly onSiteConfirmed?: () => void;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly registry: Registry;
@@ -593,7 +594,7 @@ export async function reconcileCloudflare(input: {
 }): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
   const { sql, graph, registry, config, now, expired } = input;
   const publishing = Boolean(config.zoneId || config.extraZones?.length);
-  const pending = publishing ? (input.pending ?? pendingSiteRoutes(sql)) : [];
+  const pending = input.pending ?? pendingSiteRoutes(sql);
   const reports = publishing ? daemonTunnels(sql, graph) : [];
   const exposures = publishing ? exposuresOf(graph, registry, config, reports) : [];
   const tunnels = publishing ? placedTunnels(sql, graph, config) : new Map<string, PlacedTunnel>();
@@ -631,28 +632,63 @@ export async function reconcileCloudflare(input: {
       `v3 keeps the ingress, DNS and Access of placed cards that no daemon reports: ${plan.keptHostnames.join(", ")}`,
     );
   const { ordinary: objects } = partitionMcpStore(sqlCfObjectStore(sql));
+  const preservedTunnels = new Set<string>();
   // An absent desired row normally means delete. A domainless map owns only /public/op.
   if (!config.zoneId && publishing) {
     // An extra domain on workers.dev does not take ownership of old primary-domain rows.
     const list = objects.list;
     const managed = (host: string) => Boolean(zoneIdForHost(host, "", config.extraZones));
     const appHost = (key: string) => key.slice(key.indexOf(":") + 1).split("/")[0] ?? "";
-    const owners = new Set(
-      list("access_app")
-        .filter((row) => managed(appHost(row.key)))
-        .map((row) => row.key.split(":")[0]),
-    );
+    // Keep out-of-scope rules visible to the Access deletion guard. A configuration
+    // write replaces the entire tunnel, so even a mixed tunnel must stay intact.
+    for (const row of list("tunnel_ingress")) {
+      const body = row.applied === null ? row.desired : fieldOf(row.applied, "body");
+      const rules = fieldOf(body, "ingress");
+      if (
+        !Array.isArray(rules) ||
+        !rules.length ||
+        !rules.every((rule) => {
+          const hostname = fieldOf(rule, "hostname");
+          return typeof hostname === "string" && managed(hostname);
+        })
+      )
+        preservedTunnels.add(row.key);
+    }
+    // A policy has no hostname. Save its scope on a pending deletion so retries
+    // still find it after the corresponding app has gone.
+    const hosts = new Map<string, string>();
+    const owner = (key: string) => key.split(":")[0]!;
+    for (const row of [...list("access_app"), ...plan.objects.filter((o) => o.kind === "access_app")]) {
+      const host = appHost(row.key);
+      if (managed(host)) hosts.set(owner(row.key), host);
+    }
+    const policyHosts = new Map<string, string>();
+    const put = objects.put;
+    objects.put = (row) => {
+      const host = policyHosts.get(row.key) ?? hosts.get(owner(row.key));
+      if (
+        row.kind === "access_policy" &&
+        row.desired === null &&
+        host &&
+        row.applied &&
+        typeof row.applied === "object"
+      )
+        put({ ...row, applied: { ...row.applied, publishingHost: host } });
+      else put(row);
+    };
     objects.list = (kind) =>
       list(kind).filter((row) => {
         if (kind === "dns" || kind === "worker_route") return managed(row.key);
         if (kind === "access_app") return row.key === PUBLIC_OP_KEY || managed(appHost(row.key));
-        if (kind === "access_policy")
-          return (
-            row.key === PUBLIC_OP_POLICY_KEY ||
-            owners.has(row.key.split(":")[0]) ||
-            plan.objects.some((o) => o.kind === kind && o.key === row.key)
-          );
-        return plan.objects.some((o) => o.kind === kind && o.key === row.key);
+        if (kind === "access_policy") {
+          if (row.key === PUBLIC_OP_POLICY_KEY) return true;
+          const saved = fieldOf(row.applied, "publishingHost");
+          const host = hosts.get(owner(row.key)) ?? saved;
+          if (typeof host !== "string" || !managed(host)) return false;
+          policyHosts.set(row.key, host);
+          return true;
+        }
+        return kind === "tunnel_ingress";
       });
   }
   if (!publishing) {
@@ -664,13 +700,24 @@ export async function reconcileCloudflare(input: {
       return row === null ? [] : [row];
     };
   }
+  const heldCards = new Map(plan.heldCards);
+  const blockedHosts = new Set<string>();
+  for (const { target, hostname, cardId } of exposures) {
+    if (target.kind !== "tunnel" || !preservedTunnels.has(target.tunnelId)) continue;
+    blockedHosts.add(hostname);
+    heldCards.set(cardId, "The tunnel contains rules outside the attached publishing domains.");
+  }
   const run = {
-    desired: plan.objects,
+    desired: plan.objects.filter((o) =>
+      o.kind === "tunnel_ingress"
+        ? !preservedTunnels.has(o.key)
+        : o.kind !== "dns" || !blockedHosts.has(o.key),
+    ),
     store: objects,
     client: config.client,
     now,
-    heldTunnels: plan.heldTunnels.map((held) => held.tunnelId),
-    keptHostnames: plan.keptHostnames,
+    heldTunnels: [...plan.heldTunnels.map((held) => held.tunnelId), ...preservedTunnels],
+    keptHostnames: [...plan.keptHostnames, ...blockedHosts],
     kitshnApps: listed?.kitshn ?? [],
   };
   const result = await (expired.length === 0
@@ -681,19 +728,22 @@ export async function reconcileCloudflare(input: {
   const admin = await reconcileAdmin(sql, graph, config, now);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
-  observeSiteRoutes(
-    sql,
-    pending,
-    reports,
-    graph,
-    plan,
-    config.edgeScript,
-    now,
-    freshPasskey && admin && listed !== null && pauseModeOf(sql) === "off"
-      ? result.routesSettled
-      : () => false,
-  );
-  const heldCards = plan.heldCards;
+  if (
+    observeSiteRoutes(
+      sql,
+      pending,
+      reports,
+      graph,
+      { ...plan, heldCards, objects: run.desired },
+      config.edgeScript,
+      now,
+      freshPasskey && admin && listed !== null && pauseModeOf(sql) === "off"
+        ? result.routesSettled
+        : () => false,
+    )
+  )
+    input.onSiteConfirmed?.();
+
   if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0))
     return { ...result, heldCards };
   const retryAt = now + BACKOFF_BASE_MS;

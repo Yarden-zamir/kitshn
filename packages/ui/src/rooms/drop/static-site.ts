@@ -9,6 +9,7 @@ import {
 } from "@kitshn/core/client";
 import { contentType } from "@kitshn/core/media";
 import { isHiddenName } from "@kitshn/core/paths";
+import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import type { PluginOpResult } from "../../lib/op.ts";
 import type { SitePage } from "./deploy.ts";
 import type { DropOps, DropResult } from "./types.ts";
@@ -65,7 +66,7 @@ export async function selectedPages(draft: Draft, files: readonly File[]) {
     let data: Blob = file;
     if (source === "folder" || source === "dist") {
       path = file.webkitRelativePath.split("/").slice(1).join("/");
-      if (source === "dist") {
+      if (source === "dist" && !file.webkitRelativePath.startsWith("dist/")) {
         if (!path.startsWith("dist/")) continue;
         path = path.slice(5);
       }
@@ -119,14 +120,14 @@ export async function resumeSite(ops: SiteOps, previous: ReleaseProgress, pages?
     requestId: previous.requestId,
     ...(previous.cardId ? { cardId: previous.cardId } : {}),
   });
-  if (
-    !row ||
-    row.state === "locked" ||
-    row.state === "denied" ||
-    row.state === "changed" ||
-    row.state === "expired" ||
-    row.state === "superseded"
-  )
+  if (row?.state === "denied") throw new Error("Approval declined.");
+  if (row?.state === "expired")
+    throw new Error(
+      row.cardId
+        ? "Approval expired. Request fresh approval in Activity."
+        : "Approval expired before Card creation. Review a new drop.",
+    );
+  if (!row || row.state === "locked" || row.state === "changed" || row.state === "superseded")
     throw new Error("This release can no longer continue. Check the current Site.");
   if (row.state === "confirmed")
     return {
@@ -172,7 +173,7 @@ function finish(ops: SiteOps, cardId: CardId, release: SiteRelease) {
         ? "Release confirmed."
         : release.state === "cleanup"
           ? "Site activated. Finish cleanup in Activity."
-          : "Site activated. Routing unconfirmed. Check Activity.",
+          : "Site activated. Kitshn is checking the address. Follow progress in Activity.",
   };
 }
 
@@ -215,7 +216,11 @@ export async function sendSite(
       revision = staged.revision;
     }
     const ref = { cardId, revision };
-    let left = await missing(ops, cardId, revision);
+    // Only the first submission owns a pristine revision. A retry may find accepted bytes.
+    let left =
+      !row && pages
+        ? { count: manifest.files.length, files: manifest.files }
+        : await missing(ops, cardId, revision);
     while (left.count) {
       if (!pages) return { cardIds: [cardId], notice: "Choose the original files to continue." };
       let sent = manifest.files.length - left.count;
@@ -225,6 +230,8 @@ export async function sendSite(
         ops.progress?.("Uploading " + ++sent + " of " + manifest.files.length);
         dataOf(await ops.plugin("release.upload", { ...ref, path: file.path }, data));
       }
+      // Activation lists storage again and refuses an incomplete manifest.
+      if (left.files.length === left.count) break;
       const next = await missing(ops, cardId, revision);
       if (next.count >= left.count) throw new Error("Upload unconfirmed.");
       left = next;
@@ -236,7 +243,7 @@ export async function sendSite(
       dataOf<SiteRelease>(await ops.plugin("release.activate", { ...ref, manifest })),
     );
   } catch (error) {
-    if (error instanceof CreationRefused) throw error;
+    if (error instanceof CreationRefused || (!cardId && error instanceof PluginOpRefused)) throw error;
     throw new PendingSite(
       error instanceof Error ? error.message : "Deployment unconfirmed.",
       cardId ? [cardId] : [],

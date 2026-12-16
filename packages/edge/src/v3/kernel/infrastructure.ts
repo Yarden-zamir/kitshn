@@ -7,7 +7,7 @@ import {
   zoneCardId,
   type MemberId,
 } from "@kitshn/core";
-import type { Infrastructure, BindingPlan, StorageState } from "../shared/reads.ts";
+import type { Infrastructure, StorageState } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { claimedHostnames, type Zone } from "./hosts.ts";
 import { loadGraph } from "./graph.ts";
@@ -77,7 +77,7 @@ function dependents(
   if (
     sql
       .exec(
-        "SELECT 1 FROM site_releases WHERE (current=1 OR state IN ('staging','activating','routing','cleanup')) AND instr(lower(plan),?) LIMIT 1",
+        "SELECT 1 FROM site_releases WHERE (current=1 OR state IN ('staging','activating','routing','cleanup')) AND (NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL) AND instr(lower(plan),?) LIMIT 1",
         name,
       )
       .toArray().length
@@ -125,7 +125,7 @@ function parse(input: unknown): Change {
 interface Receipt {
   intent: Change;
   actor: MemberId;
-  plan?: BindingPlan;
+
   done: boolean;
 }
 const last = (sql: SqlStorage): Receipt | null => JSON.parse(store.getMeta(sql, CHANGE) ?? "null");
@@ -141,7 +141,11 @@ async function checkBucket(bucket: R2Bucket | undefined): Promise<StorageState> 
   }
 }
 
-async function inventory(sql: SqlStorage, installation: Installation): Promise<Infrastructure> {
+async function inventory(
+  sql: SqlStorage,
+  installation: Installation,
+  check: string | null,
+): Promise<Infrastructure> {
   const cf = provider(installation);
   const [binding, bucket, zones] = await Promise.all([
     cf.worker().catch(reason),
@@ -159,6 +163,11 @@ async function inventory(sql: SqlStorage, installation: Installation): Promise<I
           : installation.bucket
             ? "pending"
             : "unbound";
+  const bindingVersion = storage === "unbound" ? await cf.bindingVersion().catch(() => null) : null;
+  const candidate = zones.available.find((z) => z.id === check);
+  const zoneCheck = candidate
+    ? { id: candidate.id, problem: await cf.validate(candidate).then(() => null, reason) }
+    : undefined;
   const graph = loadGraph(sql);
   const claimed = claimedHostnames(sql, graph);
   const installed = installation.installed;
@@ -166,6 +175,8 @@ async function inventory(sql: SqlStorage, installation: Installation): Promise<I
   const verified = store.getMeta(sql, VERIFIED);
   const verifiedAt = verified ? Number(verified) : null;
   return {
+    bindingVersion,
+    ...(zoneCheck ? { zoneCheck } : {}),
     account: installation.account,
     checked: Date.now(),
     paused: pauseModeOf(sql) !== "off",
@@ -181,12 +192,14 @@ async function inventory(sql: SqlStorage, installation: Installation): Promise<I
       name,
       installed: installed.includes(name),
       dependents: dependents(sql, name, graph, claimed),
-      observed: zones.available.some((z) => z.name === name),
+      observed: zones.available.some((z) => z.name === name) ? true : zones.zoneProblem ? null : false,
     })),
-    zoneProblem: zones.zoneProblem,
-    available: zones.available.filter(
-      (z) => !domains.some((domain) => within(z.name, domain) || within(domain, z.name)),
-    ),
+    zoneProblem: installation.enabled ? zones.zoneProblem : "unsupported",
+    available: !installation.enabled
+      ? []
+      : zones.available.filter(
+          (z) => !domains.some((domain) => within(z.name, domain) || within(domain, z.name)),
+        ),
     affected: [...graph.cards.values()]
       .filter((card) => workloadDriver(card) === "site" && machinePlace(card) === null)
       .map((card) => card.name),
@@ -203,6 +216,7 @@ export class InfrastructureManager {
     input: unknown,
     signedIn: () => boolean,
     changed: () => void,
+    check: string | null,
   ) {
     const { sql } = storage;
     const authorize = () => {
@@ -219,32 +233,20 @@ export class InfrastructureManager {
     };
     const reply = (data: unknown, status = 200) =>
       Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
-    const allowed = authorize();
-    if (!passkey && !allowed) {
+    const refusal = () => {
       const owners = checkK105(loadGraph(sql), Date.now());
       if (owners.ok && owners.owners.includes(actor)) return reply({ problem: "passkey" }, 403);
-    }
-    if (!allowed)
-      return reply(
-        {
-          problem: "owner",
-          ready: Boolean(installation.bucket && Date.now() - Number(store.getMeta(sql, VERIFIED)) < 300000),
-        },
-        403,
-      );
-    const read = async (plan?: BindingPlan) => {
-      const state = await inventory(sql, installation);
-      return authorize() ? reply({ ...state, ...(plan ? { plan } : {}) }) : reply({ problem: "owner" }, 403);
+      // This is the same prerequisite shown in /api/state, not a recent upload claim.
+      return reply({ problem: "owner", bound: Boolean(installation.bucket) }, 403);
     };
-    if (input === undefined) {
-      const previous = last(sql);
-      return read(
-        previous?.actor === actor && previous.plan && previous.plan.expires > Date.now() && passkey
-          ? previous.plan
-          : undefined,
-      );
-    }
-    if (!passkey || pauseModeOf(sql) !== "off") return reply({ problem: "paused" }, 403);
+    if (!authorize()) return refusal();
+    const read = async () => {
+      const state = await inventory(sql, installation, check);
+      return authorize() ? reply(state) : refusal();
+    };
+    if (input === undefined) return read();
+    if (!passkey) return reply({ problem: "passkey" }, 403);
+    if (pauseModeOf(sql) !== "off") return reply({ problem: "paused" }, 403);
     if (this.busy) return reply({ problem: "busy" }, 409);
     this.busy = true;
     try {
@@ -253,18 +255,25 @@ export class InfrastructureManager {
       if (prior?.intent.operation === intent.operation) {
         if (prior.actor !== actor || JSON.stringify(prior.intent) !== JSON.stringify(intent))
           throw new Problem("conflict");
-        if (prior.done) return await read(prior.plan);
+        if (prior.done) return await read();
       } else if (intent.revision !== revision(sql)) throw new Problem("conflict");
-      const record = (done: boolean, plan?: BindingPlan) =>
-        store.putMeta(sql, CHANGE, JSON.stringify({ intent, actor, done, plan }));
+      const expected = revision(sql);
+      const record = (done: boolean) => store.putMeta(sql, CHANGE, JSON.stringify({ intent, actor, done }));
+      let started = false;
       const guard = () => {
-        if (!authorize() || pauseModeOf(sql) !== "off" || revision(sql) !== intent.operation)
+        if (!authorize()) throw new Problem("conflict");
+        if (pauseModeOf(sql) !== "off" || revision(sql) !== (started ? intent.operation : expected))
           throw new Problem("conflict");
       };
-      record(false);
-      if (intent.action === "test" || intent.action === "prepare") store.deleteMeta(sql, VERIFIED);
+      // Reserve the revision only after validation, just before the first external write.
+      const begin = () => {
+        guard();
+        record(false);
+        started = true;
+        store.deleteMeta(sql, VERIFIED);
+      };
       const cf = provider(installation);
-      let plan: BindingPlan | undefined;
+
       if (intent.action === "attach" || intent.action === "detach") {
         const name = intent.name!;
         const id = zoneCardId(name)!;
@@ -301,7 +310,7 @@ export class InfrastructureManager {
         if (bound !== Boolean(installation.bucket)) throw new Problem("conflict");
         if ((await cf.bucketState()) === "missing") {
           if (!intent.create || (await cf.deployed()) !== previous) throw new Problem("conflict");
-          guard();
+          begin();
           await cf.createBucket();
         }
         if (
@@ -311,21 +320,13 @@ export class InfrastructureManager {
         )
           throw new Problem("conflict");
         guard();
-        if (!bound)
-          plan = {
-            previous,
-            operation: intent.operation,
-            account: installation.account,
-            host: installation.host,
-            expires: Date.now() + 300000,
-          };
-        record(true, plan);
+        record(true);
       } else {
         const bucket = installation.bucket;
         if (!bucket || !(await cf.worker()) || (await cf.bucketState()) !== "present")
           throw new Problem("conflict");
         // An interruption after put must leave a recoverable, server-chosen key.
-        guard();
+        begin();
         const probe = store.getMeta(sql, PROBE) ?? crypto.randomUUID();
         store.putMeta(sql, PROBE, probe);
         const key = "kitshn-check/" + probe;
@@ -343,8 +344,10 @@ export class InfrastructureManager {
         store.putMeta(sql, VERIFIED, String(Date.now()));
         record(true);
       }
-      return await read(plan);
+      return await read();
     } catch (e) {
+      if (!authorize()) return refusal();
+      if (pauseModeOf(sql) !== "off") return reply({ problem: "paused" }, 403);
       return reply({ problem: reason(e) }, 409);
     } finally {
       this.busy = false;

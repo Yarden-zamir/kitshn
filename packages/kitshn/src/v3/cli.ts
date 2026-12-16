@@ -615,7 +615,6 @@ async function openBundleSession(
     remote.grantOf("deploy.start", started),
     sessionKey,
     await remote.sessionRoute(target),
-    "transfer",
   );
   const tar = spawn(
     "tar",

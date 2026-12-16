@@ -66,7 +66,7 @@ export function matchContextOf(
     const face = cardFace(card);
     return { id: card.id, name: face.title, online: face.status === "online" };
   });
-  const zones = cards.flatMap((card) => (isZoneCard(card) ? [zoneOfCard(card.id)] : []));
+  const zones = visibleZones(graph);
   return {
     roomId,
     machines: dropMachinesOf(plugins, places),
@@ -81,6 +81,9 @@ export function matchContextOf(
         : new Set(plugins.edgePlugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.name)),
   };
 }
+
+export const visibleZones = (graph: Graph) =>
+  [...graph.cards.values()].flatMap((card) => (isZoneCard(card) ? [zoneOfCard(card.id)] : []));
 
 export const DEMO_DROP =
   "The demo map shows what a drop offers but deploys nothing. Run kitshn to deploy drops for real.";

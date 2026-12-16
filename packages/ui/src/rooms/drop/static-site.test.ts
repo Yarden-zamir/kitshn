@@ -68,7 +68,6 @@ describe("resume the original static Site", () => {
       "release.inspect",
       "release.missing",
       "release.upload",
-      "release.missing",
       "release.activate",
     ]);
     expect(plugin.mock.calls[2]?.[1]).toEqual({ cardId, revision: "v1", path: "menu.css" });
@@ -123,4 +122,15 @@ describe("resume the original static Site", () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+it("accepts the build directory itself or its parent without including parent sources", async () => {
+  const { draft, files } = await fixture();
+  const dist = { ...draft, siteDrop: { ...draft.siteDrop, source: "dist" as const } };
+  for (const prefix of ["dist/", "lunch/dist/"]) {
+    const selected = files.map((f) => Object.assign(f, { webkitRelativePath: prefix + f.name }));
+    if (prefix.startsWith("lunch")) selected.push(file("source.ts", "private"));
+    const result = await selectedPages(dist, selected);
+    expect([result.changed, result.removed]).toEqual([[], []]);
+  }
 });

@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import type { Infrastructure as Inventory, StorageState, BindingPlan } from "@kitshn/edge/reads";
-import { fetchWithAuthRedirect } from "../lib/op.ts";
+import type { Infrastructure as Inventory, StorageState } from "@kitshn/edge/reads";
+import { fetchWithAuthRedirect, isRedirectResponse, promptPasskeyLogin } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import "./infrastructure.css";
@@ -19,68 +19,72 @@ const messages: Record<StorageState, string> = {
   verified: "The Worker uploaded, read and removed a test object.",
 };
 type Action = { action: "prepare" | "test" | "attach" | "detach"; name?: string; id?: string };
-type DraftReturn = { ready: boolean; zones: string[] };
-
-async function download(plan: BindingPlan) {
-  const { default: runner } = await import("./repair-storage.mjs?raw");
-  const file = new Blob([runner, "\nawait run(", JSON.stringify(plan), ");\n"], { type: "text/javascript" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(file);
-  link.download = "kitshn-storage.mjs";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-}
-
 export function Infrastructure({
   onReturn,
+  onStorageReady,
   focus,
 }: {
-  onReturn?: (result: DraftReturn) => void;
+  onReturn?: () => void;
+  onStorageReady?: () => void;
   focus?: "storage" | "domains";
 }) {
   const [data, setData] = useState<Inventory>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const [ownerVerified, setOwnerVerified] = useState(false);
+  const [ownerBound, setOwnerBound] = useState(false);
   const [needsPasskey, setNeedsPasskey] = useState(false);
   const [ownerOnly, setOwnerOnly] = useState(false);
-  const [plan, setPlan] = useState<BindingPlan>();
+  const renew = useRef(false);
   const active = useRef(false);
   const openedWithPasskey = useRef(false);
-  const update = async (change?: Action, unlock = false) => {
+  const update = async (change?: Action, unlock = false, zoneId?: string, background = false) => {
     if (active.current) return;
     active.current = true;
     setBusy(true);
     setNotice("");
     try {
-      const response = await fetchWithAuthRedirect(
-        change || unlock || openedWithPasskey.current ? "/op/passkey/infrastructure" : "/op/infrastructure",
-        change
-          ? {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                ...change,
-                create: data?.storage === "missing",
-                revision: data?.revision,
-                operation: crypto.randomUUID(),
-              }),
-            }
-          : { method: "GET", cache: "no-store" },
-        !!change || unlock,
-        !!change || unlock,
-      );
+      if (unlock && renew.current) await promptPasskeyLogin();
+      const protectedRead = unlock || openedWithPasskey.current;
+      const path =
+        (change || protectedRead ? "/op/passkey/infrastructure" : "/op/infrastructure") +
+        (zoneId ? "?zone=" + encodeURIComponent(zoneId) : "");
+      const init: RequestInit = change
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...change,
+              create: data?.storage === "missing",
+              revision: data?.revision,
+              operation: crypto.randomUUID(),
+            }),
+          }
+        : { method: "GET", cache: "no-store" };
+      // A focus event must never open a login popup or interrupt the draft.
+      const response = background
+        ? await fetch(path, { ...init, credentials: "same-origin", redirect: "manual" })
+        : await fetchWithAuthRedirect(path, init, !!change || protectedRead, !!change || unlock);
+      if (background && protectedRead && (isRedirectResponse(response) || response.status === 401)) {
+        setNeedsPasskey(true);
+        return;
+      }
       if (response.status === 403) {
         const refusal = await response.json();
         if (refusal.problem === "paused") {
           setNotice("Resume kitshn before making changes.");
           return;
         }
-        setOwnerVerified(refusal.ready === true);
-        setNeedsPasskey(refusal.problem === "passkey");
+        if (refusal.problem === "passkey" || refusal.error?.code === "passkey") {
+          renew.current = !!change || protectedRead;
+          setNeedsPasskey(true);
+          setOwnerOnly(false);
+          return;
+        }
+        setOwnerBound(refusal.bound === true);
+        if (refusal.bound === true) onStorageReady?.();
+        setNeedsPasskey(false);
         setData(undefined);
-        setPlan(undefined);
-        setOwnerOnly(refusal.problem !== "passkey");
+        setOwnerOnly(true);
         return;
       }
       const value = await response.json();
@@ -95,12 +99,12 @@ export function Infrastructure({
       if (!value.checked || !Array.isArray(value.zones)) throw new Error();
       const state: Inventory = value;
       if (unlock) openedWithPasskey.current = true;
+      renew.current = false;
       setOwnerOnly(false);
-      setOwnerVerified(false);
+      setOwnerBound(false);
       setNeedsPasskey(false);
       setData(state);
-      if (state.plan) setPlan(state.plan);
-      else if (state.storage !== "unbound" || state.revision !== plan?.operation) setPlan(undefined);
+      if (state.storage === "verified") onStorageReady?.();
     } catch {
       setNotice("Could not confirm the result. Check again before retrying.");
     } finally {
@@ -108,17 +112,17 @@ export function Infrastructure({
       setBusy(false);
     }
   };
-  const refresh = useEffectEvent(() => update());
+  const refresh = useEffectEvent(() => update(undefined, false, undefined, true));
   useEffect(() => {
     void refresh();
     const recheck = () => {
-      if (document.visibilityState === "visible" && !openedWithPasskey.current) void refresh();
+      if (document.visibilityState === "visible") void refresh();
     };
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
   }, []);
-  const ready = !notice && (data?.storage === "verified" || ownerVerified);
-  const disabled = busy || data?.paused || !!notice;
+  const ready = !notice && (data?.storage === "verified" || ownerBound);
+  const disabled = busy || needsPasskey || data?.paused || !!notice;
   const dashboard = "https://dash.cloudflare.com/" + encodeURIComponent(data?.account ?? "");
   const open = (path: string, text: string) => (
     <a href={dashboard + path} target="_blank" rel="noreferrer">
@@ -137,6 +141,7 @@ export function Infrastructure({
             <strong>{zone.name}</strong>
             <Tag>{zone.installed ? "Installed" : "Attached"}</Tag>
           </div>
+          {zone.observed === null && <p>Active status unconfirmed.</p>}
           {zone.observed === false && (
             <p>Cloudflare did not list this domain as active. Check Zone Read access.</p>
           )}
@@ -169,16 +174,32 @@ export function Infrastructure({
             no DNS records.
           </p>
           <div className="ops-row">
-            {data.available.map((zone) => (
-              <Button
-                key={zone.id}
-                size="sm"
-                disabled={disabled || data.worker !== "readable"}
-                onClick={() => void update({ action: "attach", ...zone })}
-              >
-                Add {zone.name}
-              </Button>
-            ))}
+            {data.available.map((zone) => {
+              const check = data.zoneCheck?.id === zone.id ? data.zoneCheck : undefined;
+              const eligible = check?.problem === null;
+              return (
+                <div key={zone.id}>
+                  <Button
+                    size="sm"
+                    disabled={disabled || data.worker !== "readable"}
+                    onClick={() =>
+                      void (eligible
+                        ? update({ action: "attach", ...zone })
+                        : update(undefined, false, zone.id))
+                    }
+                  >
+                    {eligible ? "Add" : "Check"} {zone.name}
+                  </Button>
+                  {check?.problem && (
+                    <p role="status">
+                      {check.problem === "conflict"
+                        ? "Check the account, active status, Worker routes and custom domains. Choose a zone without existing routes or custom domains."
+                        : messages[check.problem]}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </>
       )}
@@ -206,36 +227,35 @@ export function Infrastructure({
             <p>An empty bucket cannot restore lost files. Check backups first if you expected data.</p>
           )}
           {!!data.affected.length && <p>Affected apps · {data.affected.join(", ")}</p>}
-          {plan && plan.expires > Date.now() ? (
+          {data.storage === "missing" ? (
+            <Button variant="primary" disabled={disabled} onClick={() => void update({ action: "prepare" })}>
+              Create kitshn bucket
+            </Button>
+          ) : data.bindingVersion && !disabled ? (
             <>
               <p>
-                Run the repair on a computer with Node 22+ and a local CLOUDFLARE_API_TOKEN with Workers
-                Scripts Edit. It expires in five minutes.
+                Save version <code>{data.bindingVersion}</code> for rollback. Stop if another deployment
+                starts.
               </p>
-              <Button size="sm" disabled={disabled} onClick={() => void download(plan)}>
-                Download repair
-              </Button>
-              <code>node kitshn-storage.mjs</code>
               <p>
-                To roll back, select version {plan.previous} in{" "}
+                In the kitshn Worker, choose Bindings → Add binding → R2 bucket. Set the variable to{" "}
+                <code>BUCKET</code> and select <code>kitshn</code>. Deploy only that change.
+              </p>
+              {open("/workers/services/view/kitshn/production/bindings", "Open Worker bindings")}
+              <p>
+                Return here to test an upload. If the map stops working, roll back in{" "}
                 {open("/workers/services/view/kitshn/production/deployments", "Deployments")}. Keep the
                 bucket.
               </p>
             </>
           ) : (
-            <>
+            !disabled && (
               <p>
-                Prepare a local repair to add BUCKET to the current Worker version. The repair deploys only
-                after checking the other settings.
+                Could not confirm a single active version matching the latest upload. Review{" "}
+                {open("/workers/services/view/kitshn/production/deployments", "Deployments")} before changing
+                bindings.
               </p>
-              <Button
-                variant="primary"
-                disabled={disabled}
-                onClick={() => void update({ action: "prepare" })}
-              >
-                {data.storage === "missing" ? "Create bucket and prepare repair" : "Prepare binding repair"}
-              </Button>
-            </>
+            )
           )}
         </>
       )}
@@ -252,19 +272,18 @@ export function Infrastructure({
   return (
     <div className="infra">
       <div className="ops-row">
-        <Button size="sm" onClick={() => void update(undefined, openedWithPasskey.current)} disabled={busy}>
+        <Button
+          size="sm"
+          onClick={() => void update(undefined, openedWithPasskey.current)}
+          disabled={busy || needsPasskey}
+        >
           Check again
         </Button>
         <span role="status">
           {busy ? "Checking…" : data ? "Checked " + new Date(data.checked).toLocaleTimeString() : ""}
         </span>
         {onReturn && (
-          <Button
-            size="sm"
-            variant={ready ? "primary" : "default"}
-            disabled={busy}
-            onClick={() => onReturn({ ready, zones: data?.zones.map((z) => z.name) ?? [] })}
-          >
+          <Button size="sm" variant={ready ? "primary" : "default"} disabled={busy} onClick={onReturn}>
             {ready || focus === "domains" ? "Return to draft" : "Keep draft"}
           </Button>
         )}
@@ -274,8 +293,8 @@ export function Infrastructure({
           Review with passkey
         </Button>
       )}
-      {ownerOnly && ownerVerified && <p>The owner verified storage. Return to your draft.</p>}
-      {ownerOnly && !ownerVerified && (
+      {ownerOnly && ownerBound && focus === "storage" && <p>Storage is connected. Return to your draft.</p>}
+      {ownerOnly && (!ownerBound || focus !== "storage") && (
         <p>
           Ask an owner to open Settings → Infrastructure and{" "}
           {focus === "domains" ? "add the publishing domain" : "check Site storage and test an upload"}. Only
@@ -309,8 +328,7 @@ export function Infrastructure({
             <summary>Review token permissions</summary>
             <p>
               Edit the existing token for this account. The map needs Workers Scripts Read. Storage needs
-              Workers R2 Storage Edit. Domains need Zone Read, DNS Edit and Workers Routes Edit. The local
-              repair needs Workers Scripts Edit.
+              Workers R2 Storage Edit. Domains need Zone Read, DNS Edit and Workers Routes Edit.
             </p>
             {data.worker === "permission" && (
               <p>

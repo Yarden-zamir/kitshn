@@ -1,6 +1,8 @@
 // Keep only the static recipe. Never serialize arbitrary capability inputs, responses or file bodies.
 import {
   canonicalJson,
+  PLACE_EDGE_ID,
+  type Card,
   effectiveAudience,
   roomTarget,
   type CardId,
@@ -9,6 +11,7 @@ import {
   type OpInput,
   type RoomId,
 } from "@kitshn/core";
+import { createHmac } from "node:crypto";
 import { isRelativePath } from "@kitshn/core/paths";
 import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import { OpFailure, type Caller } from "./op.ts";
@@ -37,11 +40,18 @@ export function releasePrincipal(graph: Graph, member: MemberId, binding: string
   return fingerprint(binding, [leaf.verifier, leaf.externalId]);
 }
 
-export function dropAudience(graph: Graph, member: MemberId, room: RoomId, now: number) {
+export function dropAudience(key: Uint8Array, graph: Graph, member: MemberId, room: RoomId, now: number) {
   const leaf = graph.members.get(member);
   if (leaf?.kind !== "leaf" || leaf.verifier !== "person" || !graph.rooms.has(room))
     throw new OpFailure("refused", "Sign in to drop a Site into an available Room.");
-  return { identity: leaf.externalId, grants: effectiveAudience(graph, roomTarget(room), now).grants };
+  const audience = {
+    identity: leaf.externalId,
+    grants: effectiveAudience(graph, roomTarget(room), now).grants,
+  };
+  // Keep the original site.drop binding synchronous across authorization and commit.
+  return createHmac("sha256", key)
+    .update("site.drop\n" + canonicalJson(audience))
+    .digest("hex");
 }
 
 export function findDrop(sql: SqlStorage, member: MemberId, id: string) {
@@ -117,4 +127,21 @@ export function fileProblem(files: Draft["siteDrop"]["files"]) {
     previous = path;
   }
   return null;
+}
+
+export function dropMatches(graph: Graph, drop: DropRow, draft: Draft, key: Uint8Array, card?: Card | null) {
+  if (!graph.rooms.has(drop.room)) return false;
+  if (
+    drop.card_id &&
+    (!card ||
+      card.id !== drop.card_id ||
+      card.placeId !== PLACE_EDGE_ID ||
+      card.roomId !== drop.room ||
+      canonicalJson(card.capabilities.workload?.config ?? null) !==
+        canonicalJson(draft.capabilities.workload) ||
+      card.capabilities.data ||
+      graph.wiresOn.get("card:" + card.id)?.length)
+  )
+    return false;
+  return dropAudience(key, graph, drop.caller, drop.room, Date.now()) === drop.audience;
 }

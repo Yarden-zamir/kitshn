@@ -351,14 +351,13 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       token: env.CLOUDFLARE_API_TOKEN ?? "",
       bucket: env.BUCKET,
       installed: this.zones(),
-      enabled: env.KITSHN_V3_RECONCILE === "1",
     };
   }
 
   protected override zones(): readonly string[] {
     const { env } = this;
     const extra = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES).map((zone) => zone.name);
-    return env.KITSHN_ZONE ? [env.KITSHN_ZONE, ...extra] : extra;
+    return env.KITSHN_ZONE ? [env.KITSHN_ZONE.toLowerCase(), ...extra] : extra;
   }
 
   protected override deployment(): Deployment {
@@ -645,7 +644,7 @@ async function fromBucket(
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
-    return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+    return text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503);
   const rules = staticRules(new URL(request.url).pathname, answer);
   if (rules instanceof Response) return rules;
   const keys =
@@ -988,6 +987,12 @@ export async function relaySession(
             { "cf-access-client-id": target.clientId, "cf-access-client-secret": target.clientSecret },
             generation,
           );
+    // An Access challenge on the second hop concerns the installation's service token.
+    if (!("outcome" in target) && result.outcome === "login")
+      return Response.json(
+        { outcome: "unavailable", http: result.http },
+        { headers: { "cache-control": "no-store" } },
+      );
     return Response.json(result, { headers: { "cache-control": "no-store" } });
   }
   if (!pass) return refuse(400, "Missing Pass.");

@@ -1,7 +1,7 @@
 import { ReadinessCheck, type CheckReadiness } from "./ReadinessCheck.tsx";
 import { useRef, useState } from "react";
 import { type CardId, type ReleaseProgress, RECEIPT_TTL } from "@kitshn/core/client";
-import { callOp } from "../lib/op.ts";
+import { OpTransportError, callOp } from "../lib/op.ts";
 import { messageOf, useLoad } from "../panels/load.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -16,10 +16,12 @@ import {
   selectedPages,
   type Missing,
 } from "./drop/static-site.ts";
+import type { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import type { DropOps } from "./drop/types.ts";
 import "./site-recovery.css";
 
-type Props = Pick<DropOps, "kernel" | "plugin"> & {
+type Props = Pick<DropOps, "kernel"> & {
+  plugin: typeof callPluginOpWithPasskey;
   readiness?: CheckReadiness | undefined;
   viewer: string;
   cardId: CardId | null;
@@ -27,7 +29,7 @@ type Props = Pick<DropOps, "kernel" | "plugin"> & {
   onRelease?: (id: CardId) => void;
 };
 
-async function localReferences(viewer: string, rows: ReleaseProgress[]) {
+async function localReferences(viewer: string, rows: ReleaseProgress[], checked: Set<string>) {
   const unknown: string[] = [];
   try {
     const prefix = pendingKey(viewer);
@@ -37,9 +39,14 @@ async function localReferences(viewer: string, rows: ReleaseProgress[]) {
         localStorage.removeItem(key);
         continue;
       }
-      if (Date.now() - Number(localStorage.getItem(key)) < RECEIPT_TTL) {
+      if (!checked.has(key) && Date.now() - Number(localStorage.getItem(key)) < RECEIPT_TTL) {
+        checked.add(key);
         const receipt = await callOp("command.status", { requestId }).catch(() => null);
-        if (receipt?.ok && receipt.data.op === "card.create" && receipt.data.outcome === "confirmed") {
+        if (
+          receipt?.ok &&
+          receipt.data.op === "card.create" &&
+          (receipt.data.outcome === "confirmed" || receipt.data.outcome === "ask")
+        ) {
           localStorage.removeItem(key);
           continue;
         }
@@ -54,30 +61,58 @@ async function localReferences(viewer: string, rows: ReleaseProgress[]) {
 
 export function SiteRecovery(props: Props) {
   const { viewer, cardId, liveTick } = props;
+  const checked = useRef(new Set<string>());
+  const unlocked = useRef(false);
   const { state, reload } = useLoad(
     async () => {
-      const rows = await inspect(props, cardId ? { cardId } : {});
-      return { rows, unknown: cardId ? [] : await localReferences(viewer, rows) };
+      const query = cardId ? { cardId } : {};
+      if (unlocked.current) {
+        try {
+          const rows = dataOf<ReleaseProgress[]>(
+            await props.plugin("release.inspect", query, null, {
+              passkey: true,
+              interactive: false,
+              silent: true,
+            }),
+          );
+          return { rows, unknown: cardId ? [] : await localReferences(viewer, rows, checked.current) };
+        } catch (e) {
+          if (!(e instanceof OpTransportError) || e.status !== 401) throw e;
+          unlocked.current = false;
+        }
+      }
+      const rows = await inspect(props, query);
+      return { rows, unknown: cardId ? [] : await localReferences(viewer, rows, checked.current) };
     },
     viewer + "/" + cardId,
     liveTick,
   );
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ message: string; requestId?: string }>({ message: "" });
   if (state.status === "loading") return null;
   if (state.status === "failed")
     return (
       <div className="panel-note" role="alert">
         Could not check Site releases.
-        <Button size="sm" onClick={reload}>
+        <Button
+          size="sm"
+          onClick={() => {
+            checked.current.clear();
+            reload();
+          }}
+        >
           Check again
         </Button>
       </div>
     );
   const { rows, unknown } = state.data;
-  if (!notice && !rows.length && !unknown.length) return null;
+  const message =
+    notice.requestId && !rows.some((r) => r.requestId === notice.requestId && r.state !== "locked")
+      ? ""
+      : notice.message;
+  if (!message && !rows.length && !unknown.length) return null;
   return (
     <section className="site-recovery" aria-label="Site deployments">
-      {notice && <p role="status">{notice}</p>}
+      {message && <p role="status">{message}</p>}
       {unknown.map((key) => (
         <div className="panel-note" key={key}>
           <strong>Card creation unconfirmed</strong>
@@ -86,7 +121,13 @@ export function SiteRecovery(props: Props) {
             last seven days.
           </p>
           <div className="recovery-actions">
-            <Button size="sm" onClick={reload}>
+            <Button
+              size="sm"
+              onClick={() => {
+                checked.current.clear();
+                reload();
+              }}
+            >
               Check again
             </Button>
             <Button
@@ -105,9 +146,13 @@ export function SiteRecovery(props: Props) {
         <ReleaseRow
           key={row.requestId + "/" + row.revision + "/" + row.state}
           row={row}
+          unlock={() => {
+            unlocked.current = true;
+            reload();
+          }}
           {...props}
-          done={(message) => {
-            setNotice(message);
+          done={(message, transient) => {
+            setNotice(transient ? { message, requestId: row.requestId } : { message });
             reload();
           }}
         />
@@ -118,11 +163,11 @@ export function SiteRecovery(props: Props) {
 
 function ReleaseRow({
   row,
+  unlock,
   done,
   onRelease,
   ...props
-}: Props & { row: ReleaseProgress; done: (text: string) => void }) {
-  const [unlocked, setUnlocked] = useState<ReleaseProgress>();
+}: Props & { row: ReleaseProgress; unlock: () => void; done: (text: string, transient?: boolean) => void }) {
   const [left, setLeft] = useState<Missing>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -136,7 +181,7 @@ function ReleaseRow({
   const map = folder || source === "html" || source === "markdown";
   const stopped = state === "denied" || state === "changed" || state === "expired" || state === "superseded";
   const waiting = !revision && askId && !stopped;
-  const needFiles = left && left.count > 0;
+  const needFiles = (left && left.count > 0) || (map && state === "deploy" && !waiting);
   const staged = state === "staging";
   const routing = state === "routing" || state === "cleanup";
   const renew = state === "expired" && map && !!cardId;
@@ -189,8 +234,8 @@ function ReleaseRow({
     if (!staged)
       return [
         "Ready to continue",
-        "The Card is saved. Continue with the original Site files.",
-        "Continue deployment",
+        "The Card is saved. Kitshn checks the original files before uploading.",
+        folder ? "Choose the same folder" : "Choose the same file",
       ];
     if (!left)
       return ["Upload in progress", "Check which files reached storage before continuing.", "Check upload"];
@@ -223,7 +268,7 @@ function ReleaseRow({
       }
       if (renew || review) {
         const result = await reviseSite(ops, row, review);
-        done(result.releaseState === "confirmed" ? "Release confirmed." : "");
+        done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
         return;
       }
       let pages;
@@ -240,28 +285,16 @@ function ReleaseRow({
         pages = selection.pages;
       }
       const result = await resumeSite(ops, row, pages);
-      done(result.releaseState === "confirmed" ? "Release confirmed." : "");
+      done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
     } catch (e) {
-      setError(messageOf(e));
-      if (e instanceof PendingSite || renew || review) done(messageOf(e));
+      if (e instanceof PendingSite || renew || review) done(messageOf(e), !renew && !review);
+      else setError(messageOf(e));
     } finally {
       setBusy(false);
       setProgress("");
     }
   }
   if (row.state === "locked") {
-    if (unlocked)
-      return (
-        <ReleaseRow
-          {...props}
-          row={unlocked}
-          done={(message) => {
-            setUnlocked(undefined);
-            done(message);
-          }}
-          {...(onRelease ? { onRelease } : {})}
-        />
-      );
     return (
       <article className="recovery-item">
         <strong>Site deployment</strong>
@@ -275,7 +308,7 @@ function ReleaseRow({
               setBusy(true);
               try {
                 const [current] = await inspect(ops, { requestId });
-                if (current && current.state !== "locked") setUnlocked(current);
+                if (current && current.state !== "locked") unlock();
                 else done("Check the current Site before continuing.");
               } catch (e) {
                 setError(messageOf(e));
@@ -297,7 +330,7 @@ function ReleaseRow({
         <Tag tone={stopped ? "coral" : left?.count === 0 ? "green" : "warning"}>{headline}</Tag>
       </div>
       <p>{explanation}</p>
-      {needFiles && !review && (
+      {left && needFiles && !review && (
         <details>
           <summary>
             Missing files{left.count > left.files.length ? " (first " + left.files.length + ")" : ""}

@@ -91,6 +91,7 @@ export interface SessionHandlers {
 }
 
 export interface SessionOptions {
+  readonly operation?: "session" | "transfer";
   /**
    * What the page sends on the stdin of the Job, once the Session is ready, within the credit that the machine grants;
    * a `close` follows its end. Missing: the page sends no stdin.
@@ -118,7 +119,7 @@ export function openSession(
   handlers: SessionHandlers,
   options: SessionOptions = {},
 ): () => void {
-  const observe = startSessionObservation(grant.placeId);
+  const observe = startSessionObservation(grant.placeId, options.operation);
   const open = options.socket ?? ((url: string) => new WebSocket(url));
   const socket = open(relayUrl(options.location ?? window.location, grant.pass));
   socket.binaryType = "arraybuffer";

@@ -9,7 +9,7 @@ import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { JsonObject } from "@kitshn/core";
+import { isMachineCard, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -3926,6 +3926,7 @@ describe("demo seed and /api/state", () => {
         "cardAlerts",
         "cardHealth",
         "cards",
+        "connections",
         "memberEdges",
         "members",
         "admin",
@@ -3942,6 +3943,13 @@ describe("demo seed and /api/state", () => {
         "viewer",
       ].sort(),
     );
+    expect(state).toMatchObject({
+      connections: Object.fromEntries(
+        state.cards
+          .filter(isMachineCard)
+          .map((card) => [card.id, { agent: "disconnected", tunnel: null, generation: null }]),
+      ),
+    });
     expect(state.siteReleases).toEqual({});
     const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
     expect(validateGraph(input)).toEqual([]);

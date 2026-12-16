@@ -1747,6 +1747,34 @@ describe("kitshn connection", () => {
       },
     ],
   };
+  it.each([
+    [true, false],
+    [true, true],
+    [false, false],
+  ])("reports missing Session login without opening a route (json %s, expired %s)", async (json, expired) => {
+    state = sample;
+    const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
+    const token = "h." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".s";
+    const login = {
+      read: async () => ({
+        kitshn: token,
+        sessions: expired
+          ? "h." + Buffer.from(JSON.stringify({ ...claims, exp: 1 })).toString("base64url") + ".s"
+          : null,
+        passkey: null,
+      }),
+      write: async () => "memory",
+    };
+    expect(
+      await cli(["connection", "box", ...(json ? ["--json"] : [])], () => refuse("never"), null, {
+        env: { KITSHN_TOKEN: "" },
+        login,
+      }),
+    ).toBe(EXIT.failed);
+    if (json) expect(JSON.parse(lines[0]!)).toMatchObject({ outcome: "login", attemptedAt: null });
+    else expect(lines.join(" ")).toContain("Sign in required");
+    expect(server?.calls).toHaveLength(1);
+  });
   it.each([530, 403, 204])("observes HTTP %s with no command or grant", async (status) => {
     state = sample;
     let calls = 0;

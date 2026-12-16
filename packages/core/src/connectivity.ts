@@ -28,7 +28,19 @@ export interface MachineConnection {
   readonly agent: "connected" | "legacy" | "disconnected";
   readonly generation: string | null;
   readonly tunnel: TunnelReport | null;
+  /** Elapsed on the Worker at projection time. Never compare two hosts' clocks. */
+  readonly tunnelAgeMs?: number;
+  readonly checkAllowed?: boolean;
   readonly lastSeen: number | null;
+}
+export function visibleConnection(info: MachineConnection, allowed: boolean): MachineConnection {
+  if (allowed) return info;
+  return { agent: info.agent, lastSeen: info.lastSeen, generation: null, tunnel: null, checkAllowed: false };
+}
+export function localConnection(info: MachineConnection, now = Date.now()): MachineConnection {
+  if (!info.tunnel || info.tunnelAgeMs === undefined) return info;
+  const { tunnelAgeMs, ...local } = info;
+  return { ...local, tunnel: { ...info.tunnel, observedAt: now - Math.max(0, tunnelAgeMs) } };
 }
 export const disconnected = (lastSeen: number | null = null): MachineConnection => ({
   agent: "disconnected",
@@ -117,7 +129,14 @@ export async function probeSession(
       signal: AbortSignal.timeout(6000),
     });
     return routeResponse(response, nonce);
-  } catch {
+  } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "name" in error &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    )
+      return { outcome: "unknown" };
     return { outcome: "unreachable" };
   }
 }
@@ -180,7 +199,11 @@ export class RouteEvidence {
       return true;
     };
   }
-  check(scope: RouteScope, request: () => Promise<RouteResult>): Promise<void> {
+  check(
+    scope: RouteScope,
+    request: () => Promise<RouteResult>,
+    current: () => boolean = () => true,
+  ): Promise<void> {
     const entry = this.entry(scope);
     if (entry.pending) return entry.pending;
     if (Date.now() < entry.retryAt) return Promise.resolve();
@@ -189,10 +212,10 @@ export class RouteEvidence {
       .then(request)
       .then(
         (result) => {
-          finish(result);
+          if (current()) finish(result);
         },
         () => {
-          finish({ outcome: "unknown" });
+          if (current()) finish({ outcome: "unknown" });
         },
       )
       .finally(() => {
@@ -217,6 +240,12 @@ export async function probeRelay(
       redirect: "manual",
       signal: AbortSignal.timeout(9000),
     });
+    if (
+      String(response.type) === "opaqueredirect" &&
+      scope.route === "browser-relay" &&
+      url.origin === scope.destination
+    )
+      return { outcome: "login" };
     if (!response.ok)
       return response.status === 401 ? { outcome: "login", http: 401 } : routeResponse(response, "");
     const value: unknown = await response.json();
