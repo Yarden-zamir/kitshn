@@ -269,6 +269,22 @@ details summary {
   border: var(--bw) solid var(--border);
   border-radius: 8px;
 }
+.see-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.see-picks span {
+  padding: 0.4rem;
+  color: #19191b;
+  background: #98e8c3;
+  border: 2px solid;
+  border-radius: 8px;
+  box-shadow: 2px 2px;
+}
+.see-picks span + span {
+  background: #ffbcd4;
+}
 .see-secret {
   padding: 0.1rem 0.4rem;
   overflow: hidden;

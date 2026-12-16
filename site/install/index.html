@@ -14,7 +14,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css?v=20261216" />
-    <link rel="stylesheet" href="/install/install.css?v=20261216" />
+    <link rel="stylesheet" href="/install/install.css?v=20261216-lunch" />
     <script src="/setup.js?v=20261216" defer></script>
     <script src="/install/install.js?v=20261216" defer></script>
   </head>
@@ -121,28 +121,28 @@
         <ol class="flowsteps">
           <li class="card step" data-card="starter">
             <div class="step-main">
-              <h3>Choose a page</h3>
-              <p>Open your map in another window. Drag the lunch picker onto a Room, or download it to edit the menu first.</p>
+              <h3>Try the lunch picker</h3>
+              <p>Choose <strong>Try it</strong>, then <strong>Copy invite link</strong>. Each friend who joins gets a colorful card. Pick another dish to see the table update live.</p>
               <div class="actions"><a class="btn primary" id="lunch-file" href="/install/lunch.html" download="lunch.html" draggable="false">Download lunch.html</a><a class="btn" href="/install/lunch.html" target="_blank" rel="noopener">Try it</a></div>
-              <label class="tick done"><input type="checkbox" data-step="starter" data-optional /><span>I chose a page</span></label>
+              <label class="tick done"><input type="checkbox" data-step="starter" data-optional /><span>I tried the picker</span></label>
             </div>
-            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Where should we eat?</b><span>Falafel <span class="see-btn yes">Pick another</span></span></div></div></figure>
+            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Where should we eat?</b><span class="see-picks"><span>🧆 Falafel</span><span>🌮 Tacos</span></span><span class="see-btn yes">Copy invite link</span></div></div></figure>
           </li>
           <li class="card step" data-card="publish">
             <div class="step-main">
               <h3>Publish your page</h3>
-              <p>If you downloaded the file, use <strong>New → New Card → Choose file</strong>. Choose <strong>Site</strong> and an unused address.</p>
-              <p>Check the Room and its audience before choosing <strong>Deploy Site</strong>. Open the address to test it.</p>
+              <p>Drag the lunch picker onto your map, or download it and use <strong>New → New Card → Choose file</strong>. Choose <strong>Active Site</strong> and an unused address.</p>
+              <p>Check the Room and its Wires before choosing <strong>Deploy Active Site</strong>. Open your site.</p>
               <p>To update that address, use <strong>Overview → Replace index.html</strong> on the same card.</p>
               <label class="tick done"><input type="checkbox" data-step="publish" data-optional /><span>I opened my site</span></label>
             </div>
-            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Site · Lunch</b><span>lunch.example.com</span></div></div></figure>
+            <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Active Site · Lunch</b><span>lunch.example.com</span></div></div></figure>
           </li>
           <li class="card step" data-card="audience">
             <div class="step-main">
               <h3>Choose who can open it</h3>
               <p>Check inherited access in the card’s <strong>Access Matrix</strong>. Add <strong>VIEW</strong> for a new Person by email or choose <strong>Everyone</strong> to make the page public.</p>
-              <p>Test the link signed out. A private page should ask you to sign in. To stop sharing, remove the Wire and check for other grants.</p>
+              <p>Choose <strong>Copy invite link</strong> on your site. Only people with VIEW can join your table. To stop sharing, remove the Wire and check for other grants.</p>
               <label class="tick done"><input type="checkbox" data-step="audience" data-optional /><span>I checked visitor access</span></label>
             </div>
             <figure class="see"><figcaption>Example</figcaption><div class="see-box"><div class="see-app"><b>Lunch · VIEW</b><span>Everyone or a person you choose</span></div></div></figure>
