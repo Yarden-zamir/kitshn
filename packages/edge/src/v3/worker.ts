@@ -18,7 +18,8 @@ import { appKey } from "./reconcile/plan.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
-import { serveProxy } from "./kernel/proxy.ts";
+import { serveProxy, serveProxyToken } from "./kernel/proxy.ts";
+import { PROXY_TOKEN_ROUTE } from "./kernel/proxy-tokens.ts";
 import { PROXY_ROUTE } from "./plugins/proxy.ts";
 import { CardIdSchema } from "./plugins/contract.ts";
 import { Schema } from "effect";
@@ -1101,11 +1102,18 @@ export default {
     if (url.pathname.startsWith(PROXY_ROUTE)) {
       return serveProxy(request, {
         verify,
-        resolve: (identity, cardId, method) =>
-          stub.endpointProxy(toForwardedCaller(identity, false), cardId, method),
+        resolve: (identity, call) => stub.endpointProxy(toForwardedCaller(identity, false), call),
         fetch: (upstream) => fetch(upstream),
       });
     }
+    // An off-mesh proxy token, below the public Access path `/join`, so it needs no new Access application. The
+    // Worker checks the MAC of the token first: a forged token never reaches the Durable Object.
+    if (url.pathname.startsWith(PROXY_TOKEN_ROUTE) || url.pathname === PROXY_TOKEN_ROUTE.slice(0, -1))
+      return serveProxyToken(request, {
+        masterKey: env.KITSHN_STORES_KEY || null,
+        resolve: (claim, call) => stub.proxyTokenCall(claim, call),
+        fetch: (upstream) => fetch(upstream),
+      });
     // The webhook of an Action with trigger webhook, below the public Access path `/join`, so the bootstrap needs no
     // new application: its token, not Access, proves the caller.
     if (url.pathname.startsWith(ACTION_WEBHOOK_PREFIX)) return actionWebhook(request, url, stub);

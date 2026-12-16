@@ -37,6 +37,9 @@ import {
   machinePlace,
   linksOf,
   workloadDriver,
+  placeMesh,
+  previewOf,
+  type MeshProxyTarget,
   type DaemonGrants,
   type PauseMode,
 } from "@kitshn/core";
@@ -49,6 +52,7 @@ import {
   speaksDrops,
   speaksEvents,
   speaksPolicy,
+  speaksContainment,
   type PolicyView,
   speaksStats,
   decodeDaemonMessage,
@@ -87,7 +91,15 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
-import { previewDeployOf, syncProxyLinks } from "./deploy.ts";
+import {
+  HostAccessInput,
+  addedHostAccess,
+  hostAccessOf,
+  hostAccessProblem,
+  previewDeployOf,
+  syncProxyLinks,
+  withHostAccess,
+} from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import { ComposeDeployFields } from "../plugins/machine-contracts.ts";
 import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
@@ -835,6 +847,11 @@ export class ConnectBridge {
                 os: message.os,
                 plugins: message.plugins.map((plugin) => plugin.plugin),
                 sshReady: message.sshProblem === undefined ? null : message.sshProblem === null,
+                // Protocol 4.5: the effective containment states, as the daemon reports them (never the desired ones).
+                ...(attachment.protocol === undefined ? {} : { protocol: attachment.protocol }),
+                ...(message.mesh === undefined ? {} : { mesh: message.mesh }),
+                ...(message.uidCheck === undefined ? {} : { uidCheck: message.uidCheck }),
+                ...(message.composeGuard === undefined ? {} : { composeGuard: message.composeGuard }),
               },
             },
             to: { card: attachment.placeId },
@@ -1278,7 +1295,7 @@ export class ConnectBridge {
       : [];
     const places = placeClients(graph, tables);
     const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
-    const meshed = withMeshProxies(graph, placeId, tables, now, adminHost, pauseMode);
+    const meshed = withMeshProxies(graph, placeId, tables, now, adminHost, pauseMode, false);
     await this.pushOnce(socket, "grantsHash", { tables: meshed, places }, (hash) => ({
       type: "grants",
       tables: meshed,
@@ -1371,8 +1388,12 @@ export class ConnectBridge {
         if (this.machineAccess?.needsObservation(audience.aud))
           deadline = Math.min(deadline, this.machineAccess.expiresAt);
       }
+    const containment = speaksContainment(attachment.protocol ?? "");
+    const placeCard = graph.cards.get(placeId);
+    // Protocol 4.5: the desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
+    const mesh = containment && placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
     const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
-      if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
+      if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
       const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at);
       const tables = withMeshProxies(
         graph,
@@ -1401,12 +1422,14 @@ export class ConnectBridge {
         at,
         adminHost,
         mode,
+        containment,
       );
       return {
         tables,
         places: placeClients(graph, tables),
         peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules) : [],
         revoked: mode === "lockdown" ? null : (revokedJobs(sql, graph, at).get(placeId) ?? []),
+        ...mesh,
       };
     });
     const dispatch = captureCapabilitySync(sql, "daemon", placeId);
@@ -1418,7 +1441,7 @@ export class ConnectBridge {
       tables,
       places,
       hash: String(revision),
-      policy: { revision, issuedAt: now, expiresAt, teamDomain, cards, peers, revoked, transitions },
+      policy: { revision, issuedAt: now, expiresAt, teamDomain, cards, peers, revoked, ...mesh, transitions },
     });
   }
 
@@ -1786,6 +1809,45 @@ export class ConnectBridge {
       );
     const { actions, previewLimits, proxies } = decoded.value;
     const sql = this.ctx.storage.sql;
+    // K-818: the exact host-access settings of the deploy. A new one needs `control` on the machine; a preview gets none.
+    const rawHostAccess = isRecord(rawInput) ? rawInput["hostAccess"] : undefined;
+    const hostAccess =
+      rawHostAccess === undefined
+        ? undefined
+        : Option.getOrNull(Schema.decodeUnknownOption(HostAccessInput)(rawHostAccess));
+    if (hostAccess === null)
+      throw new PluginError("invalid", "The hostAccess of the deploy is no list of settings.");
+    const before = store.getCard(sql, cardId);
+    if (before === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    const hostProblem = hostAccessProblem(before, hostAccess);
+    if (hostProblem !== null) throw new PluginError("refused", hostProblem);
+    if (
+      addedHostAccess(before, hostAccess).length > 0 &&
+      evaluateRule(
+        loadGraph(sql),
+        {
+          caller: caller.memberId,
+          passkey: caller.passkey,
+          requirements: [{ ...cardTarget(placeId), level: "control", op: null }],
+        },
+        Date.now(),
+      ).verdict !== "run"
+    )
+      throw new PluginError(
+        "refused",
+        `New host access (${addedHostAccess(before, hostAccess).join(", ")}) needs control of the machine ${placeId}.`,
+      );
+    if (hostAccess !== undefined && hostAccess.join("\n") !== hostAccessOf(before).join("\n")) {
+      const workload = before.capabilities.workload;
+      if (
+        workload !== undefined &&
+        writeDeployedCapability(sql, cardId, "workload", {
+          config: withHostAccess(workload.config, hostAccess),
+          grantedBy: workload.grantedBy,
+        })
+      )
+        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    }
     // Before the deploy, so the app finds its proxies on its mesh socket when it starts.
     if (proxies !== undefined) {
       const changeId = syncProxyLinks(this.ctx.storage, cardId, proxies, caller, Date.now());
@@ -1805,6 +1867,7 @@ export class ConnectBridge {
       previewGroup: _group,
       previewLimits: _limits,
       proxies: _proxies,
+      hostAccess: _hostAccess,
       ...rest
     } = isRecord(rawInput) ? rawInput : ({} as Record<string, unknown>);
     const result = await deploy({
@@ -2201,11 +2264,54 @@ function proxyPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: string, 
   };
 }
 
+/** Whether `caller` calls the proxy now with no Ask and no passkey, as a streamed proxy call needs. */
+const callsProxy = (graph: Graph, caller: MemberId, proxyId: CardId, now: number) =>
+  graph.members.get(caller)?.kind === "leaf" &&
+  evaluateRule(
+    graph,
+    { caller, passkey: false, requirements: [{ ...cardTarget(proxyId), level: "use", op: PROXY_CALL_OP }] },
+    now,
+  ).verdict === "run";
+
 /**
- * The own mesh socket of each Compose card of the place (`$KITSHN_MESH_SOCKET`, `CardMeshSockets` of the daemon): the
- * `proxy` cards that the card links with `uses` and that the place leaf calls, as `proxyPeer` decides for the reach
- * list. The daemon forwards with the machine's token, so a container reaches only what it names and its machine may
- * call, never the rest of the machine's reach. A Pause or a Lockdown leaves every list empty.
+ * Signed card delegation (protocol 4.5): whether the Compose `card` on `placeId` calls the proxy `proxyId` through its
+ * own `uses` link, with no Wire of the machine on the proxy. The link must name the Member who granted it
+ * (`grantedBy`, which a deploy records), and that Member must still call the proxy with no Ask or passkey. That Member
+ * must also control the machine, or the machine itself must call the proxy, so the operator of a machine that someone
+ * else joined never spends an owner's proxy without that owner's consent. A preview card never calls one.
+ */
+export function linkedProxyCalls(
+  graph: Graph,
+  card: Card,
+  proxyId: CardId,
+  placeId: CardId,
+  placeLeaf: MemberId | null,
+  now: number,
+): boolean {
+  if (machinePlace(card) !== placeId || previewOf(card) !== null) return false;
+  const proxy = graph.cards.get(proxyId);
+  if (proxy === undefined || !hasCapability(proxy, "proxy") || proxyConfigOf(proxy) === null) return false;
+  const grantedBy = linksOf(card, "uses").find((link) => link.toCardId === proxyId)?.config["grantedBy"];
+  if (typeof grantedBy !== "string" || !callsProxy(graph, grantedBy as MemberId, proxyId, now)) return false;
+  const controlsMachine =
+    evaluateRule(
+      graph,
+      {
+        caller: grantedBy as MemberId,
+        passkey: true,
+        requirements: [{ ...cardTarget(placeId), level: "control", op: null }],
+      },
+      now,
+    ).verdict === "run";
+  return controlsMachine || (placeLeaf !== null && callsProxy(graph, placeLeaf, proxyId, now));
+}
+
+/**
+ * The proxies of each Compose card of the place (`meshProxies`), and from protocol 4.5 (`containment`) its approved
+ * host access (`hostAccess`, K-818). A daemon of 4.5 gets `{ cardId, slug, address }` for each proxy that the card
+ * calls by signed delegation (`linkedProxyCalls`), so the machine needs no Wire on the proxy. An older daemon forwards
+ * with the machine's token, so it gets the ids of the proxies that the card links with `uses` and that the place leaf
+ * calls, as `proxyPeer` decides for the reach list. A Pause or a Lockdown leaves every list empty.
  */
 export function withMeshProxies(
   graph: Graph,
@@ -2214,42 +2320,51 @@ export function withMeshProxies(
   now: number,
   adminHost: string | null,
   pauseMode: PauseMode,
+  containment = false,
 ): DaemonGrants[] {
   const leaf = findLeaf(graph, "place", placeId);
   return tables.map((table) => {
     const card = graph.cards.get(table.cardId);
     if (card === undefined || machinePlace(card) !== placeId || workloadDriver(card) !== "compose")
       return table;
-    const meshProxies =
-      leaf === null || adminHost === null || pauseMode !== "off"
+    const proxyIds = [
+      ...new Set(
+        linksOf(card, "uses")
+          // A link names a card id as text; only a proxy card of the graph counts.
+          .filter((link) => {
+            const proxy = graph.cards.get(link.toCardId as CardId);
+            return proxy !== undefined && hasCapability(proxy, "proxy");
+          })
+          .map((link) => link.toCardId as CardId),
+      ),
+    ].sort();
+    const off = leaf === null || adminHost === null || pauseMode !== "off";
+    if (containment) {
+      const meshProxies: MeshProxyTarget[] = off
         ? []
-        : [
-            ...new Set(
-              linksOf(card, "uses")
-                // A link names a card id as text; only a card of the graph counts. If `grantedBy` is recorded on the
-                // link, the Member who linked it must also still hold `use` (`proxy.call`, no passkey) on the proxy.
-                .flatMap((link) => {
-                  const proxy = graph.cards.get(link.toCardId as CardId);
-                  if (proxy === undefined || !hasCapability(proxy, "proxy")) return [];
-                  if (proxyPeer(graph, proxy, leaf, adminHost, now) === null) return [];
-                  const grantedBy = link.config["grantedBy"];
-                  if (typeof grantedBy === "string") {
-                    const stillCalls =
-                      evaluateRule(
-                        graph,
-                        {
-                          caller: grantedBy as MemberId,
-                          passkey: false,
-                          requirements: [{ ...cardTarget(proxy.id), level: "use", op: "proxy.call" }],
-                        },
-                        now,
-                      ).verdict === "run";
-                    if (!stillCalls) return [];
-                  }
-                  return [proxy.id];
-                }),
-            ),
-          ].sort();
+        : proxyIds
+            .filter((proxyId) => linkedProxyCalls(graph, card, proxyId, placeId, leaf, now))
+            .map((proxyId) => {
+              const proxy = graph.cards.get(proxyId)!;
+              return {
+                cardId: proxyId,
+                slug: proxySlug(proxy.id, proxy.name),
+                address: `${adminHost}${proxyPath(proxyId)}`,
+              };
+            });
+      return { ...table, meshProxies, hostAccess: previewOf(card) === null ? hostAccessOf(card) : [] };
+    }
+    const meshProxies = off
+      ? []
+      : proxyIds.filter((proxyId) => {
+          const proxy = graph.cards.get(proxyId)!;
+          if (proxyPeer(graph, proxy, leaf, adminHost, now) === null) return false;
+          // If `grantedBy` is recorded on the link, the Member who linked it must also still call the proxy.
+          const grantedBy = linksOf(card, "uses").find((link) => link.toCardId === proxyId)?.config[
+            "grantedBy"
+          ];
+          return typeof grantedBy !== "string" || callsProxy(graph, grantedBy as MemberId, proxyId, now);
+        });
     return { ...table, meshProxies };
   });
 }

@@ -47,6 +47,7 @@ import {
   runtimeCapability,
   type CapabilityKey,
   type JsonObject,
+  COMPOSE_HOST_ACCESS_MAX,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -80,6 +81,7 @@ import {
   onCard,
   type Plugin,
   type PluginCaller,
+  type Need,
 } from "../plugins/contract.ts";
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
@@ -224,19 +226,35 @@ export function syncProxyLinks(
       );
     return null;
   }
+  const callsProxy = (memberId: MemberId, proxyId: string) =>
+    graph.members.get(memberId)?.kind === "leaf" &&
+    graph.cards.has(proxyId as CardId) &&
+    evaluateRule(
+      graph,
+      {
+        caller: memberId,
+        passkey: false,
+        requirements: [{ ...cardTarget(proxyId as CardId), level: "use", op: PROXY_CALL_OP }],
+      },
+      now,
+    ).verdict === "run";
+  // K-1781: a link that the recipe keeps keeps the Member who granted it, while that Member still calls the proxy, so a
+  // CI or blue/green redeploy by someone else neither breaks nor takes over the grant. A new link, or one whose
+  // grantor no longer calls the proxy, takes the deployer, who must call it.
+  const kept = new Map<string, MemberId>();
+  for (const link of linksOf(card, "uses")) {
+    const grantor = link.config["grantedBy"];
+    if (
+      typeof grantor === "string" &&
+      wanted.includes(link.toCardId) &&
+      callsProxy(grantor as MemberId, link.toCardId)
+    )
+      kept.set(link.toCardId, grantor as MemberId);
+  }
+  const grantorOf = (proxyId: string) => kept.get(proxyId) ?? caller.memberId;
   for (const proxyId of wanted) {
     const proxy = graph.cards.get(proxyId as CardId);
-    const calls =
-      proxy !== undefined &&
-      evaluateRule(
-        graph,
-        {
-          caller: caller.memberId,
-          passkey: false,
-          requirements: [{ ...cardTarget(proxy.id), level: "use", op: PROXY_CALL_OP }],
-        },
-        now,
-      ).verdict === "run";
+    const calls = proxy !== undefined && (kept.has(proxyId) || callsProxy(caller.memberId, proxyId));
     // One answer for a card that does not exist and one that the caller may not call, so no id can be probed.
     if (!calls)
       throw new PluginError(
@@ -257,7 +275,7 @@ export function syncProxyLinks(
         `${link.toCardId}:${typeof link.config["grantedBy"] === "string" ? link.config["grantedBy"] : ""}`,
     )
     .sort();
-  const desired = wanted.map((toCardId) => `${toCardId}:${caller.memberId}`);
+  const desired = wanted.map((toCardId) => `${toCardId}:${grantorOf(toCardId)}`);
   if (checkOnly || JSON.stringify(linked) === JSON.stringify(desired)) return null;
   return storage.transactionSync(() => {
     const row = store.getCard(sql, cardId);
@@ -270,7 +288,7 @@ export function syncProxyLinks(
         ...wanted.map((toCardId) => ({
           relation: "uses" as const,
           toCardId,
-          config: { grantedBy: caller.memberId },
+          config: { grantedBy: grantorOf(toCardId) },
         })),
       ],
     });
@@ -283,6 +301,56 @@ export function syncProxyLinks(
       null,
     );
   });
+}
+
+/**
+ * K-818: the exact host-access settings of a Compose deploy (`hostAccess`, such as `devices` or `bind:/data/media`),
+ * which its daemon's guard lets through. Missing keeps what the card holds; `[]` removes them.
+ */
+export const HostAccessInput = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512), Schema.isPattern(/^[^\p{Cc}]+$/u)),
+).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX), Schema.isUnique());
+
+/** The host-access settings that a Compose card holds now. */
+export const hostAccessOf = (card: {
+  readonly capabilities: store.Card["capabilities"];
+}): readonly string[] => {
+  const value = card.capabilities.workload?.config["hostAccess"];
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+};
+
+/** The settings of `next` that the card does not hold yet: each one needs `control` on its machine. */
+export const addedHostAccess = (
+  card: { readonly capabilities: store.Card["capabilities"] },
+  next: readonly string[] | undefined,
+): readonly string[] => {
+  if (next === undefined) return [];
+  const held = new Set(hostAccessOf(card));
+  return next.filter((item) => !held.has(item));
+};
+
+/**
+ * Why a deploy may not set these host-access settings on the card, or null. A preview runs pull request code, so it
+ * never gets host access (K-830), whatever it asks.
+ */
+export function hostAccessProblem(
+  card: Pick<store.Card, "links" | "placeId" | "capabilities">,
+  next: readonly string[] | undefined,
+): string | null {
+  if (next === undefined || next.length === 0) return null;
+  if (previewOf(card) !== null)
+    return "A pull request preview gets no host access (hostAccess): remove it from the preview deploy.";
+  if (workloadDriver(card) !== "compose") return "Only a Compose app takes hostAccess.";
+  if (card.placeId === null || card.placeId === PLACE_EDGE_ID)
+    return "Only an app on a machine takes hostAccess.";
+  return null;
+}
+
+/** The workload config with `hostAccess` set to `next` (missing: as it is; `[]`: removed). */
+export function withHostAccess(config: JsonObject, next: readonly string[] | undefined): JsonObject {
+  if (next === undefined) return config;
+  const { hostAccess: _old, ...rest } = config;
+  return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
 
 /** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
@@ -1119,9 +1187,24 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           proxies: Schema.optionalKey(
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
           ),
+          /** K-818: the exact host-access settings that the daemon's guard lets through. Missing keeps them. */
+          hostAccess: Schema.optionalKey(HostAccessInput),
         }),
         output: Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
-        ...onCard("control"),
+        level: "control",
+        // A host-access setting that the card does not hold yet also needs `control` on its machine (K-818).
+        requires: (input) => {
+          const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
+          const card = store.getCard(sql, input.cardId);
+          if (
+            card !== null &&
+            card.placeId !== null &&
+            card.placeId !== PLACE_EDGE_ID &&
+            addedHostAccess(card, input.hostAccess).length > 0
+          )
+            needs.push({ ...cardTarget(card.placeId as CardId), level: "control" });
+          return needs;
+        },
         // The bundle input names the env keys of the app, never their values: those go over the Session.
         unbound: ["key"],
         async run(context, input) {
@@ -1154,6 +1237,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             now: context.now,
             previewOf: previewOf(card) as CardId | null,
           });
+          const hostProblem = hostAccessProblem(card, input.hostAccess);
+          if (hostProblem !== null) throw new PluginError("refused", hostProblem);
           // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
           if (input.actions !== undefined)
             checkActions(
@@ -1206,13 +1291,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
           // (extra zones too). The Actions of the recipe go to the `actions` capability.
           const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
-            config: {
-              ...capabilityConfig(card, "workload"),
-              address: input.hostnames[0]!,
-              hostnames: [...input.hostnames],
-              ...(driver === "compose" ? { project: input.cardId } : {}),
-              status: "online",
-            },
+            config: withHostAccess(
+              {
+                ...capabilityConfig(card, "workload"),
+                address: input.hostnames[0]!,
+                hostnames: [...input.hostnames],
+                ...(driver === "compose" ? { project: input.cardId } : {}),
+                status: "online",
+              },
+              input.hostAccess,
+            ),
             grantedBy: card.capabilities.workload?.grantedBy ?? null,
           });
           const actionsChanged =

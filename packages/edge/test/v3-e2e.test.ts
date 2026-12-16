@@ -3094,6 +3094,8 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(policy).toMatchObject({
       teamDomain: "team.example.com",
       cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
+      // Protocol 4.5: the desired loopback mesh of the machine, `loopback` while its place names none.
+      mesh: "loopback",
     });
     expect(policy["peers"]).toEqual([
       {
@@ -5833,12 +5835,27 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       {
         type: "place.status",
         placeId: "vps-1",
-        status: { version: "3.1.0", os: "linux x64", plugins: [], sshReady: true },
+        status: { version: "3.1.0", os: "linux x64", plugins: [], sshReady: true, protocol: V3_PROTOCOL },
       },
     ]);
+    // Protocol 4.5: the effective containment states of the daemon reach the tabs as it reports them.
+    daemon.send({
+      type: "status",
+      version: "3.1.0",
+      os: "linux x64",
+      plugins: [],
+      sshProblem: null,
+      mesh: "off",
+      uidCheck: "enforced",
+      composeGuard: true,
+    });
+    await until(() => statuses(owner.events).length === 2, "a second place.status event");
+    expect(statuses(owner.events)[1]).toMatchObject({
+      status: { protocol: V3_PROTOCOL, mesh: "off", uidCheck: "enforced", composeGuard: true },
+    });
     daemon.socket.close();
-    await until(() => statuses(owner.events).length === 2, "the offline place.status");
-    expect(statuses(owner.events)[1]).toEqual({ type: "place.status", placeId: "vps-1", status: null });
+    await until(() => statuses(owner.events).length === 3, "the offline place.status");
+    expect(statuses(owner.events)[2]).toEqual({ type: "place.status", placeId: "vps-1", status: null });
     // partner does not see the place card, so it hears nothing of the machine.
     expect(statuses(partner.events)).toEqual([]);
     owner.socket.close();
