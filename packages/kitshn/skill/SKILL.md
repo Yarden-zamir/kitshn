@@ -581,6 +581,24 @@ export default defineApp(
 - A `queue` hook retries after 10 s, 20 s, 40 s and so on, at most every hour, up to `maxAttempts` (default 10). While the machine is offline, a call waits without spending attempts, for at most 7 days.
 - Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. `site.deliveries` lists the queue, and `site.replay` sends a delivered or failed call again.
 
+#### Page through open tasks
+
+Use `rows.length` for the number on screen. To show the number of open tasks across all pages, request `includeTotal` on the first read.
+
+```js
+const options = { where: { done: false }, sort: "createdAt", dir: "asc", limit: 25 };
+const first = await todos.list({ ...options, includeTotal: true });
+console.log(first.rows.length, "shown out of", first.total);
+if (first.cursor !== null) {
+  const next = await todos.list({ ...options, cursor: first.cursor });
+  console.log(next.rows);
+}
+```
+
+The page and total use the same read and the same row permissions. A filtered or author-only count can scan many rows, so request it only when needed. The agent operation `site.rows_list` accepts the same option.
+
+Keep the same reader, filters and sort while paging. Each page sees current data. Refresh from the first page after changes to the sort order. A cursor from an older release using offsets, a replaced dataset or a moved or deleted boundary for a mutable sort returns a restart instruction. Discard the old pages and request the first page again without a cursor.
+
 ### Try it locally
 
 Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` without a kitshn server or a Cloudflare account.

@@ -1224,11 +1224,16 @@ describe("an Active Site collection", () => {
     const first = await list(`where=${where}&sort=data.priority&dir=asc&limit=2`);
     expect(rows(first).map((row) => (row["data"] as { priority: number }).priority)).toEqual([1, 2]);
     expect(first["cursor"]).toEqual(expect.any(String));
+    expect(first).not.toHaveProperty("total");
+    expect(await list("includeTotal=false")).not.toHaveProperty("total");
     const second = await list(
-      `where=${where}&sort=data.priority&dir=asc&limit=2&cursor=${String(first["cursor"])}`,
+      `where=${where}&sort=data.priority&dir=asc&limit=2&cursor=${String(first["cursor"])}&includeTotal=true`,
     );
     expect(rows(second).map((row) => (row["data"] as { priority: number }).priority)).toEqual([3]);
     expect(second["cursor"]).toBeNull();
+    expect(second["total"]).toBe(3);
+    for (const invalid of ["1", "", "true&includeTotal=false"])
+      expect((await visit(host, "/_kitshn/data/items?includeTotal=" + invalid, null)).status).toBe(400);
     expect(rows(await list("")).length).toBe(4);
     for (const bad of ["sort=data.a-b", "limit=0", "limit=201", "dir=up", "where=[1]", "cursor=nope"])
       expect((await visit(host, `/_kitshn/data/items?${bad}`, null)).status, bad).toBe(400);
@@ -1313,6 +1318,13 @@ describe("an Active Site collection", () => {
 
     expect(rows((await json(await visit(host, "/_kitshn/data/diary", emails.anaPhone))).body).length).toBe(1);
     expect(rows((await json(await visit(host, "/_kitshn/data/diary", emails.bob))).body)).toEqual([]);
+    for (const [who, total] of [
+      [emails.anaPhone, 1],
+      [emails.bob, 0],
+    ] as const)
+      expect(
+        (await json(await visit(host, "/_kitshn/data/diary?includeTotal=true", who))).body,
+      ).toMatchObject({ total });
     expect((await visit(host, "/_kitshn/data/diary", null)).status).toBe(401);
     expect((await visit(host, `/_kitshn/data/diary/${String(entry["id"])}`, emails.bob)).status).toBe(403);
     // A missing row answers Bob the same as a row of Ana, so he never learns which ids exist.
