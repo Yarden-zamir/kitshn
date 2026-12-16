@@ -261,11 +261,7 @@ export const decodeSpec = (json: store.Json): AskSpec => Schema.decodeUnknownSyn
 export const requirementsText = (op: string, requirements: readonly Requirement[]) =>
   `${op} ${requirements.map((need) => `${need.level} on ${targetKey(need)}`).join(", ")}`;
 
-/** SHA-256 of a text, in hex: a content hash (pushes, group ids), never a binding of an approval. */
-export async function sha256Hex(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
+export { sha256Hex } from "../shared/sha256.ts";
 
 /** The approved Ask of this exact call whose one-shot re-send has not run yet. */
 export function unusedApproval(
