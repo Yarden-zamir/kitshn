@@ -2,6 +2,8 @@
 // before the CLI runs the code of a repo whose owner this kitshn does not trust (K-811).
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { siteFiles, siteOutputProblem } from "./site-output.ts";
+import { insideRepo } from "../build.ts";
 import { join } from "node:path";
 import { RECIPE_DTS } from "#recipe-dts";
 import { jsonSchemaProblem, jsonSchemaToTs, validateJsonSchema, type JsonSchema } from "@kitshn/core/client";
@@ -157,6 +159,14 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   let ok = true;
   for (const [key, app] of Object.entries(loaded.apps)) {
     io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app) ?? "(found or created on deploy)"}`);
+    if (app.site && existsSync(join(dir, app.site.output))) {
+      const folder = insideRepo(dir, app.site.output, "the site folder");
+      const problem = siteOutputProblem(folder, siteFiles(folder), app.site.spa);
+      if (problem) {
+        io.err(key + ": " + problem);
+        ok = false;
+      }
+    }
     for (const [name, query] of Object.entries(app.site?.active?.queries ?? {}))
       io.out(
         `${key}.queries.${name}: requires ${queryLevel(query)}${query.level === undefined ? " (default)" : ""}. Collection rules do not filter named SQL. Use collection.list for scoped rows.`,

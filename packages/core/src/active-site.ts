@@ -19,8 +19,20 @@ import {
   type PauseMode,
 } from "./index.ts";
 import { Schema } from "effect";
+import { validFallback } from "./paths.ts";
 import { capabilityConfig, secretReadOp, workloadDriver, type CardCapabilities } from "./card.ts";
 import { capabilityWrittenBy, rulesOf as capabilityRules } from "./capability-rules.ts";
+
+export const SiteSpaSchema = Schema.Union([
+  Schema.Boolean,
+  Schema.Struct({
+    fallback: Schema.String.check(
+      Schema.makeFilter(
+        (path: string) => validFallback(path) || "Use a visible relative HTML file outside reserved routes.",
+      ),
+    ),
+  }),
+]);
 
 /** Every runtime route lives below this prefix. Static uploads may not start with it (`files.publish`). */
 export const ACTIVE_PREFIX = "/_kitshn/";

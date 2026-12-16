@@ -722,12 +722,26 @@ describe("moving a card to a site (release.deploy)", () => {
         ),
       );
     expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
+    expect(await read()).not.toHaveProperty("fallbackKey");
+    for (const fallback of ["missing.html", "../index.html", "_kitshn/login.html", "main.js"]) {
+      const failed = await op(object, ana, "release.deploy", {
+        ...input,
+        requestId: "invalid",
+        manifest: { ...input.manifest, spa: { fallback } },
+      });
+      expect(failed.body.ok).toBe(false);
+    }
     const next = {
       ...input,
       requestId: "next",
       manifest: {
         ...input.manifest,
-        files: [{ ...input.manifest.files[0]!, path: "_redirects" }, ...input.manifest.files],
+        spa: { fallback: "shell.html" },
+        files: [
+          { ...input.manifest.files[0]!, path: "_redirects" },
+          ...input.manifest.files,
+          { ...input.manifest.files[0]!, path: "shell.html" },
+        ],
         active: { kv: true },
       },
     };
@@ -735,6 +749,8 @@ describe("moving a card to a site (release.deploy)", () => {
     const revision = plan.body.data?.["revision"];
     expect((await upload(object, ana, "web", revision)).ok).toBe(true);
     expect((await upload(object, ana, "web", revision, "hello", "_redirects")).ok).toBe(true);
+    expect((await upload(object, ana, "web", revision, "hello", "shell.html")).ok).toBe(true);
+    expect(await read()).not.toHaveProperty("fallbackKey");
     expect(await read()).not.toHaveProperty("redirectsFile");
     expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
     expect(
@@ -748,6 +764,7 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await read()).toMatchObject({
       keys: ["site-releases/web/" + revision + "/index.html"],
       redirectsFile: "hello",
+      fallbackKey: "site-releases/web/" + revision + "/shell.html",
     });
     expect((await op(object, ana, "release.activate", ref)).body.ok).toBe(false);
     expect(await deletes(object)).toEqual(retired);

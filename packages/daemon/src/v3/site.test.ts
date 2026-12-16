@@ -54,7 +54,10 @@ async function deploy(host: PluginHost, cardId: string, input: unknown, bytes: U
 
 /** A GET of the site over its Unix socket. */
 const get = async (data: string, cardId: string, path: string) => {
-  const response = await fetch(`http://site${path}`, { unix: siteSocketOf(data, C(cardId)) } as RequestInit);
+  const response = await fetch(`http://site${path}`, {
+    unix: siteSocketOf(data, C(cardId)),
+    headers: { accept: "text/html" },
+  } as RequestInit);
   return { status: response.status, text: await response.text(), headers: response.headers };
 };
 
@@ -177,6 +180,16 @@ describe("the site plugin (a site on a machine)", () => {
     expect(await act()).toEqual({ ...release, socket: siteSocketOf(data, cardId) });
     expect((await get(data, "docs", "/other")).text).toBe("hello");
     expect(currentRelease(data, cardId)).toBe(release.revision);
+    const cleared = { ...release, revision: "20270101010102-cccc", manifestDigest: "c".repeat(64) };
+    const stage = await deploy(
+      host,
+      "docs",
+      { hostnames, release: cleared, previous: release.revision, spa: false },
+      await bundle({ "index.html": "hello" }),
+    );
+    expect(stage.status.code).toBe(0);
+    await host.call("site.activate_release", { ...context, input: cleared });
+    expect((await get(data, "docs", "/other")).status).toBe(404);
     await host.call("site.rollback", { ...context, input: { release: before } });
     expect((await get(data, "docs", "/other")).status).toBe(404);
     expect((await get(data, "docs", "/")).text).toBe("old");
@@ -205,6 +218,32 @@ describe("the site plugin (a site on a machine)", () => {
     onTestFinished(() => void restored.call("site.remove", { cardId, caller: owner, input: {} }));
     await restored.call("site.activate_release", { cardId, caller: owner, input: release });
     expect((await get(data, "docs", "/")).text).toBe("hello");
+  });
+
+  it("serves a separate shell only for document misses and refuses absent shells before switching", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("docs"), caller: owner, input: {} }));
+    const settings = { hostnames: ["docs.example.com"], spa: { fallback: "shell.html" } };
+    const first = await deploy(
+      host,
+      "docs",
+      settings,
+      await bundle({ "index.html": "home", "shell.html": "shell", "docs/index.html": "docs" }),
+    );
+    expect(first.status.code).toBe(0);
+    for (const [path, status, text] of [
+      ["/", 200, "home"],
+      ["/docs", 200, "docs"],
+      ["/teams/v1.2?tab=a", 200, "shell"],
+      ["/assets/chunk", 404, "Not found."],
+      ["/api/sync", 404, "Not found."],
+      ["/app.js", 404, "Not found."],
+    ] as const)
+      expect(await get(data, "docs", path)).toMatchObject({ status, text });
+    const failed = await deploy(host, "docs", settings, await bundle({ "index.html": "other" }));
+    expect(failed.status.code).not.toBe(0);
+    expect(await get(data, "docs", "/deep")).toMatchObject({ status: 200, text: "shell" });
   });
 
   it("serves each release from the current link, swaps it whole, keeps old releases and rolls back", async () => {
@@ -258,6 +297,9 @@ describe("the site plugin (a site on a machine)", () => {
       releaseTag: one,
     });
     expect((await get(data, "docs", "/")).text).toBe("<h1>one</h1>");
+    const restored = await get(data, "docs", "/some/route");
+    expect(restored.text).toBe("<h1>one</h1>");
+    expect(restored.headers.get("x-kitshn-release")).toBe(one);
   });
 
   it("lists a folder with autoindex, and refuses a bad bundle or a header that touches cookies, keeping the release", async () => {

@@ -1123,7 +1123,7 @@ export type AdapterOperations = {
             };
           };
         };
-        readonly spa?: boolean;
+        readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
       };
@@ -1251,7 +1251,7 @@ export type AdapterOperations = {
             };
           };
         };
-        readonly spa?: boolean;
+        readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
       };
@@ -1378,7 +1378,7 @@ export type AdapterOperations = {
             };
           };
         };
-        readonly spa?: boolean;
+        readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
       };

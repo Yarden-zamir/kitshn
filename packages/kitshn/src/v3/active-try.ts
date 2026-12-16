@@ -1,4 +1,5 @@
 // Local adapters for the same Active Site router, SQLite data and live events as the Worker and daemon.
+import { siteNavigation } from "@kitshn/core/paths";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, mkdirSync, rmSync, existsSync } from "node:fs";
 import {
@@ -35,6 +36,7 @@ import {
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" } as const;
 
 export interface ActiveTryOptions {
+  readonly fallback?: Uint8Array;
   readonly config: ActiveConfig;
   readonly cardId: string;
   readonly dataDir: string;
@@ -265,10 +267,14 @@ function serveLive(site: ActiveTrySite, viewer: LiveViewer, socket: Socket, key:
 }
 
 /** A Web `Request` of a Node request, with its body as a stream. */
-function webRequest(req: IncomingMessage, origin: string): Request {
+function webHeaders(req: IncomingMessage) {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers))
     if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+  return headers;
+}
+function webRequest(req: IncomingMessage, origin: string): Request {
+  const headers = webHeaders(req);
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
   return new Request(new URL(req.url ?? "/", origin).href, {
     method: req.method ?? "GET",
@@ -292,10 +298,27 @@ async function send(res: ServerResponse, response: Response) {
 }
 
 /** Passes a request to wrangler. While wrangler starts, the connection closes, so the route check of try waits. */
-function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL) {
+function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL, fallback?: Uint8Array) {
   const out = httpRequest(
     { host: upstream.hostname, port: upstream.port, method: req.method, path: req.url, headers: req.headers },
     (answer) => {
+      if (
+        fallback &&
+        answer.statusCode === 404 &&
+        (req.method === "GET" || req.method === "HEAD") &&
+        req.url?.startsWith("/") &&
+        !req.url.startsWith("//") &&
+        siteNavigation({ url: upstream.origin + req.url, method: req.method, headers: webHeaders(req) })
+      ) {
+        answer.resume();
+        res.writeHead(200, {
+          ...HEADERS,
+          "content-type": "text/html; charset=utf-8",
+          "content-length": String(fallback.byteLength),
+        });
+        res.end(req.method === "HEAD" ? undefined : fallback);
+        return;
+      }
       res.writeHead(answer.statusCode ?? 502, answer.headers);
       answer.on("error", () => res.destroy());
       answer.pipe(res);
@@ -309,6 +332,19 @@ function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL) {
     if (!req.complete) out.destroy();
   });
   req.pipe(out);
+}
+
+/** Static Sites need only the HTTP front end, without an identity or a local database. */
+export async function startStaticTry(port: number, upstream: URL, fallback: Uint8Array) {
+  const server = createServer((req, res) => proxy(req, res, upstream, fallback));
+  await new Promise<void>((done, failed) => {
+    server.once("error", failed);
+    server.listen(port, "127.0.0.1", done);
+  });
+  return async () => {
+    server.closeAllConnections();
+    await new Promise<void>((done) => server.close(() => done()));
+  };
 }
 
 export interface ActiveTryServer {
@@ -338,7 +374,7 @@ export async function startActiveTry(
   const upstream = new URL(options.upstream);
   const server: Server = createServer((req, res) => {
     const origin = `http://${req.headers.host ?? "127.0.0.1"}`;
-    if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX)) return proxy(req, res, upstream);
+    if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX)) return proxy(req, res, upstream, options.fallback);
     site
       .route(webRequest(req, origin))
       .then((response) => send(res, response))

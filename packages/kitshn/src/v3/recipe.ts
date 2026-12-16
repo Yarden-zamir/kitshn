@@ -21,7 +21,7 @@ import {
   urlProblem,
   type SubscriptionSpec,
 } from "@kitshn/core";
-import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
+import { SiteSpaSchema, ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
 export { queryLevel } from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
@@ -570,7 +570,7 @@ const pluginFields = {
     hostname: Schema.optionalKey(Hostnames),
     /** The machines that a first deploy may put the site on (as for `compose`); without them, `place-edge`. */
     runsOn: Schema.optionalKey(RunOn),
-    spa: Schema.optionalKey(Schema.Boolean),
+    spa: Schema.optionalKey(SiteSpaSchema),
     autoindex: Schema.optionalKey(Schema.Boolean),
     headers: Schema.optionalKey(
       Schema.Record(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,64}$/)), Schema.String).check(

@@ -23,12 +23,14 @@ import {
 import { join, resolve, sep } from "node:path";
 import {
   ACTIVE_PREFIX,
+  SiteSpaSchema,
   RowShapeSchema,
   SLUG_PATTERN,
   MAX_COLLECTIONS,
   rowShapes,
   type ShapeChange,
 } from "@kitshn/core/active-site";
+import { siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
@@ -109,7 +111,7 @@ export const SiteBundleInput = Schema.Struct({
   /** The folder of the bundle that the site serves; the root by default. */
   root: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   /** Answer `index.html` of the root for a path that names no file (a single-page app). */
-  spa: Schema.optionalKey(Schema.Boolean),
+  spa: Schema.optionalKey(SiteSpaSchema),
   /** List a folder that has no `index.html`. */
   autoindex: Schema.optionalKey(Schema.Boolean),
   /** Headers of every answer, besides the safe ones; transport and cookie headers are refused. */
@@ -125,7 +127,7 @@ export interface SiteRecord {
   readonly cardId: CardId;
   readonly hostnames: readonly string[];
   readonly root: string;
-  readonly spa: boolean;
+  readonly spa: SiteSpa;
   readonly autoindex: boolean;
   readonly headers: Readonly<Record<string, string>>;
 }
@@ -196,8 +198,9 @@ export function resolveSitePath(
       if (options.autoindex) return { listing: found };
     }
   }
-  if (options.spa) {
-    const index = inside(join(base, "index.html"));
+  const fallback = siteFallback(options.spa);
+  if (fallback) {
+    const index = inside(join(base, fallback));
     if (index !== null && statSync(index).isFile()) return { file: index };
   }
   return null;
@@ -229,7 +232,12 @@ export function serveSite(record: SiteRecord, current: string, request: Request)
   const root = join(current, record.root);
   // The root of a release resolves inside the release, whatever links the disk holds.
   const inside = existsSync(root) && within(realpathSync(current), realpathSync(root));
-  const found = inside ? resolveSitePath(root, url.pathname, record) : null;
+  const found = inside
+    ? resolveSitePath(root, url.pathname, {
+        ...record,
+        spa: record.spa && siteNavigation(request) ? record.spa : false,
+      })
+    : null;
   if (found === null) return new Response("Not found.", { status: 404, headers });
   if ("listing" in found) {
     headers.set("content-type", "text/html; charset=utf-8");
@@ -350,11 +358,14 @@ export function sitePlugin({
   }
   const metadata = (cardId: CardId, revision: string) =>
     join(siteFolderOf(data, cardId), "metadata", revision + ".json");
-  const record = (cardId: CardId) => {
-    const current = currentRelease(data, cardId);
+  const bundleRecord = (cardId: CardId, revision: string) =>
+    join(siteFolderOf(data, cardId), "metadata", revision + ".bundle.json");
+  const record = (cardId: CardId, current = currentRelease(data, cardId)) => {
     if (current !== null) {
       const receipt = readJson<StagedSite | null>(metadata(cardId, current), null);
       if (receipt !== null) return receipt.record;
+      const bundle = readJson<SiteRecord | null>(bundleRecord(cardId, current), null);
+      if (bundle) return bundle;
     }
     return readJson<SiteRecord | null>(recordOf(data, cardId), null);
   };
@@ -378,10 +389,14 @@ export function sitePlugin({
             const answer = await active(cardId, request, server);
             if (answer !== null) return answer;
           }
-          const current = record(cardId);
-          if (current === null || currentRelease(data, cardId) === null)
+          const revision = currentRelease(data, cardId);
+          const current = record(cardId, revision);
+          if (current === null || revision === null)
             return new Response("This site has no release yet.", { status: 503 });
-          return serveSite(current, currentOf(data, cardId), request);
+          const response = serveSite(current, join(releasesOf(data, cardId), revision), request);
+          response.headers.set("x-kitshn-release", revision);
+          if (current.spa) response.headers.append("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
+          return response;
         },
         websocket: {
           maxPayloadLength: 4096,
@@ -409,6 +424,7 @@ export function sitePlugin({
       if (!kept.includes(release)) {
         rmSync(join(releasesOf(data, cardId), release), { recursive: true, force: true });
         rmSync(metadata(cardId, release), { force: true });
+        rmSync(bundleRecord(cardId, release), { force: true });
       }
     return kept;
   }
@@ -459,6 +475,9 @@ export function sitePlugin({
         autoindex: input.autoindex ?? prior?.autoindex ?? false,
         headers: input.headers ?? prior?.headers ?? {},
       } satisfies SiteRecord;
+      const fallback = siteFallback(settings.spa);
+      if (fallback && !statSync(join(rootPath, fallback), { throwIfNoEntry: false })?.isFile())
+        throw new Error("Missing navigation fallback " + fallback + ".");
       if (input.release) {
         if (input.root !== undefined || (await artifactOf(folder)) !== input.release.artifactDigest)
           throw new Error("Site files do not match the approved artifact.");
@@ -476,6 +495,7 @@ export function sitePlugin({
         await say("Site files verified. Activation is pending.\n");
         return { code: 0, signal: null };
       }
+      writeJson(bundleRecord(cardId, release), settings);
       writeJson(recordOf(data, cardId), settings);
       swapCurrent(data, cardId, release);
       serve(cardId);

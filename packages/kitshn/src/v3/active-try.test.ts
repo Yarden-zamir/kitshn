@@ -44,12 +44,17 @@ let dataDir: string;
 const logs: string[] = [];
 
 beforeAll(async () => {
-  upstream = createServer((_, res) => res.end("<h1>static</h1>"));
+  upstream = createServer((req, res) => {
+    if (req.url?.startsWith("/missing") || req.url?.startsWith("//")) res.statusCode = 404;
+    if (req.url === "/offline") res.statusCode = 503;
+    res.end("<h1>static</h1>");
+  });
   await new Promise<void>((done) => upstream.listen(0, "127.0.0.1", done));
   dataDir = mkdtempSync(join(tmpdir(), "kitshn-active-try-"));
   site = await startActiveTry({
     config,
     cardId: "board",
+    fallback: new TextEncoder().encode("shell"),
     dataDir,
     secrets: { GH_SECRET: "s3cret" },
     log: (line) => logs.push(line),
@@ -62,6 +67,34 @@ afterAll(async () => {
   await site.close();
   await new Promise((done) => upstream.close(done));
   rmSync(dataDir, { recursive: true, force: true });
+});
+
+it("previews document misses without hiding missing assets or upstream errors", async () => {
+  const get = (path: string) => fetch(base + path, { headers: { accept: "text/html" } });
+  // Node fetch supplies cors by default. Use the HTTP client for browser navigation headers.
+  const { request } = await import("node:http");
+  const visit = (path: string, method = "GET") =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      request(
+        base + path,
+        {
+          method,
+          headers: { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+        },
+        (response) => {
+          let body = "";
+          response.on("data", (chunk) => (body += chunk));
+          response.on("end", () => resolve({ status: response.statusCode!, body }));
+        },
+      )
+        .on("error", reject)
+        .end();
+    });
+  expect(await visit("/missing/1.2?tab=a")).toEqual({ status: 200, body: "shell" });
+  expect(await visit("/missing", "HEAD")).toEqual({ status: 200, body: "" });
+  for (const path of ["/missing.js", "//", "//app.js"]) expect((await visit(path)).status).toBe(404);
+  expect((await visit("/offline")).status).toBe(503);
+  expect((await get("/missing")).status).toBe(404);
 });
 
 type Page = { rows: { id: string }[]; cursor: string | null };

@@ -1,3 +1,4 @@
+import { siteNavigation } from "@kitshn/core/paths";
 import { staticRules } from "./static-rules.ts";
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
@@ -632,8 +633,24 @@ async function fromBucket(
     return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
   const rules = staticRules(new URL(request.url).pathname, answer);
   if (rules instanceof Response) return rules;
-  for (const key of answer.keys) {
-    const object = request.method === "HEAD" ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
+  const keys =
+    answer.fallbackKey && siteNavigation(request) && !answer.keys.includes(answer.fallbackKey)
+      ? [...answer.keys, answer.fallbackKey]
+      : answer.keys;
+  const condition = answer.revision && answer.public ? request.headers.get("if-none-match") : null;
+  const tags = condition?.split(",").map((value) => value.trim().replace(/^W\//, "")) ?? [];
+  const single = tags.length === 1 && /^"[a-f0-9-]+"$/.test(tags[0]!) ? tags[0]!.slice(1, -1) : null;
+  const revisionHeaders = (headers: Headers) => {
+    if (answer.revision) headers.set("x-kitshn-release", answer.revision);
+    if (answer.fallbackKey) headers.set("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
+  };
+  for (const key of keys) {
+    const object =
+      request.method === "HEAD" || condition === "*"
+        ? await env.BUCKET.head(key)
+        : single
+          ? await env.BUCKET.get(key, { onlyIf: { etagDoesNotMatch: single } })
+          : await env.BUCKET.get(key);
     if (object === null) continue;
     const headers = new Headers({
       "content-type": answer.contentType ?? servedType(object),
@@ -652,9 +669,22 @@ async function fromBucket(
     }
     // A private answer depends on who asks, so no shared cache may keep it for the next visitor.
     if (v2 || !answer.public) headers.set("cache-control", "private, no-store");
+    revisionHeaders(headers);
+    if (
+      condition === "*" ||
+      tags.includes(object.httpEtag) ||
+      (single && request.method === "GET" && !hasBody(object))
+    ) {
+      if (hasBody(object)) await object.body.cancel();
+      headers.delete("content-length");
+      return new Response(null, { status: 304, headers });
+    }
     return new Response(hasBody(object) ? object.body : null, { headers });
   }
-  return text("Not found.", 404);
+  const miss = text("Not found.", 404);
+  revisionHeaders(miss.headers);
+  miss.headers.set("cache-control", answer.public && !v2 ? "no-store" : "private, no-store");
+  return miss;
 }
 
 /** K-1116: the page and file libraries, each on its own host of the zone. */

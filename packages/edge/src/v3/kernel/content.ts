@@ -36,7 +36,7 @@ import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
 import { revisionPrefix } from "./release-store.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
-import { isRelativePath } from "@kitshn/core/paths";
+import { isRelativePath, validFallback } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -57,6 +57,8 @@ export type ContentAnswer =
   | {
       readonly kind: "objects";
       readonly keys: readonly string[];
+      readonly revision?: string;
+      readonly fallbackKey?: string;
       readonly headersFile?: string;
       readonly redirectsFile?: string;
       readonly contentType: string | null;
@@ -195,8 +197,13 @@ function hostContent(
   const head =
     data.file === undefined
       ? sql
-          .exec<{ revision: string; headers: string | null; redirects: string | null }>(
-            `SELECT h.revision, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects
+          .exec<{
+            revision: string;
+            headers: string | null;
+            redirects: string | null;
+            fallback: string | null;
+          }>(
+            `SELECT h.revision, json_extract(r.plan,'$.fallback') AS fallback, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects
   FROM site_heads h LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id WHERE h.card_id=?`,
             card.id,
           )
@@ -211,6 +218,8 @@ function hostContent(
     return {
       kind: "objects",
       keys: siteKeys(prefix, pathname),
+      ...(revision ? { revision } : {}),
+      ...(head?.fallback && validFallback(head.fallback) ? { fallbackKey: prefix + head.fallback } : {}),
       fileName: null,
       ...(head?.headers ? { headersFile: head.headers } : {}),
       ...(head?.redirects ? { redirectsFile: head.redirects } : {}),

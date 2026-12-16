@@ -879,8 +879,8 @@ export const site = (
       readonly hostname?: true | Hostname | readonly Hostname[];
       /** The machines that may serve it (as for `compose`); without it, it runs on `place-edge`. */
       readonly runsOn?: RunOn;
-      /** A site on a machine: answer `index.html` for a path with no file. */
-      readonly spa?: boolean;
+      /** Serve index.html or a specified HTML file for document navigations that miss every file. */
+      readonly spa?: boolean | { readonly fallback: string };
       /** A site on a machine: list a folder with no `index.html`. */
       readonly autoindex?: boolean;
       /** A site on a machine: headers of every answer (never `Set-Cookie` or transport headers). */
