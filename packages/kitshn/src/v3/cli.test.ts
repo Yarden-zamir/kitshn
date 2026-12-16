@@ -1065,7 +1065,7 @@ export default defineApps({
       needs: { apps: ["api"] },
       site: { active: { hooks: { calculate: { target: { kind: "app", app: "api" } } } } },
     });
-    const { manifest } = op("release.deploy")?.input as { manifest: { active: object; files: unknown } };
+    const { manifest } = op("release.deploy")!.input as { manifest: { active: object; files: unknown } };
     expect(manifest.active).toMatchObject({
       hooks: { calculate: { target: { kind: "card", cardId: "real-api-prod" } } },
     });
