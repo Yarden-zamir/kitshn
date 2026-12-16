@@ -1,5 +1,5 @@
 import type { Graph, MemberId, PauseMode } from "@kitshn/core";
-import { authorizationEndpoint, readResource, READ_SCOPE } from "./discovery.ts";
+import { authorizationEndpoint, readResource, READ_SCOPE, validReadScope } from "./discovery.ts";
 import { registeredClient } from "./registration.ts";
 
 export interface AuthorizationContext {
@@ -24,11 +24,12 @@ export interface ConsentRequest {
 type Result = { ok: true; request: ConsentRequest } | { ok: false; status: number; error: string };
 const refuse = (status: number, error: string): Result => ({ ok: false, status, error });
 
-function unavailable(context: AuthorizationContext) {
+function unavailable(context: AuthorizationContext, method: string) {
   const { graph, mode } = context.current();
   if (mode === "disabled") return refuse(404, "disabled");
   if (mode === "lockdown") return refuse(503, "lockdown");
   if (mode !== "off") return refuse(423, "paused");
+  if (method !== "GET") return refuse(405, "method_not_allowed");
   const member = context.personId && graph.members.get(context.personId);
   if (!member || member.kind !== "leaf" || member.verifier !== "person")
     return refuse(401, "person_required");
@@ -39,10 +40,9 @@ function unavailable(context: AuthorizationContext) {
 export async function prepareConsent(request: Request, context: AuthorizationContext): Promise<Result> {
   const { issuer, personId } = context;
   const url = new URL(request.url);
-  if (url.origin + url.pathname !== authorizationEndpoint(issuer) || url.hash)
+  if (url.origin + url.pathname !== authorizationEndpoint(issuer) || url.hash || url.username || url.password)
     return refuse(404, "not_found");
-  if (request.method !== "GET") return refuse(405, "method_not_allowed");
-  const closed = unavailable(context);
+  const closed = unavailable(context, request.method);
   if (closed) return closed;
   if (!personId) return refuse(401, "person_required");
   if (request.url.length > 16384) return refuse(414, "invalid_request");
@@ -71,17 +71,11 @@ export async function prepareConsent(request: Request, context: AuthorizationCon
     return refuse(400, "invalid_request");
   if (resource !== readResource(issuer)) return refuse(400, "invalid_target");
   if (state !== null && !/^[\x20-\x7e]{1,1024}$/.test(state)) return refuse(400, "invalid_request");
-  const scopes = (query.get("scope") ?? READ_SCOPE).split(" ");
-  if (
-    new Set(scopes).size !== scopes.length ||
-    !scopes.includes(READ_SCOPE) ||
-    scopes.some((scope) => scope !== READ_SCOPE && scope !== "offline_access")
-  )
-    return refuse(400, "invalid_scope");
   const client = await registeredClient(clientId, issuer, context.key);
   if (!client || !client.redirectUris.includes(redirectUri)) return refuse(400, "invalid_client");
-  if (scopes.includes("offline_access") && !client.allowsRefresh) return refuse(400, "invalid_scope");
-  const changed = unavailable(context);
+  if (!validReadScope(query.get("scope") ?? READ_SCOPE, client.allowsRefresh))
+    return refuse(400, "invalid_scope");
+  const changed = unavailable(context, request.method);
   if (changed) return changed;
   return {
     ok: true,

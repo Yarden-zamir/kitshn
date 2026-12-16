@@ -150,3 +150,32 @@ it("keeps registration without refresh permission distinct", async () => {
   const { client_id } = await res.json<{ client_id: string }>();
   expect(await registeredClient(client_id, issuer, key)).toMatchObject({ allowsRefresh: false });
 });
+
+it("accepts offline access only with refresh and normalizes it to read scope", async () => {
+  for (const scope of ["mcp:read offline_access", "offline_access mcp:read"]) {
+    const res = await post(
+      JSON.stringify({ redirect_uris, scope, grant_types: ["authorization_code", "refresh_token"] }),
+    );
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ scope: "mcp:read" });
+    expect((await post(JSON.stringify({ redirect_uris, scope }))).status).toBe(400);
+  }
+  for (const scope of [
+    "",
+    "mcp:read  offline_access",
+    "offline_access",
+    "mcp:read mcp:read",
+    "mcp:read mcp:action",
+  ])
+    expect(
+      (
+        await post(
+          JSON.stringify({ redirect_uris, scope, grant_types: ["authorization_code", "refresh_token"] }),
+        )
+      ).status,
+    ).toBe(400);
+});
+it("rejects callbacks to the issuing origin", async () => {
+  for (const uri of [issuer + "/callback", "https://CLOUD.example:443/callback"])
+    expect((await post(JSON.stringify({ redirect_uris: [uri] }))).status).toBe(400);
+});

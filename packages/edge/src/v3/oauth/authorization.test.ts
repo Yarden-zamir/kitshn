@@ -8,7 +8,7 @@ import { authorizationEndpoint, readResource } from "./discovery.ts";
 const issuer = "https://kit.example.com";
 const redirect = "https://agent.example.org/callback";
 const graph = buildGraph(world());
-async function proposal() {
+async function proposal(refresh = true) {
   const key = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256", length: 256 }, false, [
     "sign",
     "verify",
@@ -21,7 +21,7 @@ async function proposal() {
       body: JSON.stringify({
         client_name: "Reader",
         redirect_uris: [redirect],
-        grant_types: ["authorization_code", "refresh_token"],
+        grant_types: refresh ? ["authorization_code", "refresh_token"] : ["authorization_code"],
         response_types: ["code"],
         token_endpoint_auth_method: "none",
         scope: "mcp:read",
@@ -118,4 +118,39 @@ it("requires an interactive person and rechecks availability after client verifi
       status: mode === "disabled" ? 404 : mode === "lockdown" ? 503 : 423,
     });
   }
+});
+
+it("checks availability before method or identity", async () => {
+  const { url, context } = await proposal();
+  for (const [mode, status] of [
+    ["disabled", 404],
+    ["lockdown", 503],
+    ["pause", 423],
+    ["off", 405],
+  ] as const) {
+    const result = await prepareConsent(new Request(url, { method: "POST" }), {
+      ...context,
+      personId: null,
+      current: () => ({ graph, mode }),
+    });
+    expect(result).toMatchObject({ ok: false, status });
+  }
+});
+it("keeps refresh optional and binds authorization to the original installation", async () => {
+  const { prepare, url, context } = await proposal(false);
+  url.searchParams.delete("state");
+  url.searchParams.set("response_mode", "query");
+  expect(await prepare()).toMatchObject({ ok: true, request: { allowsRefresh: false, state: null } });
+  const other = "https://other.example.org";
+  const moved = new URL(url);
+  moved.host = new URL(other).host;
+  moved.searchParams.set("resource", readResource(other));
+  expect(await prepare(moved, { ...context, issuer: other })).toMatchObject({
+    ok: false,
+    error: "invalid_client",
+  });
+  url.searchParams.set("scope", "mcp:read offline_access");
+  expect(await prepare()).toMatchObject({ ok: false, error: "invalid_scope" });
+  url.searchParams.set("state", "x".repeat(16384));
+  expect(await prepare()).toMatchObject({ ok: false, status: 414 });
 });

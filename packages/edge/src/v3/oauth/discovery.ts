@@ -4,6 +4,14 @@ const [protectedResource, authorizationServer, register, token, revoke, resource
 const methods = "GET, HEAD, OPTIONS";
 export const READ_SCOPE = "mcp:read";
 const scopes = [READ_SCOPE];
+
+// offline_access requests renewal, never a second tool permission.
+export function validReadScope(scope: unknown, allowsRefresh: boolean): boolean {
+  return (
+    scope === READ_SCOPE ||
+    (allowsRefresh && (scope === READ_SCOPE + " offline_access" || scope === "offline_access " + READ_SCOPE))
+  );
+}
 export const authorizationEndpoint = (issuer: string) => issuer + "/oauth/authorize";
 
 export function readResource(issuer: string): string {
