@@ -127,6 +127,7 @@ import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
+import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
 import { healthIssues } from "../views/health.ts";
@@ -731,7 +732,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     }
     if (plan.kind === "choose") {
       store.setNotice(null);
-      const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run);
+      const ops = demo ? drop.demoDropOps : drop.httpDropOps(store.run, undefined, snapshot?.viewer);
       if (picker) setNewCard(false);
       setDropChoice({
         candidates: plan.candidates,
@@ -744,7 +745,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     }
     const { choice } = plan;
     store.setNotice(`Making ${choice.label}…`);
-    const ops = drop.httpDropOps(store.run, (text) => store.setNotice(`${choice.label}: ${text}`));
+    const ops = drop.httpDropOps(
+      store.run,
+      (text) => store.setNotice(`${choice.label}: ${text}`),
+      snapshot?.viewer,
+    );
     const result = await choice
       .run(drop.defaultInput(choice, roomId), ops)
       .catch(failed(`Could not make ${choice.label}`, drop.leftCardsOf));
@@ -1132,6 +1137,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             </div>
             {route.view === "activity" && (
               <ActivityView
+                recovery={
+                  source.release ? (
+                    <SiteRecovery
+                      key={snapshot.viewer}
+                      kernel={store.run}
+                      plugin={source.release}
+                      viewer={snapshot.viewer}
+                      cardId={route.cardId}
+                      liveTick={liveTick}
+                      onRelease={(cardId) => go({ view: "releases", cardId })}
+                    />
+                  ) : null
+                }
                 key={viewKey}
                 source={source.panels}
                 jobs={source.jobs}
@@ -1322,6 +1340,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {card && (
               <CardPanel
+                liveTick={liveTick}
                 onChangeIcon={() => setIconTarget(card.id)}
                 // One panel per card: its matrix, editors and log stream start fresh for another card.
                 key={card.id}
@@ -1623,6 +1642,7 @@ function selectName(input: HTMLInputElement | null) {
 }
 
 interface CardPanelProps {
+  readonly liveTick: number;
   readonly onChangeIcon: () => void;
   readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
   readonly card: Card;
@@ -1650,6 +1670,7 @@ interface CardPanelProps {
  * machine, proxy and upload sections.
  */
 function CardPanel({
+  liveTick,
   onChangeIcon,
   card,
   graph,
@@ -1692,6 +1713,7 @@ function CardPanel({
   const driver = workloadDriver(card);
   // A site of many files has the Active Site tab; a site in single-file mode (`kitshn share`) has none.
   const site = driver === "site" && siteFile(card) === null;
+  const routing = site && snapshot.siteReleases[card.id]?.state === "routing";
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
@@ -1797,7 +1819,8 @@ function CardPanel({
         <div className="card-panel-row">
           <Tag>{lookName(lookOf(card))}</Tag>
           {/* A machine shows its live connection in its details below. */}
-          {!machine && (
+          {routing && <Tag tone="warning">Checking route</Tag>}
+          {!machine && !routing && (
             <>
               <Dot state={status} />
               <span className="muted">{DOT_TEXT[status]}</span>
@@ -1811,6 +1834,16 @@ function CardPanel({
             History
           </Button>
         </div>
+        {site && source.release && (
+          <SiteRecovery
+            key={snapshot.viewer}
+            kernel={store.run}
+            plugin={source.release}
+            viewer={snapshot.viewer}
+            cardId={card.id}
+            liveTick={liveTick}
+          />
+        )}
         {machine && (
           <PlaceDetail
             source={source.panels}
@@ -1826,8 +1859,8 @@ function CardPanel({
             }}
           />
         )}
-        {face.address !== null && <AddressPill address={face.address} status={status} />}
-        {face.address !== null && (
+        {!routing && face.address !== null && <AddressPill address={face.address} status={status} />}
+        {!routing && face.address !== null && (
           <CardSitePreview
             card={card}
             address={face.address}

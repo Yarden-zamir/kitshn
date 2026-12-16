@@ -3764,6 +3764,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         continue;
       }
       forgetDeletedSite(sql, cardId);
+      sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
       purged.push(cardId);
     }

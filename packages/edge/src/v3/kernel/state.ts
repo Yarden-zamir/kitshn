@@ -272,7 +272,7 @@ export function visibleReleases(
   }>(`
     SELECT r.card_id,r.revision,r.state,NULLIF(h.revision,'') AS active
     FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
-    WHERE r.current=1 OR r.state IN ('staging','activating')
+    WHERE r.current=1 OR (r.state IN ('staging','activating') AND (NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL))
     ORDER BY r.card_id,r.revision DESC`)) {
     if (!visible.has(row.card_id) || summaries.has(row.card_id)) continue;
     summaries.set(row.card_id, { revision: row.revision, state: row.state, active: row.active });

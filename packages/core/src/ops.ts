@@ -1,5 +1,6 @@
 // The typed OpRegistry (docs/v3/architecture.md section 6.1). The Worker decodes every op input with these
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
+import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
@@ -38,6 +39,21 @@ const WireId = ColonId.pipe(Schema.brand("WireId"));
 const MemberId = MemberIdBase.pipe(Schema.brand("MemberId"));
 const AskId = Id.pipe(Schema.brand("AskId"));
 const ChangeId = Id.pipe(Schema.brand("ChangeId"));
+
+export const SiteArtifactFileSchema = Schema.Struct({
+  path: Schema.String.check(Schema.isMaxLength(512)),
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  contentType: Schema.String.check(Schema.isPattern(/^[ -~]{1,200}$/)),
+});
+export const SiteDropSchema = Schema.Struct({
+  requestId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/)),
+  source: Schema.Literals(["html", "markdown", "folder", "dist"]),
+  hostname: Schema.NullOr(Schema.String.check(Schema.isMaxLength(253))),
+  files: Schema.Array(SiteArtifactFileSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(SITE_DROP_LIMIT),
+  ),
+});
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const Level = Schema.Literals(LEVELS);
@@ -345,6 +361,7 @@ export const kernelOps = {
       placeId: Schema.NullOr(CardId),
       notes: Schema.optionalKey(Notes),
       capabilities: NewCapabilities,
+      siteDrop: Schema.optionalKey(SiteDropSchema),
     }),
     output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
     description:

@@ -1290,6 +1290,7 @@ export type AdapterOperations = {
     };
     readonly output: unknown;
   };
+  readonly "release.cancel": { readonly input: { readonly requestId: string }; readonly output: unknown };
   readonly "release.deploy": {
     readonly input: {
       readonly cardId: string;
@@ -1413,6 +1414,30 @@ export type AdapterOperations = {
         readonly spa?: boolean | { readonly fallback: string };
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
+      };
+    };
+    readonly output: unknown;
+  };
+  readonly "release.inspect": {
+    readonly input: { readonly cardId?: string; readonly requestId?: string };
+    readonly output: unknown;
+  };
+  readonly "release.missing": {
+    readonly input: { readonly cardId: string; readonly revision: string };
+    readonly output: unknown;
+  };
+  readonly "release.revise": {
+    readonly input: {
+      readonly requestId: string;
+      readonly siteDrop: {
+        readonly requestId: string;
+        readonly source: "html" | "markdown" | "folder" | "dist";
+        readonly hostname: string | null;
+        readonly files: globalThis.ReadonlyArray<{
+          readonly path: string;
+          readonly sha256: string;
+          readonly contentType: string;
+        }>;
       };
     };
     readonly output: unknown;

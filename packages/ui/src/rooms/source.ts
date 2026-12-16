@@ -119,6 +119,7 @@ export interface ReviewedWire {
 export interface RoomsSource {
   readonly access?: (input: BuiltinInput<"state.access">) => Promise<BuiltinOutput<"state.access">>;
   readonly checkRoute?: (scope: RouteScope) => Promise<RouteResult>;
+  readonly release?: typeof callPluginOpWithPasskey;
   readonly load: () => Promise<RoomsSnapshot>;
   /** Stores the map arrangement. It never changes access. */
   readonly saveLayout: (layout: Layout) => Promise<void>;
@@ -264,6 +265,7 @@ async function myAskViews(): Promise<readonly AskView[]> {
 
 export const httpRoomsSource: RoomsSource = {
   checkRoute: (scope) => probeRelay(fetch, new URL(SESSION_PATH, location.origin), {}, scope),
+  release: callPluginOpWithPasskey,
   load: async () => {
     const state = decodeState(await getJson("/api/state"));
     const snapshot = snapshotOfState(state);

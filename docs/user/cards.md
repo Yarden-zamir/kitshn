@@ -34,6 +34,17 @@ Choose **Invite someone** for a person who can already sign in. The default is *
 
 Choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
 
+## Continue an interrupted Site drop
+
+Open **Activity → Needs attention** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
+
+- **Check approval** follows the existing Ask. After approval, continue with the original login. If approval expires before activation, request fresh approval.
+- **Check upload** lists missing files. Choose the original HTML file, Markdown document or folder, including the parent of `dist/` if that was your drop. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.
+- **Activate Site** uses the staged files. **Routing unconfirmed** means the revision switched and the route still needs verification. Use **Check routing**. If cleanup is pending, retry cleanup before another deployment.
+- **Cancel deployment** stops a pending drop. A created Card and uploaded files remain. After activation, check the active revision before making another change.
+
+This recovery path covers new static Sites on edge storage. Check an existing mutable file or visitor-choice Site before repeating its upload. Resume a repository deployment in its workflow. A machine Site may need its entire bundle again.
+
 ## Review a request for a new Wire
 
 Check the recipient, access level, card or Room and expiry before you approve.

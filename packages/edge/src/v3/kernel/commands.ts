@@ -282,7 +282,10 @@ export async function prepareCommand(
     askBinding(plugins.askKey, "command.input", { name, input }),
   ]);
   const op = plugins.registry.ops.get(name)?.op;
-  const hasId = supplied !== undefined || name === "organize.createRoomAndMove";
+  const hasId =
+    supplied !== undefined ||
+    name === "organize.createRoomAndMove" ||
+    (name === "card.create" && !!input && typeof input === "object" && "siteDrop" in input);
   const recoverAsk =
     caller.memberId !== EVERYONE_MEMBER_ID &&
     !caller.plugin &&

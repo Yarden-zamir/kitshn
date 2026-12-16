@@ -70,6 +70,7 @@ export interface DropInput {
 
 /** The calls an executor makes. `httpDropOps` (deploy.ts) talks to the Worker; tests pass fakes. */
 export interface DropOps {
+  readonly viewer?: string;
   readonly kernel: <K extends "card.create" | "card.delete" | "room.create" | "room.delete" | "ask.read">(
     name: K,
     input: OpInput<K>,
@@ -89,6 +90,7 @@ export interface DropOps {
 }
 
 export interface DropResult {
+  readonly releaseState?: import("@kitshn/core/client").SiteReleaseState;
   readonly notice?: string;
   /** The cards that the drop made, the main one first. */
   readonly cardIds: readonly CardId[];

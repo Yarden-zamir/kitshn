@@ -1710,6 +1710,7 @@ describe("state export", () => {
                 "oauth_auth_requests",
                 "oauth_connections",
                 "oauth_tokens",
+                "site_drops",
                 "site_releases",
                 "site_heads",
               ].includes(name),

@@ -207,11 +207,13 @@ const filesHandler: DropHandler = {
           ...siteAddress,
           defaultTitle: stem(one.path),
           run: async (input, ops) => {
-            const page = markdownPage(input.title, await asText(one));
+            const page = markdownPage(input.title.slice(0, 120), await asText(one));
             return deploySite(
               [{ path: "index.html", data: new Blob([page]), type: "text/html; charset=utf-8" }],
               input,
               ops,
+              false,
+              "markdown",
             );
           },
         });
@@ -253,7 +255,7 @@ const filesHandler: DropHandler = {
       ...siteAddress,
       defaultTitle: name,
       ...(tooBig === undefined ? {} : { unavailable: tooBig }),
-      run: (input, ops) => deploySite(pages, input, ops),
+      run: (input, ops) => deploySite(pages, input, ops, false, root ? "dist" : "folder"),
     });
     out.push({
       plugin: "files",

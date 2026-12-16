@@ -57,6 +57,8 @@ For a recipe that changes a Worker or Compose app to a Site, omit `card`. The [d
 4. Activation selects the new revision. Before cleanup, verify the active route and audience. A machine must also report the expected revision, configuration, gate port and Site socket. A held route keeps the predecessor. DNS and Worker route failures block only the affected hosts. Pending Access or tunnel changes still block cleanup across hosts.
 5. After a lost reply, reuse the caller, Card, request ID and manifest. Once active, resume `release.activate` with the same Card and revision. A cleanup failure leaves the Site active. Cleanup can retire only the identified Worker deployment and namespaces or the identified Compose release. Compose volumes survive.
 
+- **deploys/static-drop-recovery** A new map Site reserves an empty head and records the static manifest with the Card or pending Ask. Otherwise a lost response can strand the Card or expose a partial upload. Bind the request to the original login, Room, audience and destination. Recheck the release before the Ask because activation spends approval. Cancellation and replacement invalidate pending activation without moving the head. [Recovery and replacement tests](../../packages/edge/test/v3-driver-move.test.ts).
+
 ## kitshn 2 rules that v3 still cites
 
 These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
