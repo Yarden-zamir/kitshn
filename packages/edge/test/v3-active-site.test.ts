@@ -219,6 +219,7 @@ describe("an Active Site", () => {
     expect(ana).toEqual({
       status: 200,
       body: {
+        saveScope: expect.any(String),
         signedIn: true,
         principalId: identity,
         leafId: leaves.ana,
@@ -248,6 +249,7 @@ describe("an Active Site", () => {
     expect(await me(null)).toEqual({
       status: 200,
       body: {
+        saveScope: expect.any(String),
         signedIn: false,
         principalId: null,
         leafId: "everyone",
@@ -299,6 +301,19 @@ describe("an Active Site", () => {
     }
   });
 
+  it("rejects delayed saves across account and leaf changes", async () => {
+    const { host, emails } = await board("save-bound", { state: true, kv: true });
+    const scope = (await json(await visit(host, "/_kitshn/me", emails.ana))).body.saveScope as string;
+    expect(scope).toBeTruthy();
+    const header = { "x-kitshn-scope": scope };
+    for (const path of ["state", "kv/shared", "kv/me/draft"]) {
+      const target = "/_kitshn/autosave/" + path;
+      expect((await write(host, target, emails.ana, "PUT", 1, header)).status).toBe(200);
+      for (const who of [emails.bob, emails.anaPhone, null])
+        expect((await write(host, target, who, "PUT", 2, header)).status).toBe(409);
+      expect((await json(await visit(host, "/_kitshn/" + path, emails.ana))).body.value).toBe(1);
+    }
+  });
   it("stores state with versions, merge patches and If-Match conflicts", async () => {
     const { host, emails, leaves, identity } = await board("state", { state: true });
     expect(await json(await visit(host, "/_kitshn/state", null))).toEqual({

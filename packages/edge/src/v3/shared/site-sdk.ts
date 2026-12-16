@@ -1,6 +1,6 @@
 // The zero-build client of an Active Site, served at `/_kitshn/sdk.js` as one ES module with no dependencies:
 // `import kitshn from "/_kitshn/sdk.js"`. It is plain JavaScript in a string, so the Worker serves it as written; it
-// holds no backtick and no `${`, so the template below stays a plain string. `sdk.test.ts` imports it and checks its
+// omits full-line comments from the served text to keep the download small. `sdk.test.ts` imports it and checks its
 // gzipped size.
 export const SDK_SOURCE = String.raw`// kitshn Active Site client. Docs: /_kitshn/ routes of this site.
 const BASE = "/_kitshn/";
@@ -126,10 +126,12 @@ export const onPresence = (cb) => listen((m) => m.type === "presence" && cb(m));
 export const me = () => call("GET", "me");
 
 export function login(returnTo) {
+  discard();
   location.href = BASE + "login?next=" + enc(returnTo || location.pathname + location.search + location.hash);
 }
 
 export function logout() {
+  discard();
   location.href = BASE + "logout";
 }
 
@@ -137,42 +139,20 @@ export function logout() {
 // each change; a key that does not exist reads as value null, version 0.
 function entry(path, key, mine, debounceMs) {
   const empty = { value: null, version: 0, updatedAt: null, updatedBy: null };
+  const saves = debounceMs ? autosave(path, debounceMs, empty) : null;
   const get = () =>
-    call("GET", path).catch((error) => {
+    (saves ? saves.get() : call("GET", path)).catch((error) => {
       if (error.status === 404) return empty;
       throw error;
     });
-  let pending = null;
-  const write = async (kind, value, opts) => {
-    if (!debounceMs) return call(kind === "set" ? "PUT" : "PATCH", path, value, opts);
-    // Writes inside the window become one: a set replaces what waits, a patch applies to a waiting set recursively
-    // (RFC 7396), and two object patches merge recursively while keeping null deletes.
-    const options = { ...opts };
-    const match = condition(options);
-    if (pending && match !== pending.match) throw new Error("A different conditional save is pending.");
-    if (!pending) pending = { kind, value, opts: options, match, waiters: [] };
-    else {
-      if (kind === "set" || pending.kind === "set") {
-        pending.value = kind === "set" ? value : patched(pending.value, value);
-        pending.kind = "set";
-      } else pending.value = combined(pending.value, value);
-    }
-    clearTimeout(pending.timer);
-    const batch = pending;
-    batch.timer = setTimeout(() => {
-      pending = null;
-      call(batch.kind === "set" ? "PUT" : "PATCH", path, batch.value, batch.opts).then(
-        (result) => batch.waiters.forEach((w) => w[0](result)),
-        (error) => batch.waiters.forEach((w) => w[1](error)),
-      );
-    }, debounceMs);
-    return new Promise((resolve, reject) => batch.waiters.push([resolve, reject]));
-  };
+
   return {
+    ...(saves || {
+      set: (value, opts) => call("PUT", path, value, opts),
+      patch: (value, opts) => call("PATCH", path, value, opts),
+      delete: (opts) => call("DELETE", path, undefined, opts),
+    }),
     get,
-    set: (value, opts) => write("set", value, opts),
-    patch: (patch, opts) => write("patch", patch, opts),
-    delete: (opts) => call("DELETE", path, undefined, opts),
     subscribe(cb) {
       let alive = true;
       const read = () => get().then((value) => alive && cb(value), console.error);
@@ -192,20 +172,111 @@ const isObject = (value) => typeof value === "object" && value !== null && !Arra
 // Recursive RFC 7396 merge patch onto a full waiting value (null removes nested keys).
 function patched(value, patch) {
   if (!isObject(patch)) return patch;
-  const out = Object.assign({}, isObject(value) ? value : {});
+  const out = Object.assign(Object.create(null), isObject(value) ? value : {});
   for (const k of Object.keys(patch)) {
     if (patch[k] === null) delete out[k];
     else out[k] = isObject(patch[k]) ? patched(out[k], patch[k]) : patch[k];
   }
   return out;
 }
-// Recursive combination of two waiting patches (nulls are preserved so deletes still reach the server).
-function combined(base, next) {
-  if (!isObject(base) || !isObject(next)) return next;
-  const out = Object.assign({}, base);
-  for (const k of Object.keys(next))
-    out[k] = isObject(out[k]) && isObject(next[k]) ? combined(out[k], next[k]) : next[k];
-  return out;
+const drafts = new Set();
+const discard = () => drafts.forEach(cancel => cancel());
+globalThis.addEventListener?.("pagehide", discard);
+
+function autosave(path, delay, empty) {
+  const identity = me().then(m => m?.saveScope, () => null);
+  const queue = [];
+  let timer, running, failure, closed, last, epoch = 0;
+  const cancel = () => {
+    clearTimeout(timer);
+    epoch++;
+    drafts.delete(cancel);
+    const work = queue.splice(0);
+    for (const job of work) job.reject(failure || new DOMException("Save canceled", "AbortError"));
+    return work.length;
+  };
+  const get = async () => {
+    const scope = await identity;
+    if (!scope) throw new Error("Reopen this editor to confirm the account.");
+    const before = last;
+    const value = await call("GET", "autosave/" + path, undefined, {headers: {"x-kitshn-scope":scope}}).catch(e => {
+      if (e.status === 404) return empty;
+      throw e;
+    });
+    if (last === before) last = value;
+    return value;
+  };
+  async function drain() {
+    const scope = await identity;
+    while (queue[0]?.ready) {
+      const job = queue.shift();
+      const start = epoch;
+      try {
+        if (!scope) throw new Error("Reopen this editor to confirm the account.");
+        if (failure) throw failure;
+        const opts = job.opts;
+        opts.headers = { ...opts.headers, "x-kitshn-scope": scope };
+        if (job.method === "DELETE" && !condition(opts)) {
+          const current = last || await get();
+          if (start !== epoch) {
+            job.reject(new DOMException("Save canceled", "AbortError"));
+            continue;
+          }
+          opts.ifRevision = current.revision;
+        }
+        last = await call(job.method, "autosave/" + path, job.value, opts);
+        job.resolve(last);
+      } catch (e) {
+        failure = e || new Error("Save outcome unknown.");
+        job.reject(e);
+        cancel();
+      }
+    }
+    if (!queue.length) drafts.delete(cancel);
+    running = null;
+  }
+  const flush = async () => {
+    clearTimeout(timer);
+    const target = queue.at(-1);
+    for (const job of queue) job.ready = true;
+    if (queue.length && !running) running = drain();
+    if (target) return target.promise;
+    await running;
+    if (failure) throw failure;
+    return last;
+  };
+  const write = async (method, value, opts) => {
+    if (closed || failure) throw failure || new Error("Editor closed.");
+    const options = { ...opts };
+    const match = condition(options);
+    if (method === "DELETE") {
+      const pending = queue.at(-1);
+      if (!match && !running && pending?.match) {
+        if (pending.opts.ifRevision) options.ifRevision = pending.opts.ifRevision;
+        else options.ifVersion = pending.opts.ifVersion;
+      }
+      closed = true;
+      cancel();
+    } else value = JSON.parse(JSON.stringify(value));
+    const prior = queue.at(-1)?.ready ? null : queue.at(-1);
+    if (prior && match !== prior.match) throw new Error("A different conditional save is pending.");
+    let job = prior;
+    // A patch after removal can require two operations. Only fold onto a known full value.
+    if (prior && !options.headers && !prior.opts.headers && (method === "PUT" || prior.method === "PUT")) {
+      prior.value = method === "PUT" ? value : patched(prior.value, value);
+      prior.method = "PUT";
+    } else {
+      job = { method, value, opts: options, match };
+      job.promise = new Promise((resolve, reject) => Object.assign(job, {resolve, reject}));
+      queue.push(job);
+    }
+    drafts.add(cancel);
+    clearTimeout(timer);
+    if (method === "DELETE") flush().catch(() => {});
+    else timer = setTimeout(() => flush().catch(() => {}), delay);
+    return job.promise;
+  };
+  return { get, flush, cancel, set: (v,o) => write("PUT",v,o), patch: (v,o) => write("PATCH",v,o), delete: o => write("DELETE",undefined,o) };
 }
 
 export const state = (opts) => entry("state", "state", false, opts && opts.debounceMs);
@@ -290,4 +361,4 @@ const kitshn = {
   KitshnError,
 };
 export default kitshn;
-`;
+`.replace(/^ *\/\/.*\n/gm, "");

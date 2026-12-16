@@ -118,6 +118,23 @@ kitshn.onEvent((message) => {});
 - `subscribe` requires `live: true`. It reads the value once the live socket connects, then calls back on each change and again after a reconnect (if subscribing after the socket is already open, call `get()` or `list()` for an immediate read).
 - A failed call throws `KitshnError` with `status`, `code` and `body`.
 
+### Save a draft without racing a delete
+
+Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Changing the signed-in account or leaf invalidates the handle.
+
+```js
+const draft = kitshn.kv("draft", { scope: "me", debounceMs: 200 });
+const original = await draft.get();
+const condition = original.version === 0 ? { ifVersion: 0 } : { ifRevision: original.revision };
+const saved = draft.set({ text: "Review this" }, condition);
+const [entry] = await Promise.all([saved, draft.flush()]);
+await draft.delete({ ifRevision: entry.revision });
+```
+
+- `flush()` sends pending changes now. A full value can absorb later patches with the same condition. Separate merge patches run in order so that removing and recreating an object drops its old fields. A different condition during the same window is refused. Wait for the first save before editing its result.
+- Call `cancel()` on unmount. It returns the number of unsent requests removed and rejects their promises with `AbortError`. Leaving the page or calling the SDK login or logout methods also cancels pending work. A request already sent can still commit.
+- A debounced key’s `delete()` cancels unsent changes, waits for an in-flight save and checks the revision before deleting. A lost save reply blocks deletion. Keep your draft, check the saved value through a new handle and resolve any uncertainty before retrying. Use a new handle after deletion or failure.
+
 ## Five kinds of Active Site
 
 The examples use `card` so that the card id is clear. Give access with Wires on the map.
