@@ -3188,6 +3188,7 @@ export function RoomsMap(props: RoomsMapProps) {
       return {
         head: (
           <MoveHeadline
+            graph={graph}
             subject={cardsSubject(cards)}
             from={froms.size === 1 && only !== undefined ? (graph.rooms.get(only) ?? null) : null}
             to={room}
@@ -3210,6 +3211,7 @@ export function RoomsMap(props: RoomsMapProps) {
       return {
         head: (
           <MoveHeadline
+            graph={graph}
             subject={<RoomChip room={room} />}
             from={graph.rooms.get(room.parentRoomId) ?? null}
             to={to}

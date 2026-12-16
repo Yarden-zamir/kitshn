@@ -3,6 +3,7 @@
 // same wherever it shows. The model comes from `tierDiff` (impact.ts).
 import type { Card, Graph, Level, Member, Room, Wire } from "@kitshn/core/client";
 import type { ReactNode } from "react";
+import { roomPath } from "../primitives/room-path.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { CardChip, RoomChip } from "./EntityText.tsx";
@@ -238,11 +239,13 @@ export function cardsSubject(cards: readonly Card[]): ReactNode {
 
 /** The headline of a move: `[riffle] · [Home lab] → [Sites]`. Without `subject` it is `Move [Home lab] → [Sites]`. */
 export function MoveHeadline({
+  graph,
   subject,
   from,
   to,
   more = 0,
 }: {
+  readonly graph: Graph;
   readonly subject?: ReactNode;
   /** null: the cards come from several Rooms. */
   readonly from: Room | null;
@@ -254,12 +257,12 @@ export function MoveHeadline({
     <div className="impact-head">
       {subject ?? <span>Move</span>}
       {subject !== undefined && from !== null && <span aria-hidden="true">·</span>}
-      {from !== null && <RoomChip room={from} />}
+      {from !== null && <RoomChip room={from} label={roomPath(graph.rooms, from)} />}
       {more > 0 && <span className="muted">+{more} more</span>}
       <span role="img" aria-label="to">
         →
       </span>
-      <RoomChip room={to} />
+      <RoomChip room={to} label={roomPath(graph.rooms, to)} />
     </div>
   );
 }

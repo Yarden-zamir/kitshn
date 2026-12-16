@@ -34,9 +34,11 @@ it("keeps a visible Folder selectable when its parent is absent and respects a b
   await user.click(screen.getByRole("button", { name: "Choose Room" }));
   await user.click(screen.getByRole("button", { name: "Media" }));
   expect(change).toHaveBeenCalledWith(media.id);
+  await user.click(screen.getByRole("button", { name: "Choose Room" }));
   rerender(<RoomSelect {...props} value={media.id} disabled />);
   const trigger = screen.getByRole("button", { name: "Media", expanded: false });
   expect(trigger).toHaveProperty("disabled", true);
   await user.click(trigger);
+  rerender(<RoomSelect {...props} value={media.id} />);
   expect(screen.getAllByRole("button")).toHaveLength(1);
 });

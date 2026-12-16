@@ -184,7 +184,7 @@ describe("files", () => {
       expect.arrayContaining([
         expect.objectContaining({ label: "GitHub repo", status: "Plugin on" }),
         expect.objectContaining({ label: "Cloudflare Worker", status: "Plugin off" }),
-        expect.objectContaining({ label: "Compose or Docker app", status: "Needs an online machine" }),
+        expect.objectContaining({ label: "Compose or Docker app", status: "No online machine runs it" }),
       ]),
     );
     expect(plan.formats.some((f) => f.label === "File or Site")).toBe(false);

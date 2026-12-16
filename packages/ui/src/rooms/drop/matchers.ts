@@ -744,7 +744,7 @@ export function otherFormats(ctx: MatchContext, choices: readonly DropCandidate[
     const enabled = machine ? machinesFor(ctx, plugin).length > 0 : edgeOn(ctx, plugin);
     const status = !enabled
       ? machine
-        ? "Needs an online machine"
+        ? "No online machine runs it"
         : "Plugin off"
       : ctx.edgePlugins === null
         ? "Support unknown"

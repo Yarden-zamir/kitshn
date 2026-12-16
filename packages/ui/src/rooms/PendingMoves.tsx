@@ -352,6 +352,7 @@ export function PendingMoveDiff({
   return (
     <div className="pending-diff">
       <MoveHeadline
+        graph={graph}
         subject={
           subject.kind === "card" ? <CardChip card={subject.card} /> : <RoomChip room={subject.room} />
         }
