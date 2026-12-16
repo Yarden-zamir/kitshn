@@ -34,7 +34,7 @@ it("refreshes an unlocked deployment after an action and relocks on proof expiry
   const { rerender } = render(view(0));
   fireEvent.click(await screen.findByText("Check with passkey"));
   fireEvent.click(await screen.findByText("Check routing"));
-  await screen.findByText(/Site activated/);
+  await screen.findByText("Routing unconfirmed.");
   await waitFor(() => expect(plugin.mock.calls.filter((call) => call[3]?.silent)).toHaveLength(2));
   expect(screen.queryByText("Check with passkey")).toBeNull();
   expired = true;
@@ -62,3 +62,47 @@ it("offers the original folder directly before staging", async () => {
   expect(await screen.findByText("Choose the same folder")).toBeTruthy();
   expect(plugin).toHaveBeenCalledTimes(1);
 });
+
+it.each(["complete", "partial", "changed", "confirmed"])(
+  "continues a saved upload once when %s",
+  async (status) => {
+    const files = [{ path: "index.html" }];
+    const row = {
+      requestId: "drop",
+      cardId: "lunch",
+      revision: "v1",
+      name: "Lunch",
+      state: "staging",
+      source: "html",
+      total: 1,
+      routedAt: null,
+    };
+    const plugin = vi.fn<typeof callPluginOpWithPasskey>(async (name, input) => {
+      if (name === "release.inspect") {
+        const current = {
+          ...row,
+          state: status === "changed" || status === "confirmed" ? status : "staging",
+          draft: { siteDrop: { requestId: row.requestId, files } },
+        };
+        return { ok: true, data: [(input as { requestId?: string }).requestId ? current : row] };
+      }
+      if (name === "release.missing")
+        return { ok: true, data: status === "partial" ? { count: 1, files } : { count: 0, files: [] } };
+      return { ok: true, data: { state: "confirmed" } };
+    });
+    const kernel = vi.fn<DropOps["kernel"]>();
+    render(<SiteRecovery viewer="member" cardId={null} liveTick={0} plugin={plugin} kernel={kernel} />);
+    fireEvent.click(await screen.findByText("Continue"));
+    if (status === "partial") await screen.findByText("Choose the same file");
+    else if (status === "changed") await screen.findByText(/can no longer continue/);
+    else await screen.findByText("Release confirmed.");
+    expect(plugin.mock.calls.filter(([op]) => op !== "release.inspect").map(([op]) => op)).toEqual(
+      status === "complete"
+        ? ["release.missing", "release.activate"]
+        : status === "partial"
+          ? ["release.missing"]
+          : [],
+    );
+    expect(kernel).not.toHaveBeenCalled();
+  },
+);

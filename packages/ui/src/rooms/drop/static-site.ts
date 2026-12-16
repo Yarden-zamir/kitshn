@@ -55,7 +55,7 @@ export function dataOf<T>(reply: PluginOpResult): T {
 export const inspect = async (ops: Pick<DropOps, "plugin">, query: { requestId?: string; cardId?: CardId }) =>
   dataOf<ReleaseProgress[]>(await ops.plugin("release.inspect", query));
 export type Missing = { count: number; files: SiteDrop["files"] };
-export const missing = async (ops: Pick<DropOps, "plugin">, cardId: CardId, revision: string) =>
+const missing = async (ops: Pick<DropOps, "plugin">, cardId: CardId, revision: string) =>
   dataOf<Missing>(await ops.plugin("release.missing", { cardId, revision }));
 
 export async function selectedPages(draft: Draft, files: readonly File[]) {
@@ -182,7 +182,7 @@ export async function sendSite(
   draft: Draft,
   pages?: Map<string, Blob>,
   row?: ReleaseProgress,
-): Promise<DropResult> {
+): Promise<DropResult & { missing?: Missing }> {
   const { requestId } = draft.siteDrop;
   const manifest = dropManifest(draft.siteDrop);
   let cardId = row?.cardId;
@@ -222,7 +222,8 @@ export async function sendSite(
         ? { count: manifest.files.length, files: manifest.files }
         : await missing(ops, cardId, revision);
     while (left.count) {
-      if (!pages) return { cardIds: [cardId], notice: "Choose the original files to continue." };
+      if (!pages)
+        return { cardIds: [cardId], missing: left, notice: "Choose the original files to continue." };
       let sent = manifest.files.length - left.count;
       for (const file of left.files) {
         const data = pages.get(file.path);
