@@ -176,6 +176,21 @@ function parseViewer(header: string | null): LiveViewer | null {
     if (parsed.principalId !== null && typeof parsed.principalId !== "string") return null;
     if (parsed.name !== null && typeof parsed.name !== "string") return null;
     if (parsed.level !== null && levelOf(parsed.level) === null) return null;
+    const player = parsed.player;
+    if (
+      player !== undefined &&
+      (!player ||
+        typeof player.table !== "string" ||
+        !/^[0-9a-f]{32}$/.test(player.table) ||
+        typeof player.id !== "string" ||
+        !Number.isInteger(player.choice) ||
+        player.choice < 0 ||
+        player.choice > 255 ||
+        !Number.isFinite(player.windowStart) ||
+        !Number.isInteger(player.changes) ||
+        player.changes < 0)
+    )
+      return null;
     return boundedViewer({
       principalId: parsed.principalId,
       name: parsed.name,
@@ -203,7 +218,7 @@ export class SiteDO extends DurableObject {
         iterate: (text, ...params) => ctx.storage.sql.exec(text, ...params),
         transaction: (body) => ctx.storage.transactionSync(body),
       },
-      () => ctx.getWebSockets().map(liveSocket),
+      (table) => ctx.getWebSockets(table).map(liveSocket),
     );
     // Plain `"ping"` keepalives answer `"pong"` without waking a hibernated DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -707,7 +722,7 @@ export class SiteDO extends DurableObject {
     const refused = this.data.admitProblem(viewer);
     if (refused !== null) return new Response(refused, { status: 429 });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, viewer.player ? [viewer.player.table] : []);
     server.serializeAttachment(viewer);
     this.data.rosterChanged(viewer);
     return new Response(null, { status: 101, webSocket: client });

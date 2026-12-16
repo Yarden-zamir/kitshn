@@ -328,6 +328,7 @@ function live(
   const { caller } = site;
   const tables = url.searchParams.getAll("table");
   if (tables.length) {
+    if (site.paused) return fail(503, "paused", "Visitor choices are paused.");
     const table = tables[0]!;
     if (tables.length !== 1 || !/^[0-9a-f]{32}$/.test(table))
       return fail(400, "invalid", "Expected one 32-character lowercase hex table id.");

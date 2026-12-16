@@ -111,6 +111,7 @@ export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 const MAX_RATE_WINDOWS = 10_000;
 /** Abuse caps of the live sockets of one site: in all, per principal, and anonymous. */
 const MAX_SOCKETS = 200;
+const MAX_TABLE_SIZE = 24;
 const MAX_SOCKETS_PER_PRINCIPAL = 10;
 const MAX_ANONYMOUS_SOCKETS = 100;
 const UTF8 = new TextEncoder();
@@ -227,9 +228,9 @@ export class SiteData {
 
   readonly sql: SiteSql;
   /** Open live sockets at the time of each event. */
-  private readonly sockets: () => readonly LiveSocket[];
+  private readonly sockets: (table?: string) => readonly LiveSocket[];
 
-  constructor(sql: SiteSql, sockets: () => readonly LiveSocket[]) {
+  constructor(sql: SiteSql, sockets: (table?: string) => readonly LiveSocket[]) {
     this.sql = sql;
     this.sockets = sockets;
     for (const schema of DATA_SCHEMAS) sql.all(schema);
@@ -700,7 +701,7 @@ export class SiteData {
   message(socket: LiveSocket, message: unknown): void {
     const player = socket.viewer.player;
     if (typeof message !== "string" || message.length > (player ? 64 : 1024)) return;
-    if (message === "ping") return socket.send("pong");
+    if (message === "ping") return send(socket, "pong", player?.table);
     let event: { type?: unknown; choice?: unknown };
     try {
       event = JSON.parse(message);
@@ -722,7 +723,7 @@ export class SiteData {
     )
       return;
     const now = Date.now();
-    if (now - player.windowStart >= 1000) {
+    if (now < player.windowStart || now - player.windowStart >= 1000) {
       player.windowStart = now;
       player.changes = 0;
     }
@@ -737,6 +738,9 @@ export class SiteData {
   admitProblem(viewer: LiveViewer): string | null {
     const open = this.sockets();
     if (open.length >= MAX_SOCKETS) return "Too many live connections on this site.";
+    const table = viewer.player?.table;
+    if (table && open.filter((socket) => socket.viewer.player?.table === table).length >= MAX_TABLE_SIZE)
+      return "This table is full.";
     const same = open.filter((socket) => socket.viewer.principalId === viewer.principalId).length;
     const cap = viewer.principalId === null ? MAX_ANONYMOUS_SOCKETS : MAX_SOCKETS_PER_PRINCIPAL;
     return same >= cap ? "Too many live connections for this visitor." : null;
@@ -769,19 +773,22 @@ export class SiteData {
   }
 
   /** A join or leave affects only the socket's own roster. */
-  rosterChanged(viewer: LiveViewer, roster: readonly LiveSocket[] = this.sockets()): void {
+  rosterChanged(viewer: LiveViewer, roster?: readonly LiveSocket[]): void {
     if (viewer.player) this.sendTable(viewer.player.table, roster);
     else this.sendPresence(roster);
   }
 
-  private sendTable(table: string, roster: readonly LiveSocket[] = this.sockets()): void {
+  private sendTable(table: string, roster: readonly LiveSocket[] = this.sockets(table)): void {
     const peers = roster.filter((socket) => socket.viewer.player?.table === table);
     const players = peers.map(({ viewer }) => {
       const { id, choice } = viewer.player!;
       return { id, choice };
     });
-    for (const socket of peers)
-      send(socket, JSON.stringify({ type: "table", self: socket.viewer.player!.id, players }), table);
+    const list = JSON.stringify(players);
+    for (const socket of peers) {
+      const self = JSON.stringify(socket.viewer.player!.id);
+      send(socket, '{"type":"table","self":' + self + ',"players":' + list + "}", table);
+    }
   }
 
   /** Sends the presence of `roster` to `targets`: every socket of the roster, or the one that pinged. */
