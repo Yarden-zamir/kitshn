@@ -50,7 +50,11 @@ export interface McpTool {
   readonly _meta?: { readonly "kitshn.com/passive": 1 };
   readonly description: string;
   readonly inputSchema: object;
-  readonly annotations: { readonly readOnlyHint: boolean; readonly destructiveHint: boolean };
+  readonly annotations: {
+    readonly readOnlyHint: boolean;
+    readonly destructiveHint: boolean;
+    readonly openWorldHint?: boolean;
+  };
 }
 
 /** A read can still need approval. Only an advertised passive call rules out an Ask. */
@@ -270,6 +274,7 @@ export async function handleMcpMessage(
   tools: readonly McpTool[],
   run: {
     instructions: string;
+    negotiate?: (params: unknown) => string;
     discoveryScope?: () => string | null;
     call(name: string, args: unknown): Promise<object | null>;
   },
@@ -282,7 +287,7 @@ export async function handleMcpMessage(
   switch (method) {
     case "initialize":
       return success(id, {
-        protocolVersion: MCP_PROTOCOL_VERSION,
+        protocolVersion: run.negotiate?.(params) ?? MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "kitshn", version: "3.0.0" },
         instructions: run.instructions,

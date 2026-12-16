@@ -90,7 +90,7 @@ it("refuses stale tools, unselected public cards, missing cards and revoked read
   const refused = await call(get, { cardId: "site" });
   expect(refused).toMatchObject({ ok: false, error: { code: "refused" } });
   expect(await call(get, { cardId: "missing" })).toEqual(refused);
-  expect(await call(list, { cursor: "site" })).toEqual(refused);
+  expect(await call(list, { cursor: "site" })).toEqual({ ok: true, data: { cards: [] } });
   expect(await call("state.read", {})).toEqual(refused);
   connection.cardIds.length = 0;
   expect(await call(get, { cardId: ids[0] })).toEqual(refused);
@@ -123,4 +123,17 @@ it("refuses both tools after revocation, expiry or invalid selection", async () 
         await handleReadMcp(request(name), graph, { ...connection, ...change } as typeof connection, T0),
       ).toMatchObject({ result: { isError: true, structuredContent: { error: { code: "refused" } } } });
   }
+});
+
+it("resumes past a revoked cursor without returning the removed Card", async () => {
+  const { call, connection, ids } = fixture(21);
+  const page = await call(list);
+  expect(page).toMatchObject({ data: { nextCursor: ids[19] } });
+  connection.cardIds = connection.cardIds.filter((id) => id !== ids[19]);
+  expect(await call(list, { cursor: ids[19] })).toEqual({
+    ok: true,
+    data: { cards: [{ cardId: ids[20], name: ids[20], placement: "machine" }] },
+  });
+  expect(await call(get, { cardId: ids[19] })).toMatchObject({ error: { code: "refused" } });
+  expect(await call(list)).not.toHaveProperty("data.nextCursor");
 });
