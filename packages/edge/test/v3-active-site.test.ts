@@ -1149,9 +1149,9 @@ describe("an Active Site collection", () => {
               collection: "tasks",
               id: "one",
               action: "delete",
-              ifRevision: first.body.revision,
+              ifVersion: first.body.revision,
             })
-          : await op("site.kv_delete", { cardId, key: "note", ifRevision: first.body.revision });
+          : await op("site.kv_delete", { cardId, key: "note", ifVersion: first.body.revision });
       expect(conflict.error?.message).toContain("changed");
       const patched = await json(
         await write(

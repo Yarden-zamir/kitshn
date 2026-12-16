@@ -299,6 +299,32 @@ describe("the Active Site client module", () => {
     await expect(state.set({}, { ifRevision: "*" })).rejects.toThrow("revision");
     expect(calls).toHaveLength(1);
   });
+  it("rejects an undefined revision before it can join or poison a debounced save", async () => {
+    vi.useFakeTimers();
+    try {
+      const state = (
+        sdk.default.state as (o: object) => { set: (v: number, o?: object) => Promise<unknown> }
+      )({ debounceMs: 50 });
+      const invalid = () => state.set(9, { ifRevision: undefined });
+      await expect(invalid()).rejects.toThrow("revision");
+      const first = state.set(1);
+      await expect(invalid()).rejects.toThrow("revision");
+      await vi.advanceTimersByTimeAsync(50);
+      await first;
+      expect(calls.map((c) => c.init.body)).toEqual(["1"]);
+      const original = "r" + "1".repeat(32);
+      const options = { ifRevision: original };
+      const guarded = state.set(2, options);
+      options.ifRevision = "r" + "2".repeat(32);
+      await expect(state.set(3, options)).rejects.toThrow("different conditional");
+      await vi.advanceTimersByTimeAsync(50);
+      await guarded;
+      expect(headersOf(1)["if-match"]).toBe(JSON.stringify(original));
+      expect(calls[1]!.init.body).toBe("2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("debounces state writes into one call", async () => {
     vi.useFakeTimers();
     try {

@@ -1665,7 +1665,6 @@ export type AdapterOperations = {
         readonly createdBy: string | null;
         readonly createdAt: number;
         readonly updatedAt: number;
-        readonly revision?: string;
       }>;
       readonly uploads: globalThis.ReadonlyArray<{
         readonly id: string;
@@ -1704,12 +1703,7 @@ export type AdapterOperations = {
     readonly output: { readonly kv: number; readonly rows: number };
   };
   readonly "site.kv_delete": {
-    readonly input: {
-      readonly cardId: string;
-      readonly key: string;
-      readonly ifVersion?: number;
-      readonly ifRevision?: string;
-    };
+    readonly input: { readonly cardId: string; readonly key: string; readonly ifVersion?: number | string };
     readonly output: {};
   };
   readonly "site.kv_get": {
@@ -1727,8 +1721,7 @@ export type AdapterOperations = {
       readonly cardId: string;
       readonly key: string;
       readonly patch: Schema.Json;
-      readonly ifVersion?: number;
-      readonly ifRevision?: string;
+      readonly ifVersion?: number | string;
     };
     readonly output: {
       readonly revision?: string;
@@ -1743,8 +1736,7 @@ export type AdapterOperations = {
       readonly cardId: string;
       readonly key: string;
       readonly value: Schema.Json;
-      readonly ifVersion?: number;
-      readonly ifRevision?: string;
+      readonly ifVersion?: number | string;
     };
     readonly output: {
       readonly revision?: string;
@@ -1826,16 +1818,14 @@ export type AdapterOperations = {
           readonly action: "patch";
           readonly id: string;
           readonly patch: Schema.Json;
-          readonly ifVersion?: number;
-          readonly ifRevision?: string;
+          readonly ifVersion?: number | string;
         }
       | {
           readonly cardId: string;
           readonly collection: string;
           readonly action: "delete";
           readonly id: string;
-          readonly ifVersion?: number;
-          readonly ifRevision?: string;
+          readonly ifVersion?: number | string;
         };
     readonly output: {
       readonly row: {
