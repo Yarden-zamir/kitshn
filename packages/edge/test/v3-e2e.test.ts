@@ -1979,6 +1979,20 @@ describe("the Access tokens of a person (K-110, H2)", () => {
     await runInDurableObject(object, (_, durable) =>
       putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
     );
+    expect(
+      await object.checkRelay(
+        {
+          verifier: "person",
+          externalId: "owner@example.com",
+          passkey: false,
+          preview: false,
+          issuedAt: now - 120,
+        },
+        "vps-1" as never,
+        "owner" as never,
+        "old",
+      ),
+    ).toEqual({ outcome: "login", http: 401 });
     for (const [path, body] of [
       ["/op/room.create", room],
       ["/mcp", tools],
@@ -4864,7 +4878,66 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("keeps stats connected through HTTP 530, login, refusal and recovery without a Pass or Job", async () => {
+  it("projects only presence to a visible machine viewer without unconditional metrics access", async () => {
+    const daemon = await execDaemon();
+    await askingWires(["place.stats", "state.read", "diagnostics.read"]);
+    const socket = (await send("partner", "/ws", { headers: { upgrade: "websocket" } })).webSocket!;
+    socket.accept();
+    const events: Array<{ type: string }> = [];
+    socket.addEventListener("message", (event) => {
+      events.push(JSON.parse(String(event.data)));
+    });
+    try {
+      const generation = crypto.randomUUID();
+      daemon.send({ type: "status", generation, version: "3.0.0", os: "linux", plugins: [] });
+      daemon.send({ type: "session-health", sample: { state: "ready", observedAt: Date.now() } });
+      await until(() => events.some((e) => e.type === "place.connection"), "restricted connection");
+      const limited = { generation: null, tunnel: null, agent: "connected", checkAllowed: false };
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "place.status",
+            status: expect.objectContaining({ connection: expect.objectContaining(limited) }),
+          }),
+          expect.objectContaining({ type: "place.connection", connection: expect.objectContaining(limited) }),
+        ]),
+      );
+      expect(await state("partner")).toMatchObject({ connections: { "vps-1": limited } });
+      expect((await op("partner", "state.read", { _passive: true })).body.data).toMatchObject({
+        places: expect.arrayContaining([
+          expect.objectContaining({
+            placeId: "vps-1",
+            checkAllowed: false,
+            connection: expect.objectContaining(limited),
+          }),
+        ]),
+      });
+      expect(JSON.stringify(events)).not.toContain(generation);
+      // Diagnostics can be allowed even when metrics need consent.
+      await inObject((sql) =>
+        putWire(sql, {
+          id: "w-partner-store",
+          targetKind: "card",
+          targetId: "vps-1",
+          who: "partner",
+          level: "view",
+          ops: ["diagnostics.read"],
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        }),
+      );
+      const diagnostics = await op("partner", "diagnostics.read", { cardId: "vps-1" });
+      expect(diagnostics.body.data).toMatchObject({ machine: { connection: limited } });
+      expect(JSON.stringify(diagnostics.body)).not.toContain(generation);
+    } finally {
+      socket.close();
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
+
+  it("keeps stats connected through HTTP 530, a relay challenge, refusal and recovery without a Pass or Job", async () => {
     const daemon = await execDaemon();
     let http = 530;
     const relayed: Request[] = [];
@@ -4889,7 +4962,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       );
 
       const generation = crypto.randomUUID();
-      const sample = { state: "ready", observedAt: Date.now() };
+      const sample = { state: "ready", observedAt: Date.now() + 120000 };
       daemon.send({
         type: "status",
         generation,
@@ -4899,7 +4972,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         sessionProblem: "DO NOT SHARE",
       });
       daemon.send({ type: "session-health", sample });
-      daemon.send({ type: "session-health", sample: { state: "down", observedAt: sample.observedAt - 1 } });
+
       daemon.onRequest(() => ({ intervalMs: 30000, cpuCores: 4, memTotalBytes: 8e9, samples: [] }));
       const stats = async () =>
         expect((await op("owner", "place.stats", { cardId: "vps-1" })).status).toBe(200);
@@ -4911,7 +4984,21 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             placeId: "vps-1",
             connected: true,
             checkAllowed: true,
-            connection: expect.objectContaining({ generation, tunnel: sample }),
+            connection: expect.objectContaining({
+              generation,
+              tunnel: { state: "ready", observedAt: expect.any(Number) },
+              tunnelAgeMs: expect.any(Number),
+            }),
+          }),
+        ]),
+      });
+      daemon.send({ type: "session-health", sample: { state: "down", observedAt: Date.now() - 120000 } });
+      await stats();
+      expect((await op("owner", "state.read", { _passive: true })).body.data).toMatchObject({
+        places: expect.arrayContaining([
+          expect.objectContaining({
+            placeId: "vps-1",
+            connection: expect.objectContaining({ tunnel: expect.objectContaining({ state: "down" }) }),
           }),
         ]),
       });
@@ -4940,7 +5027,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(relayed).toHaveLength(0);
       for (const [code, outcome] of [
         [530, "unreachable"],
-        [302, "login"],
+        [302, "unavailable"],
         [403, "refused"],
         [204, "reached"],
       ] as const) {

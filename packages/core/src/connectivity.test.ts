@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   fresh,
+  localConnection,
   ROUTE_KINDS,
   RouteEvidence,
   routeResponse,
   probeRelay,
+  probeSession,
   type RouteScope,
   type RouteResult,
 } from "./connectivity.ts";
@@ -18,6 +20,22 @@ const scope: RouteScope = {
   operation: "session",
 };
 describe("route evidence", () => {
+  it("converts Worker age once, independent of clock skew", () => {
+    const info = localConnection(
+      {
+        agent: "connected",
+        generation: "a",
+        lastSeen: null,
+        tunnelAgeMs: 59000,
+        tunnel: { state: "ready", observedAt: 200000 },
+      },
+      100000,
+    );
+    expect(info.tunnel?.observedAt).toBe(41000);
+    expect(fresh(info.tunnel!.observedAt, 100999)).toBe(true);
+    expect(fresh(info.tunnel!.observedAt, 101000)).toBe(false);
+    expect(localConnection(info, 110000)).toBe(info);
+  });
   it("does not promote another caller, machine, operation, route or destination", () => {
     const cache = new RouteEvidence();
     cache.begin(scope)({ outcome: "reached" }, 100);
@@ -66,6 +84,28 @@ describe("route evidence", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it.each(["TimeoutError", "AbortError"])("keeps %s uncertain", async (name) => {
+    expect(
+      await probeSession(
+        async () => {
+          throw new DOMException("lost", name);
+        },
+        new URL("https://example.test/session"),
+        {},
+        "g",
+      ),
+    ).toEqual({ outcome: "unknown" });
+  });
+  it("recognizes only a same-origin browser relay login redirect", async () => {
+    const url = new URL("https://example.test/session");
+    const redirect = async () => ({ type: "opaqueredirect", status: 0 }) as Response;
+
+    const browser = { ...scope, destination: url.origin, route: "browser-relay" as const };
+    expect(await probeRelay(redirect, url, {}, browser)).toEqual({ outcome: "login" });
+    expect(await probeRelay(redirect, new URL("https://other.test/session"), {}, browser)).toEqual({
+      outcome: "unknown",
+    });
   });
   it("requires a matching reply and explicit login evidence", async () => {
     expect(routeResponse(new Response(null, { status: 204 }), "nonce").outcome).toBe("unknown");

@@ -571,7 +571,7 @@ export async function deployBundle(
             ? resolve()
             : reject(new Error(end.kind === "exit" ? (end.error ?? tail.trim()) : end.text)),
       },
-      { stdin: stdin() },
+      { operation: "transfer", stdin: stdin() },
     );
   });
 }

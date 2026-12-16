@@ -41,6 +41,8 @@ export const MachineInfo = Schema.Struct({
       generation: Schema.NullOr(Schema.String),
       lastSeen: Schema.NullOr(Schema.Number),
       tunnel: Schema.NullOr(TunnelSample),
+      tunnelAgeMs: Schema.optionalKey(Schema.Number),
+      checkAllowed: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   placeId: Schema.String,

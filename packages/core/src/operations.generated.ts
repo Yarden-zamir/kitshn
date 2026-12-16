@@ -668,6 +668,8 @@ export type AdapterOperations = {
                   "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
                 readonly observedAt: number;
               } | null;
+              readonly tunnelAgeMs?: number;
+              readonly checkAllowed?: boolean;
             };
             readonly placeId: string;
             readonly name: string;
@@ -739,6 +741,8 @@ export type AdapterOperations = {
                     "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
                   readonly observedAt: number;
                 } | null;
+                readonly tunnelAgeMs?: number;
+                readonly checkAllowed?: boolean;
               };
               readonly placeId: string;
               readonly name: string;
@@ -951,6 +955,8 @@ export type AdapterOperations = {
             readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
             readonly observedAt: number;
           } | null;
+          readonly tunnelAgeMs?: number;
+          readonly checkAllowed?: boolean;
         };
         readonly placeId: string;
         readonly name: string;
@@ -2698,6 +2704,8 @@ export type AdapterOperations = {
             readonly state: "ready" | "down" | "stopped" | "unknown" | "no-host" | "unconfirmed" | "rejected";
             readonly observedAt: number;
           } | null;
+          readonly tunnelAgeMs?: number;
+          readonly checkAllowed?: boolean;
         };
         readonly placeId: string;
         readonly name: string;
