@@ -1336,6 +1336,20 @@ describe("OAuth Members", () => {
         expect(reply.body.error?.message).not.toMatch(/OAuth/);
       }
     }
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      ),
+    );
+    const grouping = await op(object, "agent", "member.set", {
+      memberId: null,
+      kind: "set",
+      name: "Team",
+      memberIds: [id],
+    });
+    expect(grouping.body.error?.code).toBe("invalid");
+    expect(grouping.body.askId).toBeUndefined();
     const proposal = await op(object, "agent", "wire.set", { ...share("app"), who: id });
     expect(proposal.body.error?.code).toBe("invalid");
     expect(proposal.body.askId).toBeUndefined();
