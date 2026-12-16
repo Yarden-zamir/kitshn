@@ -33,6 +33,11 @@ export function decodeState(body: unknown): KernelState {
     (!Array.isArray(body.recipeCards) || !body.recipeCards.every((id) => typeof id === "string"))
   )
     throw new Error(`${where}: invalid recipe cards`);
+  if (
+    body.reservedSites !== undefined &&
+    (!Array.isArray(body.reservedSites) || !body.reservedSites.every((id) => typeof id === "string"))
+  )
+    throw new Error(where + ": invalid reserved Sites");
   if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
   for (const release of Object.values(body.siteReleases)) {
     if (

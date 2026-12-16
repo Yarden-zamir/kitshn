@@ -8,11 +8,13 @@ import {
   type ReleaseProgress,
 } from "@kitshn/core";
 import { PluginError, type PluginCaller } from "../plugins/contract.ts";
+import type { DeployPluginConfig } from "./deploy.ts";
+import { reusable } from "./op.ts";
 import { loadGraph } from "./graph.ts";
 import { activeSiteRevision, type ReleaseRow } from "./release-store.ts";
 import { getAsk } from "../db/store.ts";
 import { decodeSpec } from "./asks.ts";
-import { releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
+import { dropMatches, releasePrincipal, type Draft, type DropRow } from "./site-drop.ts";
 
 type Query = { cardId?: CardId; requestId?: string };
 export function inspectReleases(
@@ -20,10 +22,23 @@ export function inspectReleases(
   caller: PluginCaller,
   input: Query,
   reference: string | null,
+  askKey: Uint8Array,
+  config: Pick<DeployPluginConfig, "validateHostnames" | "zoneRequirements">,
 ) {
   if (caller.cause || caller.preview) return [];
   const graph = loadGraph(sql);
   const result: ReleaseProgress[] = [];
+  function approvalState(id: AskId, fallback: ReleaseProgress["state"]): ReleaseProgress["state"] {
+    const ask = getAsk(sql, id);
+    if (!ask) return "expired";
+    if (ask.state === "denied") return "denied";
+    const spec = decodeSpec(ask.spec);
+    if (spec.usedAt !== null || spec.revoked || spec.superseded) return "changed";
+    const now = Date.now();
+    if (ask.expiresAt <= now) return "expired";
+    if (ask.state === "approved" && !reusable(graph, ask, spec.requirements, now)) return "changed";
+    return fallback;
+  }
   const member = caller.memberId;
   const canSee = (card: CardId) =>
     graph.cards.has(card) &&
@@ -50,7 +65,6 @@ export function inspectReleases(
     const plan = row
       ? (JSON.parse(row.plan) as {
           principal?: string;
-          mapDrop?: boolean;
           preview: boolean;
           repoId: string | null;
           placeId: CardId;
@@ -79,7 +93,7 @@ export function inspectReleases(
       Date.now(),
     );
     if (verdict.verdict === "refuse") {
-      if ((draft || plan?.mapDrop) && verdict.reason === "missing" && verdict.passkeyHelps) {
+      if (verdict.reason === "missing" && verdict.passkeyHelps) {
         if (input.requestId) throw new PluginError("passkey", "Confirm with your passkey to continue.");
         result.push({
           requestId,
@@ -101,11 +115,23 @@ export function inspectReleases(
     if (row && !row.current && row.state !== "staging" && row.state !== "activating") state = "superseded";
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
     else if (draft && cardId && !row?.current && activeSiteRevision(sql, cardId) !== "") state = "superseded";
-    else if (askId && !row?.current) {
-      const ask = getAsk(sql, askId);
-      if (ask?.state === "denied") state = "denied";
-      else if (!ask || ask.expiresAt <= Date.now()) state = "expired";
-      else if (decodeSpec(ask.spec).usedAt !== null) state = "changed";
+    else if (drop && draft && !dropMatches(graph, drop, draft, askKey, card)) state = "changed";
+    else if (askId && !row?.current) state = approvalState(askId, state);
+    if (draft?.siteDrop.hostname && cardId && state !== "superseded") {
+      const hostnames = [draft.siteDrop.hostname];
+      const requirements = config.zoneRequirements?.({ cardId, hostnames }, "release.deploy") ?? [];
+      const zone = evaluateRule(
+        graph,
+        { caller: member, passkey: caller.passkey ?? false, requirements },
+        Date.now(),
+      );
+      if (zone.verdict === "refuse" && !(zone.reason === "missing" && zone.passkeyHelps)) state = "changed";
+      try {
+        config.validateHostnames?.(cardId, hostnames);
+      } catch (error) {
+        if (!(error instanceof PluginError)) throw error;
+        state = "changed";
+      }
     }
     if (!input.requestId && (state === "confirmed" || state === "superseded")) return;
     result.push({
@@ -143,7 +169,7 @@ export function inspectReleases(
     add(row, drop);
   }
   for (const row of sql.exec<ReleaseRow>(
-    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') ORDER BY revision DESC LIMIT 50",
+    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
     member,
     input.requestId ?? null,
     input.requestId ?? null,
@@ -163,8 +189,8 @@ export function inspectReleases(
     canSee(input.cardId)
   ) {
     const ask = sql
-      .exec<{ id: AskId; expires_at: number; state: string }>(
-        "SELECT id,expires_at,state FROM asks WHERE caller=? AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')=? ORDER BY created_at DESC LIMIT 1",
+      .exec<{ id: AskId }>(
+        "SELECT id FROM asks WHERE caller=? AND shape='release.deploy' AND json_extract(spec,'$.releaseRequest')=? ORDER BY created_at DESC LIMIT 1",
         member,
         reference,
       )
@@ -174,7 +200,7 @@ export function inspectReleases(
         cardId: input.cardId,
         requestId: input.requestId,
         revision: null,
-        state: ask.state === "denied" ? "denied" : ask.expires_at <= Date.now() ? "expired" : "deploy",
+        state: approvalState(ask.id, "deploy"),
         askId: ask.id,
         source: caller.oidcRepoId ? "workflow" : "client",
         name: graph.cards.get(input.cardId)!.name,

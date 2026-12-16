@@ -11,7 +11,7 @@ import {
 } from "./matchers.ts";
 
 import { takeDataTransfer } from "./take.ts";
-import { planDrop } from "./pipeline.ts";
+import { demoDropOps, DEMO_DROP, planDrop } from "./pipeline.ts";
 import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
 import { composePorts, parseEnv } from "./text.ts";
@@ -240,9 +240,7 @@ describe("files", () => {
     expect(calls.map((each) => each.name)).toEqual([
       "card.create",
       "release.deploy",
-      "release.missing",
       "release.upload",
-      "release.missing",
       "release.activate",
     ]);
     expect(calls[0]?.input).toMatchObject({ capabilities: { workload: { driver: "site" } } });
@@ -358,12 +356,11 @@ describe("files", () => {
       leftCardIds: ["card1"],
       message: expect.stringContaining("Activity"),
     });
-    expect(calls.map((c) => c.name)).toEqual([
-      "card.create",
-      "release.deploy",
-      "release.missing",
-      "release.upload",
-    ]);
+    expect(calls.map((c) => c.name)).toEqual(["card.create", "release.deploy", "release.upload"]);
+  });
+  it("leaves a demo drop editable without sending it to Activity", async () => {
+    const site = await pick(folder("blog", file("index.html")), "files:site");
+    await expect(site.run(input(site), demoDropOps)).rejects.toMatchObject({ message: DEMO_DROP });
   });
   it("keeps the release Ask and Card together", async () => {
     const site = await pick(folder("blog", file("index.html")), "files:site");

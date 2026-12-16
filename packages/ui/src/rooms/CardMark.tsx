@@ -1,3 +1,4 @@
+import { useSiteFace } from "./site-face.ts";
 import { parseCardIcon, suppliedIcon, type Card } from "@kitshn/core/client";
 import { useState } from "react";
 import { useUiPrefs } from "../lib/prefs.ts";
@@ -78,7 +79,7 @@ function ImageMark({ src, fallback }: { readonly src: string; readonly fallback:
 
 /** Use the existing metadata cache when the panel opens away from the tile. */
 export function SiteCardMark({ card, siteMeta }: { readonly card: Card; readonly siteMeta: SiteMetaStore }) {
-  const face = cardFace(card);
+  const face = useSiteFace(card);
   const read = card.icon === null || card.icon === "favicon";
   const { state } = useSiteMeta(siteMeta, card.id, read ? face.address : null);
   return <CardMark card={card} meta={readyMeta(state)} fallback={face.icon} />;

@@ -26,7 +26,7 @@ export function callPluginOp(
   name: PluginOpName,
   input: unknown,
   bytes: Blob | null = null,
-  opts: Pick<CallOpOptions, "passkey" | "intent" | "interactive"> = {},
+  opts: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "silent"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
     bytes === null

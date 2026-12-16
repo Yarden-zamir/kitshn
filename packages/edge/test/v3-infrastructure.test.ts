@@ -198,6 +198,13 @@ it("attaches a private Zone Card, refreshes cached validation, and keeps unrelat
     putCfObject(sql, { ...stale, key: "app.garden.example" });
     expect((await call(await change("detach"))).status).toBe(409);
     sql.exec("DELETE FROM cf_objects WHERE key='app.garden.example'");
+    sql.exec(
+      "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan) VALUES ('draft',?,'owner','request','digest','staging',?)",
+      PLACE_EDGE_ID,
+      JSON.stringify({ hostnames: ["app.garden.example"] }),
+    );
+    expect((await call(await change("detach"))).status).toBe(409);
+    sql.exec("UPDATE site_releases SET plan=json_set(plan,'$.cancelled',1) WHERE revision='draft'");
     expect((await call(await change("detach"))).status).toBe(200);
     expect((await call(intent)).status).toBe(409);
     expect(getCard(sql, "zone-garden_example")).toBeNull();

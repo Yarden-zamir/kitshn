@@ -1,3 +1,4 @@
+import { SiteReleases } from "../rooms/site-face.ts";
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
@@ -1591,7 +1592,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       refresh={store.refresh}
       live={demo || store.live === "open"}
     >
-      {shell}
+      <SiteReleases value={snapshot?.siteReleases ?? {}}>{shell}</SiteReleases>
     </Connections>
   );
 }
@@ -2004,7 +2005,12 @@ function CardPanel({
             ...gateOpts,
             requireVisibleWire: true,
           }).kind !== "deny" &&
-          (site && snapshot.siteReleases[card.id] ? (
+          (site && snapshot.reservedSites?.includes(card.id) ? (
+            <p className="muted">
+              This Site has no active release. Continue in Activity or deploy to this Card from the original
+              project. A new drop creates another Card.
+            </p>
+          ) : site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>
           ) : (
             <FileViewer

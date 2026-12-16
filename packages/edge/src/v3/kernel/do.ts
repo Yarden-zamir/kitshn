@@ -3891,12 +3891,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const publishing = Boolean(config.zoneId || config.extraZones?.length);
     const dispatched = publishing ? captureCapabilitySync(sql, "cloudflare") : [];
     const graph = loadGraph(sql);
-    const pending = publishing ? pendingSiteRoutes(sql) : [];
+    const pending = pendingSiteRoutes(sql);
     const hookTokenIds = publishing ? await this.ensureHookTokens(graph, now) : new Map<CardId, string>();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
       result = await reconcileCloudflare({
         pending,
+        onSiteConfirmed: () =>
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
         sql,
         graph,
         registry: this.registry(),
