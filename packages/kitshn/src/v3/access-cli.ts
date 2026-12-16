@@ -15,7 +15,7 @@ import type { McpTarget } from "./tool.ts";
 
 type Access = BuiltinOutput<"state.access">;
 type Card = Extract<Access, { kind: "card" }>;
-type Impact = Exclude<Access, Card>;
+type Impact = Exclude<Access, Card | { kind: "room" }>;
 type Audience = Pick<Card, "grants" | "site">;
 
 function wireRecord(view: Record<string, unknown>): Wire {
@@ -192,7 +192,7 @@ export async function access(
     async review(mutation) {
       const { op, input, before } = mutation;
       const impact = await read({ call: { op, input }, ...(before && { expectedWire: before }) });
-      if (impact.kind === "card") return fail("Missing Wire review.");
+      if (impact.kind === "card" || impact.kind === "room") return fail("Missing Wire review.");
       const relevant =
         mutation.op === "wire.set" && mutation.before === null
           ? state.wireViews.filter((w) => w["targetId"] === mutation.input.targetId).map(wireRecord)

@@ -37,6 +37,7 @@ import {
   type Call,
   type LiveEvent,
   type RoomsSnapshot,
+  type ReviewedWire,
   type RoomsSource,
 } from "./source.ts";
 
@@ -86,6 +87,7 @@ export type { Flight, FlightSlot, PendingAction, PendingStep } from "./pending-a
 
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
+  readonly sharing?: { readonly reviewedWire: ReviewedWire; readonly requestId: string };
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
   /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
@@ -119,7 +121,7 @@ export interface BatchOptions {
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent, passkey = false, click }: BatchOptions,
+  { intent, passkey = false, click, sharing }: BatchOptions,
   login: Promise<void> | null,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
@@ -135,6 +137,7 @@ async function sendCalls(
   }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = {
+      ...sharing,
       ...(click === false && { interactive: false }),
       ...(passkey && { passkey: true }),
       ...(intent && { intent }),
@@ -145,7 +148,7 @@ async function sendCalls(
         : source.call(call.name, call.input as never, options);
     return response.catch((error: unknown) => {
       if (
-        call.name !== "organize.createRoomAndMove" ||
+        (!sharing && call.name !== "organize.createRoomAndMove") ||
         (error instanceof OpTransportError && error.status === 401)
       )
         return unreached(error);
@@ -645,6 +648,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   return {
     snapshot: view,
+    access: source.access,
     actions,
     flights,
     trackAction,
@@ -677,6 +681,7 @@ export type TrackAction = <T>(
 ) => Promise<T>;
 
 export interface RoomsStore {
+  readonly access?: RoomsSource["access"];
   readonly run: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
   readonly setNotice: (notice: string | null) => void;

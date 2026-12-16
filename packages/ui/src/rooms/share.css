@@ -1,0 +1,152 @@
+.share-inline,
+.wire-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 0.83rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.share-inline :is(p, h3) {
+  margin: 0;
+}
+.share-inline summary {
+  cursor: pointer;
+  font-weight: 800;
+}
+.share-inline details[open] summary {
+  margin-bottom: 8px;
+}
+.share-inline .btn {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.share-address,
+.share-note,
+.share-warning {
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.share-row,
+.share-note,
+.share-address,
+.share-warning {
+  padding: 10px 12px;
+}
+.share-row + .share-row {
+  border-top: var(--bw) solid var(--hairline);
+}
+.share-row strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.share-row p,
+.share-address p {
+  color: var(--muted);
+  font-size: 0.76rem;
+  margin: 3px 0;
+}
+.share-line {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+}
+.share-line .mono {
+  font-size: 0.75rem;
+}
+.share-note,
+.share-address {
+  background: var(--raised);
+}
+.share-warning {
+  background: var(--tint);
+  border-color: var(--warning);
+  font-weight: 700;
+}
+.share-inline .matrix-diff {
+  min-width: 0;
+}
+@media (max-width: 540px) {
+  .matrix button.tier-plus {
+    width: 34px;
+    height: 34px;
+  }
+  .share-inline .btn {
+    min-height: 40px;
+  }
+}
+.wire-editor .field[type="datetime-local"] {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  color-scheme: inherit;
+}
+.share-inline details[open] > p {
+  margin-block: 8px;
+}
+.share-inline,
+.matrix-invite {
+  padding: 10px 12px;
+}
+.matrix-invite {
+  font-size: 0.86rem;
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.share-inline > div:not([hidden]) > .wire-editor {
+  margin-block: 8px;
+}
+.share-source {
+  max-width: 100%;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+.share-source .share-note {
+  margin: 6px 0;
+}
+.share-source .chip {
+  cursor: pointer;
+}
+.matrix > * {
+  flex-shrink: 0;
+}
+.matrix .pick .btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  flex-wrap: wrap;
+}
+.matrix .pick .btn small {
+  font-size: 0.68rem;
+}
+.member-search {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 4px;
+}
+.member-search .field-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.member-search input {
+  width: 100%;
+}
+.member-search .matrix-note {
+  padding-bottom: 8px;
+}
+.wire-options {
+  margin-top: 8px;
+}
+.matrix-head:has(.btn) .matrix-count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 42%;
+}

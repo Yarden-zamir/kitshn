@@ -149,6 +149,7 @@ import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
+import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
 import { fileSnapshot } from "./file-destination.ts";
@@ -690,6 +691,11 @@ async function run(
       canonicalJson(guard["expectedWire"]) !== canonicalJson(current)
     )
       throw invalid("Access changed. Review the Wire again.");
+    if (Object.hasOwn(guard, "impactId")) {
+      const review = previewWire(graph, call, { ...caller, now, pauseMode: pauseModeOf(sql) });
+      if (!("impactId" in review) || review.impactId !== guard["impactId"])
+        throw invalid("Access changed. Review the affected Cards and Members again.");
+    }
   }
   if (call.op === "organize.createRoomAndMove") {
     if (
@@ -2466,6 +2472,23 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   // Every visitor with no login is `everyone`, so none of them owns an Ask that `everyone` made.
   if (ask.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Only the caller cancels an Ask.");
+  // A caller may abandon an unused Wire approval. This never withdraws a granted Wire.
+  if (ask.state === "approved" && ask.expiresAt > now) {
+    const spec = decodeSpec(ask.spec);
+    if (
+      (spec.op === "wire.set" || spec.op === "wire.delete") &&
+      spec.answer?.duration === "once" &&
+      !spec.answer.grants?.length &&
+      spec.usedAt === null &&
+      !spec.superseded
+    ) {
+      sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", askId);
+      return {
+        result: { ok: true, data: {} },
+        events: [{ event: { type: "graph.changed", changeId: null }, to: askAudience(graph, ask, now) }],
+      };
+    }
+  }
   if (ask.expiresAt <= now || store.decideAsk(sql, askId, "denied") === null)
     throw new OpFailure("invalid", "The Ask is no longer pending.");
   closeClientAsk(sql, ask, "denied");

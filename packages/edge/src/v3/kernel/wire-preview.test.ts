@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildGraph, type OpInput, type Wire } from "@kitshn/core";
 import { C, M, W, card, leaf, onCard, onRoom, set, wire, world } from "../../../../core/src/testkit.ts";
 import { previewWire } from "./wire-preview.ts";
-import { encodeSpec, proposedEffects, type AskSpec } from "./asks.ts";
+import { reviewKey, encodeSpec, proposedEffects, type AskSpec } from "./asks.ts";
 
 const owner = wire("owner", onRoom("kitshn"), "alice", { level: "control" });
 const journal = (id: string) =>
@@ -65,6 +65,52 @@ const spec: AskSpec = {
 };
 
 describe("read-only Wire preview", () => {
+  it.each(["wire.set", "wire.delete"] as const)(
+    "binds %s approval to nested Cards, Site rules and grants",
+    (op) => {
+      const review = (cards: ReturnType<typeof card>[], extra: Wire[] = []) =>
+        reviewKey(
+          buildGraph(world([owner, ...extra], { cards })),
+          { argsHash: "test", caller: "bob", approver: "alice" },
+          { ...spec, op, requirements: [{ ...onRoom("work"), level: "control", op }] },
+          100,
+        );
+      expect(review([])).not.toBe(review([card("new", "proj")]));
+      expect(review([card("site", "work")])).not.toBe(review([journal("site")]));
+      expect(review([])).not.toBe(review([], [wire("new", onCard("app"), "bob")]));
+      expect(review([])).toBe(review([card("outside", "home")]));
+    },
+  );
+  it("includes nested Everyone grants and keeps explicit public Site policy separate from scoped access", () => {
+    const graph = buildGraph(
+      world([owner], {
+        cards: [journal("first")],
+        members: [set("open", "everyone"), set("crew", "open", "bob")],
+      }),
+    );
+    const preview = previewWire(
+      graph,
+      propose({ ...onRoom("work"), who: M("crew"), level: "view" }),
+      context,
+    );
+    if (preview.kind !== "direct") throw Error("expected direct");
+    const site = preview.targets.find((t) => t.target.targetId === "first");
+    expect(site?.current.site?.public).toBe(false);
+    expect(site?.resulting.site).toMatchObject({
+      public: true,
+      collections: [{ publicRead: true }, { publicRead: false }],
+    });
+    expect(site?.resulting.grants).toContainEqual(
+      expect.objectContaining({ who: "crew", leafId: "everyone", inherited: true }),
+    );
+    const scoped = previewWire(
+      graph,
+      propose({ ...onRoom("work"), who: M("crew"), ops: ["files.write"] }),
+      context,
+    );
+    if (scoped.kind !== "direct") throw Error("expected scoped");
+    expect(scoped.targets.find((t) => t.target.targetId === "first")?.resulting.site?.public).toBe(false);
+  });
   it("keeps the two public journals independent and shares the Ask's effects", () => {
     const graph = graphOf();
     const first = previewWire(graph, propose(), context);

@@ -20,6 +20,22 @@ Open **Room** to browse Folders. The arrow expands a branch without selecting it
 
 When a change requires a passkey, Kitshn tries to open confirmation from the action you chose. If the browser blocks the popup, use the confirmation button to continue.
 
+## Share a Card or Room
+
+Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it. Select a dashed Wire to see who inherits access and where it comes from. **Some access is hidden** means other Wires, group members or Site rules may apply. Open the source Room to manage an inherited Wire. Installation-wide access is shown for context and cannot be edited from a Card.
+
+Choose **Invite someone** for a person who can already sign in. The default is **View** for 24 hours. Choose **Until…** to set a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
+
+For a group, agent or scoped Wire, choose **＋** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
+
+- A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.
+- For a new person, an owner must complete enrollment. If you cannot enroll them, copy the request and send it privately to an owner.
+- If you need approval, return to Share in the same tab and choose **Check approval**. **Finish sharing** appears after the approval and current access have been checked again. A change inside a Room can require a new review. Choose **View access** to inspect current Wires, **Resume approval** to return or **Cancel request** to stop a pending Ask or revoke your unused one-time approval. Cancelling cannot remove a Wire that already took effect. If the outcome is uncertain, check the current Wires and Activity first.
+- **Copy address** never grants access. Anyone who receives the URL needs their own access unless the Card is public. A Card without an address still works on the map.
+- To make a Card public, choose **＋** beside **View**, select **Everyone** and choose **Review access**. Confirm with **Make public**. Review the affected Cards and Site data. Check the actual address with the intended audience before announcing it.
+
+Select a direct Wire and choose **Review removal** to see which grants remain. **Remove Wire** removes only that source. The original approver can withdraw a whole approval from its approval page. Removing one connected-app Wire leaves its other grants alone. A map change cannot recall downloaded copies. Enforcement at an offline machine or an external login service can lag behind the map.
+
 ## Review a request for a new Wire
 
 Check the recipient, access level, card or Room and expiry before you approve.
