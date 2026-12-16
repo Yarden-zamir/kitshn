@@ -427,8 +427,8 @@ it("refreshes a failed review on wait and reconciles cancellation with a termina
   expect(sessionStorage.length).toBe(0);
 });
 
-it("dismisses a request approved during cancellation without applying the Wire", async () => {
-  const { open, click, runCall } = fixture(false, true);
+it("cancels the unused approval after a failed read without sending the Wire", async () => {
+  const { open, click, runCall, read } = fixture(false, true);
   open();
   await click("Invite someone");
   await click("bob");
@@ -436,15 +436,21 @@ it("dismisses a request approved during cancellation without applying the Wire",
   runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
   await click("Request approval");
   await click("View access");
-  runCall
-    .mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "Already approved" } })
-    .mockResolvedValueOnce({
-      ok: true,
-      data: { next: "Retry now", nextAction: { kind: "retryExact" } } as OpOutput<"ask.read">,
-    });
+  await screen.findByText("Resume approval");
+  read.mockRejectedValueOnce(Error("Offline"));
+  await click("Resume approval");
+  await screen.findByText("Offline");
+  const count = read.mock.calls.length;
+  runCall.mockResolvedValueOnce({
+    ok: true,
+    data: { next: "Retry now", nextAction: { kind: "retryExact" } } as OpOutput<"ask.read">,
+  });
+  await click("Check approval");
+  await screen.findByText("Finish sharing");
+  expect(read).toHaveBeenCalledTimes(count + 1);
+  runCall.mockResolvedValueOnce({ ok: true, data: {} });
   await click("Cancel request");
-  await screen.findByText(/Dismissed in this tab/);
-  expect(screen.queryByText("Resume approval")).toBeNull();
+  await screen.findByText("Request cancelled.");
   expect(sessionStorage.length).toBe(0);
-  expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.set", "ask.cancel", "ask.read"]);
+  expect(runCall.mock.calls.map(([call]) => call.name)).toEqual(["wire.set", "ask.read", "ask.cancel"]);
 });

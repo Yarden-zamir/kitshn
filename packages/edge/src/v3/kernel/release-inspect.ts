@@ -170,7 +170,7 @@ export function inspectReleases(
   )) {
     const row = sql
       .exec<ReleaseRow>(
-        "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at FROM site_releases WHERE caller=? AND card_id=? AND request_id=?",
+        "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE caller=? AND card_id=? AND request_id=?",
         member,
         drop.card_id,
         drop.request_id,
@@ -179,7 +179,7 @@ export function inspectReleases(
     add(row, drop);
   }
   for (const row of sql.exec<ReleaseRow>(
-    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
+    "SELECT revision,card_id,caller,request_id,manifest,state,current,plan,routed_at,activated FROM site_releases WHERE caller=? AND (? IS NULL OR request_id=?) AND (? IS NULL OR card_id=?) AND (? IS NOT NULL OR state!='confirmed') AND json_extract(plan,'$.cancelled') IS NULL ORDER BY revision DESC LIMIT 50",
     member,
     input.requestId ?? null,
     input.requestId ?? null,
