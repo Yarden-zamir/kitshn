@@ -1180,6 +1180,9 @@ describe("an Active Site collection", () => {
     const submit = (title: string) => post("recovery/create/tasks", emails.ana, { title }, header);
     const status = async (who: Who) => (await post("recovery/status", who, { collection, id })).json();
     expect(await status(emails.ana)).toEqual({ status: "unknown" });
+    const expired = await post("recovery/create/tasks", null, { title: "first" }, header);
+    expect(expired.status).toBe(401);
+    expect(await expired.json()).toMatchObject({ login: "/_kitshn/login" });
     const answers = await Promise.all([submit("first"), submit("first")]);
     expect(answers.map((r) => r.status).sort()).toEqual([200, 201]);
     const proof = (await status(emails.ana)) as { id: string };

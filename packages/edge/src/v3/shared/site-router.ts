@@ -680,11 +680,9 @@ async function data(
   if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes "v<version>" or *.');
   let change: RowChange;
   const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/create/")
-    ? request.headers.get(REQUEST_HEADER)
+    ? (request.headers.get(REQUEST_HEADER) ?? "")
     : null;
-  const scope = requestId !== null ? recoveryScope(site, url, name, browserContext(request)) : null;
-  if (requestId !== null && (!scope || !REQUEST_ID.test(requestId)))
-    return fail(400, "invalid", "Initialize a recoverable create before sending it.");
+  let scope: ReturnType<typeof recoveryScope> = null;
   let action: string;
   let allow: RowRule;
   if (method === "DELETE") {
@@ -708,6 +706,13 @@ async function data(
     )
       return refuseRule(site, action);
     if (requestId !== null) {
+      if (!site.caller.signedIn && url.protocol !== "https:")
+        return unsupported(
+          "Anonymous recovery requires HTTPS. Use an HTTPS Site or submit without recovery.",
+        );
+      scope = recoveryScope(site, url, name, browserContext(request));
+      if (!scope || !REQUEST_ID.test(requestId))
+        return fail(400, "invalid", "Initialize a recoverable create before sending it.");
       const refused = await limited(
         backend,
         `!recovery:create:${name}`,
@@ -1300,7 +1305,7 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   // A rollback to a server without recovery must never turn a retry into an ordinary create.
   if (path.startsWith("recovery/create/")) {
     const name = path.slice("recovery/create/".length);
-    if (request.method !== "POST" || name.includes("/") || !request.headers.get(REQUEST_HEADER))
+    if (request.method !== "POST" || name.includes("/"))
       return fail(400, "invalid", "Use POST with an initialized action ID.");
     return data(request, url, site, name, backend());
   }

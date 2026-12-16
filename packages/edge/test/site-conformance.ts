@@ -190,8 +190,10 @@ export async function checkSite(
       await call("recovery/status", 200, "POST", JSON.stringify({ id: action.id, collection: "notes" })),
     ).toEqual(ack);
   }
-  if (!owner)
+  if (!owner) {
     await call("recovery/status", denied, "POST", JSON.stringify({ collection: "notes", id: "unknown" }));
+    await call("recovery/create/notes", denied, "POST", "{}", "invalid!");
+  }
   // The create rule must still refuse the second request before the one-attempt limit applies.
   for (let i = 0; i < 2; i++) await call("data/locked", denied, "POST");
   if (identity === "anonymous") {
