@@ -966,8 +966,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       validateFiles(replacement.files);
     }
     const ask = drop.ask_id ? store.getAsk(sql, drop.ask_id) : null;
+    const pending = ask?.state === "pending" && ask.expiresAt > Date.now();
     storage.transactionSync(() => {
-      if (ask?.state === "pending") store.decideAsk(sql, ask.id, "denied");
+      if (pending) store.decideAsk(sql, ask.id, "denied");
       else if (ask?.state === "approved" && decodeSpec(ask.spec).usedAt === null)
         sql.exec("UPDATE asks SET spec=json_set(spec,'$.revoked',json('true')) WHERE id=?", ask.id);
       sql.exec(
@@ -995,7 +996,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
           drop.principal,
         );
     });
-    if (ask?.state === "pending")
+    if (pending)
       config.publish([
         {
           event: { type: "ask.answered", askId: ask.id as AskId, state: "denied" },
