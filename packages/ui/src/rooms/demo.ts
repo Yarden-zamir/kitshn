@@ -25,7 +25,10 @@ import {
   type WireId,
   PLACE_EDGE_ID,
   resourceLogs,
+  type CardIssue,
   type JsonObject,
+  type PlaceLive,
+  type SessionGrant,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
 import {
@@ -78,10 +81,14 @@ import { demoOrganizer } from "./organize-demo.ts";
 import { moveInput } from "./pending-moves.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
 import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
+import { configureInput } from "../viewers/endpoint.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
 import { DEMO_KEY_ACTIONS, DEMO_KEY_VALUES, demoAlerts, demoKeyMeta } from "./demo-keys.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
+import type { AccountsSource } from "../viewers/AccountsPanel.tsx";
+import type { IssuedToken, ProxyToken, ProxyTokensSource } from "../viewers/endpoint.ts";
+import { registerIssueMutes, type IssueMutes, type IssueMutesSource } from "../views/health.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -151,6 +158,82 @@ const wire = (
     : { ...common, targetKind: "card", targetId: targetId as CardId };
 };
 
+/** A proxy of v2: route rules, two secret headers from the vault `secrets`, and one more response header. */
+export const DEMO_RULED_PROXY = {
+  baseUrl: "https://api.openai.com",
+  auth: [
+    { key: "OPENAI_API_KEY", header: "authorization", prefix: "Bearer " },
+    { key: "OPENAI_ORG_ID", header: "openai-organization" },
+  ],
+  rules: [
+    { methods: ["POST"], path: "/v1/responses" },
+    { methods: ["GET"], path: "/v1/models/*" },
+  ],
+  exposeHeaders: ["x-ratelimit-remaining-requests"],
+} as const;
+
+/** The account slots that the agents on attic use, signed in on attic itself. */
+export const DEMO_ACCOUNTS = {
+  slots: [
+    { id: "claude", provider: "anthropic", label: "Claude Max", required: true },
+    { id: "codex", provider: "openai", label: "ChatGPT Pro", required: false, staleAfterDays: 30 },
+  ],
+  loginOp: "agent-accounts.login",
+  authOrigins: ["https://claude.ai", "https://auth.openai.com"],
+} as const;
+
+/** The `proxy_token` Member of the token that CI calls the OpenAI proxy with. Only the tokens list holds it. */
+export const DEMO_PROXY_TOKEN = "ptok-ci";
+
+/** What the account manager on studio and the camera plugin report (`card-issue`). */
+export const demoCardIssues = (now: number): Record<string, readonly CardIssue[]> => ({
+  "agent-accounts": [
+    { kind: "accounts.logged_out", severity: "warning", slotId: "codex", since: now - 3 * HOUR },
+    {
+      kind: "accounts.expiring",
+      severity: "warning",
+      slotId: "claude",
+      since: now - DAY,
+      expiresAt: now + 5 * DAY,
+    },
+  ],
+  "trek-site": [
+    {
+      kind: "camera.storage_low",
+      severity: "warning",
+      since: now - 2 * HOUR,
+      detail: "The camera card has 8% of its storage left.",
+    },
+  ],
+});
+
+/**
+ * The machines that reported to the demo tab: attic runs protocol 4.5 on a host without the OS user check, beside the
+ * account manager of its agents, and studio runs an older daemon that reports no mesh and no Compose guard.
+ */
+export const demoLiveMachines = (): Record<string, PlaceLive> => ({
+  attic: {
+    version: "4.5.0-demo",
+    os: "linux arm64",
+    plugins: ["compose", "sites", "agent-accounts"],
+    sshReady: true,
+    protocol: "4.5.0",
+    mesh: "loopback",
+    uidCheck: "unsupported",
+    composeGuard: true,
+  },
+  studio: {
+    version: "4.4.2",
+    os: "linux x64",
+    plugins: ["compose", "sites"],
+    sshReady: true,
+    protocol: "4.4.0",
+  },
+});
+
+/** The demo viewer ignores the old daemon of studio, so the Health view opens with one ignored issue. */
+export const DEMO_MUTES: IssueMutes = { "machine_unguarded@studio": "forever" };
+
 export function demoGraph(now: number): GraphInput {
   return {
     rooms: [
@@ -165,6 +248,8 @@ export function demoGraph(now: number): GraphInput {
       // An office network: a machine with LAN ingress, the wiki it serves on the LAN, and a site a machine serves.
       room("office", "Office"),
       ...DEMO_ENV_ROOMS,
+      // The accounts and the proxy of the agents on attic (protocol 4.5), inside Office so the map keeps its layout.
+      room("ai", "AI", "office"),
     ],
     cards: [
       card("studio", "machines", {
@@ -224,6 +309,22 @@ export function demoGraph(now: number): GraphInput {
         capabilities: { proxy: DEMO_PROXY as unknown as JsonObject },
         links: [{ relation: "uses", toCardId: "secrets", config: {} }],
         grantedBy: { proxy: "you" },
+      }),
+      // A proxy of v2 with route rules and two secret headers; CI calls it with an issued token (demoProxyTokens).
+      card("openai-2c9d41", "ai", {
+        name: "OpenAI API",
+        capabilities: { proxy: DEMO_RULED_PROXY as unknown as JsonObject },
+        links: [{ relation: "uses", toCardId: "secrets", config: {} }],
+        grantedBy: { proxy: "you" },
+      }),
+      // The account slots that the agents on attic sign in to; its manager is the external plugin agent-accounts.
+      card("agent-accounts", "ai", {
+        name: "Agent accounts",
+        placeId: "attic",
+        capabilities: {
+          accounts: DEMO_ACCOUNTS as unknown as JsonObject,
+          "external:agent-accounts": { type: "manager" },
+        },
       }),
       card("jellyfin", "media", {
         placeId: "studio",
@@ -735,6 +836,8 @@ export function demoRoomsSource({
       },
     },
     cardAlerts: demoAlerts(graph0, Date.now()),
+    cardIssues: demoCardIssues(Date.now()),
+    liveMachines: demoLiveMachines(),
   };
   const paused = () => snapshot.pauseMode !== "off";
   let layout = readDemoLayout();
@@ -1258,28 +1361,31 @@ export function demoRoomsSource({
         return result;
       },
     },
-    panels: demoPanelsSource({
-      wait,
-      changeGraphs: (changeId) => log.find((entry) => entry.id === changeId) ?? null,
-      async cardJobs() {
-        const lists = await Promise.all(
-          (["riffle", "studio"] as CardId[]).map(async (cardId) => {
-            const result = await jobs.list(cardId);
-            return result.ok ? result.data.jobs : [];
-          }),
-        );
-        return lists.flat();
-      },
-      graph: () => snapshot.graph,
-      changes: (cardId) =>
-        log
-          .filter((entry) => cardId === null || entry.cards.includes(cardId))
-          .map(({ cards: _cards, before: _before, after: _after, ...entry }) => ({
-            ...entry,
-            undoneBy: log.find((other) => other.undoes === entry.id)?.id ?? null,
-          }))
-          .reverse(),
-    }),
+    panels: withIssueMutes(
+      demoIssueMutes(wait),
+      demoPanelsSource({
+        wait,
+        changeGraphs: (changeId) => log.find((entry) => entry.id === changeId) ?? null,
+        async cardJobs() {
+          const lists = await Promise.all(
+            (["riffle", "studio"] as CardId[]).map(async (cardId) => {
+              const result = await jobs.list(cardId);
+              return result.ok ? result.data.jobs : [];
+            }),
+          );
+          return lists.flat();
+        },
+        graph: () => snapshot.graph,
+        changes: (cardId) =>
+          log
+            .filter((entry) => cardId === null || entry.cards.includes(cardId))
+            .map(({ cards: _cards, before: _before, after: _after, ...entry }) => ({
+              ...entry,
+              undoneBy: log.find((other) => other.undoes === entry.id)?.id ?? null,
+            }))
+            .reverse(),
+      }),
+    ),
     // The Inbox and `/ask` read one queue. The Inbox holds the Asks that wait for you; the Asks that you made wait for
     // their approver, whom `/ask/<askId>?demo=1` plays.
     inbox: async () =>
@@ -1341,44 +1447,39 @@ export function demoRoomsSource({
         null,
       );
     },
-    endpoints: demoEndpoints({
-      wait,
-      graph: () => snapshot.graph,
-      paused,
-      configure(cardId, endpoint) {
-        const { auth, grantedBy: _, ...rest } = endpoint;
-        const vault = auth === undefined || auth.storeId === cardId ? null : auth.storeId;
-        const config = (
-          auth === undefined
-            ? rest
-            : {
-                ...rest,
-                auth: {
-                  key: auth.key,
-                  header: auth.header,
-                  ...(auth.prefix === undefined ? {} : { prefix: auth.prefix }),
-                },
-              }
-        ) as JsonObject;
-        const cards = snapshot.graph.cards.map((each) =>
-          each.id === cardId
-            ? {
-                ...each,
-                links: [
-                  ...each.links.filter((link) => link.relation !== "uses"),
-                  ...(vault === null ? [] : [{ relation: "uses" as const, toCardId: vault, config: {} }]),
-                ],
-                capabilities: {
-                  ...each.capabilities,
-                  proxy: { version: (each.capabilities.proxy?.version ?? 0) + 1, config, grantedBy: "you" },
-                },
-              }
-            : each,
-        );
-        const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
-        record(next, { summary: `proxy.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
-      },
-    }),
+    accounts: demoAccounts(wait, paused),
+    endpoints: withTokens(
+      demoProxyTokens(wait, paused),
+      demoEndpoints({
+        wait,
+        graph: () => snapshot.graph,
+        paused,
+        configure(cardId, endpoint) {
+          // As the Worker stores it: the input of `proxy.configure`, with the card of the key as a `uses` link.
+          const { grantedBy: _, ...input } = endpoint;
+          const sent = configureInput(cardId, input);
+          const vault = "vaultId" in sent ? sent.vaultId : null;
+          const config = sent.proxy as unknown as JsonObject;
+          const cards = snapshot.graph.cards.map((each) =>
+            each.id === cardId
+              ? {
+                  ...each,
+                  links: [
+                    ...each.links.filter((link) => link.relation !== "uses"),
+                    ...(vault === null ? [] : [{ relation: "uses" as const, toCardId: vault, config: {} }]),
+                  ],
+                  capabilities: {
+                    ...each.capabilities,
+                    proxy: { version: (each.capabilities.proxy?.version ?? 0) + 1, config, grantedBy: "you" },
+                  },
+                }
+              : each,
+          );
+          const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
+          record(next, { summary: `proxy.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
+        },
+      }),
+    ),
     siteMeta: createSiteMetaStore(
       demoFetchMeta((cardId) => {
         const found = snapshot.graph.cards.find((each) => each.id === cardId);
@@ -1388,6 +1489,172 @@ export function demoRoomsSource({
     async upload() {
       // The demo keeps no bytes: the card shows the upload state, and the panel previews the file locally.
       await wait();
+    },
+  };
+}
+
+/** The demo panels, with the mutes that the Health view reads beside them. */
+function withIssueMutes<T extends object>(mutes: IssueMutesSource, panels: T): T {
+  registerIssueMutes(panels, mutes);
+  return panels;
+}
+
+/** The mutes of the demo viewer, kept in memory like the Worker's `notify_mutes`. */
+export function demoIssueMutes(
+  wait: () => Promise<unknown>,
+  seed: IssueMutes = DEMO_MUTES,
+): IssueMutesSource {
+  let mutes: Record<string, number | "forever"> = { ...seed };
+  return {
+    async read() {
+      await wait();
+      return { ...mutes };
+    },
+    async mute(kind, cardId, until) {
+      await wait();
+      const key = cardId === null ? kind : `${kind}@${cardId}`;
+      const { [key]: _old, ...rest } = mutes;
+      mutes = until === null ? rest : { ...rest, [key]: until };
+    },
+  };
+}
+
+/** The endpoints of the demo, with the issued tokens of its proxies. */
+const withTokens = <T extends object>(
+  tokens: ProxyTokensSource,
+  endpoints: T,
+): T & { tokens: ProxyTokensSource } => ({
+  ...endpoints,
+  tokens,
+});
+
+/** The issued tokens of the demo proxies, kept in memory: the demo map draws no `proxy_token` Member. */
+export function demoProxyTokens(wait: () => Promise<unknown>, paused: () => boolean): ProxyTokensSource {
+  const now = Date.now();
+  let tokens: (ProxyToken & { readonly cardId: string })[] = [
+    {
+      cardId: "openai-2c9d41",
+      memberId: DEMO_PROXY_TOKEN,
+      name: "CI on GitHub",
+      endsAt: now + 60 * DAY,
+      createdAt: now - 30 * DAY,
+      rules: [{ methods: ["POST"], path: "/v1/responses" }],
+    },
+    {
+      cardId: "openai-2c9d41",
+      memberId: "ptok-old",
+      name: "Laptop script",
+      endsAt: now - 2 * DAY,
+      createdAt: now - 32 * DAY,
+      rules: null,
+    },
+  ];
+  let issued = 0;
+  return {
+    async list(cardId) {
+      await wait();
+      return tokens.filter((token) => token.cardId === cardId);
+    },
+    async issue(cardId, input): Promise<IssuedToken> {
+      await wait();
+      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to issue a token.");
+      issued += 1;
+      const memberId = `ptok-demo-${issued}`;
+      tokens = [
+        ...tokens,
+        {
+          cardId,
+          memberId,
+          name: input.name,
+          endsAt: input.endsAt,
+          createdAt: Date.now(),
+          rules: input.rules ?? null,
+        },
+      ];
+      return {
+        token: `kitshn_proxy_grant_${memberId}.d3m0n0nce${issued}.${"x".repeat(43)}`,
+        memberId,
+        endsAt: input.endsAt,
+      };
+    },
+    async revoke(_cardId, memberId) {
+      await wait();
+      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to revoke a token.");
+      tokens = tokens.filter((token) => token.memberId !== memberId);
+    },
+  };
+}
+
+/**
+ * The account manager of the demo: Sign in plays a device code for ChatGPT and a browser redirect for Claude, and a
+ * pasted redirect finishes it. No passkey and no machine: the demo answers a Pass and plays the Session itself.
+ */
+export function demoAccounts(wait: () => Promise<unknown>, paused: () => boolean): AccountsSource {
+  return {
+    async login(cardId, slotId) {
+      await wait();
+      if (paused()) return { ok: false, error: { code: "refused", message: "kitshn is paused." } };
+      const grant: SessionGrant = {
+        kind: "session",
+        jobId: `job-login-${slotId}` as SessionGrant["jobId"],
+        placeId: "attic" as CardId,
+        pass: `pass-${cardId}-${slotId}` as SessionGrant["pass"],
+        expiresAt: Date.now() + 60_000,
+        direct: "",
+        relay: "",
+      };
+      return { ok: true, data: grant };
+    },
+    async logout() {
+      await wait();
+      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to log out.");
+    },
+    transport: {
+      thumbprint: async () => "demo-key",
+      open(grant, handlers, stdin) {
+        let open = true;
+        const say = (line: object) => open && handlers.onOutput("stdout", `${JSON.stringify(line)}\n`);
+        const end = (code: number) => {
+          if (!open) return;
+          open = false;
+          handlers.onEnd({ kind: "exit", code, signal: null, error: null });
+        };
+        const codex = grant.jobId.endsWith("codex");
+        setTimeout(() => {
+          handlers.onReady();
+          say(
+            codex
+              ? {
+                  kind: "device_code",
+                  verificationUrl: "https://auth.openai.com/codex/device",
+                  userCode: "WXYZ-4821",
+                  expiresAt: Date.now() + 15 * MINUTE,
+                }
+              : {
+                  kind: "pkce_redirect",
+                  authUrl: "https://claude.ai/oauth/authorize?client_id=demo&state=demo",
+                  hint: "Sign in with the account of the Claude Max plan.",
+                  expiresAt: Date.now() + 10 * MINUTE,
+                },
+          );
+          // A device code finishes on its own once the provider sees the code.
+          if (codex) setTimeout(() => (say({ kind: "done" }), end(0)), 20_000);
+        }, LATENCY_MS);
+        void (async () => {
+          const decoder = new TextDecoder();
+          for await (const chunk of stdin) {
+            const line = decoder.decode(chunk).trim();
+            if (line.includes('"cancel"')) return end(130);
+            if (line.includes('"callback"')) {
+              setTimeout(() => (say({ kind: "done" }), end(0)), LATENCY_MS);
+              return;
+            }
+          }
+        })();
+        return () => {
+          open = false;
+        };
+      },
     },
   };
 }

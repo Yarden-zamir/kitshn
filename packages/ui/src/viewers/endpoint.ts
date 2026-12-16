@@ -2,7 +2,15 @@
 // a secret of the card itself or of the vault of its `uses` link, so no caller ever holds the key. The edge module
 // imports `effect`, so the map keeps its own copy of the config shape, the method list and the slug rule;
 // `endpoint.contract.test.ts` checks each against the plugin.
-import { capabilityConfig, cardLook, linksOf, type Card, type CardId } from "@kitshn/core/client";
+import {
+  PROXY_TOKEN_MAX_TTL_MS,
+  PROXY_TOKEN_PREFIX,
+  capabilityConfig,
+  cardLook,
+  linksOf,
+  type Card,
+  type CardId,
+} from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
@@ -15,6 +23,39 @@ export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] a
 export type ProxyMethod = (typeof PROXY_METHODS)[number];
 /** `MAX_FIXED_HEADERS`. */
 export const MAX_FIXED_HEADERS = 16;
+/** The most secret headers of one proxy (`auth` as one header or a list of them). */
+export const MAX_AUTH_HEADERS = 4;
+/** The most route rules of one proxy. */
+export const MAX_PROXY_RULES = 32;
+/** The most response headers that a proxy passes on beyond the default ones. */
+export const MAX_EXPOSE_HEADERS = 16;
+/**
+ * Response headers that no proxy passes on, however it is configured: they would let an upstream set cookies, redirect,
+ * change the security policy of the admin host or take over its caching and reporting.
+ */
+export const FORBIDDEN_EXPOSE_HEADERS = [
+  "set-cookie",
+  "location",
+  "refresh",
+  "link",
+  "content-security-policy",
+  "strict-transport-security",
+  "clear-site-data",
+  "www-authenticate",
+  "nel",
+  "report-to",
+  "reporting-endpoints",
+  "alt-svc",
+  "service-worker-allowed",
+] as const;
+export const ISSUE_TOKEN_OP = "proxy.issue_token";
+export const LIST_TOKENS_OP = "proxy.list_tokens";
+export const REVOKE_TOKEN_OP = "proxy.revoke_token";
+/** The lifetimes that an issued proxy token may have. Never `never`: protected access has a lifetime. */
+export const TOKEN_LIFETIMES = ["7d", "30d", "90d", "180d", "365d"] as const;
+export type TokenLifetime = (typeof TOKEN_LIFETIMES)[number];
+export const DEFAULT_TOKEN_LIFETIME: TokenLifetime = "90d";
+export const lifetimeMs = (lifetime: TokenLifetime) => Number.parseInt(lifetime, 10) * 24 * 60 * 60_000;
 /** `MESH_PORT` of packages/daemon/src/v3/mesh.ts: the default port of the loopback mesh. */
 export const MESH_PORT = 4783;
 
@@ -26,36 +67,160 @@ export interface EndpointAuth {
   readonly prefix?: string;
 }
 
-/** `ProxyConfig`. `grantedBy` is the column that `proxy.configure` writes from the caller; the map never sends it. */
+/** One more secret header of the same vault as `auth`. */
+export interface ProxyAuthHeader {
+  readonly key: string;
+  readonly header: string;
+  readonly prefix?: string;
+}
+
+/** One route that callers may use: methods on an exact path, or on a path prefix that ends in `/*`. */
+export interface ProxyRouteRule {
+  readonly methods: readonly ProxyMethod[];
+  readonly path: string;
+}
+
+/**
+ * `ProxyConfig`. `grantedBy` is the column that `proxy.configure` writes from the caller; the map never sends it. The
+ * plugin stores `auth` as one header or a list of up to `MAX_AUTH_HEADERS`: the map reads the first as `auth` and the
+ * rest as `moreAuth`, so a config with one header reads and saves as before.
+ */
 export interface ProxyConfig {
   readonly baseUrl: string;
   readonly auth?: EndpointAuth;
+  readonly moreAuth?: readonly ProxyAuthHeader[];
   readonly headers?: Readonly<Record<string, string>>;
   readonly methods?: readonly ProxyMethod[];
+  readonly rules?: readonly ProxyRouteRule[];
+  readonly exposeHeaders?: readonly string[];
   readonly grantedBy?: string;
 }
 
 /** What the editor sends: the config, with the card of the secret in `auth.storeId`. */
 export type EndpointInput = Omit<ProxyConfig, "grantedBy">;
 
-/** `proxy.configure`. A refusal or an Ask throws `PluginOpRefused` with its text. */
-export interface EndpointsSource {
-  readonly configure: (cardId: CardId, endpoint: EndpointInput) => Promise<void>;
+/** One issued proxy token as `proxy.list_tokens` lists it: its `proxy_token` Member and its Wire. Never the token. */
+export interface ProxyToken {
+  /** The `proxy_token` leaf Member that the token signs in as; `proxy.revoke_token` takes it. */
+  readonly memberId: string;
+  readonly name: string;
+  readonly endsAt: number;
+  readonly createdAt: number | null;
+  /** The narrower rules of the token, or null: the rules of the proxy. */
+  readonly rules: readonly ProxyRouteRule[] | null;
 }
 
-/** The input of `proxy.configure`: the card of the secret goes as `vaultId`, which the Worker keeps as a `uses` link. */
+/** What `proxy.issue_token` answers once: the token itself, which kitshn never shows again. */
+export interface IssuedToken {
+  readonly token: string;
+  readonly memberId: string;
+  readonly endsAt: number;
+}
+
+export interface IssueTokenInput {
+  readonly name: string;
+  /** Epoch ms: the lifetime is mandatory and at most `PROXY_TOKEN_MAX_TTL_MS`. */
+  readonly endsAt: number;
+  readonly rules?: readonly ProxyRouteRule[];
+}
+
+/** The off-mesh tokens of a proxy (`/join/proxy/<cardId>/*`). Each refusal throws `PluginOpRefused` with its text. */
+export interface ProxyTokensSource {
+  readonly list: (cardId: CardId) => Promise<readonly ProxyToken[]>;
+  readonly issue: (cardId: CardId, input: IssueTokenInput) => Promise<IssuedToken>;
+  readonly revoke: (cardId: CardId, memberId: string) => Promise<void>;
+}
+
+/** `proxy.configure`, and the issued tokens when the Worker offers them. A refusal or an Ask throws `PluginOpRefused`. */
+export interface EndpointsSource {
+  readonly configure: (cardId: CardId, endpoint: EndpointInput) => Promise<void>;
+  /** Missing: no Issued proxy tokens section (an older Worker, or a test). */
+  readonly tokens?: ProxyTokensSource;
+}
+
+/**
+ * The input of `proxy.configure`: the card of the secret goes as `vaultId`, which the Worker keeps as a `uses` link.
+ * One secret header goes as one object, as before; more go as a list.
+ */
 export function configureInput(cardId: CardId, endpoint: EndpointInput) {
-  const { auth, ...rest } = endpoint;
+  const { auth, moreAuth = [], ...rest } = endpoint;
   if (auth === undefined) return { cardId, proxy: rest };
   const { storeId, ...key } = auth;
-  return { cardId, proxy: { ...rest, auth: key }, ...(storeId === cardId ? {} : { vaultId: storeId }) };
+  return {
+    cardId,
+    proxy: { ...rest, auth: moreAuth.length === 0 ? key : [key, ...moreAuth] },
+    ...(storeId === cardId ? {} : { vaultId: storeId }),
+  };
 }
+
+const isRule = (value: unknown): value is ProxyRouteRule =>
+  isRecord(value) &&
+  typeof value.path === "string" &&
+  Array.isArray(value.methods) &&
+  value.methods.length > 0 &&
+  value.methods.every((method) => isMethod(method));
+
+/** One row of `proxy.list_tokens`, or null for a row that it cannot read. */
+function decodeToken(value: unknown): ProxyToken | null {
+  if (!isRecord(value)) return null;
+  const memberId = typeof value.memberId === "string" ? value.memberId : null;
+  if (memberId === null || typeof value.endsAt !== "number") return null;
+  return {
+    memberId,
+    name: typeof value.name === "string" && value.name !== "" ? value.name : memberId,
+    endsAt: value.endsAt,
+    createdAt: typeof value.createdAt === "number" ? value.createdAt : null,
+    rules: Array.isArray(value.rules) && value.rules.every(isRule) ? value.rules : null,
+  };
+}
+
+export function decodeTokens(data: unknown): ProxyToken[] {
+  const rows = isRecord(data) && Array.isArray(data.tokens) ? data.tokens : null;
+  if (rows === null) throw new Error(`${LIST_TOKENS_OP}: no tokens list`);
+  return rows.flatMap((row) => decodeToken(row) ?? []).sort((a, b) => a.endsAt - b.endsAt);
+}
+
+export function decodeIssued(data: unknown): IssuedToken {
+  if (
+    !isRecord(data) ||
+    typeof data.token !== "string" ||
+    !data.token.startsWith(PROXY_TOKEN_PREFIX) ||
+    typeof data.memberId !== "string" ||
+    typeof data.endsAt !== "number"
+  )
+    throw new Error(`${ISSUE_TOKEN_OP}: no token in the answer`);
+  return { token: data.token, memberId: data.memberId, endsAt: data.endsAt };
+}
+
+export const httpProxyTokens: ProxyTokensSource = {
+  async list(cardId) {
+    return decodeTokens(pluginData(await callPluginOpWithPasskey(LIST_TOKENS_OP, { cardId })));
+  },
+  async issue(cardId, input) {
+    return decodeIssued(pluginData(await callPluginOpWithPasskey(ISSUE_TOKEN_OP, { cardId, ...input })));
+  },
+  async revoke(cardId, memberId) {
+    pluginData(await callPluginOpWithPasskey(REVOKE_TOKEN_OP, { cardId, memberId }));
+  },
+};
 
 export const httpEndpoints: EndpointsSource = {
   async configure(cardId, endpoint) {
     pluginData(await callPluginOpWithPasskey(ENDPOINT_CONFIGURE_OP, configureInput(cardId, endpoint)));
   },
+  tokens: httpProxyTokens,
 };
+
+/** `/join/proxy/<cardId>` on the admin host: where an issued token calls the proxy from outside the mesh. */
+export const joinProxyPath = (cardId: string) => `/join/proxy/${cardId}`;
+
+/** The end of a lifetime from now, capped at `PROXY_TOKEN_MAX_TTL_MS`. */
+export const tokenEndsAt = (lifetime: TokenLifetime, now: number) =>
+  now + Math.min(lifetimeMs(lifetime), PROXY_TOKEN_MAX_TTL_MS);
+
+/** An example call of an issued token, for the one-time reveal. */
+export const tokenCurl = (origin: string, cardId: string, token: string) =>
+  `curl -H "Authorization: Bearer ${token}" ${origin}${joinProxyPath(cardId)}/<path>`;
 
 /** `/proxy/<cardId>` on the admin host: the proxy route (`proxyPath`). */
 export const proxyPath = (cardId: string) => `/proxy/${cardId}`;
@@ -73,21 +238,21 @@ export function endpointOf(card: Card): ProxyConfig | null {
   const grantedBy = card.capabilities.proxy?.grantedBy ?? null;
   const storeId = linksOf(card, "uses")[0]?.toCardId ?? card.id;
   if (!isRecord(raw) || !isText(raw.baseUrl) || !URL.canParse(raw.baseUrl)) return null;
-  const auth = raw.auth;
+  const auths = (Array.isArray(raw.auth) ? raw.auth : raw.auth === undefined ? [] : [raw.auth]).flatMap(
+    (each): ProxyAuthHeader[] =>
+      isRecord(each) && isText(each.key) && isText(each.header)
+        ? [{ key: each.key, header: each.header, ...(isText(each.prefix) ? { prefix: each.prefix } : {}) }]
+        : [],
+  );
+  const [auth, ...moreAuth] = auths;
   const headers = raw.headers;
   const methods = raw.methods;
+  const rules = raw.rules;
+  const expose = raw.exposeHeaders;
   return {
     baseUrl: raw.baseUrl,
-    ...(isRecord(auth) && isText(auth.key) && isText(auth.header)
-      ? {
-          auth: {
-            storeId,
-            key: auth.key,
-            header: auth.header,
-            ...(isText(auth.prefix) ? { prefix: auth.prefix } : {}),
-          },
-        }
-      : {}),
+    ...(auth === undefined ? {} : { auth: { storeId, ...auth } }),
+    ...(moreAuth.length === 0 ? {} : { moreAuth }),
     ...(isRecord(headers)
       ? {
           headers: Object.fromEntries(
@@ -96,6 +261,8 @@ export function endpointOf(card: Card): ProxyConfig | null {
         }
       : {}),
     ...(Array.isArray(methods) && methods.length > 0 && methods.every(isMethod) ? { methods } : {}),
+    ...(Array.isArray(rules) && rules.length > 0 && rules.every(isRule) ? { rules } : {}),
+    ...(Array.isArray(expose) && expose.length > 0 && expose.every(isText) ? { exposeHeaders: expose } : {}),
     ...(grantedBy === null ? {} : { grantedBy }),
   };
 }
@@ -106,7 +273,9 @@ export function endpointLine(card: Card): string | null {
   const config = endpointOf(card);
   if (config === null) return "Not configured";
   const host = new URL(config.baseUrl).host;
-  return config.auth === undefined ? `${host} · no key` : `${host} · ${config.auth.header.toLowerCase()}`;
+  if (config.auth === undefined) return `${host} · no key`;
+  const more = config.moreAuth?.length ?? 0;
+  return `${host} · ${config.auth.header.toLowerCase()}${more > 0 ? ` +${more}` : ""}`;
 }
 
 /**
@@ -147,6 +316,19 @@ export interface HeaderRow {
   readonly value: string;
 }
 
+/** One more secret header of the form, from the same card as the API key. */
+export interface AuthRow {
+  readonly key: string;
+  readonly header: string;
+  readonly prefix: string;
+}
+
+/** One route rule of the form. */
+export interface RuleRow {
+  readonly methods: readonly ProxyMethod[];
+  readonly path: string;
+}
+
 /** The editable form of a config: every field as text, so a half-typed value stays as typed. */
 export interface EndpointForm {
   readonly baseUrl: string;
@@ -157,6 +339,12 @@ export interface EndpointForm {
   readonly prefix: string;
   readonly methods: readonly ProxyMethod[];
   readonly headers: readonly HeaderRow[];
+  /** The secret headers after the first one, from the same card. */
+  readonly moreAuth: readonly AuthRow[];
+  /** Empty: callers use any path with `methods`. */
+  readonly rules: readonly RuleRow[];
+  /** The extra response headers, as typed: names split by commas or spaces. */
+  readonly exposeHeaders: string;
 }
 
 export const formOf = (config: ProxyConfig | null): EndpointForm => ({
@@ -168,6 +356,13 @@ export const formOf = (config: ProxyConfig | null): EndpointForm => ({
   prefix: config?.auth?.prefix ?? "",
   methods: config?.methods ?? PROXY_METHODS,
   headers: Object.entries(config?.headers ?? {}).map(([name, value]) => ({ name, value })),
+  moreAuth: (config?.moreAuth ?? []).map((each) => ({
+    key: each.key,
+    header: each.header,
+    prefix: each.prefix ?? "",
+  })),
+  rules: (config?.rules ?? []).map((rule) => ({ methods: rule.methods, path: rule.path })),
+  exposeHeaders: (config?.exposeHeaders ?? []).join(", "),
 });
 
 /** The problems of a form, by field. The Worker checks the rest (public host, reserved zones, header rules). */
@@ -178,6 +373,9 @@ export interface FormProblems {
   readonly header?: string;
   readonly methods?: string;
   readonly headers?: string;
+  readonly moreAuth?: string;
+  readonly rules?: string;
+  readonly exposeHeaders?: string;
 }
 
 /** `HEADER_NAME` of the plugin: RFC 9110 token characters. */
@@ -194,6 +392,59 @@ function baseUrlProblem(text: string): string | undefined {
   if (url.username !== "" || url.password !== "")
     return "Put the key in the secrets of a card, not in the URL.";
   return undefined;
+}
+
+/**
+ * Why a rule path is no route, or undefined. A rule names an exact path or a segment prefix that ends in `/*`; the
+ * Worker matches it against the final upstream path, so a path never holds a query, an encoded slash, `;` or a
+ * dot segment.
+ */
+export function rulePathProblem(path: string): string | undefined {
+  if (path === "") return "Give a path, such as /v1/messages or /v1/*.";
+  if (!path.startsWith("/")) return `${path} does not start with /.`;
+  if (path.length > 512) return "A path has at most 512 characters.";
+  const exact = path.endsWith("/*") ? path.slice(0, -2) : path;
+  if (exact.includes("*")) return `${path}: only a final /* matches a prefix.`;
+  if (/[?#;\s\\]/.test(exact)) return `${path} holds a query, ;, a space or a backslash.`;
+  if (/%(2f|5c|2e)/i.test(exact)) return `${path} holds an encoded slash or dot.`;
+  if (exact.split("/").some((segment) => segment.startsWith(".")))
+    return `${path} holds a segment that starts with a dot.`;
+  return undefined;
+}
+
+export function rulesProblem(rules: readonly RuleRow[]): string | undefined {
+  if (rules.length > MAX_PROXY_RULES) return `At most ${MAX_PROXY_RULES} rules.`;
+  for (const rule of rules) {
+    const problem = rulePathProblem(rule.path.trim());
+    if (problem !== undefined) return problem;
+    if (rule.methods.length === 0) return `${rule.path.trim()} allows no method.`;
+  }
+  const keys = rules.map(
+    (rule) =>
+      `${PROXY_METHODS.filter((method) => rule.methods.includes(method)).join(",")} ${rule.path.trim()}`,
+  );
+  return new Set(keys).size === keys.length ? undefined : "Two rules are the same.";
+}
+
+/** The names of an `exposeHeaders` text: lower case, split by commas or spaces, empty parts dropped. */
+export const exposeNames = (text: string) =>
+  text
+    .split(/[\s,]+/)
+    .map((name) => name.trim().toLowerCase())
+    .filter((name) => name !== "");
+
+export function exposeProblem(text: string): string | undefined {
+  const names = exposeNames(text);
+  if (names.length > MAX_EXPOSE_HEADERS) return `At most ${MAX_EXPOSE_HEADERS} response headers.`;
+  const bad = names.find((name) => !HEADER_NAME.test(name));
+  if (bad !== undefined) return `${bad} is no header name.`;
+  const forbidden = names.find(
+    (name) =>
+      (FORBIDDEN_EXPOSE_HEADERS as readonly string[]).includes(name) || name.startsWith("access-control-"),
+  );
+  if (forbidden !== undefined)
+    return `kitshn never passes on ${forbidden}: it would change the security of this host.`;
+  return new Set(names).size === names.length ? undefined : "A response header is named twice.";
 }
 
 export function formProblems(form: EndpointForm): FormProblems {
@@ -224,10 +475,28 @@ export function formProblems(form: EndpointForm): FormProblems {
         ? "Give the key name in the store, such as ANTHROPIC_API_KEY."
         : undefined,
     header: headerProblem,
-    methods: form.methods.length === 0 ? "Allow at least one method." : undefined,
+    methods: form.rules.length === 0 && form.methods.length === 0 ? "Allow at least one method." : undefined,
     headers: rowsProblem,
+    moreAuth: moreAuthProblem(form, names),
+    rules: rulesProblem(form.rules),
+    exposeHeaders: exposeProblem(form.exposeHeaders),
   };
   return Object.fromEntries(Object.entries(problems).filter(([, value]) => value !== undefined));
+}
+
+function moreAuthProblem(form: EndpointForm, fixed: readonly string[]): string | undefined {
+  if (!form.useKey || form.moreAuth.length === 0) return undefined;
+  if (form.moreAuth.length + 1 > MAX_AUTH_HEADERS) return `At most ${MAX_AUTH_HEADERS} secret headers.`;
+  for (const row of form.moreAuth) {
+    if (!STORE_KEY.test(row.key.trim())) return "Give each secret header a key name in the store.";
+    if (!HEADER_NAME.test(row.header.trim())) return "Give each secret header a header name.";
+  }
+  const headers = [form.header, ...form.moreAuth.map((row) => row.header)].map((name) =>
+    name.trim().toLowerCase(),
+  );
+  if (new Set(headers).size !== headers.length) return "Two secret headers have the same name.";
+  const clash = headers.find((name) => fixed.includes(name));
+  return clash === undefined ? undefined : `A fixed header already sets ${clash}.`;
 }
 
 /** The input of `proxy.configure` for a form with no problems. Methods in their fixed order; all of them as none. */
@@ -246,7 +515,28 @@ export function inputOf(form: EndpointForm): EndpointInput {
           },
         }
       : {}),
+    ...(form.useKey && form.storeId !== null && form.moreAuth.length > 0
+      ? {
+          moreAuth: form.moreAuth.map((row) => ({
+            key: row.key.trim(),
+            header: row.header.trim(),
+            ...(row.prefix === "" ? {} : { prefix: row.prefix }),
+          })),
+        }
+      : {}),
     ...(headers.length === 0 ? {} : { headers: Object.fromEntries(headers) }),
-    ...(methods.length === PROXY_METHODS.length ? {} : { methods }),
+    // With rules, each rule names its own methods.
+    ...(form.rules.length > 0 || methods.length === PROXY_METHODS.length ? {} : { methods }),
+    ...(form.rules.length === 0 ? {} : { rules: rulesOf(form.rules) }),
+    ...(exposeNames(form.exposeHeaders).length === 0
+      ? {}
+      : { exposeHeaders: exposeNames(form.exposeHeaders) }),
   };
 }
+
+/** The rules of a form, each with its methods in their fixed order and its path trimmed. */
+export const rulesOf = (rows: readonly RuleRow[]): ProxyRouteRule[] =>
+  rows.map((row) => ({
+    methods: PROXY_METHODS.filter((method) => row.methods.includes(method)),
+    path: row.path.trim(),
+  }));

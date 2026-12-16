@@ -1,12 +1,26 @@
 // The decoder of `GET /api/state` and the graph of a state. A module of its own, apart from kernel.ts: the `/ask`
 // page loads it only when it shows a move, so it must not sit in the entry chunk of that page (bundle-guard.ts).
-import { PAUSE_MODES, SITE_RELEASE_STATES, type GraphInput } from "@kitshn/core/client";
+import { ISSUE_SEVERITIES, PAUSE_MODES, SITE_RELEASE_STATES, type GraphInput } from "@kitshn/core/client";
 import { isRecord, type KernelState } from "./kernel.ts";
 
 const records = (value: unknown, what: string): Record<string, unknown>[] => {
   if (!Array.isArray(value) || !value.every(isRecord)) throw new Error(`${what} is not a list of objects`);
   return value;
 };
+
+/** One `card-issue` row as the Worker sends it: a kind, a severity and a start. The Worker sanitized the detail. */
+const isCardIssue = (value: unknown) =>
+  isRecord(value) &&
+  typeof value.kind === "string" &&
+  ISSUE_SEVERITIES.some((severity) => severity === value.severity) &&
+  typeof value.since === "number" &&
+  (value.slotId === undefined || value.slotId === null || typeof value.slotId === "string") &&
+  (value.expiresAt === undefined || value.expiresAt === null || typeof value.expiresAt === "number") &&
+  (value.detail === undefined || value.detail === null || typeof value.detail === "string");
+
+/** The active issues of one card, as `/api/state` and a `card.issue` event carry them. */
+export const isCardIssueList = (value: unknown): boolean => Array.isArray(value) && value.every(isCardIssue);
+const isCardIssues = (value: unknown) => isRecord(value) && Object.values(value).every(isCardIssueList);
 
 /**
  * Checks the frame of `GET /api/state`. Limit: the fields of each Room, card, Member and Wire are not checked one by
@@ -33,6 +47,8 @@ export function decodeState(body: unknown): KernelState {
     (!Array.isArray(body.recipeCards) || !body.recipeCards.every((id) => typeof id === "string"))
   )
     throw new Error(`${where}: invalid recipe cards`);
+  if (body.cardIssues !== undefined && !isCardIssues(body.cardIssues))
+    throw new Error(`${where}: invalid card issues`);
   if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
   for (const release of Object.values(body.siteReleases)) {
     if (

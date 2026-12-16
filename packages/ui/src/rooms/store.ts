@@ -32,6 +32,7 @@ import {
 } from "./pending-actions.ts";
 import {
   withCardHealth,
+  withCardIssues,
   withPlaceStatus,
   type Call,
   type LiveEvent,
@@ -467,6 +468,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       onEvent(event);
       return;
     }
+    if (event.type === "card.issue") {
+      setSnapshot((current) =>
+        current === null ? null : withCardIssues(current, event.cardId, event.issues),
+      );
+      onEvent(event);
+      return;
+    }
     if (event.type === "place.status") {
       setSnapshot((current) =>
         current === null ? null : withPlaceStatus(current, event.placeId, event.status),
@@ -641,6 +649,11 @@ export type TrackAction = <T>(
 
 export interface RoomsStore {
   readonly run: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
+  /**
+   * The snapshot that the store draws, for a part of the card panel that reads live state (machines, card issues).
+   * Optional: a test or a narrow caller may hand a store without it, and the part then shows no live state.
+   */
+  readonly snapshot?: RoomsSnapshot | null;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
   readonly setNotice: (notice: string | null) => void;
   readonly trackAction: TrackAction;

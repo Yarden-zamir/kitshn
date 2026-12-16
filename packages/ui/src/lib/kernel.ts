@@ -9,6 +9,7 @@ import {
   type CardAlerts,
   type CardHealth,
   type CardId,
+  type CardIssue,
   type Member,
   type MemberId,
   type PauseMode,
@@ -56,6 +57,11 @@ export interface KernelState {
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
   /** The cards with expiring or expired keys or failing checks; a missing card has none. */
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
+  /**
+   * The active issues that a card's manager or external plugin reported (`card-issue`, protocol 4.5): `accounts.*`
+   * and `<plugin>.<kind>`. A missing card has none. Optional: a Worker before 4.5 does not send it.
+   */
+  readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
@@ -70,6 +76,11 @@ export interface KernelPlaceChoice {
   readonly online: boolean;
   /** The viewer has control of this machine for the op. */
   readonly canApprove: boolean;
+  /**
+   * Whether the machine's daemon enforces the Compose containment guard (`K-818`, protocol 4.5). false: an older,
+   * unguarded daemon. Missing or null: the Worker did not say (an older Worker, or the machine is offline).
+   */
+  readonly composeGuard?: boolean | null;
 }
 
 /** One Ask as `askView` (kernel/asks.ts) sends it: with the names, so `/ask/<askId>` needs no `/api/state`. */

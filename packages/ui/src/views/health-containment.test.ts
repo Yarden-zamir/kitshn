@@ -1,0 +1,357 @@
+// @vitest-environment node
+// The containment and proxy checks of the Health view, the issues that card managers report, and ignoring by kind,
+// against the demo map: attic runs a 4.5 daemon with no OS user check beside an account manager, studio an old one.
+import {
+  BUILT_IN_ISSUE_KINDS,
+  EVERYONE_MEMBER_ID,
+  ISSUE_KIND_PATTERN,
+  buildGraph,
+  type CardId,
+  type GraphInput,
+  type PlaceLive,
+  type Wire,
+  type WireId,
+} from "@kitshn/core/client";
+import { describe, expect, it } from "vitest";
+import { demoCardIssues, demoGraph, demoLiveMachines } from "../rooms/demo.ts";
+import {
+  LOCAL_ISSUE_KINDS,
+  activeRules,
+  decodeMutes,
+  healthIssues,
+  isHealthKind,
+  rulesHiding,
+  splitIssues,
+  type HealthInput,
+  type Issue,
+} from "./health.ts";
+
+const NOW = Date.UTC(2026, 11, 16, 12);
+const C = (id: string) => id as CardId;
+
+const input = (
+  over: Partial<HealthInput> = {},
+  edit: (graph: GraphInput) => GraphInput = (g) => g,
+): HealthInput => ({
+  graph: buildGraph(edit(demoGraph(NOW))),
+  now: NOW,
+  pauseMode: "off",
+  cardHealth: {},
+  cardAlerts: {},
+  liveMachines: undefined,
+  machines: null,
+  diagnostics: null,
+  failures: [],
+  waitingRuns: [],
+  ...over,
+});
+
+const kinds = (issues: readonly Issue[], cardId?: string) =>
+  issues.filter((issue) => cardId === undefined || issue.cardId === cardId).map((issue) => issue.kind);
+
+const live = (over: Partial<PlaceLive> = {}): PlaceLive => ({
+  version: "4.5.0",
+  os: "linux x64",
+  plugins: ["compose"],
+  sshReady: true,
+  protocol: "4.5.0",
+  mesh: "loopback",
+  uidCheck: "enforced",
+  composeGuard: true,
+  ...over,
+});
+
+const addWire =
+  (
+    wire: Pick<Wire, "targetKind" | "targetId" | "who" | "level"> &
+      Partial<Omit<Wire, "targetKind" | "targetId">>,
+  ) =>
+  (graph: GraphInput): GraphInput => ({
+    ...graph,
+    wires: [
+      ...graph.wires,
+      { id: "w-test" as WireId, ops: null, needsPasskey: false, asks: null, endsAt: null, ...wire } as Wire,
+    ],
+  });
+
+describe("issue kinds", () => {
+  it("gives every issue a kind that a mute key can name", () => {
+    const issues = healthIssues(
+      input({
+        liveMachines: demoLiveMachines(),
+        cardIssues: demoCardIssues(NOW),
+        cardHealth: { riffle: { state: "crash-loop", since: NOW, service: "web", restarts: 2, exitCode: 1 } },
+        cardAlerts: { secrets: { expiring: 1, expired: 1, failing: 0 } },
+        pauseMode: "pause",
+      }),
+    );
+    expect(issues.length).toBeGreaterThan(8);
+    for (const issue of issues) {
+      expect(ISSUE_KIND_PATTERN.test(issue.kind), issue.kind).toBe(true);
+      expect(isHealthKind(issue.kind), issue.kind).toBe(true);
+    }
+    expect(kinds(issues)).toEqual(
+      expect.arrayContaining([
+        "machine_offline",
+        "app_health",
+        "key_expired",
+        "wire_expiring",
+        "pause_active",
+        "mixed_host_loopback",
+        "machine_unguarded",
+        "accounts.logged_out",
+        "accounts.expiring",
+        "camera.storage_low",
+      ]),
+    );
+  });
+
+  it("keeps the local kinds apart from the core registry", () => {
+    for (const kind of LOCAL_ISSUE_KINDS)
+      expect((BUILT_IN_ISSUE_KINDS as readonly string[]).includes(kind)).toBe(false);
+    expect(isHealthKind("ask")).toBe(false);
+    expect(isHealthKind("job")).toBe(false);
+  });
+});
+
+describe("containment checks", () => {
+  it("flags a 4.5 machine that shares its unchecked mesh between Compose apps and host tools", () => {
+    const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));
+    const mixed = issues.find((issue) => issue.id === "mixed_host_loopback:attic");
+    expect(mixed).toMatchObject({ kind: "mixed_host_loopback", severity: "warning", area: "machines" });
+    expect(mixed?.detail).toContain("Agent accounts");
+    // The stronger issue replaces the plain unchecked mesh on the same machine.
+    expect(kinds(issues, "attic")).not.toContain("server_mesh_unchecked");
+  });
+
+  it("drops the mixed-host issue once the mesh blocks other OS users or is off", () => {
+    for (const fixed of [live({ uidCheck: "enforced" }), live({ mesh: "off", uidCheck: "off" })]) {
+      const issues = healthIssues(input({ liveMachines: { attic: fixed } }));
+      expect(kinds(issues, "attic")).not.toContain("mixed_host_loopback");
+    }
+  });
+
+  it("flags a loopback mesh that cannot check the OS user on a machine with no host tools", () => {
+    // pi runs one Compose app (photos) and no host tool.
+    const issues = healthIssues(input({ liveMachines: { pi: live({ uidCheck: "unsupported" }) } }));
+    expect(kinds(issues, "pi")).toEqual(expect.arrayContaining(["server_mesh_unchecked"]));
+    expect(kinds(issues, "pi")).not.toContain("mixed_host_loopback");
+    const enforced = healthIssues(input({ liveMachines: { pi: live({ uidCheck: "enforced" }) } }));
+    expect(kinds(enforced, "pi")).not.toContain("server_mesh_unchecked");
+  });
+
+  it("flags Compose apps on a daemon without the guard, and never a guarded one", () => {
+    const issues = healthIssues(input({ liveMachines: demoLiveMachines() }));
+    expect(issues.find((issue) => issue.id === "machine_unguarded:studio")?.detail).toContain("4.4.2");
+    expect(kinds(issues, "attic")).not.toContain("machine_unguarded");
+    // A machine with no Compose app has nothing to guard.
+    const none = healthIssues(
+      input({ liveMachines: { attic: live({ composeGuard: false }) } }, (graph) => ({
+        ...graph,
+        cards: graph.cards.filter((card) => card.id !== "wiki"),
+        wires: graph.wires.filter((wire) => wire.targetId !== "wiki"),
+      })),
+    );
+    expect(kinds(none, "attic")).not.toContain("machine_unguarded");
+  });
+
+  it("reads no containment state before a daemon reports", () => {
+    const issues = healthIssues(input());
+    for (const kind of ["mixed_host_loopback", "server_mesh_unchecked", "machine_unguarded"])
+      expect(kinds(issues)).not.toContain(kind);
+  });
+});
+
+describe("proxy checks", () => {
+  it("finds no proxy risk on the demo map", () => {
+    const issues = healthIssues(input());
+    expect(kinds(issues)).not.toContain("public_proxy_spend");
+    expect(kinds(issues)).not.toContain("proxy_backend_bypass");
+  });
+
+  it("flags a public use Wire on a proxy as a critical spend risk, also through its Room", () => {
+    const card = healthIssues(
+      input(
+        {},
+        addWire({
+          targetKind: "card",
+          targetId: C("anthropic-7f3a1b"),
+          who: EVERYONE_MEMBER_ID,
+          level: "use",
+        }),
+      ),
+    ).find((issue) => issue.kind === "public_proxy_spend");
+    expect(card).toMatchObject({ severity: "critical", cardId: "anthropic-7f3a1b", area: "permissions" });
+    const room = healthIssues(
+      input(
+        {},
+        addWire({
+          targetKind: "room",
+          targetId: "ai" as never,
+          who: EVERYONE_MEMBER_ID,
+          level: "use",
+          ops: ["proxy.*"],
+        }),
+      ),
+    ).find((issue) => issue.kind === "public_proxy_spend");
+    expect(room?.cardId).toBe("openai-2c9d41");
+    expect(room?.detail).toContain("on its Room");
+  });
+
+  it("does not flag a public Wire that cannot call the proxy", () => {
+    const cases: Partial<Pick<Wire, "level" | "ops" | "asks" | "endsAt">>[] = [
+      { level: "view" },
+      { level: "use", ops: ["compose.logs"] },
+      { level: "use", asks: "you" as never },
+      { level: "use", endsAt: NOW - 1 },
+    ];
+    for (const over of cases) {
+      const issues = healthIssues(
+        input(
+          {},
+          addWire({
+            targetKind: "card",
+            targetId: C("anthropic-7f3a1b"),
+            who: EVERYONE_MEMBER_ID,
+            level: "use",
+            ...over,
+          }),
+        ),
+      );
+      expect(kinds(issues), JSON.stringify(over)).not.toContain("public_proxy_spend");
+    }
+  });
+
+  it("flags a proxy whose key a machine reads directly", () => {
+    const issues = healthIssues(
+      input(
+        {},
+        addWire({ targetKind: "card", targetId: C("secrets"), who: "t3-studio" as never, level: "control" }),
+      ),
+    );
+    const bypass = issues.filter((issue) => issue.kind === "proxy_backend_bypass");
+    // Both demo proxies read their keys on the vault `secrets`.
+    expect(bypass.map((issue) => issue.cardId).sort()).toEqual(["anthropic-7f3a1b", "openai-2c9d41"]);
+    expect(bypass[0]?.detail).toContain("t3 on studio can read the proxy's key directly");
+  });
+
+  it("flags a proxy whose upstream is an app that callers reach directly", () => {
+    const issues = healthIssues(
+      input({}, (graph) => ({
+        ...graph,
+        cards: graph.cards.map((card) =>
+          card.id === "anthropic-7f3a1b"
+            ? {
+                ...card,
+                capabilities: {
+                  ...card.capabilities,
+                  proxy: {
+                    version: 2,
+                    config: { baseUrl: "https://riffle.example.com/api" },
+                    grantedBy: null,
+                  },
+                },
+              }
+            : card,
+        ),
+      })),
+    );
+    const bypass = issues.find((issue) => issue.id === "proxy_backend_bypass:anthropic-7f3a1b");
+    expect(bypass?.detail).toContain("riffle.example.com is riffle");
+  });
+});
+
+describe("reported card issues", () => {
+  it("names the slot and card of an account issue, with Sign in as the fix", () => {
+    const issues = healthIssues(input({ cardIssues: demoCardIssues(NOW) }));
+    const out = issues.find((issue) => issue.kind === "accounts.logged_out");
+    expect(out).toMatchObject({
+      title: "ChatGPT Pro on Agent accounts needs sign-in",
+      area: "permissions",
+      cardId: "agent-accounts",
+      fixes: [{ kind: "sign-in", slotId: "codex" }],
+    });
+    expect(issues.find((issue) => issue.kind === "accounts.expiring")?.title).toBe(
+      "Claude Max on Agent accounts: its sign-in expires in 5d",
+    );
+  });
+
+  it("shows a plugin kind on its card with the reported detail as text", () => {
+    const plugin = healthIssues(input({ cardIssues: demoCardIssues(NOW) })).find(
+      (issue) => issue.kind === "camera.storage_low",
+    );
+    expect(plugin).toMatchObject({ area: "apps", cardId: "trek-site", fixes: [{ kind: "card" }] });
+    expect(plugin?.detail).toBe("The camera card has 8% of its storage left.");
+  });
+
+  it("drops an issue of a card the viewer cannot see, or of a kind no mute could name", () => {
+    const issues = healthIssues(
+      input({
+        cardIssues: {
+          "gone-card": [{ kind: "accounts.logged_out", severity: "warning", since: NOW }],
+          riffle: [{ kind: "Bad Kind!", severity: "critical", since: NOW }],
+        },
+      }),
+    );
+    expect(issues.some((issue) => issue.id.startsWith("card-issue:"))).toBe(false);
+  });
+});
+
+describe("ignoring", () => {
+  const issues = healthIssues(input({ liveMachines: demoLiveMachines(), cardIssues: demoCardIssues(NOW) }));
+
+  it("hides a kind everywhere, or on one card only, and never counts it as resolved", () => {
+    const everywhere = splitIssues(issues, { machine_unguarded: "forever" }, NOW);
+    expect(kinds(everywhere.visible)).not.toContain("machine_unguarded");
+    expect(kinds(everywhere.ignored)).toEqual(["machine_unguarded"]);
+    expect(everywhere.visible.length + everywhere.ignored.length).toBe(issues.length);
+
+    const onCard = splitIssues(issues, { "accounts.logged_out@agent-accounts": "forever" }, NOW);
+    expect(onCard.ignored.map((issue) => issue.id)).toEqual([
+      "card-issue:agent-accounts:accounts.logged_out:codex",
+    ]);
+    expect(kinds(onCard.visible)).toContain("accounts.expiring");
+  });
+
+  it("shows an issue again once a snooze ends", () => {
+    expect(splitIssues(issues, { machine_unguarded: NOW + 1000 }, NOW).ignored).toHaveLength(1);
+    expect(splitIssues(issues, { machine_unguarded: NOW - 1 }, NOW).ignored).toHaveLength(0);
+  });
+
+  it("lists the rules that hold, without the notification mutes of the same map", () => {
+    const mutes = decodeMutes({
+      events: [],
+      mutes: {
+        ask: "forever",
+        machine_unguarded: "forever",
+        "accounts.stale@agent-accounts": NOW + 5,
+        job: NOW - 5,
+      },
+    });
+    expect(activeRules(mutes, NOW)).toEqual([
+      {
+        key: "accounts.stale@agent-accounts",
+        kind: "accounts.stale",
+        cardId: "agent-accounts",
+        until: NOW + 5,
+      },
+      { key: "machine_unguarded", kind: "machine_unguarded", cardId: null, until: "forever" },
+    ]);
+  });
+
+  it("names every rule that hides an issue, so Un-ignore ends them all", () => {
+    const issue = issues.find((each) => each.kind === "machine_unguarded")!;
+    expect(
+      rulesHiding(issue, { machine_unguarded: "forever", "machine_unguarded@studio": "forever" }, NOW),
+    ).toEqual(["machine_unguarded", "machine_unguarded@studio"]);
+  });
+});
+
+describe("plugin kinds", () => {
+  it("read as words with their plugin", () => {
+    const plugin = healthIssues(input({ cardIssues: demoCardIssues(NOW) })).find(
+      (issue) => issue.kind === "camera.storage_low",
+    );
+    expect(plugin?.title).toBe("trek-site: storage low (camera)");
+  });
+});

@@ -1,7 +1,8 @@
 // The first deploy of an app on the /ask page (`deploy.ensure_card`): the approver keeps, changes or drops each part
 // of the recipe's `suggest` on its own: the Room (a missing one defaults to Create), each Wire (on or off, its level,
 // a new Member for an email or a repo), Wires of their own, and the machine. Creating a card is one-shot, so there is
-// no Duration strip.
+// no Duration strip. A Compose app that asks for host access lists each exact setting (`K-818`), and an app that calls
+// proxies names them, with a public spend risk called out.
 import {
   type ApprovedRoom,
   type ApprovedWire,
@@ -131,6 +132,184 @@ const isRepo = (text: string) => {
 };
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** One proxy that the app calls, as the Worker resolves it for the Ask. */
+export interface DeployProxy {
+  readonly cardId: string;
+  readonly name: string;
+  /** An active Wire of everyone lets anyone call it, so anyone spends its key. */
+  readonly publicSpend: boolean;
+}
+
+/**
+ * The containment parts of a deploy Ask (protocol 4.5). The Worker adds them to the deploy view when the recipe asks
+ * for host access or names proxies; an older Worker sends none, and the Ask shows nothing of them.
+ */
+export interface DeployContainment {
+  /** The exact host-access settings of the Compose file that the approval allows (`hostAccess` of the recipe). */
+  readonly hostAccess: readonly string[];
+  readonly proxies: readonly DeployProxy[];
+  /** The guard of the machine when the Ask picks none; the picked machine's `composeGuard` wins. */
+  readonly composeGuard: boolean | null;
+}
+
+const isRecordLike = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export function containmentOf(deploy: DeployPart): DeployContainment {
+  const raw = deploy as unknown as Record<string, unknown>;
+  const access = Array.isArray(raw.hostAccess) ? raw.hostAccess : [];
+  const proxies = Array.isArray(raw.proxies) ? raw.proxies : [];
+  return {
+    hostAccess: access.filter((each): each is string => typeof each === "string" && each !== ""),
+    proxies: proxies.flatMap((each): DeployProxy[] =>
+      isRecordLike(each) && typeof each.cardId === "string"
+        ? [
+            {
+              cardId: each.cardId,
+              name: typeof each.name === "string" && each.name !== "" ? each.name : each.cardId,
+              publicSpend: each.publicSpend === true,
+            },
+          ]
+        : [],
+    ),
+    composeGuard: typeof raw.composeGuard === "boolean" ? raw.composeGuard : null,
+  };
+}
+
+/** What each guarded Compose setting lets the app do, in plain words. `<name>:<value>` names the exact value. */
+const HOST_ACCESS: Readonly<Record<string, (value: string | null) => string>> = {
+  devices: (value) =>
+    value === null ? "Direct hardware device access" : `Direct access to the host device ${value}`,
+  privileged: () => "Full root privileges on host",
+  bind: (value) => `Host filesystem mount ${value ?? ""}`.trim(),
+  file: (value) => `Host file mount ${value ?? ""}`.trim(),
+  link: (value) => `A symlink that points at the host path ${value ?? ""}`.trim(),
+  nested: (value) => `A host path mounted inside another mount ${value ?? ""}`.trim(),
+  network_mode: (value) =>
+    value === null || value === "host" ? "Shared host network stack" : `Network mode ${value}`,
+  network: (value) => `Joins the outside Docker network ${value ?? ""}`.trim(),
+  volume: (value) => `Uses the Docker volume ${value ?? ""} from outside the app`.replace("  ", " "),
+  container_name: () => "A fixed container name, which other apps on the machine can collide with",
+  image: (value) => (value === null ? "An image setting that the guard flags" : `The image ${value}`),
+  labels: () => "Docker Compose labels that can steer other projects on the machine",
+  build: (value) => `A build setting (${value ?? "extra contexts, secrets, SSH or privileges"})`,
+  cap_add: (value) => (value === null ? "Extra Linux capabilities" : `The Linux capability ${value}`),
+  security_opt: () => "Relaxed security options (seccomp or AppArmor)",
+  pid: () => "Shares the host's process namespace",
+  ipc: () => "Shares the host's IPC namespace",
+  userns_mode: () => "A changed user namespace mapping",
+  sysctls: () => "Sets kernel parameters",
+  cgroup_parent: () => "Chooses its own cgroup parent",
+  ports: (value) =>
+    value === null
+      ? "Publishes ports on the host's network"
+      : `Publishes port ${value} on the host's network`,
+  volumes_from: () => "Mounts the volumes of another container",
+  use_api_socket: () => "Access to the Docker API socket, which equals root on the host",
+  provider: () => "Runs a Compose provider plugin on the host",
+  post_start: () => "Runs a command after its container starts",
+  pre_stop: () => "Runs a command before its container stops",
+};
+
+/** The plain words of one exact host-access setting, such as `bind:/data/media` or `devices`. */
+export function hostAccessText(setting: string): string {
+  const colon = setting.indexOf(":");
+  const name = colon < 0 ? setting : setting.slice(0, colon);
+  const value = colon < 0 ? null : setting.slice(colon + 1);
+  const dot = name.indexOf(".");
+  const base = dot < 0 ? name : name.slice(0, dot);
+  const known = HOST_ACCESS[name] ?? HOST_ACCESS[base];
+  if (known === undefined) return `The host setting ${setting}`;
+  return known(dot < 0 ? value : name.slice(dot + 1) + (value === null ? "" : `:${value}`));
+}
+
+/** The guard of the picked machine: its own report, else the Ask's, else unknown. */
+function guardOf(ask: AskView, placeLabel: string | null, fallback: boolean | null): boolean | null {
+  const choices = ask.choices ?? [];
+  const picked =
+    choices.find((each) => each.id === ask.chosenPlaceId) ??
+    choices.find((each) => each.label === placeLabel);
+  const reported = (picked as { readonly composeGuard?: unknown } | undefined)?.composeGuard;
+  return typeof reported === "boolean" ? reported : fallback;
+}
+
+/** The host access, machine guard and proxies of a deploy, when the recipe asks for any. */
+function Containment({ ask, deploy, placeLabel }: Pick<DeployAskProps, "ask" | "deploy" | "placeLabel">) {
+  const part = containmentOf(deploy);
+  const guard = guardOf(ask, placeLabel, part.composeGuard);
+  const unguarded = guard === false || (guard === null && part.hostAccess.length > 0);
+  if (part.hostAccess.length === 0 && part.proxies.length === 0 && guard !== false) return null;
+  return (
+    <>
+      {(part.hostAccess.length > 0 || unguarded) && (
+        <section className="ask-part" aria-label="Host access">
+          <span className="label">Host access</span>
+          {part.hostAccess.length > 0 && (
+            <>
+              <strong className="everyone-danger">
+                The app asks for {plural(part.hostAccess.length, "host setting")} beyond its own containers
+              </strong>
+              <ul className="deploy-wires" aria-label="Requested host settings">
+                {part.hostAccess.map((setting) => (
+                  <li key={setting} className="deploy-wire deploy-host-access">
+                    <Icon name="warn" />
+                    <span className="deploy-who">
+                      <span className="clip">{hostAccessText(setting)}</span>
+                    </span>
+                    <code className="chip-tag mono">{setting}</code>
+                  </li>
+                ))}
+              </ul>
+              <p className="deploy-hint">
+                Approving allows exactly these settings on {placeLabel ?? "the machine"}, and nothing else. A
+                move to another machine drops them.
+              </p>
+            </>
+          )}
+          {unguarded && (
+            <p className="deploy-hint" role="note">
+              <Tag tone="warning">Unguarded</Tag>{" "}
+              {guard === false
+                ? `${placeLabel ?? "The machine"} runs an older daemon that does not check Compose files, so the app could use any host setting.`
+                : "kitshn cannot confirm that the machine checks Compose files: its daemon did not report the guard."}
+            </p>
+          )}
+        </section>
+      )}
+      {part.proxies.length > 0 && (
+        <section className="ask-part" aria-label="Proxies">
+          <span className="label">Proxies the app calls</span>
+          <ul className="deploy-wires" aria-label="Linked proxies">
+            {part.proxies.map((proxy) => (
+              <li key={proxy.cardId} className="deploy-wire">
+                <Icon name="plug" />
+                <span className="deploy-who">
+                  <span className="clip">{proxy.name}</span>
+                </span>
+                {proxy.publicSpend ? (
+                  <Tag tone="coral">Public spend risk</Tag>
+                ) : (
+                  <Tag tone="plain">proxy.call</Tag>
+                )}
+                {proxy.publicSpend && (
+                  <span className="deploy-sub">
+                    <span className="deploy-why">
+                      Anyone on the internet can already call this proxy and spend its key.
+                    </span>
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="deploy-hint">
+            The deploy links the app to these proxies. You must be able to call each one.
+          </p>
+        </section>
+      )}
+    </>
+  );
+}
 
 /** The one line above the bar: where the card goes, on which machine, with how many Wires and new Members. */
 export function deploySummary(
@@ -686,6 +865,8 @@ function FirstDeployAsk(props: DeployAskProps) {
         </section>
 
         {machine}
+
+        <Containment ask={ask} deploy={deploy} placeLabel={props.placeLabel} />
 
         {deploy.envSummary.length > 0 && (
           <section className="ask-part deploy-env" aria-label="Env">

@@ -3,6 +3,7 @@ import type {
   Card,
   CardAlerts,
   CardHealth,
+  CardIssue,
   PlaceLive,
   CardId,
   GraphInput,
@@ -16,7 +17,7 @@ import { contentType } from "@kitshn/core/media";
 import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
-import { decodeState, graphOf } from "../lib/state.ts";
+import { decodeState, graphOf, isCardIssueList } from "../lib/state.ts";
 import { callOp, type CallOpOptions } from "../lib/op.ts";
 import { pluginData, publishData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
@@ -26,6 +27,7 @@ import type { StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
 import { httpSites, type SitesSource } from "../viewers/active-site.ts";
 import { httpEndpoints, type EndpointsSource } from "../viewers/endpoint.ts";
+import { httpAccounts, type AccountsSource } from "../viewers/AccountsPanel.tsx";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpActionSchedules, httpRunAction, type ActionSchedulesSource, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
@@ -66,6 +68,11 @@ export interface RoomsSnapshot {
   /** The cards with expiring or expired keys or failing checks; `card.alerts` reloads them. A missing card has none. */
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
   /**
+   * The active issues that card managers and external plugins report (`accounts.*`, `<plugin>.<kind>`), kept live by
+   * `card.issue`. A missing card has none. Optional: a Worker before protocol 4.5 sends none.
+   */
+  readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
+  /**
    * The machines whose daemon reported to this tab, kept live by `place.status`; an offline machine leaves it. Known
    * limit: `/api/state` does not carry it, so it holds only what changed since the tab opened. The join dialog needs
    * no more; revisit when the map draws machine status from it.
@@ -93,6 +100,8 @@ export type LiveEvent =
   | { readonly type: "card.alerts"; readonly cardId: string }
   /** Only to tabs whose viewer sees the card; null when it is healthy again. */
   | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
+  /** Only to tabs whose viewer sees the card; an empty list clears its issues (protocol 4.5). */
+  | { readonly type: "card.issue"; readonly cardId: string; readonly issues: readonly CardIssue[] }
   /** Only to tabs whose viewer sees the place card; null when its machine went offline. */
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
@@ -147,6 +156,8 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
+  /** The `accounts` capability: Sign in (`accounts.login`) and Log out of its slots. Missing: the Worker ops. */
+  readonly accounts?: AccountsSource;
   readonly linkRepo: (cardId: CardId, repo: string) => Promise<void>;
 }
 
@@ -158,11 +169,15 @@ const EVENT_TYPES = [
   "job.updated",
   "card.health",
   "card.alerts",
+  "card.issue",
   "place.status",
 ] as const;
 
 export const isLiveEvent = (value: unknown): value is LiveEvent =>
-  isRecord(value) && EVENT_TYPES.some((type) => type === value.type);
+  isRecord(value) &&
+  EVENT_TYPES.some((type) => type === value.type) &&
+  // The issues patch the snapshot with no reload, so a malformed list must never land in it.
+  (value.type !== "card.issue" || (typeof value.cardId === "string" && isCardIssueList(value.issues)));
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
@@ -175,6 +190,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
   cardHealth: state.cardHealth,
   cardAlerts: state.cardAlerts,
+  ...(state.cardIssues === undefined ? {} : { cardIssues: state.cardIssues }),
 });
 
 /** The snapshot with the new health of one card; a healthy card leaves the map. */
@@ -185,6 +201,16 @@ export function withCardHealth(
 ): RoomsSnapshot {
   const { [cardId]: _old, ...rest } = snapshot.cardHealth;
   return { ...snapshot, cardHealth: health === null ? rest : { ...rest, [cardId]: health } };
+}
+
+/** The snapshot with the active issues of one card; an empty list clears the card. */
+export function withCardIssues(
+  snapshot: RoomsSnapshot,
+  cardId: string,
+  issues: readonly CardIssue[],
+): RoomsSnapshot {
+  const { [cardId]: _old, ...rest } = snapshot.cardIssues ?? {};
+  return { ...snapshot, cardIssues: issues.length === 0 ? rest : { ...rest, [cardId]: issues } };
 }
 
 /** The snapshot with the live state of one machine; an offline machine leaves it. A reload keeps it (`snapshotOf`). */
@@ -273,6 +299,7 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
+  accounts: httpAccounts,
   async linkRepo(cardId, repo) {
     pluginData(await callPluginOpWithPasskey("github.link_repo", { cardId, repo }));
   },
