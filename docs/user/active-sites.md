@@ -542,4 +542,6 @@ The preview uses the same routes, CSRF checks, rate limits and data rules as the
 
 For an inbound webhook with `secretStore`, set its key in `.env.local` or pass `--env KEY=VALUE`. A webhook with `auth: "wire"` uses the test Member.
 
-Test Access login and logout, outgoing hooks, Turnstile, op buttons, Asks and Web Push on the edge. After local checks pass, these routes return `501 unsupported`. The preview warns about crons at startup and skips them.
+For a synchronous hook targeting a sibling Worker or socket-based Compose app, `kitshn try --app board` also starts the referenced backend locally. Review its build and runtime commands first. Compose requires Docker. The [calculator example](../../examples/active-sites/worker-calculator/README.md) includes both the page and receiver. The route check alone does not exercise the hook.
+
+Test Access login and logout, literal card and external hooks, queued delivery, Turnstile, op buttons, Asks and Web Push on the edge. After local checks pass, these routes return `501 unsupported`. The preview warns about crons at startup and skips them.

@@ -138,7 +138,7 @@ export const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile
 export const MAX_HOOK_PATH_CHARS = 1024;
 
 const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
-const HookMethod = Schema.Literals(["POST", "PUT", "PATCH"]);
+export const HookMethod = Schema.Literals(["POST", "PUT", "PATCH"]);
 export type HookMethod = typeof HookMethod.Type;
 
 /** A secret of a card. kitshn reads the value at delivery time, so the config never holds it. */
@@ -158,7 +158,7 @@ export function hookPathProblem(path: string): string | null {
   return null;
 }
 
-const HookPath = Schema.String.check(
+export const HookPath = Schema.String.check(
   Schema.makeFilter((path: string) => hookPathProblem(path) ?? undefined, { expected: "a hook path" }),
 );
 
@@ -215,7 +215,7 @@ export const HookConfigSchema = Schema.Struct({
 export type HookConfig = typeof HookConfigSchema.Type;
 
 // A key schema with a pattern would drop a bad name silently, so a filter refuses the whole record instead.
-const HookNames = Schema.makeFilter(
+export const HookNames = Schema.makeFilter(
   (hooks: Readonly<Record<string, unknown>>) =>
     Object.keys(hooks).every((name) => HOOK_NAME_PATTERN.test(name)) ||
     "A hook name is a lowercase slug (a-z, 0-9, _ and -, at most 64 characters).",

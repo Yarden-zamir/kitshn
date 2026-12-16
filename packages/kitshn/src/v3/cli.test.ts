@@ -1004,6 +1004,72 @@ export default defineApps({
     });
   });
 
+  const sibling = (preview = true) => {
+    files({
+      "kitshn.recipe.ts": `import {defineApps,site,cfApp} from "kitshn";
+        const api = cfApp({main:"worker.js", hostname:true, compatibilityDate:"2026-10-20", ${preview ? "previews:true," : ""}});
+        const board = site({card:"board-prod",output:"dist",hostname:true,previews:true,hooks:{calculate:{target:{kind:"app",app:api,path:"/calculate"}}}});
+        export default defineApps({board,api});`,
+      "worker.js": "export default {fetch(){return new Response('ok')}}",
+      "dist/index.html": "ok",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 7 } }));
+    return { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile };
+  };
+  const deploySibling = (call: Recorded) => {
+    if (call.path === "/op/deploy.ensure_card")
+      return run({
+        cardId: "real-api-prod",
+        created: false,
+        placeId: "place-edge",
+        roomId: null,
+        skipped: [],
+      });
+    if (call.path === "/op/deploy.preview_ensure")
+      return run({
+        cardId:
+          (call.input as { cardId: string }).cardId === "real-api-prod" ? "api-review-7" : "board-review-7",
+        skipped: [],
+      });
+    if (call.path === "/op/cf-app.deploy") return run({ script: "worker" });
+    return run({});
+  };
+  it.each([true, false])("resolves a sibling before Site release planning (preview %s)", async (preview) => {
+    const event = sibling();
+    const code = await cli(["deploy"], deploySibling, preview ? event : {});
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(op("release.deploy")?.input).toMatchObject({
+      cardId: preview ? "board-review-7" : "board-prod",
+      manifest: {
+        active: {
+          hooks: {
+            calculate: {
+              target: {
+                kind: "card",
+                cardId: preview ? "api-review-7" : "real-api-prod",
+                path: "/calculate",
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+  it("never binds a skipped preview to a production backend", async () => {
+    const event = sibling(false);
+    expect(await cli(["deploy"], deploySibling, event)).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("Hook calculate needs api");
+    expect(op("release.deploy")).toBeUndefined();
+    expect(op("deploy.preview_ensure")).toBeUndefined();
+  });
+  it("does not implicitly deploy an unverified sibling for a single-app release", async () => {
+    sibling();
+    expect(await cli(["deploy", "--app", "board"], deploySibling)).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("Deploy the full recipe");
+    expect(op("deploy.ensure_card")).toBeUndefined();
+    expect(op("release.deploy")).toBeUndefined();
+  });
   it("stops before activation when a Site upload fails", async () => {
     files({
       "kitshn.recipe.ts": recipe('{ docs: site({ card: "docs", output: "dist" }) }'),

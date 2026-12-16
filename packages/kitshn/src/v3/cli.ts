@@ -894,6 +894,38 @@ async function waitForWorkerApproval(target: remote.Remote, name: string, askId:
     return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
 }
 
+/** Resolve before building, hashing or asking for consent. Never mutate the saved recipe. */
+function resolveSiteHooks(app: App, deployed: ReadonlyMap<string, string>, preview: boolean, io: CliIo): App {
+  const site = app.site;
+  const active = site?.active;
+  if (!site || !active?.hooks) return app;
+  const hooks = Object.fromEntries(
+    Object.entries(active.hooks).map(([name, hook]) => {
+      const target = hook.target;
+      if (target.kind !== "app") return [name, hook];
+      const cardId = deployed.get(target.app);
+      if (!cardId)
+        return fail(
+          `Hook ${name} needs ${target.app} in this ${preview ? "preview" : "deployment"}. Deploy the full recipe with that app enabled, or bind an existing card explicitly.`,
+        );
+      io.out(`kitshn: hook ${name} → ${target.app} (${cardId}) ${target.method ?? "POST"} ${target.path}`);
+      return [
+        name,
+        {
+          ...hook,
+          target: {
+            kind: "card" as const,
+            cardId,
+            path: target.path,
+            ...(target.method ? { method: target.method } : {}),
+          },
+        },
+      ];
+    }),
+  );
+  return { ...app, site: { ...site, active: { ...active, hooks } } };
+}
+
 /** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
 async function deployApp(
   target: remote.Remote,
@@ -905,6 +937,7 @@ async function deployApp(
   deployParams: DeployParams,
   artifact: Artifact | null,
   approvalMs: number | null,
+  deployedCards: ReadonlyMap<string, string>,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
   const field = pluginFieldOf(app);
@@ -933,6 +966,8 @@ async function deployApp(
     }
   }
 
+  if (field === "site" && !(preview && gh.action === "closed"))
+    app = resolveSiteHooks(app, deployedCards, preview, io);
   const built =
     field === "site" && !(preview && gh.action === "closed")
       ? buildSite(dir, key, label, app.site!, artifact, io)
@@ -1344,6 +1379,7 @@ async function deploy(
   if (!(artifacts instanceof Map)) return fail(artifacts.error);
   const order = closing ? [...ordered.order].reverse() : ordered.order;
   const results = new Map<string, AppResult>();
+  const deployedCards = new Map<string, string>();
   const cards: Record<string, string> = {};
   /** An app waits for an Ask: it is not a failure, so the run exits 3 unless another app failed. */
   let failed = false;
@@ -1370,9 +1406,12 @@ async function deploy(
         deployParams,
         artifacts.get(key) ?? null,
         approvalMs,
+        deployedCards,
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;
+        if (!closing && (gh.eventName !== "pull_request" || deployed.cardId !== deployed.prodCardId))
+          deployedCards.set(key, deployed.cardId);
         io.out(`kitshn: ${label}deployed ${deployed.cardId}: ${deployed.lines.join(" ")}`);
       }
       results.set(key, "done");

@@ -418,6 +418,13 @@ export type ActiveSite = {
     readonly [x: string]: {
       readonly target:
         | {
+            /** Resolve this app's deployed card in the same environment. */
+            readonly kind: "app";
+            readonly app: AppSpec;
+            readonly path: string;
+            readonly method?: "POST" | "PUT" | "PATCH";
+          }
+        | {
             readonly kind: "card";
             readonly cardId: string;
             readonly path: string;
@@ -1075,6 +1082,7 @@ function compileApps(
       ...config
     } = options as Record<string, unknown>;
     const out: Record<string, unknown> = {};
+    const dependencies = new Set<string>();
     switch (field) {
       case "compose": {
         const fileName =
@@ -1126,6 +1134,20 @@ function compileApps(
             ([name, each]) => each !== undefined && (ACTIVE_KEYS as readonly string[]).includes(name),
           ),
         );
+        const hooks = active["hooks"] as ActiveSite["hooks"];
+        if (hooks && typeof hooks === "object" && !Array.isArray(hooks))
+          active["hooks"] = Object.fromEntries(
+            Object.entries(hooks).map(([name, hook]) => {
+              const target = hook?.target;
+              if (target?.kind !== "app") return [name, hook];
+              const sibling =
+                keys.get(target.app) ??
+                refuse(`${key}.hooks.${name} must reference an app from this recipe.`);
+              if (sibling === key) refuse(`${key}.hooks.${name} cannot target its own Site.`);
+              dependencies.add(sibling);
+              return [name, { ...hook, target: { ...target, app: sibling } }];
+            }),
+          );
         const rest = Object.fromEntries(
           Object.entries(config).filter(([name]) => !(ACTIVE_KEYS as readonly string[]).includes(name)),
         );
@@ -1158,12 +1180,10 @@ function compileApps(
       if (!Array.isArray(needs)) refuse(`${key}.needs is a list of apps.`);
       if (single && (needs as unknown[]).length > 0)
         refuse("defineApp has one app, so needs names no other app.");
-      out["needs"] = {
-        apps: (needs as AppSpec[]).map(
-          (other) => keys.get(other) ?? refuse(`${key}.needs names an app that is not in this recipe.`),
-        ),
-      };
+      for (const other of needs as AppSpec[])
+        dependencies.add(keys.get(other) ?? refuse(`${key}.needs names an app that is not in this recipe.`));
     }
+    if (dependencies.size || needs !== undefined) out["needs"] = { apps: [...dependencies] };
     if (env !== undefined) {
       out["env"] = Object.fromEntries(
         Object.entries(env as Env).map(([name, each]) => [

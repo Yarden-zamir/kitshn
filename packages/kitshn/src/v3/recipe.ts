@@ -22,7 +22,17 @@ import {
   urlProblem,
   type SubscriptionSpec,
 } from "@kitshn/core";
-import { SiteSpaSchema, ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
+import {
+  ActiveConfigSchema,
+  SiteSpaSchema,
+  HookConfigSchema,
+  HookNames,
+  HookPath,
+  HookMethod,
+  MAX_HOOKS,
+  cronProblem,
+  machineDataProblem,
+} from "@kitshn/core/active-site";
 export { queryLevel } from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
@@ -549,6 +559,25 @@ export const ComposeProxiesSchema = Schema.Union([
   ComposeProxiesMap,
 ]);
 
+// App references exist only in a recipe. The server accepts resolved card targets.
+const recipeHook = Schema.Struct({
+  ...HookConfigSchema.fields,
+  target: Schema.Union([
+    HookConfigSchema.fields.target,
+    Schema.Struct({
+      kind: Schema.Literal("app"),
+      app: AppKey,
+      path: HookPath,
+      method: Schema.optionalKey(HookMethod),
+    }),
+  ]),
+});
+const recipeActive = Schema.Struct({
+  ...ActiveConfigSchema.fields,
+  hooks: Schema.optionalKey(
+    Schema.Record(Schema.String, recipeHook).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
+  ),
+});
 /** The plugin fields of an app. Exactly one of them is set; `validateRecipe` checks it. */
 const pluginFields = {
   /** A Docker Compose app on a machine. Without `port`, it serves `$KITSHN_DEFAULT_SOCKET` (K-607). */
@@ -613,7 +642,7 @@ const pluginFields = {
    */
   site: Schema.Struct({
     output: RepoPath,
-    active: Schema.optionalKey(ActiveConfigSchema),
+    active: Schema.optionalKey(recipeActive),
     /** A shell command that writes `output` before the deploy publishes it. */
     build: Schema.optionalKey(Text),
     hostname: Schema.optionalKey(Hostnames),
@@ -979,10 +1008,7 @@ function backupIssues(field: PluginField, backup: Backup, issue: (path: string, 
  * The rules of an Active Site config that `site.configure` checks without the map, so `kitshn check` reports them
  * before a deploy. The checks of cards and Members stay with the Worker.
  */
-function activeIssues(
-  active: typeof ActiveConfigSchema.Encoded,
-  issue: (path: string, message: string) => void,
-) {
+function activeIssues(active: typeof recipeActive.Encoded, issue: (path: string, message: string) => void) {
   const hooks = active.hooks ?? {};
   for (const [name, each] of Object.entries(active.ops ?? {}))
     if (each.grantedBy !== undefined) issue(`site.active.ops.${name}.grantedBy`, "kitshn sets grantedBy.");
@@ -1105,6 +1131,19 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
   const issues = Object.entries(apps).flatMap(([key, app]) => appIssues(key, app));
   const owners = new Map<string, string>();
   for (const [key, app] of Object.entries(apps)) {
+    for (const [name, hook] of Object.entries(app.site?.active?.hooks ?? {})) {
+      if (hook.target.kind !== "app") continue;
+      const sibling = hook.target.app;
+      const target = Object.hasOwn(apps, sibling) ? apps[sibling] : undefined;
+      const path = `${key}.site.active.hooks.${name}.target`;
+      if (!target || !app.needs?.apps?.includes(sibling))
+        issues.push({ path, message: `Hook target ${sibling} must be a dependency in this recipe.` });
+      else if (!target.compose && !target.service && !target["cf-app"]?.hostname)
+        issues.push({
+          path,
+          message: `Hook target ${sibling} needs a Compose app, service or Worker with a hostname.`,
+        });
+    }
     const card = cardOf(key, app);
     if (card === null) continue;
     if (app.card === undefined && !Schema.is(CardId)(card))

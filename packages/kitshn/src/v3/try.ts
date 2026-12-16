@@ -11,10 +11,10 @@ import { CliError, errorText, fail, usage } from "../cli-error.ts";
 import { WORKER_ASSETS } from "../recipe.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
 import { Schema } from "effect";
-import { ActiveConfigSchema, hasActiveFeatures } from "@kitshn/core/active-site";
 import { siteFallback } from "@kitshn/core/paths";
 import { siteFiles, siteOutputProblem } from "./site-output.ts";
 import { startActiveTry, startStaticTry } from "./active-try.ts";
+import { ActiveConfigSchema, hasActiveFeatures, type HookDispatch } from "@kitshn/core/active-site";
 import { localEnvValue } from "./env.ts";
 import { pluginFieldOf, type App, type Apps } from "./recipe.ts";
 
@@ -453,13 +453,27 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   const envText = existsSync(envFile) ? readFileSync(envFile, "utf8") : null;
   // An Active Site takes the secrets of its inbound webhooks from the same local values.
   const config = field === "site" && app.site!.active !== undefined ? app.site!.active : null;
-  const decoded = config === null ? null : Schema.decodeUnknownSync(ActiveConfigSchema)(config);
+  const siblings = new Map<string, string>();
+  const hooks = Object.fromEntries(
+    Object.entries(config?.hooks ?? {}).map(([name, hook]) => {
+      const target = hook.target;
+      if (target.kind !== "app") return [name, hook];
+      siblings.set(name, target.app);
+      const { app: backend, ...rest } = target;
+      return [name, { ...hook, target: { ...rest, kind: "card", cardId: backend } }];
+    }),
+  );
+  const decoded =
+    config === null
+      ? null
+      : Schema.decodeUnknownSync(ActiveConfigSchema)(siblings.size ? { ...config, hooks } : config);
   const active = hasActiveFeatures(decoded) ? decoded : null;
   const values =
     active === null ? localEnv(key, app, envText, options.env) : localValues(envText, options.env);
   // Check `.dev.vars` quoting before running any build or esbuild step (K-815).
   const varsText = field === "cf-app" ? devVars(values) : "";
-  const needed = app.needs?.apps ?? [];
+  const backends = new Set(siblings.values());
+  const needed = (app.needs?.apps ?? []).filter((name) => !backends.has(name));
   if (needed.length > 0)
     io.err(`kitshn: try runs ${key} alone; it does not start ${needed.join(", ")}, which ${key} needs.`);
 
@@ -483,7 +497,50 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     stopping: stopping.signal,
     hurry: hurry.signal,
   };
+  const siblingProcesses: Proc[] = [];
   try {
+    const localHooks = new Map<string, HookDispatch>();
+    for (const name of backends) {
+      const backend = apps[name]!;
+      const cf = backend["cf-app"];
+      if (!cf && !backend.compose)
+        fail(`Run ${name} separately. Local Site hooks support Worker and Compose backends.`);
+      if (backend.compose && (!options.build || backend.compose.port !== undefined))
+        fail(`Local hook target ${name} needs a socket-based Compose app with builds enabled.`);
+      io.err(`kitshn: starting local hook target ${name} for ${key}.`);
+      const child = { ...run, root: mkdtempSync(join(root, "backend-")) };
+      const port = await deps.freePort();
+      if (port === options.port) fail("The local Site and backend need different ports.");
+      const env = localEnv(
+        name,
+        backend,
+        envText,
+        backend.env || backend.stores || backend.secrets ? options.env : [],
+      );
+      if (options.build && cf?.build) await step(child, "the backend build", ["sh", "-c", cf.build]);
+      const proc = cf
+        ? startWrangler(
+            child,
+            workerConfig(
+              cf,
+              await workerModule(child, io, cf),
+              cf.assets ? insideRepo(options.dir, cf.assets.folder, "the assets folder") : null,
+            ),
+            port,
+            devVars(env),
+          )
+        : await startCompose(child, name, backend, port, env);
+      siblingProcesses.push(proc);
+      const origin = `http://127.0.0.1:${port}`;
+      if (!(await firstAnswer(deps, origin + "/", Promise.race([proc.exited, stopped]))))
+        fail(`Local hook target ${name} did not start.`);
+      for (const [hook, backendName] of siblings) {
+        if (backendName !== name) continue;
+        const target = active?.hooks?.[hook]?.target;
+        if (target?.kind === "card")
+          localHooks.set(hook, { url: origin + target.path, method: target.method ?? "POST", headers: {} });
+      }
+    }
     const build = !options.build
       ? undefined
       : field === "site"
@@ -518,6 +575,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     if (active !== null) {
       const front = await startActiveTry({
         ...(fallback ? { fallback } : {}),
+        localHooks,
         config: active,
         identity: process.env.KITSHN_TRY_AS ?? "use",
         cardId: app.card ?? key,
@@ -529,7 +587,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       });
       run.cleanups.push(front.close);
       io.out(
-        `kitshn: ${key} answers /_kitshn/ here with local data, as ${front.site.visit.caller.leafId} (${front.site.visit.caller.level ?? "no grant"}). Hooks, op buttons and notifications need place-edge.`,
+        `kitshn: ${key} answers /_kitshn/ here with local data, as ${front.site.visit.caller.leafId} (${front.site.visit.caller.level ?? "no grant"}). Only local sibling sync hooks run here. Queues, op buttons and notifications need place-edge.`,
       );
     }
     const cf = app["cf-app"];
@@ -555,7 +613,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
               varsText,
             );
     const address = `http://127.0.0.1:${port}/`;
-    const answer = await firstAnswer(deps, address, Promise.race([proc.exited, stopped]));
+    const exited = Promise.race([proc, ...siblingProcesses].map((child) => child.exited));
+    const answer = await firstAnswer(deps, address, Promise.race([exited, stopped]));
     if (answer === null) {
       if (!stopping.signal.aborted) io.err(`kitshn: ${address} gave no answer.`);
       return false;
@@ -564,7 +623,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     const ok = answer.status < 500;
     if (options.check) return ok;
     io.out(`kitshn: ${key} runs at ${address}. Ctrl-C stops it and removes what try made.`);
-    const byApp = await Promise.race([proc.exited.then(() => true), stopped.then(() => false)]);
+    const byApp = await Promise.race([exited.then(() => true), stopped.then(() => false)]);
     if (byApp) io.err(`kitshn: ${key} stopped.`);
     return ok && !byApp;
   } finally {
