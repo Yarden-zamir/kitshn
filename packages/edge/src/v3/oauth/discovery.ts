@@ -2,7 +2,17 @@ import { MCP_ACCESS_PATHS, MCP_RESPONSE_HEADERS } from "../shared/mcp-paths.ts";
 
 const [protectedResource, authorizationServer, register, token, revoke, resource] = MCP_ACCESS_PATHS;
 const methods = "GET, HEAD, OPTIONS";
-const scopes = ["mcp:read"];
+export const READ_SCOPE = "mcp:read";
+const scopes = [READ_SCOPE];
+
+// offline_access requests renewal, never a second tool permission.
+export function validReadScope(scope: unknown, allowsRefresh: boolean): boolean {
+  return (
+    scope === READ_SCOPE ||
+    (allowsRefresh && (scope === READ_SCOPE + " offline_access" || scope === "offline_access " + READ_SCOPE))
+  );
+}
+export const authorizationEndpoint = (issuer: string) => issuer + "/oauth/authorize";
 
 export function readResource(issuer: string): string {
   return issuer + resource;
@@ -39,7 +49,7 @@ export function discovery(request: Request, issuer: string): Response {
     server
       ? {
           issuer,
-          authorization_endpoint: issuer + "/oauth/authorize",
+          authorization_endpoint: authorizationEndpoint(issuer),
           registration_endpoint: issuer + register,
           token_endpoint: issuer + token,
           revocation_endpoint: issuer + revoke,

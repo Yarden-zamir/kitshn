@@ -2,7 +2,7 @@ import { MCP_RESPONSE_HEADERS } from "../shared/mcp-paths.ts";
 import { sha256Hex } from "../shared/sha256.ts";
 import type { Graph, PauseMode } from "@kitshn/core";
 import { readLimited } from "../shared/read-limited.ts";
-import { readResource, resourceMetadataUrl } from "./discovery.ts";
+import { READ_SCOPE, readResource, resourceMetadataUrl } from "./discovery.ts";
 import { currentSelection, type ReadConnection } from "./read-policy.ts";
 import { handleReadMcp, readVersions } from "./read-tools.ts";
 
@@ -51,7 +51,7 @@ export async function readHttp(request: Request, authority: ReadAuthority): Prom
         status: 401,
         headers: {
           ...MCP_RESPONSE_HEADERS,
-          "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(issuer)}", scope="mcp:read"${invalid ? ', error="invalid_token"' : ""}`,
+          "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl(issuer)}", scope="${READ_SCOPE}"${invalid ? ', error="invalid_token"' : ""}`,
         },
       },
     );
@@ -95,7 +95,7 @@ export async function readHttp(request: Request, authority: ReadAuthority): Prom
   if (
     token.issuer !== issuer ||
     token.resource !== resource ||
-    token.scope !== "mcp:read" ||
+    token.scope !== READ_SCOPE ||
     token.revokedAt !== null ||
     !Number.isFinite(token.expiresAt) ||
     token.expiresAt <= now ||
