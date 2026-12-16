@@ -13,6 +13,10 @@ A machine is a Member of kitshn: its `place` leaf. An integrated agent can use a
 - **K-1708** A machine gets its first key only with a code, from the join or from `kitshn rekey`. kitshn never takes a first key from a connection, so nothing runs unsigned. The Worker accepts a socket with the machine’s Access token even without a key. Only legacy daemons send status on that socket. The v3 daemon sends no status and receives no grants. Its token acts as no Member on `/op` and `/mcp`, and sends no plugin call, until the rekey. It gets no Job, even an update (K-724). Known limit: whoever holds the token of such a machine can push its daemon offline until the rekey.
 - **K-1709** The machine keeps its Access service token, so `/connect` has two locks: Access checks the token, then kitshn checks the key signature. With the token, Access drops a socket without a valid service token before it costs a Worker request, and the token stays the machine's Access identity (K-107). The owner chose this on the condition that joining stays one code: kitshn makes the token, and nobody copies one by hand.
 
+## Connected apps
+
+- **access/oauth-member** Readers must recognize an OAuth Member before an issuer can create one. A connection has no ordinary caller authority, including Everyone, group membership and machine grants. The [policy tests](../../packages/core/src/oauth.test.ts) cover direct, expiring Card reads. The [kernel tests](../../packages/edge/test/v3-kernel.test.ts) cover manual edits and revocation. This foundation issues no credentials and adds no public route.
+
 ## Calls and approvals
 
 - **approval/passive-discovery** Discovery must leave consent and identity unchanged, even on the first request or after a lost reply. The [registry](../../packages/edge/src/v3/plugins/registry.ts) permits only opted-in caller reads. The [Worker tests](../../packages/edge/test/v3-e2e.test.ts) cover bootstrap and attested Members. The [HTTP and MCP tests](../../packages/edge/test/v3-kernel.test.ts) cover repository binding, store reads, Jobs and pending or approved Asks.

@@ -635,12 +635,11 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           const ttl = offlineCacheTtlMs(meta);
           const uncached = { values, secretKeys, offlineCacheTtlMs: null };
           if (!ttl || context.caller.preview || !Object.keys(values).length) return uncached;
-          const leaves = callerLeaves(context.caller.memberId);
-          const grants = effectiveAudience(
-            config.graph(),
-            cardTarget(input.cardId),
-            context.now,
-          ).grants.filter((grant) => leaves.has(grant.leafId) && grant.asks === null);
+          const graph = config.graph();
+          const leaves = callerLeaves(graph, context.caller.memberId);
+          const grants = effectiveAudience(graph, cardTarget(input.cardId), context.now).grants.filter(
+            (grant) => leaves.has(grant.leafId) && grant.asks === null,
+          );
           const deadline = context.now + ttl;
           // An offline read cannot answer an Ask or prove a passkey. Each independent Wire can sustain a key.
           const until = (op: string) => {

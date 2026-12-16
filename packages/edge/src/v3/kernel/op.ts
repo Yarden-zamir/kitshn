@@ -1543,7 +1543,7 @@ function pluginAskText(
 
 function canSeeTarget(graph: Graph, viewer: MemberId, target: Target, now: number): boolean {
   if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
-  const leaves = callerLeaves(viewer);
+  const leaves = callerLeaves(graph, viewer);
   return effectiveAudience(graph, target, now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
@@ -1600,7 +1600,7 @@ function needsPasskey(
 ) {
   const asking = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
     (grant) =>
-      callerLeaves(caller.memberId).has(grant.leafId) &&
+      callerLeaves(graph, caller.memberId).has(grant.leafId) &&
       grant.asks !== null &&
       covers(grant, requirement, caller.passkey),
   );
@@ -2352,13 +2352,13 @@ async function answer(
     const existing = new Set<string>();
     for (const need of spec.pending) {
       for (const grant of effectiveAudience(graph, need.requirement, now).grants)
-        if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
+        if (callerLeaves(graph, askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
     }
     const origins = spec.client
       ? approveClient(sql, graph, writer, askId, spec.client, now)
       : grants.map(({ shape }) => {
           for (const grant of effectiveAudience(graph, shape, now).grants)
-            if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
+            if (callerLeaves(graph, askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
           const wire = { id: crypto.randomUUID(), ...shape, who: askCaller, asks: null };
           writer.wire(wire.id, wire);
           return grantOrigin(wire);
@@ -2882,7 +2882,7 @@ function creatorWire(
   now: number,
 ): Pick<Wire, "needsPasskey" | "endsAt"> | null {
   if (caller.memberId === EVERYONE_MEMBER_ID) return null;
-  const leaves = callerLeaves(caller.memberId);
+  const leaves = callerLeaves(graph, caller.memberId);
   const mine = effectiveAudience(graph, roomTarget(roomId), now).grants.filter((grant) =>
     leaves.has(grant.leafId),
   );

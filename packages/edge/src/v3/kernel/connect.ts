@@ -15,7 +15,6 @@ import {
   daemonGrants,
   evaluateRule,
   externalPluginOf,
-  getLeaf,
   higherLevel,
   isOpName,
   ownerPlace,
@@ -104,7 +103,7 @@ import {
   type StoreEnv,
 } from "./passes.ts";
 import { executionContext, jobAudience, type Broadcast } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, daemonCaller } from "./graph.ts";
 import {
   DAEMON_EXPOSURES_KIND,
   claimedHostnames,
@@ -1567,11 +1566,10 @@ export class ConnectBridge {
     if (!pluginServesCard(plugin, card)) return null;
     const cardId = card.id;
     const message = (memberId: MemberId) => {
-      const leaf = getLeaf(graph, memberId);
       return {
         op: name,
         cardId,
-        caller: { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId },
+        caller: daemonCaller(graph, memberId),
         // The daemon decodes its own input, so it gets every field that the caller sent.
         input: rawInput,
       };
@@ -1924,11 +1922,10 @@ export class ConnectBridge {
     );
     if (plugin === undefined || plugin.external || !plugin.ops.some((each: OpSpec) => each.name === op))
       return Promise.reject(new PluginError("offline", `The machine ${placeId} does not run ${op}.`));
-    const leaf = getLeaf(loadGraph(this.ctx.storage.sql), memberId);
     return this.call(placeId, {
       op,
       cardId,
-      caller: { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId },
+      caller: daemonCaller(loadGraph(this.ctx.storage.sql), memberId),
       input,
     });
   }

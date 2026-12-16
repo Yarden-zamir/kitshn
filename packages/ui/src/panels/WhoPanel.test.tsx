@@ -82,6 +82,26 @@ const names = (list: HTMLElement) =>
     .map((option) => option.querySelector("strong")?.textContent);
 
 describe("WhoPanel", () => {
+  it("shows a connected app without manual grants, group membership or identity editing", async () => {
+    const demo = demoGraph(NOW);
+    const id = M("connected-app");
+    const { inspector, list } = setup(
+      { initialMemberId: id },
+      {
+        ...demo,
+        members: [
+          ...demo.members,
+          { kind: "leaf", id, name: "Lunch helper", verifier: "oauth", externalId: "oauth:fixture" },
+        ],
+      },
+    );
+    expect(within(list).getByRole("group", { name: "Connected apps" }).textContent).toContain("Lunch helper");
+    expect(within(inspector).getByText("This app has no active grants.")).toBeTruthy();
+    expect(within(inspector).getByText("Access follows this app’s connection.")).toBeTruthy();
+    expect(within(inspector).queryByRole("button", { name: /Grant access|Rename/ })).toBeNull();
+    await userEvent.click(within(inspector).getByRole("button", { name: "More actions" }));
+    expect(screen.queryByText(/Edit identity|Add to group|Delete member/)).toBeNull();
+  });
   it("groups the directory by kind, and narrows it by search and kind chips", async () => {
     const { panel, list } = setup();
     expect(

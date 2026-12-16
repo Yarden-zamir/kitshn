@@ -83,6 +83,18 @@ function audiences(graph: Graph, now: number) {
   };
 }
 
+/** The shape of a connection grant. Map reach and connection checks use the same scope. */
+export const isOAuthCardRead = (wire: Wire, now: number) =>
+  wire.targetKind === "card" &&
+  wire.level === "view" &&
+  wire.ops?.length === 1 &&
+  wire.ops[0] === "card.read" &&
+  wire.asks === null &&
+  !wire.needsPasskey &&
+  wire.endsAt !== null &&
+  wire.endsAt > 0 &&
+  isActive(wire, now);
+
 /** Only a direct, expiring Card read is supported. OAuth Wires never enter the ordinary audience. */
 export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: number): Run | Refuse {
   const caller = graph.members.get(request.caller);
@@ -93,20 +105,7 @@ export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: numbe
     need.targetKind === "card" &&
     need.level === "view" &&
     need.op === "card.read" &&
-    graph.wiresOn
-      .get(targetKey(need))
-      ?.some(
-        (wire) =>
-          wire.who === caller.id &&
-          wire.level === "view" &&
-          wire.ops?.length === 1 &&
-          wire.ops[0] === need.op &&
-          wire.asks === null &&
-          !wire.needsPasskey &&
-          wire.endsAt !== null &&
-          wire.endsAt > 0 &&
-          isActive(wire, now),
-      );
+    graph.wiresOn.get(targetKey(need))?.some((wire) => wire.who === caller.id && isOAuthCardRead(wire, now));
   const missing = request.requirements.filter((need) => !allowed(need));
   return request.requirements.length && !missing.length ? { verdict: "run" } : refuseWithoutHints(missing);
 }

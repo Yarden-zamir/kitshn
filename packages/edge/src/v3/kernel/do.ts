@@ -3416,7 +3416,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const card = graph.cards.get(route.cardId as CardId);
     const audience = card === undefined ? null : effectiveAudience(graph, cardTarget(card.id), now);
     const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
-    const mine = audience?.grants.filter((grant) => callerLeaves(viewer).has(grant.leafId)) ?? [];
+    const mine = audience?.grants.filter((grant) => callerLeaves(graph, viewer).has(grant.leafId)) ?? [];
     if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
     if (route.what === "icon") {

@@ -12,14 +12,17 @@ import {
   effectiveWires,
   higherLevel,
   isActive,
+  isOAuthCardRead,
+  targetKey,
   leavesOf,
   roomTarget,
-  targetKey,
   type Card,
   type CardId,
   type Graph,
   type Level,
+  type Member,
   type MemberId,
+  isSelfReportedSet,
   type OpInput,
   type Room,
   type RoomId,
@@ -415,15 +418,32 @@ export const holdsEveryone = (graph: Graph, memberId: MemberId) =>
 export const opensToAnyone = (graph: Graph, memberId: MemberId, level: Level, target: Target) =>
   holdsEveryone(graph, memberId) && (atLeast(level, "use") || onTopRoom(target));
 
-/**
- * Where a Member reaches, by its leaves, read from the one audience engine. Every leaf also holds what `everyone`
- * holds, as the rule gives it.
- */
+export const isConnectedApp = (member: Member | undefined) =>
+  member?.kind === "leaf" && member.verifier === "oauth";
+
+/** Only the connection flow assigns an app's grants. Place sets are machine selectors. */
+export const canAssignMember = (member: Member) => !isConnectedApp(member) && !isSelfReportedSet(member);
+
+export function audienceLeaves(graph: Graph, memberId: MemberId) {
+  const leaves = new Set(leavesOf(graph, memberId));
+  if (!isConnectedApp(graph.members.get(memberId))) leaves.add(EVERYONE_MEMBER_ID);
+  return leaves;
+}
+
+/** The map includes managed grants, which confer no ordinary kernel authority. */
+export function* mapGrants(graph: Graph, target: Target, now: number) {
+  yield* effectiveAudience(graph, target, now).grants;
+  for (const wire of directWires(graph, target))
+    if (isConnectedApp(graph.members.get(wire.who)) && isOAuthCardRead(wire, now))
+      yield { leafId: wire.who, level: wire.level };
+}
+
+/** Where a Member reaches, by its leaves, read from the audience engine. */
 export function memberReach(graph: Graph, memberId: MemberId, now: number): Highlight {
-  const leaves = new Set([...leavesOf(graph, memberId), EVERYONE_MEMBER_ID]);
+  const leaves = audienceLeaves(graph, memberId);
   const best = (target: Target) => {
     let level: Level | null = null;
-    for (const grant of effectiveAudience(graph, target, now).grants)
+    for (const grant of mapGrants(graph, target, now))
       if (leaves.has(grant.leafId)) level = level === null ? grant.level : higherLevel(level, grant.level);
     return level;
   };
@@ -530,8 +550,7 @@ export function memberRoomCounts(graph: Graph, now: number): ReadonlyMap<MemberI
   const top = (id: RoomId) => graph.rooms.get(id)?.parentRoomId ?? id;
   const leafRooms = new Map<MemberId, Set<RoomId>>();
   const record = (target: Target, topRoomId: RoomId) => {
-    const audience = effectiveAudience(graph, target, now);
-    for (const grant of audience.grants) {
+    for (const grant of mapGrants(graph, target, now)) {
       let set = leafRooms.get(grant.leafId);
       if (set === undefined) {
         set = new Set<RoomId>();
@@ -546,7 +565,7 @@ export function memberRoomCounts(graph: Graph, now: number): ReadonlyMap<MemberI
   const members = new Map<MemberId, number>();
   for (const member of graph.members.values()) {
     const union = new Set<RoomId>();
-    for (const leaf of [...leavesOf(graph, member.id), EVERYONE_MEMBER_ID]) {
+    for (const leaf of audienceLeaves(graph, member.id)) {
       const rooms = leafRooms.get(leaf);
       if (rooms) for (const roomId of rooms) union.add(roomId);
     }

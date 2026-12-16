@@ -12,7 +12,7 @@ import {
   IMAGE_DIGEST,
   LEVELS,
   RELEASE_TAG,
-  VERIFIERS,
+  STANDARD_VERIFIERS,
   type DaemonGrants,
   type DeployMeta,
   type HealthcheckSpec,
@@ -145,7 +145,7 @@ export type OpSpec = typeof OpSpec.Type;
 /** The verified Member that called an op. The Worker ran the one rule before it sent the op. */
 export const Caller = Schema.Struct({
   leafId: MemberId,
-  verifier: Schema.Literals(VERIFIERS),
+  verifier: Schema.Literals(STANDARD_VERIFIERS),
   externalId: Text,
 });
 export type Caller = typeof Caller.Type;

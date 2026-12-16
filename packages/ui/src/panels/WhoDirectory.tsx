@@ -30,7 +30,7 @@ export interface WhoDirectoryProps {
 /** The kind chips: everyone last, as the spec of the panel orders them, unlike the sections. */
 const FILTERS: readonly { readonly kind: WhoFilter; readonly label: string }[] = [
   { kind: "all", label: "All" },
-  ...(["person", "identity", "set", "token", "place", "repo", "everyone"] as const).map((kind) => ({
+  ...(["person", "identity", "set", "token", "place", "repo", "oauth", "everyone"] as const).map((kind) => ({
     kind,
     label: WHO_KINDS.find((each) => each.kind === kind)?.label ?? kind,
   })),
@@ -117,7 +117,10 @@ export function WhoDirectory(props: WhoDirectoryProps) {
           />
         </div>
         <div className="who-filters" role="group" aria-label="Kind">
-          {FILTERS.map(({ kind, label }) => (
+          {FILTERS.filter(
+            ({ kind }) =>
+              kind !== "oauth" || filter === "oauth" || summaries.some((row) => row.kind === "oauth"),
+          ).map(({ kind, label }) => (
             <button
               key={kind}
               type="button"
@@ -176,7 +179,7 @@ export function WhoDirectory(props: WhoDirectoryProps) {
                     row={row}
                     selected={row.member.id === selected}
                     onSelect={() => props.onSelect(row.member.id)}
-                    onDrag={props.onDragMember}
+                    onDrag={row.kind === "oauth" ? undefined : props.onDragMember}
                   />
                 ))}
               </div>

@@ -270,7 +270,7 @@ export function applyCardHealthSync(
 export function seesCard(graph: Graph, viewer: MemberId, cardId: CardId, now: number): boolean {
   if (!graph.cards.has(cardId)) return false;
   if (holdsTopRoom(graph, viewer, READ_MAP, now)) return true;
-  const leaves = callerLeaves(viewer);
+  const leaves = callerLeaves(graph, viewer);
   return effectiveAudience(graph, cardTarget(cardId), now).grants.some((grant) => leaves.has(grant.leafId));
 }
 
