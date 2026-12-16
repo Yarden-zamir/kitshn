@@ -12,7 +12,9 @@ import { WORKER_ASSETS } from "../recipe.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
 import { Schema } from "effect";
 import { ActiveConfigSchema, hasActiveFeatures } from "@kitshn/core/active-site";
-import { startActiveTry } from "./active-try.ts";
+import { siteFallback } from "@kitshn/core/paths";
+import { siteFiles, siteOutputProblem } from "./site-output.ts";
+import { startActiveTry, startStaticTry } from "./active-try.ts";
 import { localEnvValue } from "./env.ts";
 import { pluginFieldOf, type App, type Apps } from "./recipe.ts";
 
@@ -496,13 +498,26 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     const port =
       (field === "compose" ? app.compose!.port : undefined) ?? options.port ?? (await deps.freePort());
     // An Active Site: kitshn answers /_kitshn/* on the port of try and passes the rest to wrangler on a port of its own.
+    let fallback: Uint8Array | undefined;
+    if (app.site) {
+      const folder = insideRepo(options.dir, app.site.output, "the site folder");
+      const issue = siteOutputProblem(folder, siteFiles(folder), app.site.spa);
+      if (issue) fail(issue);
+      const path = siteFallback(app.site.spa);
+      if (path) fallback = readFileSync(join(folder, path));
+    }
     let wranglerPort = port;
-    if (active !== null) {
+    if (active !== null || fallback) {
       // freePort releases its socket, so the next allocation can return the same number.
       for (let attempt = 0; attempt < 3 && wranglerPort === port; attempt++)
         wranglerPort = await deps.freePort();
       if (wranglerPort === port) throw new CliError("Could not find a separate port for Wrangler.");
+    }
+    if (active === null && fallback)
+      run.cleanups.push(await startStaticTry(port, new URL("http://127.0.0.1:" + wranglerPort), fallback));
+    if (active !== null) {
       const front = await startActiveTry({
+        ...(fallback ? { fallback } : {}),
         config: active,
         identity: process.env.KITSHN_TRY_AS ?? "use",
         cardId: app.card ?? key,

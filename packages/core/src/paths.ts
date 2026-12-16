@@ -12,3 +12,63 @@ export const isRelativePath = (path: string) =>
  * token, and `.env` holds secrets.
  */
 export const isHiddenName = (name: string) => name.startsWith(".");
+
+export type SiteSpa = boolean | { readonly fallback: string };
+
+export function siteFallback(spa: SiteSpa | undefined) {
+  return spa === true ? "index.html" : spa ? spa.fallback : undefined;
+}
+
+const reserved = /^(?:_kitshn|_uploads|_headers|_redirects|api|cdn-cgi)(?:\/|$)/i;
+
+export function validFallback(path: string) {
+  return (
+    isRelativePath(path) &&
+    path.endsWith(".html") &&
+    !reserved.test(path) &&
+    !path.split("/").some(isHiddenName) &&
+    !/[?#%]/.test(path)
+  );
+}
+
+/** Browser fetch metadata takes precedence over Accept, including for fetch() with an HTML Accept header. */
+export function siteNavigation(request: Pick<Request, "url" | "method" | "headers">) {
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(request.url).pathname.slice(1)).replace(/\/$/, "");
+  } catch {
+    return false;
+  }
+  if (
+    path &&
+    (!isRelativePath(path) ||
+      path.split("/").some(isHiddenName) ||
+      reserved.test(path) ||
+      /^(?:assets|static|_next|_nuxt|build)(?:\/|$)/i.test(path) ||
+      /\.(?:[cm]?js|css|json|map|wasm|webmanifest|xml|txt|ico|gif|jpe?g|png|svg|webp|avif|woff2?|ttf|mp[34]|webm|pdf)$/i.test(
+        path,
+      ))
+  )
+    return false;
+  const mode = request.headers.get("sec-fetch-mode");
+  const dest = request.headers.get("sec-fetch-dest");
+  if (mode !== null || dest !== null)
+    return (
+      (mode === null || mode === "navigate") && (dest === null || dest === "document" || dest === "iframe")
+    );
+  return (request.headers.get("accept") ?? "").split(",").some((value) => {
+    const [type, ...params] = value
+      .trim()
+      .toLowerCase()
+      .split(/\s*;\s*/);
+    return (
+      (type === "text/html" || type === "application/xhtml+xml") &&
+      !params.some((p) => /^q=0(?:\.0*)?$/.test(p))
+    );
+  });
+}
+
+export function hasSiteRewrite(text: string) {
+  return text.split("\n").some((line) => /^\s*\/\S*\s+\S+\s+200!?(?:\s|$)/.test(line));
+}

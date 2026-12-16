@@ -34,12 +34,13 @@ import {
   activeConfigOf,
   hasActiveFeatures,
   ActiveConfigSchema,
+  SiteSpaSchema,
   RESERVED_UPLOAD_PREFIX,
   UPLOADS_DIR,
   machineDataProblem,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { isRelativePath } from "@kitshn/core/paths";
+import { isRelativePath, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginCaller } from "../plugins/contract.ts";
@@ -90,7 +91,7 @@ const Manifest = Schema.Struct({
   ),
   runsOn: Schema.optionalKey(RunOnTargetSchema),
   active: Schema.optionalKey(ActiveConfigSchema),
-  spa: Schema.optionalKey(Schema.Boolean),
+  spa: Schema.optionalKey(SiteSpaSchema),
   autoindex: Schema.optionalKey(Schema.Boolean),
   headers: Schema.optionalKey(
     Schema.Record(
@@ -105,6 +106,7 @@ type Ref = typeof Ref.Type;
 const Ref = Schema.Struct(ref);
 type Retirement = RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string };
 interface Plan {
+  fallback?: string;
   routedService?: string | null;
   placeId: CardId;
   tunnelId: string | null;
@@ -408,6 +410,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
   }
   async function deploy(caller: PluginCaller, cardId: CardId, id: string | undefined, manifest: Manifest) {
     validateFiles(manifest.files);
+    const fallback = siteFallback(manifest.spa);
+    if (fallback && !manifest.files.some((file) => file.path === fallback))
+      throw new PluginError("invalid", "The Site bundle lacks the navigation fallback " + fallback + ".");
     const digest = await jobSpecHash(manifest);
     const head = activeSiteRevision(sql, cardId);
     if (!id && head) {
@@ -509,6 +514,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
     const plan: Plan = {
+      ...(fallback ? { fallback } : {}),
       managesData: manifest.active !== undefined,
       previousMachineSite:
         placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null),
@@ -616,6 +622,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       const file = await bucket.get(prefix + name, { range: { length: 16385 } });
       if (!file || file.size > 16384) throw new PluginError("invalid", name + " must be at most 16 KiB.");
       rules[name] = await file.text();
+      if (name === "_redirects" && hasSiteRewrite(rules[name]))
+        throw new PluginError(
+          "invalid",
+          "Site redirects do not support 200 rewrites. Use spa for document navigation.",
+        );
     }
     return rules;
   }

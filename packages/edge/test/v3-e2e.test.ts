@@ -2008,6 +2008,56 @@ describe("the Access tokens of a person (K-110, H2)", () => {
 });
 
 describe("hosts of the production Worker", () => {
+  it("serves only the selected shell for document misses and revalidates public revisions", async () => {
+    await state("dev");
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const id = "mixed",
+      hostname = "mixed.example.com";
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      putCard(sql, legacyCard({ id, kind: "site", placeId: null, roomId: "family", body: { hostname } }));
+      putWire(sql, shareWire(id));
+      sql.exec("INSERT INTO site_heads VALUES(?,?)", id, "rev1");
+      sql.exec(
+        "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES('rev1',?,'owner','test','digest','confirmed',1,?)",
+        id,
+        JSON.stringify({ fallback: "shell.html", _redirects: "/moved /new 302" }),
+      );
+    });
+    for (const path of ["index.html", "docs/index.html", "shell.html"])
+      await v3Env.BUCKET!.put("site-releases/mixed/rev1/" + path, path, {
+        httpMetadata: { contentType: "text/html" },
+      });
+    const get = (path: string, headers: Record<string, string> = {}, method = "GET") =>
+      serveHost(
+        new Request("https://" + hostname + path, { method, headers: { accept: "text/html", ...headers } }),
+        v3Env,
+        object,
+      );
+    expect(await (await get("/")).text()).toBe("index.html");
+    expect(await (await get("/docs")).text()).toBe("docs/index.html");
+    expect((await get("/moved")).status).toBe(302);
+    expect((await get("/tasks/1", {}, "POST")).status).toBe(405);
+    for (const path of ["/app.js", "/assets/chunk", "/api/items", "/_uploads/a", "/_kitshn/missing"])
+      expect((await get(path)).status, path).toBe(404);
+    expect((await get("/foo", { "sec-fetch-mode": "cors" })).status).toBe(404);
+    const shell = await get("/tasks/1.2?a=b");
+    expect(await shell.text()).toBe("shell.html");
+    expect(shell.headers.get("x-kitshn-release")).toBe("rev1");
+    const tag = shell.headers.get("etag")!;
+    for (const method of ["GET", "HEAD"]) {
+      const warm = await get("/tasks/1.2", { "if-none-match": tag }, method);
+      expect(warm.status).toBe(304);
+      expect(await warm.text()).toBe("");
+      expect(warm.headers.get("etag")).toBe(tag);
+    }
+    expect(await (await get("/docs", { "if-none-match": tag })).text()).toBe("docs/index.html");
+    await runInDurableObject(object, (_, durable) => {
+      durable.storage.sql.exec("DELETE FROM wires WHERE target_id=?", id);
+    });
+    expect((await get("/tasks/1.2", { "if-none-match": tag })).status).toBe(403);
+  });
+
   it("keeps a private card answer out of shared caches, and answers 503 for a hostname that two cards claim", async () => {
     await state("dev");
     const object = v3Env.KITSHN.getByName("kitshn");

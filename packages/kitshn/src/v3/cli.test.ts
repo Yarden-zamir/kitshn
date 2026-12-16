@@ -102,6 +102,20 @@ it("writes the exact bundled skill without contacting a server", async () => {
   expect(server.calls).toHaveLength(0);
 });
 describe("kitshn check", () => {
+  it("checks the navigation shell and rejects 200 rewrites on available output", async () => {
+    files({
+      "kitshn.recipe.ts": recipe('{ web: site({output:"dist",spa:{fallback:"shell.html"}}) }'),
+      "dist/index.html": "home",
+    });
+    expect(await cli(["check"], () => run(null))).not.toBe(EXIT.ok);
+    expect(err.join(" ")).toContain("shell.html");
+    files({ "dist/shell.html": "shell", "dist/_redirects": "/* /index.html 200" });
+    expect(await cli(["check"], () => run(null))).not.toBe(EXIT.ok);
+    expect(err.join(" ")).toContain("200 rewrites");
+    files({ "dist/_redirects": "/moved /new 302" });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+  });
+
   it("shows named query audiences without printing SQL or inferring policy from :me", async () => {
     files({
       "kitshn.recipe.ts": recipe(

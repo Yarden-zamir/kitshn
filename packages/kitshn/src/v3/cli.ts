@@ -1,20 +1,12 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
+import { siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import {
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  openAsBlob,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   approvalDecision,
@@ -34,7 +26,7 @@ import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "@kitshn/core/media";
 import { skillText } from "../skill.ts";
-import { isHiddenName } from "@kitshn/core/paths";
+
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
   askLink,
@@ -377,16 +369,6 @@ async function storeValues(
     }
   }
   return { values, secretKeys };
-}
-
-/** The files of a site folder, without dot files (K-805), as paths relative to the folder with `/`. */
-function siteFiles(folder: string): string[] {
-  if (!existsSync(folder)) return fail(`The site folder ${folder} does not exist. Did the build run?`);
-  return readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(folder, join(entry.parentPath, entry.name)).split("\\").join("/"))
-    .filter((path) => !path.split("/").some(isHiddenName))
-    .sort();
 }
 
 const readRepoFile = (dir: string, path: string) => {
@@ -736,6 +718,8 @@ function buildSite(
   const folder = join(dir, site.output);
   const paths = siteFiles(folder);
   if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
+  const issue = siteOutputProblem(folder, paths, site.spa);
+  if (issue) return fail(issue);
   return { folder, paths };
 }
 

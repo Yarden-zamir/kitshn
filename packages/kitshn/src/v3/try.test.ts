@@ -196,6 +196,15 @@ describe("kitshn try: which app runs how", () => {
     return { ok, config, vars, started: fake.started };
   }
 
+  it("fails a missing custom navigation shell before starting Wrangler", async () => {
+    files({ "dist/index.html": "home" });
+    const fake = fakeDeps();
+    await expect(
+      wranglerOf({ site: { output: "dist", spa: { fallback: "shell.html" } } }, {}, fake),
+    ).rejects.toThrow("Missing navigation fallback shell.html");
+    expect(fake.started).toHaveLength(0);
+  });
+
   it("runs the build of a site before it serves the folder, unless --no-build", async () => {
     files({ "dist/index.html": "x" });
     const app: App = { site: { output: "dist", build: "npm run build" } };
