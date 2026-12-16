@@ -2007,8 +2007,8 @@ function CardPanel({
           }).kind !== "deny" &&
           (site && snapshot.reservedSites?.includes(card.id) ? (
             <p className="muted">
-              This Site has no active release. Continue in Activity or deploy to this Card from the original
-              project. A new drop creates another Card.
+              This Site has no active release. Deploy to this Card from the original project. A new drop
+              creates another Card.
             </p>
           ) : site && snapshot.siteReleases[card.id] ? (
             <p className="muted">This site uses releases. Deploy a new release to change its pages.</p>

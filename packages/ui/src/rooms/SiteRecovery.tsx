@@ -7,7 +7,6 @@ import { Button } from "../primitives/Button.tsx";
 import {
   dataOf,
   inspect,
-  missing,
   pendingKey,
   PendingSite,
   resumeSite,
@@ -64,22 +63,22 @@ export function SiteRecovery(props: Props) {
   const { state, reload } = useLoad(
     async () => {
       const query = cardId ? { cardId } : {};
+      let rows: ReleaseProgress[] | undefined;
       if (unlocked.current) {
         try {
-          const rows = dataOf<ReleaseProgress[]>(
+          rows = dataOf<ReleaseProgress[]>(
             await props.plugin("release.inspect", query, null, {
               passkey: true,
               interactive: false,
               silent: true,
             }),
           );
-          return { rows, unknown: cardId ? [] : await localReferences(viewer, rows, checked.current) };
         } catch (e) {
           if (!(e instanceof OpTransportError) || e.status !== 401) throw e;
           unlocked.current = false;
         }
       }
-      const rows = await inspect(props, query);
+      rows ??= await inspect(props, query);
       return { rows, unknown: cardId ? [] : await localReferences(viewer, rows, checked.current) };
     },
     viewer + "/" + cardId,
@@ -179,11 +178,9 @@ function ReleaseRow({
   const map = folder || source === "html" || source === "markdown";
   const stopped = state === "denied" || state === "changed" || state === "expired" || state === "superseded";
   const waiting = !revision && askId && !stopped;
-  const needFiles = (left && left.count > 0) || (map && state === "deploy" && !waiting);
-  const staged = state === "staging";
+  const needFiles = !!left || (map && state === "deploy" && !waiting);
   const routing = state === "routing" || state === "cleanup";
   const renew = state === "expired" && map && !!cardId;
-  const actionable = renew || (!stopped && (map || (routing && source !== "workflow")));
   const [headline, explanation, label] = copy();
   function copy(): [string, string, string] {
     if (review) return ["Review changes", "No changed files have been sent.", ""];
@@ -229,22 +226,14 @@ function ReleaseRow({
         "Open the Ask to review it. Check approval here to continue the same drop.",
         "Check approval",
       ];
-    if (!staged)
+    if (state === "staging" && !left)
       return [
-        "Ready to continue",
-        "The Card is saved. Kitshn checks the original files before uploading.",
-        folder ? "Choose the same folder" : "Choose the same file",
-      ];
-    if (!left)
-      return ["Upload in progress", "Check which files reached storage before continuing.", "Check upload"];
-    if (!left.count)
-      return [
-        "Ready to activate",
-        "All files are present. Activation checks the manifest again.",
-        "Activate Site",
+        "Upload started",
+        "Kitshn will check the upload and activate the Site if all files are present.",
+        "Continue",
       ];
     return [
-      left.count + " of " + row.total + " files missing",
+      left ? left.count + " of " + row.total + " files missing" : "Ready to continue",
       "Kitshn checks the original files and sends only missing ones.",
       folder ? "Choose the same folder" : "Choose the same file",
     ];
@@ -260,15 +249,6 @@ function ReleaseRow({
         done(cardId ? "Deployment cancelled. The Card and staged files remain." : "Deployment cancelled.");
         return;
       }
-      if (staged && !left && cardId && revision) {
-        setLeft(await missing(ops, cardId, revision));
-        return;
-      }
-      if (renew || review) {
-        const result = await reviseSite(ops, row, review);
-        done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
-        return;
-      }
       let pages;
       if (files) {
         const [current] = await inspect(ops, { requestId });
@@ -282,8 +262,14 @@ function ReleaseRow({
         }
         pages = selection.pages;
       }
-      const result = await resumeSite(ops, row, pages);
-      done(result.notice ?? "", result.releaseState === "routing" || result.releaseState === "cleanup");
+      const result = renew || review ? await reviseSite(ops, row, review) : await resumeSite(ops, row, pages);
+      if ("missing" in result && result.missing && state === "staging") {
+        setLeft(result.missing);
+        return;
+      }
+      if (result.releaseState === "routing" || result.releaseState === "cleanup")
+        done(result.releaseState === state ? headline + "." : "", true);
+      else done(result.notice ?? "");
     } catch (e) {
       if (e instanceof PendingSite || renew || review) done(messageOf(e), !renew && !review);
       else setError(messageOf(e));
@@ -325,10 +311,10 @@ function ReleaseRow({
     <article className="recovery-item">
       <div className="recovery-actions">
         {onRelease && <strong>{row.name}</strong>}
-        <Tag tone={stopped ? "coral" : left?.count === 0 ? "green" : "warning"}>{headline}</Tag>
+        <Tag tone={stopped ? "coral" : "warning"}>{headline}</Tag>
       </div>
       <p>{explanation}</p>
-      {left && needFiles && !review && (
+      {left && !review && (
         <details>
           <summary>
             Missing files{left.count > left.files.length ? " (first " + left.files.length + ")" : ""}
@@ -346,6 +332,11 @@ function ReleaseRow({
         <details>
           <summary>Release details</summary>
           <p className="mono">{revision}</p>
+          {!review && cardId && onRelease && (
+            <Button size="sm" onClick={() => onRelease(cardId)}>
+              View release
+            </Button>
+          )}
           {row.routedAt !== null && <p>Route observed {new Date(row.routedAt).toLocaleString()}</p>}
         </details>
       )}
@@ -377,7 +368,7 @@ function ReleaseRow({
             </div>
           </div>
         )}
-        {actionable && !review && (
+        {label && (
           <Button
             size="sm"
             variant="primary"
@@ -405,11 +396,6 @@ function ReleaseRow({
           <a href={"/ask/" + encodeURIComponent(askId)} target="_blank" rel="noreferrer">
             Open Ask ↗
           </a>
-        )}
-        {!review && cardId && onRelease && revision && (
-          <Button size="sm" onClick={() => onRelease(cardId)}>
-            View release
-          </Button>
         )}
         {error && (
           <Button
