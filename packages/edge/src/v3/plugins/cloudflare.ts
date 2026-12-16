@@ -40,7 +40,9 @@ async function envelope<T>(
   }).catch((error: unknown) => {
     throw new CloudflareError(0, `${method} ${path}: no answer from Cloudflare: ${String(error)}`);
   });
-  const text = await response.text();
+  const text = await response.text().catch(() => {
+    throw new CloudflareError(0, `${method} ${path}: interrupted Cloudflare response`);
+  });
   // Some DELETE calls (for example of a Worker custom domain) answer 200 with no body at all.
   if (method === "DELETE" && response.ok && text.trim() === "")
     return { success: true, result: undefined as T };

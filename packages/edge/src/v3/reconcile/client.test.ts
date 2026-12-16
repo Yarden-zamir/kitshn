@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { cloudflareClient, type Api } from "./client.ts";
+import { describe, expect, it, vi } from "vitest";
+import { cloudflareClient, tokenApi, type Api } from "./client.ts";
 import { CfApiError } from "./engine.ts";
 
 function recorder() {
@@ -152,4 +152,21 @@ describe("cloudflareClient", () => {
       ["GET", "/accounts/acct/access/policies?per_page=1000", undefined],
     ]);
   });
+});
+
+it("reports an interrupted response as unknown even after receiving headers", async () => {
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.error(new Error("connection lost"));
+    },
+  });
+  vi.stubGlobal("fetch", async () => new Response(stream, { status: 403 }));
+  try {
+    await expect(tokenApi("test")("POST", "/example")).rejects.toMatchObject({
+      name: "CfApiError",
+      status: 0,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

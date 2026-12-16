@@ -199,6 +199,8 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly maxCalls?: number;
+  /** Persist intent only for a create that has acquired a call slot. */
+  readonly beforeCreate?: (request: CfRequest) => void;
   /** Card ids whose Access applications must end their sessions (K-409 on Wire expiry). */
   readonly revokeCards?: readonly string[];
   /** #348: tunnel ids whose ingress stays as it is in this run (`Plan.heldTunnels`). */
@@ -231,6 +233,7 @@ export async function reconcile({
   client,
   now,
   maxCalls = CALLS_PER_RUN,
+  beforeCreate,
   revokeCards = [],
   heldTunnels = [],
   keptHostnames = [],
@@ -388,11 +391,17 @@ export async function reconcile({
   };
   /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
   const put = async (request: CfRequest, id: string | null) => {
+    const create = () =>
+      call(() => {
+        beforeCreate?.(request);
+        return client.put(request, null);
+      });
+    if (id === null) return create();
     try {
       return await call(() => client.put(request, id));
     } catch (error) {
-      if (id === null || !(error instanceof CfApiError) || error.status !== 404) throw error;
-      return call(() => client.put(request, null));
+      if (!(error instanceof CfApiError) || error.status !== 404) throw error;
+      return create();
     }
   };
   const remove = async (row: Row, applied: Applied) => {

@@ -3,6 +3,7 @@ import { MCP_ACCESS_PATHS as paths } from "../shared/mcp-paths.ts";
 import type { CfObject } from "../db/store.ts";
 import type { mcpInventory } from "./mcp-inventory.ts";
 import {
+  BACKOFF_BASE_MS,
   CALLS_PER_RUN,
   decodeError,
   reconcile,
@@ -320,9 +321,29 @@ function savedAccess(app: CfObject | null, policy: CfObject | null): Simulation[
   return { app: a.id, policy: p.id, host };
 }
 
-// No production caller. A single serialized authority must own provider writes.
+// One instance per Durable Object. Concurrent alarms or settings changes cannot
+// start another write. Return a retry deadline instead of sharing call accounting.
+export function mcpAccessReconciler(store: CfObjectStore) {
+  let running = false;
+  return async (input: Omit<Parameters<typeof reconcileMcpAccess>[0], "store">) => {
+    if (running)
+      return {
+        status: "reconciled" as const,
+        settled: false,
+        calls: 0,
+        nextRetryAt: input.now + BACKOFF_BASE_MS,
+      };
+    running = true;
+    try {
+      return await reconcileMcpAccess({ ...input, store });
+    } finally {
+      running = false;
+    }
+  };
+}
+
 // Recheck local state after listing and debit inventory and effects from one run budget.
-export async function reconcileMcpAccess(input: {
+async function reconcileMcpAccess(input: {
   store: CfObjectStore;
   client: CfApiClient;
   now: number;
@@ -344,6 +365,13 @@ export async function reconcileMcpAccess(input: {
   const active = ownerEnabled && pauseMode !== "lockdown";
   const limit = Math.min(input.budget, CALLS_PER_RUN);
   if (!Number.isSafeInteger(input.budget) || limit < 0) return blocked("invalid call budget");
+  // A change of desired state cancels backoff. Otherwise avoid even an inventory read.
+  const wanted = active && before.settings.adminHost ? desired(before.settings.adminHost) : [];
+  for (const row of [before.app, before.policy]) {
+    const body = wanted.find((object) => object.key === row?.key)?.body ?? null;
+    if (row?.retryAt != null && row.retryAt > input.now && sameJson(row.desired, body))
+      return { status: "reconciled" as const, settled: false, calls: 0, nextRetryAt: row.retryAt };
+  }
   const { inventory, calls } =
     active || applied.app || applied.policy ? await input.inventory(limit) : { inventory: null, calls: 0 };
   if (!Number.isSafeInteger(calls) || calls < 0 || calls > limit)
@@ -357,12 +385,28 @@ export async function reconcileMcpAccess(input: {
     client: input.client,
     desired: plan.objects,
     now: input.now,
-    maxCalls: limit - calls,
+    // Checkpoint the first effect before another can start. The next run re-reads
+    // ownership and settings, including disable and Lockdown during the first call.
+    maxCalls: Math.min(1, limit - calls),
+    beforeCreate(request) {
+      const object = plan.objects.find((item) => item.key === request.key && item.kind === request.kind);
+      if (!object) throw new Error("Missing managed Access plan");
+      store.put({
+        kind: request.kind,
+        key: request.key,
+        desired: object.body,
+        applied: null,
+        error: "Unconfirmed Access creation",
+        retryAt: null,
+      });
+    },
   });
+  const changed = !sameJson(before.settings, input.settings());
+  const deferred = result.calls === 0 && result.nextRetryAt === input.now;
   return {
     status: "reconciled" as const,
     calls: calls + result.calls,
-    settled: result.settled,
-    nextRetryAt: result.nextRetryAt,
+    settled: !changed && result.settled,
+    nextRetryAt: changed ? input.now : deferred ? input.now + BACKOFF_BASE_MS : result.nextRetryAt,
   };
 }

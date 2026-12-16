@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcile } from "./engine.ts";
-import { reconcileMcpAccess, partitionMcpStore, planMcpOAuth, retireMissingMcpRows } from "./mcp-oauth.ts";
+import { mcpAccessReconciler, partitionMcpStore, planMcpOAuth, retireMissingMcpRows } from "./mcp-oauth.ts";
 import { FakeCloudflare, MemoryStore, T0, plan, wire, world } from "./testkit.ts";
 
 const host = "kitshn.example.com";
@@ -455,9 +455,9 @@ function lifecycle() {
   const client = new FakeCloudflare();
   const settings = { adminHost: host, adminId: "admin", ownerEnabled: true, pauseMode: "off" as const };
   let listing = inventory([admin()]);
+  const reconcileMcpAccess = mcpAccessReconciler(store);
   const run = (budget = 40, onList = () => {}, now = T0) =>
     reconcileMcpAccess({
-      store,
       client,
       now,
       budget,
@@ -499,13 +499,17 @@ it("shares the call budget, converges and finishes cleanup after a lost deletion
   expect(client.take()).toEqual(["remove access_app"]);
   client.heal();
   list([], [savedPolicy]);
-  expect(await run()).toMatchObject({ calls: 3, settled: true });
+  expect(await run(40, undefined, T0 + 60000)).toMatchObject({ calls: 3, settled: true });
   expect(client.take()).toEqual(["remove access_policy"]);
   expect(store.rows.size).toBe(0);
 });
 it.each([0, 408, 499, 500])("holds after an unanswered create (%i), including on disable", async (status) => {
   for (const kind of ["access_policy", "access_app"]) {
-    const { run, settings, client, store } = lifecycle();
+    const { run, settings, client, store, list } = lifecycle();
+    if (kind === "access_app") {
+      expect(await run()).toMatchObject({ calls: 3, settled: false });
+      list([admin()], [{ ...policy, id: "access_policy-1" }]);
+    }
     client.fail((call) => call.op === "put" && call.kind === kind, status);
     expect(await run()).toMatchObject({ settled: false });
     client.heal();
@@ -549,10 +553,10 @@ it("respects retry time after a definitive refusal and retries with fresh owners
   expect(await run()).toMatchObject({ calls: 3, settled: false });
   client.heal();
   client.take();
-  expect(await run()).toMatchObject({ calls: 2, settled: false });
+  expect(await run()).toMatchObject({ calls: 0, settled: false });
   expect(client.take()).toEqual([]);
-  expect(await run(40, undefined, T0 + 3600000)).toMatchObject({ calls: 4, settled: true });
-  expect(client.take()).toEqual(["put access_policy", "put access_app"]);
+  expect(await run(40, undefined, T0 + 3600000)).toMatchObject({ calls: 3, settled: false });
+  expect(client.take()).toEqual(["put access_policy"]);
 });
 
 it("holds without enough inventory budget and spends no effects on a listing-only run", async () => {
@@ -560,13 +564,12 @@ it("holds without enough inventory budget and spends no effects on a listing-onl
   for (const limit of [-1, NaN, 0, 1])
     expect(await run(limit)).toMatchObject({ status: "blocked", calls: 0 });
   expect(store.writes).toBe(0);
-  expect(await run(2)).toMatchObject({ calls: 2, settled: false });
+  expect(await run(2)).toMatchObject({ calls: 2, settled: false, nextRetryAt: T0 + 60000 });
   expect(client.calls).toEqual([]);
 });
 it.each([-1, NaN, 3])("holds before effects on invalid inventory accounting %s", async (calls) => {
   const { store, client, settings } = lifecycle();
-  const result = await reconcileMcpAccess({
-    store,
+  const result = await mcpAccessReconciler(store)({
     client,
     settings: () => settings,
     now: T0,
@@ -576,4 +579,61 @@ it.each([-1, NaN, 3])("holds before effects on invalid inventory accounting %s",
   expect(result.status).toBe("blocked");
   expect(store.writes).toBe(0);
   expect(client.calls).toEqual([]);
+});
+
+it.each(["access_policy", "access_app"])(
+  "leaves a durable hold if the Worker stops during %s creation",
+  async (kind) => {
+    const { store, client, run, settings, list } = lifecycle();
+    if (kind === "access_app") {
+      await run(3);
+      list([admin()], [{ ...policy, id: "access_policy-1" }]);
+    }
+    client.put = async () => {
+      throw new Error("simulated Worker shutdown");
+    };
+    await expect(run()).rejects.toThrow("simulated Worker shutdown");
+    const restarted = new MemoryStore([...store.rows.values()]);
+    const fresh = new FakeCloudflare();
+    settings.ownerEnabled = false;
+    const result = await mcpAccessReconciler(restarted)({
+      client: fresh,
+      now: T0 + 3600000,
+      budget: 40,
+      settings: () => settings,
+      inventory: async () => {
+        throw new Error("unexpected inventory");
+      },
+    });
+    expect(result).toMatchObject({ status: "blocked", reason: "unknown applied state" });
+    expect(restarted.writes).toBe(0);
+    expect(fresh.calls).toEqual([]);
+  },
+);
+
+it("replans after disable during policy creation, without making an application", async () => {
+  const { client, settings, list, run } = lifecycle();
+  const put = client.put.bind(client);
+  client.put = async (req, id) => {
+    settings.ownerEnabled = false;
+    return put(req, id);
+  };
+  expect(await run()).toMatchObject({ settled: false, calls: 3 });
+  expect(client.take()).toEqual(["put access_policy"]);
+  list([], [{ ...policy, id: "access_policy-1" }]);
+  expect(await run()).toMatchObject({ settled: true });
+  expect(client.take()).toEqual(["remove access_policy"]);
+});
+
+it("defers overlapping calls and releases ownership after a thrown listing", async () => {
+  const { run, client } = lifecycle();
+  await expect(
+    run(40, () => {
+      throw new Error("listing interrupted");
+    }),
+  ).rejects.toThrow("listing interrupted");
+  const first = run();
+  expect(await run()).toMatchObject({ calls: 0, settled: false, nextRetryAt: T0 + 60000 });
+  expect(await first).toMatchObject({ calls: 3, settled: false });
+  expect(client.take()).toEqual(["put access_policy"]);
 });

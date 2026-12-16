@@ -103,6 +103,9 @@ import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
 import { seesCard } from "../src/v3/kernel/stats.ts";
 import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
+import { sqlCfObjectStore } from "../src/v3/reconcile/client.ts";
+import { mcpAccessReconciler } from "../src/v3/reconcile/mcp-oauth.ts";
+import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
   MACHINE_OFFLINE_GRACE_MS,
@@ -3583,6 +3586,45 @@ describe("plugin ops", () => {
 });
 
 describe("Cloudflare reconciler", () => {
+  it("keeps a pending create in SQLite across reconciler replacement and immediate disable", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (_, state) => {
+      const sql = state.storage.sql;
+      const client = new FakeCloudflare();
+      const host = "kit.example.com";
+      const settings = { adminHost: host, adminId: "admin", ownerEnabled: true, pauseMode: "off" as const };
+      const request = {
+        client,
+        budget: 4,
+        now: Date.now(),
+        settings: () => settings,
+        inventory: async () => ({
+          calls: 2,
+          inventory: {
+            complete: true,
+            fresh: true,
+            listing: {
+              apps: [{ id: "admin", name: "kitshn admin", domain: host, policies: [] }],
+              policies: [],
+            },
+          },
+        }),
+      };
+      const row = () => sqlCfObjectStore(sql).get("access_policy", ":mcp-oauth:bypass");
+      client.put = async () => {
+        expect(row()).toMatchObject({ applied: null, error: "Unconfirmed Access creation" });
+        throw new Error("stopped mid-create");
+      };
+      await expect(mcpAccessReconciler(sqlCfObjectStore(sql))(request)).rejects.toThrow("stopped mid-create");
+      const before = row();
+      settings.ownerEnabled = false;
+      expect(await mcpAccessReconciler(sqlCfObjectStore(sql))(request)).toMatchObject({
+        status: "blocked",
+        calls: 0,
+      });
+      expect(row()).toEqual(before);
+    });
+  });
   it.each(["kit.example.com", "kitshn.account.workers.dev"])(
     "preserves reserved SQLite rows during ordinary reconciliation on %s",
     async (adminHost) => {
