@@ -251,6 +251,9 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
           { recipeKey: service.recipeKey ?? undefined, environment: service.environment ?? undefined },
           entry.env.values,
           { socketDir: appSocketFolder(data, service.cardId), port: service.port },
+          // Host-supervised services already require machine control to run arbitrary commands, so their runtime env
+          // is not restricted by Compose's Docker-CLI variable guard.
+          { validateComposeEnv: false },
         ),
       };
       const child = Bun.spawn([...service.command], {

@@ -516,8 +516,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private offOnce: readonly PluginOff[] = [];
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
-  /** Cooldown per `(cardId, kind, slotId)` so a daemon restart or plugin flap cannot repeat Web Push within 15m. */
-  private readonly issuePushCooldown = new Map<string, number>();
   private backupsOnce: Backups | null | undefined;
   private askKeyOnce: Promise<Uint8Array<ArrayBuffer>> | undefined;
   private secretsKeyOnce: Promise<CryptoKey> | undefined;
@@ -2259,21 +2257,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   const sql = this.ctx.storage.sql;
                   const graph = loadGraph(sql);
                   const now = Date.now();
+                  // Persisted in `plugin_kv` so the 15-minute push cooldown survives DO hibernation.
+                  const cooldownKind = "issue-push-cooldown";
+                  const cooldownKey = "all";
+                  const rawBlob = store.getPluginKv(sql, cooldownKind, cooldownKey);
+                  const cooldown: Record<string, number> = {};
+                  if (rawBlob !== null) {
+                    try {
+                      const parsed = JSON.parse(new TextDecoder().decode(rawBlob)) as Record<string, unknown>;
+                      for (const [k, v] of Object.entries(parsed)) {
+                        if (typeof v === "number" && v > now) cooldown[k] = v;
+                      }
+                    } catch {
+                      // Ignore malformed cooldown row.
+                    }
+                  }
+                  let dirty = false;
                   // K-406: share one target subrequest budget across every card of a single daemon report/sync.
                   const budget = { remaining: 40 };
-                  for (const [key, until] of this.issuePushCooldown)
-                    if (until <= now) this.issuePushCooldown.delete(key);
                   for (const { cardId, added } of entries) {
                     if (budget.remaining <= 0) break;
                     const fresh = added.filter((issue) => {
                       const key = `${cardId}\u0000${issue.kind}\u0000${issue.slotId ?? ""}`;
-                      const until = this.issuePushCooldown.get(key) ?? 0;
-                      if (until > now) return false;
-                      this.issuePushCooldown.set(key, now + 15 * 60_000);
-                      return true;
+                      return (cooldown[key] ?? 0) <= now;
                     });
                     if (fresh.length === 0) continue;
-                    await notifyCardIssues(
+                    const pushed = await notifyCardIssues(
                       sql,
                       graph,
                       cardId,
@@ -2281,6 +2290,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                       now,
                       (batch, options) => this.deliverPush(batch.targets, batch.message, options),
                       budget,
+                    );
+                    if (pushed > 0) {
+                      for (const issue of fresh) {
+                        cooldown[`${cardId}\u0000${issue.kind}\u0000${issue.slotId ?? ""}`] =
+                          now + 15 * 60_000;
+                      }
+                      dirty = true;
+                    }
+                  }
+                  if (dirty) {
+                    store.putPluginKv(
+                      sql,
+                      cooldownKind,
+                      cooldownKey,
+                      new TextEncoder().encode(JSON.stringify(cooldown)).buffer as ArrayBuffer,
                     );
                   }
                 });

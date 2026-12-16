@@ -464,22 +464,40 @@ describe("plugins.sock card-issue", () => {
     });
     onTestFinished(() => store.stop());
 
-    // During startup grace before any plugin reports, syncSnapshot returns null (avoiding empty wipe on restart).
+    // During startup grace before the grace window ends, syncSnapshot returns null (avoiding empty wipe on restart).
     expect(store.syncSnapshot()).toBeNull();
 
-    // Two plugins report on the same card: neither clobbers the other, and `since: 0` is clamped to daemon first-seen.
-    store.report("p1", CARD, [{ kind: "accounts.error", severity: "warning", slotId: "claude", since: 0 }]);
+    // Two plugins report on the same card: neither clobbers the other.
+    // Transient warnings clamp `since: 0` to daemon first-seen; non-transient issues preserve their true `since`.
+    store.report("p1", CARD, [
+      { kind: "accounts.error", severity: "warning", slotId: "claude", since: 0 },
+      { kind: "accounts.logged_out", severity: "warning", slotId: "codex", since: 500_000 },
+    ]);
     expect(sent.at(-1)?.issues).toEqual([
       { kind: "accounts.error", severity: "warning", slotId: "claude", since: 1_000_000 },
+      { kind: "accounts.logged_out", severity: "warning", slotId: "codex", since: 500_000 },
     ]);
     store.report("p2", CARD, [{ kind: "p2.disk_low", severity: "warning", since: 999_000 }]);
-    expect(sent.at(-1)?.issues.map((each) => each.kind)).toEqual(["accounts.error", "p2.disk_low"]);
+    expect(sent.at(-1)?.issues.map((each) => each.kind)).toEqual([
+      "accounts.error",
+      "accounts.logged_out",
+      "p2.disk_low",
+    ]);
+
+    // Startup sync MUST still fire after startupGraceMs even though p1 and p2 reported during grace, so stale issues
+    // on other cards whose plugins never re-reported are reconciled.
+    await until(() => syncs.length > 0, "startup sync despite early report");
+    expect(Object.keys(syncs[0]!)).toEqual([CARD]);
 
     // After debounceMs elapses, the daemon flushes the transient warning automatically even if p1 stays silent.
     const beforeFlush = sent.length;
     now += 40;
     await until(() => sent.length > beforeFlush, "debounce flush");
-    expect(sent.at(-1)?.issues.map((each) => each.kind)).toEqual(["accounts.error", "p2.disk_low"]);
+    expect(sent.at(-1)?.issues.map((each) => each.kind)).toEqual([
+      "accounts.error",
+      "accounts.logged_out",
+      "p2.disk_low",
+    ]);
 
     // Closing p1 clears only p1's issues; p2's stay intact.
     store.pluginClosed("p1");
@@ -491,14 +509,15 @@ describe("plugins.sock card-issue", () => {
     expect(store.syncSnapshot()).toEqual({});
 
     // A fresh store with no reports fires onSync once startupGraceMs elapses.
+    const quietSyncs: Array<Readonly<Record<string, readonly CardIssue[]>>> = [];
     const quiet = new CardIssueStore({
       onCardIssue: () => {},
-      onSync: (cards) => syncs.push(cards),
+      onSync: (cards) => quietSyncs.push(cards),
       now: () => now,
       startupGraceMs: 25,
     });
     onTestFinished(() => quiet.stop());
-    await until(() => syncs.length > 0, "startup sync");
-    expect(syncs[0]).toEqual({});
+    await until(() => quietSyncs.length > 0, "startup sync");
+    expect(quietSyncs[0]).toEqual({});
   });
 });

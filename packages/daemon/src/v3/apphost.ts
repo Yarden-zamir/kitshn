@@ -7,13 +7,19 @@ import type { CardId } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readlinkSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { Agent } from "node:http";
+import { connect, type Socket } from "node:net";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { AccessTable } from "./grants.ts";
 import { composeEnvProblem } from "./protocol.ts";
@@ -106,6 +112,126 @@ export function safeUnixSocketPath(socketPath: string): string | null {
   }
 }
 
+/** Linux `O_PATH` (identical 0o10000000 / 0x200000 on x86_64 and arm64) pins a socket inode without opening it. */
+const LINUX_O_PATH = 0x200000;
+
+let darwinPeerPathLoader: Promise<((fd: number) => string | null) | null> | null = null;
+
+/** Lazy macOS `getpeername(2)` reader: returns the listening socket's bound `sun_path` before any byte is written. */
+function loadDarwinPeerPath(): Promise<((fd: number) => string | null) | null> {
+  if (darwinPeerPathLoader !== null) return darwinPeerPathLoader;
+  darwinPeerPathLoader = (async () => {
+    if (process.platform !== "darwin") return null;
+    try {
+      const { dlopen, FFIType, ptr } = await import("bun:ffi");
+      const lib = dlopen("libSystem.B.dylib", {
+        getpeername: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      });
+      return (fd: number): string | null => {
+        const buf = new Uint8Array(128);
+        const len = new Uint32Array([buf.length]);
+        if (lib.symbols.getpeername(fd, ptr(buf), ptr(len)) !== 0 || len[0]! <= 2) return null;
+        // On macOS `sockaddr_un` is `{ uint8_t sun_len; sa_family_t sun_family; char sun_path[104]; }`.
+        const raw = new TextDecoder().decode(buf.subarray(2, len[0]!));
+        const nul = raw.indexOf("\0");
+        return nul >= 0 ? raw.slice(0, nul) : raw;
+      };
+    } catch {
+      return null;
+    }
+  })();
+  return darwinPeerPathLoader;
+}
+
+/**
+ * K-818: connects to an app's Unix domain socket without symlink TOCTOU races.
+ * - On Linux, opens the verified socket with `O_PATH | O_NOFOLLOW`, verifies `fstat(fd).isSocket()`, and connects to
+ *   `/proc/self/fd/<fd>` so an unlink+symlink swap after `lstat` cannot redirect the connect.
+ * - On macOS, connects to the verified path and verifies the connected peer's bound `sun_path` via `getpeername(2)`
+ *   before resolving (before any byte is written), destroying the socket immediately if a symlink swap escaped the
+ *   app's socket folder.
+ */
+export async function connectSafeUnixSocket(socketPath: string): Promise<Socket> {
+  const verified = safeUnixSocketPath(socketPath);
+  if (verified === null) throw new Error("socket is missing or leaves its socket folder");
+  const folder = realpathSync(dirname(socketPath));
+
+  if (process.platform === "linux") {
+    const fd = openSync(verified, LINUX_O_PATH | constants.O_NOFOLLOW);
+    let closed = false;
+    const closeFd = () => {
+      if (closed) return;
+      closed = true;
+      try {
+        closeSync(fd);
+      } catch {
+        // Already closed.
+      }
+    };
+    try {
+      if (!fstatSync(fd).isSocket()) {
+        closeFd();
+        throw new Error("pinned path is not a Unix socket");
+      }
+      return await new Promise<Socket>((resolveSocket, rejectSocket) => {
+        const sock = connect({ path: `/proc/self/fd/${fd}` });
+        const onError = (error: Error) => {
+          closeFd();
+          rejectSocket(error);
+        };
+        sock.once("error", onError);
+        sock.once("connect", () => {
+          sock.removeListener("error", onError);
+          closeFd();
+          resolveSocket(sock);
+        });
+      });
+    } catch (error) {
+      closeFd();
+      throw error;
+    }
+  }
+
+  const peerPathOf = process.platform === "darwin" ? await loadDarwinPeerPath() : null;
+  return await new Promise<Socket>((resolveSocket, rejectSocket) => {
+    const sock = connect({ path: verified });
+    const onError = (error: Error) => rejectSocket(error);
+    sock.once("error", onError);
+    sock.once("connect", () => {
+      sock.removeListener("error", onError);
+      if (process.platform === "darwin") {
+        const fd = (sock as unknown as { _handle?: { fd?: number } })._handle?.fd;
+        const peer = typeof fd === "number" && fd >= 0 && peerPathOf !== null ? peerPathOf(fd) : null;
+        if (peer === null || !peer.startsWith("/")) {
+          sock.destroy();
+          rejectSocket(new Error("could not verify Unix socket peer path"));
+          return;
+        }
+        try {
+          const norm = join(realpathSync(dirname(peer)), basename(peer));
+          if (!norm.startsWith(folder + sep)) {
+            sock.destroy();
+            rejectSocket(new Error("Unix socket peer escaped its socket folder"));
+            return;
+          }
+        } catch {
+          sock.destroy();
+          rejectSocket(new Error("Unix socket peer path could not be resolved"));
+          return;
+        }
+      }
+      resolveSocket(sock);
+    });
+  });
+}
+
+/** One-shot `http.Agent` that hands `http.request` an already-connected, verified Unix socket. */
+export function safeUnixAgent(socket: Socket): Agent {
+  const agent = new Agent({ keepAlive: false });
+  (agent as unknown as { createConnection: () => Socket }).createConnection = () => socket;
+  return agent;
+}
+
 /**
  * K-822: the variables of an app: its Access values, its own `env`, then the kitshn values, which win over `env`. The
  * Access values come from the table that the Worker pushes, so each start reads the current ones. The socket folder and
@@ -118,10 +244,13 @@ export function appEnv(
   recipe: { readonly recipeKey?: string | undefined; readonly environment?: string | undefined },
   env: Readonly<Record<string, string>>,
   slot: { readonly socketDir: string; readonly port: number | null },
+  options: { readonly validateComposeEnv?: boolean } = {},
 ): Record<string, string> {
-  for (const name of Object.keys(env)) {
-    const problem = composeEnvProblem(name);
-    if (problem !== null) throw new Error(`env.${name}: ${problem}.`);
+  if (options.validateComposeEnv !== false) {
+    for (const name of Object.keys(env)) {
+      const problem = composeEnvProblem(name);
+      if (problem !== null) throw new Error(`env.${name}: ${problem}.`);
+    }
   }
   const teamDomain = access?.teamDomain ?? null;
   const audiences = access?.audiences(cardId) ?? [];

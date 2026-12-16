@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { APP_EVENT_BODY_MAX_BYTES, APP_EVENT_BURST, APP_EVENT_REFILL_MS, AppEvents } from "./app-events.ts";
-import { meshSocketFolder, meshSocketOf, safeUnixSocketPath } from "./apphost.ts";
+import { connectSafeUnixSocket, meshSocketFolder, meshSocketOf, safeUnixSocketPath } from "./apphost.ts";
 import { GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable, peerTarget } from "./link.ts";
 import { OpRefused } from "./machine-ops.ts";
@@ -749,7 +749,7 @@ describe("the own mesh socket of a card", () => {
     expect(await post("app.kitshn.localhost")).toBe(403);
   });
 
-  it("refuses symlinked Unix sockets escaping the app socket directory and ignores inode-0 /proc/net/tcp rows", () => {
+  it("refuses symlinked Unix sockets escaping the app socket directory (including at connect time) and ignores inode-0 /proc/net/tcp rows", async () => {
     const dir = tempFolder();
     const appDir = join(dir, "s");
     const slotDir = join(appDir, "a");
@@ -773,6 +773,10 @@ describe("the own mesh socket of a card", () => {
     expect(safeUnixSocketPath(realSock)).toBeTruthy();
     expect(safeUnixSocketPath(inFolderLink)).toBeTruthy();
     expect(safeUnixSocketPath(escapingLink)).toBeNull();
+
+    const verifiedSock = await connectSafeUnixSocket(inFolderLink);
+    verifiedSock.destroy();
+    await expect(connectSafeUnixSocket(escapingLink)).rejects.toThrow();
 
     // /proc/net/tcp rows with inode 0 (e.g. TIME_WAIT / half-closed / kernel orphan) are ignored.
     const table = [

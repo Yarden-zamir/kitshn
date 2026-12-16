@@ -1,7 +1,9 @@
-import { describe, expect, it, onTestFinished } from "vitest";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { connect } from "node:net";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
-import { C } from "./testkit.ts";
+import { C, tempFolder } from "./testkit.ts";
 
 /** A free TCP port of loopback. */
 async function freePort(): Promise<number> {
@@ -166,5 +168,61 @@ describe("LAN doors", () => {
       { cardId: C("b"), port: one, problem: null },
     ]);
     expect(await ask(one, "hi")).toBe("card got hi");
+  });
+
+  it("forwards a valid in-folder Unix socket and refuses an escaping Unix socket symlink (K-818)", async () => {
+    const dir = tempFolder();
+    const appDir = join(dir, "s");
+    const slotDir = join(appDir, "a");
+    const outsideDir = join(dir, "outside");
+    mkdirSync(slotDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    let outsideHits = 0;
+    const outsideSock = join(outsideDir, "secret.sock");
+    const outside = Bun.listen({
+      unix: outsideSock,
+      socket: {
+        data(socket) {
+          outsideHits += 1;
+          socket.write("SECRET");
+        },
+      },
+    });
+    onTestFinished(() => outside.stop(true));
+
+    const appSock = join(slotDir, "default.sock");
+    const app = Bun.listen({
+      unix: appSock,
+      socket: { data: (socket, data) => void socket.write(`unix got ${data.toString()}`) },
+    });
+    onTestFinished(() => app.stop(true));
+
+    const validLink = join(appDir, "valid.sock");
+    symlinkSync(join("a", "default.sock"), validLink);
+    const escapedLink = join(appDir, "escaped.sock");
+    symlinkSync(outsideSock, escapedLink);
+
+    const doors = new LanDoors({
+      host: "127.0.0.1",
+      log: () => {},
+      localService: (cardId) =>
+        cardId === "good"
+          ? { kind: "unix", path: validLink }
+          : cardId === "evil"
+            ? { kind: "unix", path: escapedLink }
+            : null,
+    });
+    onTestFinished(() => doors.stop());
+    const [goodPort, evilPort] = [await freePort(), await freePort()];
+    await doors.sync(
+      new Map([
+        [C("good"), goodPort],
+        [C("evil"), evilPort],
+      ]),
+    );
+    expect(await ask(goodPort, "hi")).toBe("unix got hi");
+    expect(await ask(evilPort, "hi")).toBe("");
+    expect(outsideHits).toBe(0);
   });
 });

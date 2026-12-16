@@ -544,21 +544,51 @@ export function actionEnvProblem(name: string): string | null {
   return host ? `an Action may not set ${name}, which changes how the machine runs programs` : null;
 }
 
-const WINDOWS_HOST_ENV = new Set(["PATHEXT", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]);
+/**
+ * Host-execution and Docker CLI variables that a Compose deploy may not set in its top-level `env`, because the daemon
+ * passes those variables into `docker compose` on the host. Ordinary app runtime variables (`NODE_ENV`,
+ * `NODE_EXTRA_CA_CERTS`, `PYTHONUNBUFFERED`, `GIT_SHA`, `HTTP_PROXY`, `NO_PROXY`, `TMPDIR`, `SSL_CERT_FILE`) stay
+ * allowed so apps do not break.
+ */
+const COMPOSE_HOST_ENV = {
+  names: new Set([
+    "PATH",
+    "HOME",
+    "SHELL",
+    "ENV",
+    "BASH_ENV",
+    "ZDOTDIR",
+    "IFS",
+    "FPATH",
+    "CDPATH",
+    "GCONV_PATH",
+    "LOCPATH",
+    "HOSTALIASES",
+    "NODE_OPTIONS",
+    "PATHEXT",
+    "COMSPEC",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "WINDIR",
+  ]),
+  prefixes: ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "BUILDX_", "BUILDKIT_", "XDG_", "SSH_"] as const,
+} as const;
 
 /**
- * Why a Compose or service app deploy may not set the variable `name` (K-818), or null when it may. The app env passes
- * into `docker compose` and host supervision, so host-execution variables (`PATH`, `DOCKER_*`, `COMPOSE_*`, `HOME`,
- * `LD_*`, `*_PROXY`, etc.) are refused; `NODE_ENV` is allowed because Node apps routinely set it and `docker` ignores it.
+ * Why a Compose deploy may not set the variable `name` (K-818), or null when it may. Refuses variables that change how
+ * the host runs `docker compose` (`PATH`, `HOME`, `DOCKER_*`, `COMPOSE_*`, `BUILDX_*`, `BUILDKIT_*`, `LD_*`, `DYLD_*`,
+ * `XDG_*`, `SSH_*`, `NODE_OPTIONS`, and Windows execution vars) while allowing normal app variables.
  */
 export function composeEnvProblem(name: string): string | null {
   if (!ENV_NAME.test(name)) return `the variable name ${JSON.stringify(name)} is not a plain name`;
   const upper = name.toUpperCase();
-  if (upper === "NODE_ENV") return null;
-  if (WINDOWS_HOST_ENV.has(upper))
-    return `an app may not set ${name}, which changes how the machine runs programs`;
-  const problem = actionEnvProblem(name);
-  return problem === null ? null : problem.replace(/^an Action /, "an app ");
+  const blocked =
+    COMPOSE_HOST_ENV.names.has(upper) || COMPOSE_HOST_ENV.prefixes.some((prefix) => upper.startsWith(prefix));
+  return blocked
+    ? `a Compose deploy may not set ${name}, which changes how the machine runs Docker or programs`
+    : null;
 }
 
 /** How the end of a process reads: an exit code, or the signal that ended it (`code` null). */

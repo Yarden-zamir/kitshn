@@ -10,6 +10,7 @@
 // rollback (compose-release.ts), and checks the bind and file sources again right before `up`.
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { Parser, parseAllDocuments, visit } from "yaml";
 
 /** The name of kitshn's own proxy sidecar (compose-release.ts). No app service, alias or container may take it. */
 export const MESH_SIDECAR = "kitshn-mesh";
@@ -295,18 +296,11 @@ export function fileSources(config: unknown): Array<string> {
   );
 }
 
-/**
- * K-818: bind and file sources under a writable bind source of the same app (or of a currently running release of the
- * app in `extraWritable`), after symlinks. Docker follows symlinks at each container start, so through the outer bind
- * the app can turn the inner source into a link to any host path, and a restart or next release mounts that path. The
- * same path twice is fine: no container can replace the root of its own mount.
- */
-export function nestedSources(
-  rawConfig: unknown,
+function nestedSourcesUnescaped(
+  config: unknown,
   real: (path: string) => string,
   extraWritable: readonly string[] = [],
 ): Array<string> {
-  const config = unescapeComposeConfig(rawConfig);
   const writable = [
     ...Object.values(record(record(config)["services"])).flatMap((service) =>
       list(record(service)["volumes"]).flatMap((volume) => {
@@ -325,17 +319,25 @@ export function nestedSources(
 }
 
 /**
- * K-818: the bind and file sources that need an allowance: one out of the app's folders after symlinks, one that is a
- * link inside them, which the app can re-point before a restart, and one under a writable bind. The daemon checks them
- * with the config, and again right before `up` (`realpathOnDisk` refuses a dangling link).
+ * K-818: bind and file sources under a writable bind source of the same app (or of a currently running release of the
+ * app in `extraWritable`), after symlinks. Docker follows symlinks at each container start, so through the outer bind
+ * the app can turn the inner source into a link to any host path, and a restart or next release mounts that path. The
+ * same path twice is fine: no container can replace the root of its own mount.
  */
-export function sourceRisks(
+export function nestedSources(
   rawConfig: unknown,
+  real: (path: string) => string,
+  extraWritable: readonly string[] = [],
+): Array<string> {
+  return nestedSourcesUnescaped(unescapeComposeConfig(rawConfig), real, extraWritable);
+}
+
+function sourceRisksUnescaped(
+  config: unknown,
   roots: readonly string[],
   real: (path: string) => string,
   extraWritable: readonly string[] = [],
 ): Array<string> {
-  const config = unescapeComposeConfig(rawConfig);
   const realRoots = roots.map(real);
   const inside = (path: string) => realRoots.some((root) => under(real(path), root));
   const link = (path: string) => {
@@ -355,9 +357,23 @@ export function sourceRisks(
       ...binds.filter((path) => !inside(path)).map((path) => `bind:${resolve(path)}`),
       ...files.filter((path) => !inside(path)).map((path) => `file:${resolve(path)}`),
       ...[...binds, ...files].filter(link).map((path) => `link:${resolve(path)}`),
-      ...nestedSources(config, real, extraWritable).map((path) => `nested:${resolve(path)}`),
+      ...nestedSourcesUnescaped(config, real, extraWritable).map((path) => `nested:${resolve(path)}`),
     ]),
   ].sort();
+}
+
+/**
+ * K-818: the bind and file sources that need an allowance: one out of the app's folders after symlinks, one that is a
+ * link inside them, which the app can re-point before a restart, and one under a writable bind. The daemon checks them
+ * with the config, and again right before `up` (`realpathOnDisk` refuses a dangling link).
+ */
+export function sourceRisks(
+  rawConfig: unknown,
+  roots: readonly string[],
+  real: (path: string) => string,
+  extraWritable: readonly string[] = [],
+): Array<string> {
+  return sourceRisksUnescaped(unescapeComposeConfig(rawConfig), roots, real, extraWritable);
 }
 
 /** The value of a key as a risk string: `<key>:<value>` per value of a list, `<key>` for anything else. */
@@ -423,7 +439,9 @@ export function composeRisks(
   } = {},
 ): Array<string> {
   const config = unescapeComposeConfig(rawConfig);
-  const risks = new Set<string>(sourceRisks(config, options.bindRoots ?? roots, real, options.extraWritable));
+  const risks = new Set<string>(
+    sourceRisksUnescaped(config, options.bindRoots ?? roots, real, options.extraWritable),
+  );
   // Compose names build inputs relative to the project, which is the source.
   const fromSource = (path: string) => (isAbsolute(path) ? path : join(roots[0], path));
   const inSource = (path: string) => under(real(fromSource(path)), real(roots[0]));
@@ -456,13 +474,16 @@ export function composeRisks(
       });
     };
     if (s["build"] !== undefined && s["image"] !== undefined && !own(s["image"])) risks.add("image");
-    // K-818: never let an app reference another card's kept release image (`kitshn-rel/<other>`) even without `build`.
-    if (
-      typeof s["image"] === "string" &&
-      s["image"].startsWith("kitshn-rel/") &&
-      !projects.some((each) => (s["image"] as string).startsWith(`kitshn-rel/${each}:`))
-    )
-      risks.add("image");
+    // K-818: never let an app reference another card's kept release image (`kitshn-rel/<other>` or
+    // `docker.io/kitshn-rel/<other>`, which Docker resolves identically) even without `build`.
+    if (typeof s["image"] === "string") {
+      const normalized = stripDefaultRegistry(s["image"]).toLowerCase();
+      if (
+        normalized.startsWith("kitshn-rel/") &&
+        !projects.some((each) => normalized.startsWith(`kitshn-rel/${each.toLowerCase()}:`))
+      )
+        risks.add("image");
+    }
     if (s["container_name"] !== undefined && !ownNames.includes(String(s["container_name"])))
       risks.add("container_name");
     if ([s["labels"], record(s["build"])["labels"], record(s["deploy"])["labels"]].some(composeLabel))
@@ -547,54 +568,65 @@ export function composeRisks(
   return [...risks].sort();
 }
 
+/** Strips Docker's default registry prefixes (`docker.io/`, `index.docker.io/`, `registry-1.docker.io/`). */
+function stripDefaultRegistry(image: string): string {
+  const lower = image.toLowerCase();
+  for (const prefix of ["docker.io/", "index.docker.io/", "registry-1.docker.io/"]) {
+    if (lower.startsWith(prefix)) return image.slice(prefix.length);
+  }
+  return image;
+}
+
 /**
- * K-818: rejects explicit YAML directives (`%YAML`, `%TAG`) and explicit YAML tags (`!!binary`, `!!merge`, `!reset`,
- * `!override`, `!<...>`) outside quoted strings, comments and block scalars. Compose interprets tags such as
- * `!!binary aW5jbHVkZQ==:` or `!!merge` differently from Bun.YAML, which would hide `include` or `extends`.
+ * K-818: parses the raw Compose YAML with a full YAML 1.2 CST/AST parser and refuses multi-document files, parse
+ * errors, YAML directives (`%YAML`, `%TAG`), and any explicit YAML tag (`!!binary`, `!!merge`, `!reset`, `!override`,
+ * `!<...>`, etc.). Compose (Go yaml.v3) interprets tags such as `!!binary aW5jbHVkZQ==:` differently from `Bun.YAML`,
+ * which would hide `include` or `extends`. Plain scalars containing `!` (such as `command: test ! -f /x`) carry no
+ * YAML tag token and pass cleanly.
  */
 export function yamlTagOrDirectiveProblem(text: string): string | null {
-  const lines = text.split(/\r?\n/);
-  let blockIndent: number | null = null;
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    const indent = rawLine.length - rawLine.trimStart().length;
-    if (blockIndent !== null) {
-      if (trimmed === "" || indent > blockIndent) continue;
-      blockIndent = null;
+  let hasTagToken = false;
+  const walkCst = (node: unknown): void => {
+    if (hasTagToken || node === null || typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    if (rec["type"] === "tag") {
+      hasTagToken = true;
+      return;
     }
-    if (trimmed === "" || trimmed.startsWith("#")) continue;
-    if (trimmed.startsWith("%")) return "a Compose file may not use YAML directives (K-818)";
-    let quote: "'" | '"' | null = null;
-    for (let i = 0; i < rawLine.length; i++) {
-      const ch = rawLine[i]!;
-      if (quote === "'") {
-        if (ch === "'" && rawLine[i + 1] === "'") i += 1;
-        else if (ch === "'") quote = null;
-        continue;
-      }
-      if (quote === '"') {
-        if (ch === "\\") i += 1;
-        else if (ch === '"') quote = null;
-        continue;
-      }
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        continue;
-      }
-      if (ch === "#" && (i === 0 || /\s/.test(rawLine[i - 1]!))) break;
-      if (
-        (ch === "|" || ch === ">") &&
-        (i === 0 || /[\s:[,]/.test(rawLine[i - 1]!)) &&
-        /^[+-]?\d*(\s+#.*)?$/.test(rawLine.slice(i + 1))
-      ) {
-        blockIndent = indent;
-        break;
-      }
-      if (ch === "!" && (i === 0 || /[\s:[{,]/.test(rawLine[i - 1]!))) {
-        return "a Compose file may not use explicit YAML tags such as !!binary, !!merge, !reset or !override (K-818)";
+    for (const value of Object.values(rec)) {
+      if (Array.isArray(value)) {
+        for (const item of value) walkCst(item);
+      } else if (value !== null && typeof value === "object") {
+        walkCst(value);
       }
     }
+  };
+  for (const token of new Parser().parse(text)) {
+    if (token.type === "directive") return "a Compose file may not use YAML directives (K-818)";
+    walkCst(token);
   }
+  if (hasTagToken)
+    return "a Compose file may not use explicit YAML tags such as !!binary, !!merge, !reset or !override (K-818)";
+  const docs = parseAllDocuments(text, { strict: true });
+  if (docs.length !== 1) return "a Compose file must be one YAML document (K-818)";
+  const doc = docs[0]!;
+  if (doc.errors.length > 0) return `the Compose file is no valid YAML: ${doc.errors[0]!.message}`;
+  if (doc.directives.yaml.explicit) return "a Compose file may not use YAML directives (K-818)";
+  let astTag: string | null = null;
+  visit(doc, (_key, node) => {
+    if (
+      node !== null &&
+      typeof node === "object" &&
+      "tag" in node &&
+      typeof node.tag === "string" &&
+      node.tag !== ""
+    ) {
+      astTag = node.tag;
+      return visit.BREAK;
+    }
+  });
+  if (astTag !== null)
+    return "a Compose file may not use explicit YAML tags such as !!binary, !!merge, !reset or !override (K-818)";
   return null;
 }
 

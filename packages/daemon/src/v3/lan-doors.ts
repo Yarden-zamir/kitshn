@@ -5,6 +5,7 @@
 // lan place, `everyone` means everyone who reaches the LAN.
 import { type Server, type Socket, connect, createServer } from "node:net";
 import type { CardId } from "@kitshn/core/client";
+import { connectSafeUnixSocket } from "./apphost.ts";
 import type { Service } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -124,20 +125,30 @@ export class LanDoors {
       client.end();
       return;
     }
-    const upstream =
-      service.kind === "unix"
-        ? connect({ path: service.path })
-        : connect({ host: "127.0.0.1", port: service.port });
-    const close = () => {
-      upstream.destroy();
-      client.destroy();
+    const wire = (upstream: Socket) => {
+      if (client.destroyed) {
+        upstream.destroy();
+        return;
+      }
+      const close = () => {
+        upstream.destroy();
+        client.destroy();
+      };
+      upstream.on("error", close);
+      client.on("error", close);
+      upstream.on("close", () => client.destroy());
+      client.on("close", () => upstream.destroy());
+      client.pipe(upstream);
+      upstream.pipe(client);
+      client.resume();
     };
-    upstream.on("error", close);
-    client.on("error", close);
-    upstream.on("close", () => client.destroy());
-    client.on("close", () => upstream.destroy());
-    client.pipe(upstream);
-    upstream.pipe(client);
+    if (service.kind === "unix") {
+      client.pause();
+      client.on("error", () => client.destroy());
+      void connectSafeUnixSocket(service.path).then(wire, () => client.end());
+      return;
+    }
+    wire(connect({ host: "127.0.0.1", port: service.port }));
   }
 }
 

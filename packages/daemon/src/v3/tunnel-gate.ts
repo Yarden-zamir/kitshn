@@ -3,7 +3,7 @@ import { createServer, request, type IncomingMessage, type ServerResponse } from
 import { connect, type Socket } from "node:net";
 import { jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
-import { safeUnixSocketPath } from "./apphost.ts";
+import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import {
   type AccessTable,
   type GrantTable,
@@ -144,16 +144,20 @@ export async function tunnelGate(
       res.end();
       return;
     }
-    const socketPath = service.kind === "unix" ? safeUnixSocketPath(service.path) : null;
-    if (service.kind === "unix" && socketPath === null) {
-      res.writeHead(502);
-      res.end();
-      return;
+    let unixSocket: Socket | null = null;
+    if (service.kind === "unix") {
+      try {
+        unixSocket = await connectSafeUnixSocket(service.path);
+      } catch {
+        res.writeHead(502);
+        res.end();
+        return;
+      }
     }
     const upstream = request(
       {
-        ...(socketPath !== null
-          ? { socketPath }
+        ...(unixSocket !== null
+          ? { agent: safeUnixAgent(unixSocket) }
           : { host: "127.0.0.1", port: (service as { port: number }).port }),
         method: req.method,
         path: req.url,
@@ -166,34 +170,43 @@ export async function tunnelGate(
       },
     );
     upstream.on("error", () => {
+      unixSocket?.destroy();
       if (res.headersSent) res.destroy();
       else {
         res.writeHead(502);
         res.end();
       }
     });
-    res.once("close", () => upstream.destroy());
+    res.once("close", () => {
+      upstream.destroy();
+      unixSocket?.destroy();
+    });
     req.pipe(upstream);
   };
   const server = createServer((req, res) => void forward(req, res).catch(() => res.destroy()));
   server.on("upgrade", (req: IncomingMessage, client: Socket, head: Buffer) => {
     client.on("error", () => client.destroy());
     void authorize(req)
-      .then((service) => {
+      .then(async (service) => {
         if (!service || client.destroyed) {
           client.destroy();
           return;
         }
-        const socketPath = service.kind === "unix" ? safeUnixSocketPath(service.path) : null;
-        if (service.kind === "unix" && socketPath === null) {
-          client.destroy();
-          return;
+        let upstream: Socket;
+        if (service.kind === "unix") {
+          try {
+            upstream = await connectSafeUnixSocket(service.path);
+          } catch {
+            client.destroy();
+            return;
+          }
+          if (client.destroyed) {
+            upstream.destroy();
+            return;
+          }
+        } else {
+          upstream = connect({ host: "127.0.0.1", port: service.port });
         }
-        const upstream = connect(
-          socketPath !== null
-            ? { path: socketPath }
-            : { host: "127.0.0.1", port: (service as { port: number }).port },
-        );
         upstream.on("error", () => client.destroy());
         upstream.on("close", () => client.destroy());
         client.once("close", () => upstream.destroy());

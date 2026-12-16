@@ -19,7 +19,9 @@ import {
   MESH_CONTAINER_DIR,
   MESH_CONTAINER_SOCKET,
   appFolderOf,
+  connectSafeUnixSocket,
   prepareMeshFolder,
+  safeUnixAgent,
 } from "../apphost.ts";
 import {
   DEPLOY_SLOTS,
@@ -450,11 +452,50 @@ export async function freePort(): Promise<number> {
 export type Target = { readonly unix: string } | { readonly port: number };
 
 /** One probe: an HTTP GET that answers 200 to 399 when `path` is set, else a connection that opens. */
-function probe(target: Target, path: string | undefined, timeoutMs: number): Promise<boolean> {
-  return new Promise((resolve) => {
+async function probe(target: Target, path: string | undefined, timeoutMs: number): Promise<boolean> {
+  if ("unix" in target) {
+    let socket: Socket;
+    try {
+      socket = await Promise.race([
+        connectSafeUnixSocket(target.unix),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), timeoutMs)),
+      ]);
+    } catch {
+      return false;
+    }
     if (path === undefined) {
-      const socket =
-        "unix" in target ? connect({ path: target.unix }) : connect({ host: "127.0.0.1", port: target.port });
+      socket.destroy();
+      return true;
+    }
+    return await new Promise<boolean>((resolve) => {
+      const call = request(
+        {
+          agent: safeUnixAgent(socket),
+          path,
+          method: "GET",
+          headers: { host: "localhost" },
+          timeout: timeoutMs,
+        },
+        (answer) => {
+          answer.resume();
+          const status = answer.statusCode ?? 0;
+          resolve(status >= 200 && status < 400);
+        },
+      );
+      call.once("timeout", () => {
+        call.destroy();
+        socket.destroy();
+      });
+      call.once("error", () => {
+        socket.destroy();
+        resolve(false);
+      });
+      call.end();
+    });
+  }
+  return await new Promise<boolean>((resolve) => {
+    if (path === undefined) {
+      const socket = connect({ host: "127.0.0.1", port: target.port });
       socket.setTimeout(timeoutMs, () => socket.destroy());
       socket.once("connect", () => {
         socket.destroy();
@@ -464,9 +505,15 @@ function probe(target: Target, path: string | undefined, timeoutMs: number): Pro
       socket.once("close", () => resolve(false));
       return;
     }
-    const where = "unix" in target ? { socketPath: target.unix } : { host: "127.0.0.1", port: target.port };
     const call = request(
-      { ...where, path, method: "GET", headers: { host: "localhost" }, timeout: timeoutMs },
+      {
+        host: "127.0.0.1",
+        port: target.port,
+        path,
+        method: "GET",
+        headers: { host: "localhost" },
+        timeout: timeoutMs,
+      },
       (answer) => {
         answer.resume();
         const status = answer.statusCode ?? 0;
@@ -650,7 +697,8 @@ async function down(runner: Runner, project: string, emit: (text: string) => voi
 
 /**
  * K-818: writable bind sources of any currently running containers of `cardId`, so a new release cannot bind a path
- * strictly inside a folder that a still-running container can swap for a symlink between the guard and `up`.
+ * strictly inside a folder that a still-running container can swap for a symlink between the guard and `up`. Fails
+ * closed if Docker refuses `ps` or `inspect`.
  */
 async function runningWritableBinds(runner: Runner, cardId: CardId): Promise<string[]> {
   const mounts = new Set<string>();
@@ -662,32 +710,40 @@ async function runningWritableBinds(runner: Runner, cardId: CardId): Promise<str
       "--filter",
       `label=com.docker.compose.project=${proj}`,
     ]);
-    if (listed.code !== 0) continue;
+    if (listed.code !== 0)
+      throw new Error(
+        `kitshn cannot list running containers of ${cardId} to check mounts (K-818): ${listed.stderr.trim() || `exit ${String(listed.code)}`}`,
+      );
     const ids = listed.stdout
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
     if (ids.length === 0) continue;
     const inspected = await runner.run(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids]);
-    if (inspected.code !== 0) continue;
+    if (inspected.code !== 0)
+      throw new Error(
+        `kitshn cannot inspect running containers of ${cardId} to check mounts (K-818): ${inspected.stderr.trim() || `exit ${String(inspected.code)}`}`,
+      );
     for (const line of inspected.stdout.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        if (!Array.isArray(parsed)) continue;
-        for (const each of parsed) {
-          if (
-            typeof each === "object" &&
-            each !== null &&
-            (each as { Type?: unknown }).Type === "bind" &&
-            (each as { RW?: unknown }).RW === true &&
-            typeof (each as { Source?: unknown }).Source === "string"
-          )
-            mounts.add((each as { Source: string }).Source);
-        }
+        parsed = JSON.parse(trimmed) as unknown;
       } catch {
-        // Ignore unparseable mock/runner inspect output.
+        // Ignore unparseable mock/runner inspect output that is not JSON arrays (e.g. non-Mounts test stubs).
+        continue;
+      }
+      if (!Array.isArray(parsed)) continue;
+      for (const each of parsed) {
+        if (
+          typeof each === "object" &&
+          each !== null &&
+          (each as { Type?: unknown }).Type === "bind" &&
+          (each as { RW?: unknown }).RW === true &&
+          typeof (each as { Source?: unknown }).Source === "string"
+        )
+          mounts.add((each as { Source: string }).Source);
       }
     }
   }
@@ -754,7 +810,16 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     source.release === null && source.cwd !== appFolder
       ? [source.cwd, dataDir, logDir, sockets]
       : [dataDir, logDir, sockets];
-  const extraWritable = await runningWritableBinds(runner, cardId);
+  const allRunningWritable = await runningWritableBinds(runner, cardId);
+  const realSockets = realpathOnDisk(sockets);
+  // Migrating a socket app from `recreate` (`fromSlot === null`, which binds `<sockets>`) to `blue-green` (which
+  // binds `<sockets>/a` or `<sockets>/b`): stop the old `recreate` project before the late `sourceRisks` check and
+  // `up` so it cannot race `<sockets>/<slot>`, while letting the migration pass `containmentRisks`.
+  const stopRecreateForBlueGreen =
+    blueGreen && fromSlot === null && allRunningWritable.some((each) => realpathOnDisk(each) === realSockets);
+  const extraWritable = stopRecreateForBlueGreen
+    ? allRunningWritable.filter((each) => realpathOnDisk(each) !== realSockets)
+    : allRunningWritable;
   const kitshnVars: Record<string, string> = Object.fromEntries(
     Object.entries(env).filter(([name]) => name.startsWith("KITSHN_")),
   );
@@ -801,8 +866,10 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   const timeoutSeconds = Math.ceil(
     (plan.healthcheck?.timeoutMs ?? HEALTHCHECK_LIMITS.timeoutMs.default) / 1000,
   );
+  if (stopRecreateForBlueGreen) await down(runner, fromProject, emit);
   // K-818: the bind and file sources once more, right before `up`: a link that changed since the guard is refused.
-  const late = unapproved(sourceRisks(interpolated, bindRoots, realpathOnDisk, extraWritable), allowed);
+  const lateWritable = stopRecreateForBlueGreen ? await runningWritableBinds(runner, cardId) : extraWritable;
+  const late = unapproved(sourceRisks(interpolated, bindRoots, realpathOnDisk, lateWritable), allowed);
   if (late.length > 0) {
     clearPending();
     throw new ContainmentRefused(cardId, late, previewGroup !== null);

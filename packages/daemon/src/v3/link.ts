@@ -10,7 +10,7 @@ import type { CardId } from "@kitshn/core/client";
 import { SESSION_PATH, sessionHostname } from "@kitshn/core/client";
 import { once } from "node:events";
 import { chmodSync, chownSync, rmSync } from "node:fs";
-import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
+import { type IncomingMessage, type ServerResponse, createServer, request as httpRequest } from "node:http";
 import {
   type Server as NetServer,
   type Socket,
@@ -19,6 +19,7 @@ import {
 } from "node:net";
 import { Readable, type Writable } from "node:stream";
 import { connect as connectTls } from "node:tls";
+import { connectSafeUnixSocket, safeUnixAgent } from "./apphost.ts";
 import { HOSTNAME, type Peer } from "./protocol.ts";
 import { errorText } from "./run.ts";
 import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
@@ -416,30 +417,84 @@ export function linkListener(
     response.once("close", cancel);
     try {
       const extraHeaders = await extraHeadersOf(found.extraHeaders);
-      const answer = await fetch(found.target, {
-        method,
-        headers: linkHeaders(request.rawHeaders, token, found.origin, options.dropHeader, {
-          proxy: found.proxy === true,
-          extraHeaders,
-        }),
-        redirect: "manual",
-        signal: controller.signal,
-        // The bytes go on as the peer sends them, so a compressed answer keeps its own encoding header.
-        decompress: false,
-        ...(found.local?.unix === undefined ? {} : { unix: found.local.unix }),
-        ...(method === "GET" || method === "HEAD"
-          ? {}
-          : { body: Readable.toWeb(request) as ReadableStream, duplex: "half" }),
-      } as RequestInit);
-      const headers: Array<[string, string]> = [];
-      for (const [header, value] of answer.headers)
-        if (header !== "set-cookie" && !HOP_HEADERS.has(header)) headers.push([header, value]);
-      for (const cookie of answer.headers.getSetCookie())
-        if (!setsAccessSession(cookie)) headers.push(["set-cookie", cookie]);
-      response.writeHead(answer.status, headers.flat());
-      audit(answer.status);
-      if (answer.body) await forwardBody(answer.body, response, controller.signal);
-      else response.end();
+      const reqHeaders = linkHeaders(request.rawHeaders, token, found.origin, options.dropHeader, {
+        proxy: found.proxy === true,
+        extraHeaders,
+      });
+      if (found.local?.unix !== undefined) {
+        const unixSocket = await connectSafeUnixSocket(found.local.unix);
+        await new Promise<void>((resolveReq, rejectReq) => {
+          const outHeaders: Record<string, string | string[]> = {};
+          for (const [header, value] of reqHeaders) {
+            const existing = outHeaders[header];
+            if (existing === undefined) outHeaders[header] = value;
+            else if (Array.isArray(existing)) existing.push(value);
+            else outHeaders[header] = [existing, value];
+          }
+          const upstream = httpRequest(
+            {
+              method,
+              path: `${found.target.pathname}${found.target.search}`,
+              headers: outHeaders,
+              agent: safeUnixAgent(unixSocket),
+            },
+            (answer) => {
+              const headers: Array<[string, string]> = [];
+              for (let i = 0; i + 1 < answer.rawHeaders.length; i += 2) {
+                const name = answer.rawHeaders[i]!;
+                const value = answer.rawHeaders[i + 1]!;
+                const lower = name.toLowerCase();
+                if (lower === "set-cookie") {
+                  if (!setsAccessSession(value)) headers.push([name, value]);
+                } else if (!HOP_HEADERS.has(lower)) {
+                  headers.push([name, value]);
+                }
+              }
+              const status = answer.statusCode ?? 502;
+              response.writeHead(status, headers.flat());
+              audit(status);
+              answer.on("error", (err) => rejectReq(err));
+              answer.on("end", () => resolveReq());
+              answer.pipe(response);
+            },
+          );
+          const onAbort = () => {
+            upstream.destroy();
+            unixSocket.destroy();
+            resolveReq();
+          };
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+          upstream.on("error", (err) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            unixSocket.destroy();
+            rejectReq(err);
+          });
+          upstream.on("close", () => controller.signal.removeEventListener("abort", onAbort));
+          if (method === "GET" || method === "HEAD") upstream.end();
+          else request.pipe(upstream);
+        });
+      } else {
+        const answer = await fetch(found.target, {
+          method,
+          headers: reqHeaders,
+          redirect: "manual",
+          signal: controller.signal,
+          // The bytes go on as the peer sends them, so a compressed answer keeps its own encoding header.
+          decompress: false,
+          ...(method === "GET" || method === "HEAD"
+            ? {}
+            : { body: Readable.toWeb(request) as ReadableStream, duplex: "half" }),
+        } as RequestInit);
+        const headers: Array<[string, string]> = [];
+        for (const [header, value] of answer.headers)
+          if (header !== "set-cookie" && !HOP_HEADERS.has(header)) headers.push([header, value]);
+        for (const cookie of answer.headers.getSetCookie())
+          if (!setsAccessSession(cookie)) headers.push(["set-cookie", cookie]);
+        response.writeHead(answer.status, headers.flat());
+        audit(answer.status);
+        if (answer.body) await forwardBody(answer.body, response, controller.signal);
+        else response.end();
+      }
     } catch (error) {
       if (!response.headersSent) audit(0);
       if (!controller.signal.aborted) {
@@ -489,13 +544,25 @@ export function linkListener(
     const tls = target.protocol === "https:";
     const port = Number(target.port || (tls ? 443 : 80));
     const unix = found.local?.unix;
-    const upstream =
-      unix !== undefined
-        ? connectTcp({ path: unix })
-        : tls
-          ? connectTls({ host: target.hostname, port, servername: target.hostname })
-          : connectTcp({ host: target.hostname, port });
-    upstream.once(tls ? "secureConnect" : "connect", () => {
+    let upstream: Socket;
+    if (unix !== undefined) {
+      try {
+        upstream = await connectSafeUnixSocket(unix);
+      } catch (error) {
+        options.log(`link: ${target.host} refused: ${errorText(error)}`);
+        client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      if (client.destroyed) {
+        upstream.destroy();
+        return;
+      }
+    } else {
+      upstream = tls
+        ? connectTls({ host: target.hostname, port, servername: target.hostname })
+        : connectTcp({ host: target.hostname, port });
+    }
+    const sendUpgrade = () => {
       const lines = [
         `GET ${target.pathname}${target.search} HTTP/1.1`,
         `Host: ${target.host}`,
@@ -510,7 +577,9 @@ export function linkListener(
       if (head.length > 0) upstream.write(head);
       tunnelAnswer(upstream, client);
       client.pipe(upstream);
-    });
+    };
+    if (unix !== undefined) sendUpgrade();
+    else upstream.once(tls ? "secureConnect" : "connect", sendUpgrade);
     const close = () => {
       upstream.destroy();
       client.destroy();

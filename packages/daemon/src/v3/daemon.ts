@@ -1293,8 +1293,9 @@ export class CardIssueStore {
   readonly #byPlugin = new Map<string, Map<CardId, readonly CardIssue[]>>();
   readonly #firstSeen = new Map<string, number>();
   readonly #timers = new Map<CardId, ReturnType<typeof setTimeout>>();
+  readonly #skewRetries = new Set<CardId>();
   #startupTimer: ReturnType<typeof setTimeout> | null = null;
-  #hasReport = false;
+  #startupSynced = false;
   #stopped = false;
 
   constructor(options: CardIssueStoreOptions) {
@@ -1305,30 +1306,36 @@ export class CardIssueStore {
     this.#startupGraceMs = options.startupGraceMs ?? ISSUE_STARTUP_GRACE_MS;
     this.#startedAt = this.#now();
     if (this.#onSync !== undefined && this.#startupGraceMs > 0) {
+      // Always fire once after the grace window so stale persisted issues on cards whose plugins never re-reported
+      // are reconciled even when another plugin reported earlier during grace (identical syncs cost 0 DO writes).
       this.#startupTimer = setTimeout(() => {
         this.#startupTimer = null;
-        if (!this.#stopped && !this.#hasReport) this.#onSync?.(this.snapshot());
+        this.#startupSynced = true;
+        if (!this.#stopped) this.#onSync?.(this.snapshot());
       }, this.#startupGraceMs);
       this.#startupTimer.unref?.();
+    } else {
+      this.#startupSynced = true;
     }
   }
 
   report(plugin: string, cardId: CardId, incoming: readonly CardIssue[]): readonly CardIssue[] {
-    this.#hasReport = true;
-    if (this.#startupTimer !== null) {
-      clearTimeout(this.#startupTimer);
-      this.#startupTimer = null;
-    }
     const now = this.#now();
     const prefix = `${plugin}\u0000${cardId}\u0000`;
     const activeKeys = new Set<string>();
     const clamped: CardIssue[] = incoming.map((issue) => {
       const key = `${prefix}${issue.kind}\u0000${issue.slotId ?? ""}`;
       activeKeys.add(key);
-      const seen = this.#firstSeen.get(key) ?? now;
-      this.#firstSeen.set(key, seen);
-      // Clamp `since` to `[seen, now]` so a plugin cannot backdate `since: 0` to bypass debounce.
-      const since = Math.min(Math.max(issue.since, seen), now);
+      const transient = issue.severity === "warning" && TRANSIENT_ISSUE_KINDS.has(issue.kind);
+      if (transient) {
+        // Clamp `since` to daemon first-seen `[seen, now]` only on transient warnings so a plugin cannot bypass the
+        // 15-minute debounce with `since: 0`, without rewriting non-transient issue timestamps across daemon restarts.
+        const seen = this.#firstSeen.get(key) ?? now;
+        this.#firstSeen.set(key, seen);
+        const since = Math.min(Math.max(issue.since, seen), now);
+        return since === issue.since ? issue : { ...issue, since };
+      }
+      const since = Math.min(issue.since, now);
       return since === issue.since ? issue : { ...issue, since };
     });
     for (const key of this.#firstSeen.keys()) {
@@ -1344,6 +1351,7 @@ export class CardIssueStore {
     if (cards.size === 0) this.#byPlugin.delete(plugin);
 
     const merged = this.#mergedFor(cardId);
+    this.#skewRetries.delete(cardId);
     this.#scheduleDebounce(cardId, merged, now);
     this.#onCardIssue(cardId, merged);
     return merged;
@@ -1395,9 +1403,9 @@ export class CardIssueStore {
     return out;
   }
 
-  /** Snapshot for `card-issue-sync` on reconnect, or null during startup grace before any plugin reports. */
+  /** Snapshot for `card-issue-sync` on reconnect, or null during startup grace before the grace window ends. */
   syncSnapshot(): Record<CardId, readonly CardIssue[]> | null {
-    if (!this.#hasReport && this.#now() - this.#startedAt < this.#startupGraceMs) return null;
+    if (!this.#startupSynced && this.#now() - this.#startedAt < this.#startupGraceMs) return null;
     return this.snapshot();
   }
 
@@ -1445,15 +1453,28 @@ export class CardIssueStore {
       if (remaining > 0 && (soonest === null || remaining < soonest)) soonest = remaining;
     }
     if (soonest === null) return;
+    // Pad by up to 5s (proportionally smaller in tests) plus one follow-up retry 60s later so modest daemon/Worker
+    // clock skew never leaves a transient warning stuck after the 15-minute threshold.
+    const cushion = Math.min(5_000, Math.max(25, Math.ceil(this.#debounceMs * 0.1)));
     const timer = setTimeout(() => {
       this.#timers.delete(cardId);
       if (this.#stopped) return;
       const current = this.#mergedFor(cardId);
-      if (current.length > 0) {
-        this.#scheduleDebounce(cardId, current, this.#now());
-        this.#onCardIssue(cardId, current);
+      if (current.length === 0) return;
+      this.#onCardIssue(cardId, current);
+      this.#scheduleDebounce(cardId, current, this.#now());
+      if (!this.#timers.has(cardId) && this.#debounceMs >= 60_000 && !this.#skewRetries.has(cardId)) {
+        this.#skewRetries.add(cardId);
+        const followUp = setTimeout(() => {
+          this.#timers.delete(cardId);
+          if (this.#stopped) return;
+          const still = this.#mergedFor(cardId);
+          if (still.length > 0) this.#onCardIssue(cardId, still);
+        }, 60_000);
+        followUp.unref?.();
+        this.#timers.set(cardId, followUp);
       }
-    }, soonest + 25);
+    }, soonest + cushion);
     timer.unref?.();
     this.#timers.set(cardId, timer);
   }

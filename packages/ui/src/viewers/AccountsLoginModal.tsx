@@ -97,9 +97,6 @@ export function authLink(raw: string, authOrigins: readonly string[]): AuthLink 
   return { ok: true, href: url.href, origin: url.origin, host: url.hostname };
 }
 
-/** A zoneless `workers.dev` install opens no Session on a machine, so the login runs locally on the machine instead. */
-export const isZoneless = (hostname: string) => hostname.endsWith(".workers.dev");
-
 const httpLoginTransport: LoginTransport = {
   thumbprint: async () => (await sessionKey()).thumbprint,
   open: (grant, handlers, stdin) => openSession(grant, handlers, { stdin }),
@@ -148,7 +145,7 @@ type Phase =
       readonly message: Extract<LoginMessage, { kind: "device_code" | "pkce_redirect" }>;
     }
   | { readonly kind: "done" }
-  | { readonly kind: "failed"; readonly text: string }
+  | { readonly kind: "failed"; readonly text: string; readonly suggestLocal?: boolean }
   | { readonly kind: "cancelled" };
 
 export interface AccountsLoginModalProps {
@@ -239,6 +236,9 @@ export default function AccountsLoginModal({
       const result = await source.login(card.id, slot.id, thumbprint);
       if (aborted.current || seq !== startSeq.current) return;
       if (!result.ok) {
+        const noSession =
+          !("askId" in result) &&
+          (result.error.code === "not-found" || /domain|zone|session/i.test(result.error.message));
         setPhase({
           kind: "failed",
           text:
@@ -247,6 +247,7 @@ export default function AccountsLoginModal({
               : result.error.code === "passkey"
                 ? "The login needs a fresh passkey. Confirm it to start."
                 : `kitshn refused the login: ${result.error.message}`,
+          ...(noSession ? { suggestLocal: true } : {}),
         });
         return;
       }
@@ -380,6 +381,7 @@ export default function AccountsLoginModal({
         ) : (
           <LoginStep
             phase={phase}
+            slotId={slot.id}
             machineName={machineName}
             authOrigins={authOrigins}
             now={now()}
@@ -395,6 +397,7 @@ export default function AccountsLoginModal({
 
 function LoginStep(props: {
   readonly phase: Phase;
+  readonly slotId: string;
   readonly machineName: string;
   readonly authOrigins: readonly string[];
   readonly now: number;
@@ -402,7 +405,7 @@ function LoginStep(props: {
   readonly onCallback: (value: string) => void;
   readonly onSend: () => void;
 }) {
-  const { phase, machineName, authOrigins, now } = props;
+  const { phase, slotId, machineName, authOrigins, now } = props;
   switch (phase.kind) {
     case "intro":
       return (
@@ -425,9 +428,18 @@ function LoginStep(props: {
       return <p role="status">Sign-in cancelled. Nothing changed on {machineName}.</p>;
     case "failed":
       return (
-        <p className="matrix-alert" role="alert">
-          {phase.text}
-        </p>
+        <>
+          <p className="matrix-alert" role="alert">
+            {phase.text}
+          </p>
+          {phase.suggestLocal && (
+            <p className="muted">
+              Sign in directly on <strong>{machineName}</strong> using the local CLI of this account manager
+              for slot <code className="mono">{slotId}</code>, or attach a custom domain to kitshn to use
+              guided remote login.
+            </p>
+          )}
+        </>
       );
     case "step": {
       const message = phase.message;

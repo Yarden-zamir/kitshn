@@ -383,25 +383,42 @@ describe("unapproved", () => {
 });
 
 describe("containment hardening regressions (R1)", () => {
-  it("blocks host-execution env keys for Compose while still allowing NODE_ENV", () => {
-    expect(composeEnvProblem("NODE_ENV")).toBeNull();
-    expect(composeEnvProblem("API_BASE_URL")).toBeNull();
+  it("blocks host-execution and Docker CLI env keys for Compose while allowing ordinary app runtime vars", () => {
+    for (const ok of [
+      "NODE_ENV",
+      "NODE_EXTRA_CA_CERTS",
+      "PYTHONUNBUFFERED",
+      "GIT_SHA",
+      "HTTP_PROXY",
+      "NO_PROXY",
+      "TMPDIR",
+      "SSL_CERT_FILE",
+      "API_BASE_URL",
+    ])
+      expect(composeEnvProblem(ok), ok).toBeNull();
     for (const bad of [
       "PATH",
       "DOCKER_HOST",
       "DOCKER_CONFIG",
       "COMPOSE_ENV_FILES",
+      "BUILDX_CONFIG",
+      "BUILDKIT_PROGRESS",
       "HOME",
       "LD_PRELOAD",
+      "DYLD_INSERT_LIBRARIES",
+      "XDG_CONFIG_HOME",
+      "SSH_AUTH_SOCK",
       "NODE_OPTIONS",
       "PATHEXT",
       "COMSPEC",
       "USERPROFILE",
+      "APPDATA",
+      "LOCALAPPDATA",
     ])
       expect(composeEnvProblem(bad), bad).not.toBeNull();
   });
 
-  it("unescapes $$ in Compose config before checking bind paths and links", () => {
+  it("unescapes $$ exactly once in Compose config before checking bind paths, links, and extraWritable nested binds", () => {
     const { roots, data } = app();
     symlinkSync("/", join(data, "a$b"));
     const risks = composeRisks(
@@ -419,11 +436,36 @@ describe("containment hardening regressions (R1)", () => {
       realpathOnDisk,
     );
     expect(risks).toEqual([`bind:${join(data, "a$b")}`, `link:${join(data, "a$b")}`]);
+
+    // A literal directory named `a$$b` (serialized as `a$$$$b` by `docker compose config --format json`)
+    // must unescape once to `a$$b`, matching `extraWritable` from `docker inspect` in both composeRisks and sourceRisks.
+    const literalDir = join(data, "a$$b");
+    const inner = join(literalDir, "in");
+    mkdirSync(inner, { recursive: true });
+    const nestedConfig = {
+      name: "shop-b",
+      services: {
+        web: {
+          image: "nginx",
+          volumes: [{ type: "bind", source: join(data, "a$$$$b", "in"), target: "/in" }],
+        },
+      },
+    };
+    expect(
+      composeRisks(nestedConfig, ["shop-b"], roots, realpathOnDisk, { extraWritable: [literalDir] }),
+    ).toContain(`nested:${inner}`);
+    expect(sourceRisks(nestedConfig, roots, realpathOnDisk, [literalDir])).toContain(`nested:${inner}`);
   });
 
-  it("refuses YAML directives and explicit tags outside quotes, comments and block scalars", () => {
+  it("refuses YAML directives, multi-doc files and explicit tags even with plain quotes or flow scalars, with no false positives on plain !", () => {
     expect(() =>
       rawRisks("services:\n  web:\n    image: nginx\n    !!binary aW5jbHVkZQ==:\n      - /etc/passwd\n"),
+    ).toThrow(/explicit YAML tags/);
+    expect(() =>
+      rawRisks("{services: {app: {image: nginx, hostname: it's}}, !!binary aW5jbHVkZQ==: [evil.yml]}"),
+    ).toThrow(/explicit YAML tags/);
+    expect(() =>
+      rawRisks("{services: {app: {image: nginx, command: b |\n  }}, !!binary aW5jbHVkZQ==: [evil.yml]}"),
     ).toThrow(/explicit YAML tags/);
     expect(() => rawRisks("%TAG !e! tag:example.com,2000:\nservices:\n  web:\n    image: nginx\n")).toThrow(
       /YAML directives/,
@@ -431,7 +473,13 @@ describe("containment hardening regressions (R1)", () => {
     expect(() =>
       rawRisks("services:\n  web:\n    image: nginx\n    environment:\n      - !reset []\n"),
     ).toThrow(/explicit YAML tags/);
-    // Quoted strings, comments and block scalars with `!` stay allowed.
+    expect(() => rawRisks("services:\n  web:\n    image: nginx\n    x: !reset\n")).toThrow(
+      /explicit YAML tags/,
+    );
+    expect(() => rawRisks("services:\n  web:\n    image: nginx\n---\ninclude:\n  - evil.yml\n")).toThrow(
+      /one YAML document/,
+    );
+    // Plain scalars with `!`, multi-line double-quoted commands, comments and block scalars stay allowed.
     expect(
       rawRisks(
         [
@@ -439,8 +487,11 @@ describe("containment hardening regressions (R1)", () => {
           "services:",
           "  web:",
           "    image: nginx",
+          "    command: test ! -f /x",
           "    environment:",
           '      MSG: "hello !!world"',
+          '      MULTI: "sh -c \\',
+          '        [ ! -f /tmp/ok ] && echo hi"',
           "      SCRIPT: |",
           "        #!/bin/sh",
           "        echo !reset",
@@ -490,8 +541,13 @@ describe("containment hardening regressions (R1)", () => {
     expect(risks).toContain(`bind:${root}`);
   });
 
-  it("flags kitshn-rel images of another app even without build, while allowing official hyphenated images", () => {
+  it("flags kitshn-rel images of another app (including docker.io/index.docker.io prefixes) without build, while allowing official hyphenated images", () => {
     expect(risksOf({ web: { image: "kitshn-rel/other-app:latest" } })).toContain("image");
+    expect(risksOf({ web: { image: "docker.io/kitshn-rel/other-app:latest" } })).toContain("image");
+    expect(risksOf({ web: { image: "index.docker.io/kitshn-rel/other-app:latest" } })).toContain("image");
+    expect(risksOf({ web: { image: "registry-1.docker.io/kitshn-rel/other-app:latest" } })).toContain(
+      "image",
+    );
     expect(risksOf({ web: { image: "mongo-express:latest" } })).toEqual([]);
     expect(risksOf({ web: { image: "hello-world" } })).toEqual([]);
   });
