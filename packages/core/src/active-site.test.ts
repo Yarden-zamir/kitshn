@@ -294,11 +294,11 @@ describe("sqlProblem", () => {
 describe("collection, query and upload configs", () => {
   const decode = (active: unknown) => Schema.decodeUnknownOption(ActiveConfigSchema)(active)._tag;
 
-  it("requires live sockets for visitor choices", () => {
+  it("enables visitor choices independently of named presence", () => {
     expect(decode({ live: true, visitorChoices: true })).toBe("Some");
     expect(decode({ visitorChoices: false })).toBe("Some");
-    expect(decode({ visitorChoices: true })).toBe("None");
-    expect(decode({ live: false, visitorChoices: true })).toBe("None");
+    expect(hasActiveFeatures({ visitorChoices: true })).toBe(true);
+    expect(decode({ live: false, visitorChoices: true })).toBe("Some");
     expect(decode({ live: true, visitorChoices: 1 })).toBe("None");
   });
 

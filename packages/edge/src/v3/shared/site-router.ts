@@ -328,7 +328,6 @@ function live(
   const { caller } = site;
   const tables = url.searchParams.getAll("table");
   if (tables.length) {
-    if (site.config.visitorChoices !== true) return fail(404, "not-found", "Visitor choices are disabled.");
     const table = tables[0]!;
     if (tables.length !== 1 || !/^[0-9a-f]{32}$/.test(table))
       return fail(400, "invalid", "Expected one 32-character lowercase hex table id.");
@@ -1196,7 +1195,10 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());
   if (path === "uploads" || path.startsWith("uploads/"))
     return uploads(request, url, site, path.slice("uploads/".length), runtime);
-  if (path === "live") return config.live === true ? live(request, url, site, backend()) : featureOff("live");
+  if (path === "live") {
+    const feature = url.searchParams.has("table") ? "visitorChoices" : "live";
+    return config[feature] === true ? live(request, url, site, backend()) : featureOff(feature);
+  }
   if (path === "state")
     return config.state === true
       ? kv(request, url, site, backend(), { personal: false, key: STATE_KEY, state: true })

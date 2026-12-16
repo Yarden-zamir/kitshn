@@ -367,6 +367,11 @@ describe("an Active Site", () => {
         headers: { upgrade: "websocket", origin: `https://${host}` },
       });
     expect((await upgrade(query)).status).toBe(404);
+    await made("site.configure", { cardId, active: { visitorChoices: true } }, "changeId");
+    expect((await upgrade("")).status).toBe(404);
+    const solo = await openLive(host, null, query);
+    await until(() => solo.messages.length > 0, "choices without presence");
+    solo.socket.close();
     await made(
       "site.configure",
       { cardId, active: { live: true, visitorChoices: true, kv: true } },

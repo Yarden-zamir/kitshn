@@ -212,6 +212,7 @@ export const isActive = (config: ActiveConfig): boolean =>
   config.state === true ||
   config.kv === true ||
   config.live === true ||
+  config.visitorChoices === true ||
   config.uploads?.enabled === true ||
   config.notify?.enabled === true ||
   count(config.hooks) +

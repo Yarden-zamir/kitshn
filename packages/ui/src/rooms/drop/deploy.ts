@@ -156,21 +156,35 @@ export async function deploySite(
   pages: readonly SitePage[],
   input: DropInput,
   ops: DropOps,
+  visitorChoices = false,
 ): Promise<DropResult> {
   if (pages.length === 0) throw new Error("The folder has no files to publish.");
   if (pages.length > MAX_SITE_FILES)
     throw new Error(`A site drop publishes at most ${MAX_SITE_FILES} files; run kitshn deploy for this one.`);
   const bad = pages.find((page) => !isRelativePath(page.path));
   if (bad !== undefined) throw new Error(`${JSON.stringify(bad.path)} cannot be a path of a site.`);
-  return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, input.title, null, {
-      workload: { driver: "site", hostname: input.hostname, name: input.title.slice(0, 200) },
-    });
+  const capabilities = {
+    workload: { driver: "site", hostname: input.hostname, name: input.title.slice(0, 200) },
+  };
+  const publish = async (cardId: CardId) => {
     for (const [index, page] of pages.entries()) {
       ops.progress?.(`Uploading ${index + 1} of ${pages.length}: ${page.path}`);
       await call(ops, "files.publish", { cardId, path: page.path, contentType: page.type }, page.data);
     }
     return { cardIds: [cardId] };
+  };
+  return undoOnFailure(ops, async (made) => {
+    if (!visitorChoices)
+      return publish(await createCard(ops, made, input.roomId, input.title, null, capabilities));
+    return deployCard(ops, made, input, null, capabilities, (cardId) =>
+      step(
+        ops,
+        made,
+        "site.configure",
+        () => ops.plugin("site.configure", { cardId, active: { visitorChoices: true } }),
+        () => publish(cardId),
+      ),
+    );
   });
 }
 

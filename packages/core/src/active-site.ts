@@ -946,14 +946,15 @@ export const ActiveConfigSchema = Schema.Struct({
       Schema.isMaxProperties(MAX_CRONS),
     ),
   ),
-}).check(
-  Schema.makeFilter(
-    (config) => !config.visitorChoices || config.live === true || "visitorChoices requires live.",
-  ),
-);
+});
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
-export const ACTIVE_FEATURES = ["state", "kv", "live"] as const satisfies readonly (keyof ActiveConfig)[];
+export const ACTIVE_FEATURES = [
+  "state",
+  "kv",
+  "live",
+  "visitorChoices",
+] as const satisfies readonly (keyof ActiveConfig)[];
 
 /**
  * The features that run in the kernel or on the `SiteDO` alarm, so only a site on place-edge has them. Known limit: a
@@ -987,6 +988,9 @@ export function machineDataProblem(config: Readonly<Record<string, unknown>>): s
   }
   return null;
 }
+
+export const hasSiteSockets = (config: Readonly<Record<string, unknown>> | null | undefined) =>
+  config?.["live"] === true || config?.["visitorChoices"] === true;
 
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 

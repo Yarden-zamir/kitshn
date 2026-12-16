@@ -202,6 +202,26 @@ describe("files", () => {
       expect(drag(bad).looseFiles).toHaveLength(0);
   });
 
+  it("offers the installer picker for review and enables only temporary picks before uploading", async () => {
+    const html =
+      '<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="kitshn" content="visitor-choices" /></head><body>Pick</body></html>';
+    const payload = loose(file("lunch.html", html));
+    const choices = await matchDropPayload(payload, ctx());
+    expect(canRunImmediately(choices)).toBeNull();
+    const site = choices[0]!;
+    expect(site.label).toBe("Active Site");
+    const { ops, calls } = fakeOps();
+    await site.run(input(site), ops);
+    expect(calls.map((c) => c.name)).toEqual(["card.create", "site.configure", "files.publish"]);
+    expect(calls[1]?.input).toEqual({ cardId: "card1", active: { visitorChoices: true } });
+    expect(await calls[2]?.bytes?.text()).toBe(html);
+    const staticPage = await pick(loose(file("copy.html", "<!--" + html + "-->")), "files:site");
+    expect(staticPage.label).toBe("Site");
+    const failed = fakeOps({ "site.configure": new Error("Lost reply") });
+    await expect(site.run(input(site), failed.ops)).rejects.toThrow(/unconfirmed/);
+    expect(failed.calls.map((c) => c.name)).toEqual(["card.create", "site.configure"]);
+  });
+
   it("an .html file is a site first, published as index.html", async () => {
     const payload = loose(file("landing.html", "<h1>Hi</h1>", "text/html"));
     expect(await ids(payload)).toEqual(["files:site", "files:file"]);
