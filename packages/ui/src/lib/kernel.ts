@@ -32,6 +32,7 @@ export interface SiteReleaseStatus {
 }
 
 export interface KernelState {
+  readonly siteStorageBound?: boolean;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];

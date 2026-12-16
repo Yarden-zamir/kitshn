@@ -254,3 +254,67 @@ it("explains alternatives without selecting on focus or hover and keeps a disabl
   expect(file.run).not.toHaveBeenCalled();
   expect(blocked.run).not.toHaveBeenCalled();
 });
+
+it("returns from a storage test to the same Room, address, audience and name without publishing", async () => {
+  const user = userEvent.setup();
+  const site = choice({ id: "files:site", label: "Site", optionalInput: ["hostname"] });
+  const open = "open" as RoomId;
+  const response = (storage: string) =>
+    Response.json({
+      revision: "initial",
+      checked: Date.now(),
+      zones: [],
+      available: [],
+      affected: [],
+      worker: "readable",
+      bucket: "present",
+      storage,
+    });
+  const send = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(response("readable"))
+    .mockResolvedValueOnce(response("verified"));
+  render(
+    <DropDialog
+      roomId={ROOM}
+      ops={ops}
+      candidates={[{ ...site, unavailable: "Enable R2", afterStorageRepair: site }]}
+      publicRooms={new Set([open])}
+      audienceComplete
+      rooms={[
+        { id: ROOM, parentRoomId: null, name: "Team" },
+        { id: open, parentRoomId: null, name: "Open" },
+      ]}
+      onDone={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Team" }));
+  await user.click(screen.getByRole("button", { name: "Open" }));
+  await user.clear(screen.getByLabelText("Name"));
+  await user.type(screen.getByLabelText("Name"), "Lunch");
+  await user.type(screen.getByLabelText("Address (optional)"), "lunch.garden.example");
+  await user.click(screen.getByText("Review Site storage"));
+  await user.click(await screen.findByText("Test upload"));
+  expect(send.mock.calls[1]?.[0]).toBe("/op/passkey/infrastructure");
+  await user.click(await screen.findByText("Return to draft"));
+  expect(screen.getByText(/Everyone can view/)).toBeTruthy();
+  expect(site.run).not.toHaveBeenCalled();
+  await user.click(screen.getByText("Deploy Site"));
+  expect(site.run).toHaveBeenCalledWith(
+    expect.objectContaining({ title: "Lunch", roomId: open, hostname: "lunch.garden.example" }),
+    expect.anything(),
+  );
+});
+
+it("keeps the draft blocked when another member must ask an owner", async () => {
+  const site = choice({ id: "files:site", label: "Site" });
+  vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ problem: "owner" }, { status: 403 }));
+  const { user } = setup([{ ...site, unavailable: "Check storage", afterStorageRepair: site }]);
+  await user.click(screen.getByText("Review Site storage"));
+  await screen.findByText(/Ask an owner/);
+  expect(screen.queryByText("Cloudflare permissions")).toBeNull();
+  await user.click(screen.getByText("Keep draft"));
+  expect(screen.getByText("Deploy Site").hasAttribute("disabled")).toBe(true);
+  expect(site.run).not.toHaveBeenCalled();
+});

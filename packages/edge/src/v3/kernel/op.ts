@@ -968,14 +968,14 @@ function keyMetaWrite(graph: Graph, caller: Caller, card: Card, config: JsonObje
   return { ...config, keys: { ...after, ...Object.fromEntries(hidden.map((key) => [key, before[key]!])) } };
 }
 
-/** The card of a configured zone stays: the zone comes from the Worker settings (`syncZoneCards`). */
+/** The card of a configured zone stays: installed and attached zones both use `syncZoneCards`. */
 function zoneCardStays(graph: Graph, cardId: CardId, zones: readonly string[]): void {
   const card = graph.cards.get(cardId);
   if (card === undefined || !isZoneCard(card)) return;
   const zone = zoneOfCard(cardId);
   if (zones.some((each) => each.trim().toLowerCase() === zone))
     throw invalid(
-      `The zone card of ${zone} stays while ${zone} is a zone of kitshn (KITSHN_ZONE or KITSHN_ZONES).`,
+      `The zone card of ${zone} stays while ${zone} is a zone of kitshn. Review publishing domains in Settings → Infrastructure.`,
     );
 }
 

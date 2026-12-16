@@ -817,7 +817,7 @@ if try GET "/accounts/$ACCOUNT/r2/buckets"; then
   fi
 elif grep -q "enable R2" "$WORK/out"; then
   say "  later:   R2 is off on this account. Turn it on at https://dash.cloudflare.com/$ACCOUNT/r2/overview,"
-  say "           then run this script again. Published files and sites, and Compose deploys with build:, need it; the map does not."
+  say "           then open Settings → Infrastructure to connect Site storage. The map works without R2."
 else
   die "the R2 check failed: $(jq -r '[.errors[]?.message] | join("; ")' "$WORK/out")"
 fi
@@ -1089,9 +1089,9 @@ if [ -z "$DEPLOY_OWNER_IDS" ]; then
   say "Optional: GitHub deployment is off. Set KITSHN_DEPLOY_OWNERS to trust a GitHub owner, then grant the repo access on your map."
 fi
 if [ -z "$ZONE" ]; then
-  say "To publish sites later, rerun setup with an active Cloudflare domain. Your map address stays the same."
+  say "To publish on a custom domain, open Settings → Infrastructure and add an active Cloudflare domain. Your map address stays the same."
 elif [ -z "$R2" ]; then
-  say "To publish a site, enable R2 at https://dash.cloudflare.com/$ACCOUNT/r2/overview and run setup again."
+  say "To publish a site, enable R2 at https://dash.cloudflare.com/$ACCOUNT/r2/overview and check Site storage in Settings → Infrastructure."
 else
   say "To make your first site, open https://kitshn.com/install/#deploy"
 fi

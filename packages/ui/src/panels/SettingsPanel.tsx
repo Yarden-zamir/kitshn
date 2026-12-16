@@ -1,3 +1,4 @@
+import { Infrastructure } from "./Infrastructure.tsx";
 // Settings: the map and display preferences of this browser, the runtime status of the Worker (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
 import type { PauseMode } from "@kitshn/core/client";
@@ -82,6 +83,7 @@ export async function browserPushDevice(vapidPublicKey: string): Promise<NewPush
 }
 
 export interface SettingsPanelProps {
+  readonly demo?: boolean;
   readonly source: PanelsSource;
   /** Only an admin may sign everyone out and read the runtime status. */
   readonly admin: boolean;
@@ -100,10 +102,29 @@ export interface SettingsPanelProps {
 
 export function SettingsPanel(props: SettingsPanelProps) {
   const { source, admin, now, theme, onTheme, pauseMode, onPause, onInspectPlugins, onClose } = props;
+  const [infra, setInfra] = useState(false);
+  if (infra)
+    return (
+      <OverlayPanel heading="Infrastructure" onClose={onClose}>
+        <div className="ops-panel">
+          <div>
+            <Button size="sm" onClick={() => setInfra(false)}>
+              ← Settings
+            </Button>
+          </div>
+          <Infrastructure />
+        </div>
+      </OverlayPanel>
+    );
   const subscribeBrowser = props.subscribeBrowser ?? browserPushDevice;
   return (
     <OverlayPanel heading="Settings" onClose={onClose}>
       <div className="ops-panel">
+        {!props.demo && (
+          <div>
+            <Button onClick={() => setInfra(true)}>Infrastructure</Button>
+          </div>
+        )}
         <DisplaySection theme={theme} onTheme={onTheme} />
         {admin && <RuntimeSection source={source} onInspectPlugins={onInspectPlugins} />}
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
