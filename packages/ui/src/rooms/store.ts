@@ -11,6 +11,7 @@ import {
   type OpInput,
   type OpName,
   type OpResult,
+  type PlaceLive,
   type RoomId,
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
@@ -48,11 +49,29 @@ export type Load =
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** A reloaded snapshot uses server `liveMachines` when sent, else keeps what this tab heard from `place.status`. */
-const keepLive = (next: RoomsSnapshot) => (current: RoomsSnapshot | null) =>
-  next.liveMachines !== undefined || current?.liveMachines === undefined
-    ? next
-    : { ...next, liveMachines: current.liveMachines };
+/**
+ * Merges a reloaded snapshot with live `place.status` events that arrived after the load began, or keeps the
+ * accumulated live map when an older Worker omits `liveMachines` from `/api/state`.
+ */
+const mergeLive =
+  (
+    next: RoomsSnapshot,
+    startedLiveSeq: number,
+    liveEvents: ReadonlyMap<string, { readonly seq: number; readonly status: PlaceLive | null }>,
+  ) =>
+  (current: RoomsSnapshot | null): RoomsSnapshot => {
+    if (next.liveMachines === undefined) {
+      return current?.liveMachines === undefined ? next : { ...next, liveMachines: current.liveMachines };
+    }
+    let merged: Record<string, PlaceLive> | null = null;
+    for (const [placeId, entry] of liveEvents) {
+      if (entry.seq <= startedLiveSeq) continue;
+      merged ??= { ...next.liveMachines };
+      if (entry.status === null) delete merged[placeId];
+      else merged[placeId] = entry.status;
+    }
+    return merged === null ? next : { ...next, liveMachines: merged };
+  };
 
 const changeIdOf = (data: unknown): ChangeId | null =>
   isRecord(data) && typeof data.changeId === "string" ? (data.changeId as ChangeId) : null;
@@ -266,6 +285,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const batchSeq = useRef(0);
   /** The number of the last snapshot load that started. A load that ends after a newer one started is stale. */
   const loadSeq = useRef(0);
+  /** Monotonic sequence of live `place.status` events so a mid-load event is not clobbered by `/api/state`. */
+  const liveSeq = useRef(0);
+  const liveEvents = useRef(new Map<string, { readonly seq: number; readonly status: PlaceLive | null }>());
   /**
    * Change ids from this tab's `runBatch`, keyed by lifecycle so a matching `graph.changed` socket echo skips a
    * second load when the post-batch load succeeds, while still triggering a retry if a consumed echo's load fails.
@@ -283,19 +305,27 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
   const loadLatest = async (): Promise<
-    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot; readonly seq: number }
+    | {
+        readonly status: "ok";
+        readonly snapshot: RoomsSnapshot;
+        readonly seq: number;
+        readonly startedLiveSeq: number;
+      }
     | { readonly status: "stale" }
     | { readonly status: "error"; readonly error: unknown }
   > => {
     loadSeq.current += 1;
     const seq = loadSeq.current;
+    const startedLiveSeq = liveSeq.current;
     let next: RoomsSnapshot;
     try {
       next = await source.load();
     } catch (error) {
       return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
     }
-    return seq === loadSeq.current ? { status: "ok", snapshot: next, seq } : { status: "stale" };
+    return seq === loadSeq.current
+      ? { status: "ok", snapshot: next, seq, startedLiveSeq }
+      : { status: "stale" };
   };
 
   const reload = async () => {
@@ -306,7 +336,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       return;
     }
     startTransition(() => {
-      setSnapshot(keepLive(result.snapshot));
+      setSnapshot(mergeLive(result.snapshot, result.startedLiveSeq, liveEvents.current));
       pruneLanded(result.snapshot, result.seq);
       setLoad({ status: "ready" });
     });
@@ -415,14 +445,24 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           }
           const reloaded =
             loaded.status === "ok"
-              ? { next: loaded.snapshot, seq: loaded.seq, failure: null }
+              ? {
+                  next: loaded.snapshot,
+                  seq: loaded.seq,
+                  startedLiveSeq: loaded.startedLiveSeq,
+                  failure: null,
+                }
               : loaded.status === "error"
-                ? { next: null, seq: null, failure: `Could not reload the map: ${message(loaded.error)}` }
-                : { next: null, seq: null, failure: null };
+                ? {
+                    next: null,
+                    seq: null,
+                    startedLiveSeq: 0,
+                    failure: `Could not reload the map: ${message(loaded.error)}`,
+                  }
+                : { next: null, seq: null, startedLiveSeq: 0, failure: null };
           const commit = () => {
             // The snapshot and the end of the action land in one render, so a moved card replaces its ghost in place.
             if (reloaded.next !== null && reloaded.seq !== null) {
-              setSnapshot(keepLive(reloaded.next));
+              setSnapshot(mergeLive(reloaded.next, reloaded.startedLiveSeq, liveEvents.current));
               pruneLanded(reloaded.next, reloaded.seq);
             }
             const staleLoad = reloaded.next === null && reloaded.failure === null;
@@ -478,6 +518,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       return;
     }
     if (event.type === "place.status") {
+      liveSeq.current += 1;
+      liveEvents.current.set(event.placeId, { seq: liveSeq.current, status: event.status });
       setSnapshot((current) =>
         current === null ? null : withPlaceStatus(current, event.placeId, event.status),
       );
@@ -512,6 +554,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   useEffect(() => {
     seenChanges.current.clear();
     waiting.current.clear();
+    liveEvents.current.clear();
+    liveSeq.current = 0;
     void reload();
     return source.subscribe(handle, setLive);
     // `reload` reads only `source`, so the effect depends on `source` alone.

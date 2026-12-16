@@ -21,7 +21,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { placeEdgeCard } from "../src/v3/db/testkit.ts";
 import { getPluginKv, putMeta } from "../src/v3/db/store.ts";
 import { V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
-import { accountUseGrants, attestedGroupOf } from "../src/v3/kernel/client-grants.ts";
+import { accountUseGrants } from "../src/v3/kernel/client-grants.ts";
 import { toCard } from "../src/v3/kernel/graph.ts";
 import {
   MUTES_MAX,
@@ -133,12 +133,20 @@ function map(wires: readonly Wire[], cards: readonly Card[] = [claude]): Graph {
       leaf("ci", "token", "client-ci"),
       leaf("app", "oauth", "app-client"),
       leaf("t1", "place", "mac/t3:thread-1"),
-      { kind: "set", id: "agents" as MemberId, name: "mac/t3:agents", memberIds: ["t1" as MemberId] },
+      leaf("t2", "place", "mac/t3:thread-removed"),
+      leaf("t-other-place", "place", "pi/t3:thread-9"),
+      {
+        kind: "set",
+        id: "grp-0123456789abcdef0123456789abcdef01234567" as MemberId,
+        name: "mac/t3:agents",
+        memberIds: ["t1" as MemberId],
+      },
+      { kind: "set", id: "spoof-set" as MemberId, name: "mac/t3:spoof", memberIds: [] },
       {
         kind: "set",
         id: "team" as MemberId,
         name: "Team",
-        memberIds: ["agents" as MemberId, "ci" as MemberId],
+        memberIds: ["grp-0123456789abcdef0123456789abcdef01234567" as MemberId, "ci" as MemberId],
       },
     ].map((member) =>
       member.id === EVERYONE_MEMBER_ID ? { ...member, verifier: "everyone" as const } : member,
@@ -305,11 +313,14 @@ describe("accounts plugin", () => {
 // ── accounts.use grants of the lease ────────────────────────────────────────
 
 describe("accounts.use grants of the machine lease", () => {
-  it("projects concrete leaves and attested groups, per configured slot, and only plain use Wires", () => {
+  it("projects only machine place leaves and grp-* sets (with excluded removed leaves), never person/token/spoofed sets", () => {
+    const grpId = "grp-0123456789abcdef0123456789abcdef01234567";
     const graph = map([
       wire("w-agents", "claude", "team", { ops: ["accounts.use.*"] }),
+      wire("w-spoof", "claude", "spoof-set", { ops: ["accounts.use.*"] }),
       wire("w-bob", "claude", "bob", { ops: ["accounts.use.claude_max"], endsAt: NOW + 1000 }),
       wire("w-alice", "claude", "alice", { level: "control" }),
+      wire("w-other-place", "claude", "t-other-place", { ops: ["accounts.use.claude_max"] }),
       wire("w-carol", "claude", "carol", { needsPasskey: true }),
       wire("w-asks", "claude", "carol", { asks: "alice" }),
       wire("w-view", "claude", "carol", { level: "view" }),
@@ -317,37 +328,35 @@ describe("accounts.use grants of the machine lease", () => {
       wire("w-other", "claude", "carol", { ops: ["claude-accounts.read"] }),
       wire("w-everyone", "claude", EVERYONE_MEMBER_ID),
       wire("w-app", "claude", "app"),
+      wire("w-t2-exp", "claude", "t2", { ops: ["accounts.use.claude_max"], endsAt: NOW + 1000 }),
     ]);
     const grants = accountUseGrants(graph, "mac" as CardId, NOW).get("claude") ?? [];
-    const rows = grants.map((g) => [g.op, g.externalId, g.memberId, g.connectionId, g.level, g.endsAt]);
+    const rows = grants.map((g) => [
+      g.op,
+      g.externalId,
+      g.memberId,
+      g.connectionId,
+      g.level,
+      g.endsAt,
+      g.excluded ?? null,
+    ]);
     expect(rows).toEqual([
-      ["accounts.use.claude_max", "alice@example.com", "alice", "w-alice", "control", null],
-      ["accounts.use.claude_max", "bob@example.com", "bob", "w-bob", "use", NOW + 1000],
-      ["accounts.use.claude_max", "client-ci", "ci", "w-agents", "use", null],
-      ["accounts.use.claude_max", "mac/t3:agents", "agents", "w-agents", "use", null],
-      ["accounts.use.claude_max", "mac/t3:thread-1", "t1", "w-agents", "use", null],
-      ["accounts.use.codex", "alice@example.com", "alice", "w-alice", "control", null],
-      ["accounts.use.codex", "client-ci", "ci", "w-agents", "use", null],
-      ["accounts.use.codex", "mac/t3:agents", "agents", "w-agents", "use", null],
-      ["accounts.use.codex", "mac/t3:thread-1", "t1", "w-agents", "use", null],
+      ["accounts.use.claude_max", grpId, grpId, "w-agents", "use", null, ["mac/t3:thread-removed"]],
+      ["accounts.use.claude_max", "mac/t3:thread-1", "t1", "w-agents", "use", null, null],
+      ["accounts.use.claude_max", "mac/t3:thread-removed", "t2", "w-t2-exp", "use", NOW + 1000, null],
+      ["accounts.use.codex", grpId, grpId, "w-agents", "use", null, ["mac/t3:thread-removed"]],
+      ["accounts.use.codex", "mac/t3:thread-1", "t1", "w-agents", "use", null, null],
     ]);
     expect(grants.every((g) => g.source === "wire" && g.placeId === "mac" && g.cardId === "claude")).toBe(
       true,
     );
-    // Another place gets nothing of this card; after bob's Wire ends, his row goes.
+    // Another place gets nothing of this card; after t2's direct Wire ends, only the grp-* excluded row stays.
     expect(accountUseGrants(graph, "pi" as CardId, NOW).size).toBe(0);
     expect(
       (accountUseGrants(graph, "mac" as CardId, NOW + 1000).get("claude") ?? []).some(
-        (g) => g.externalId === "bob@example.com",
+        (g) => g.externalId === "mac/t3:thread-removed",
       ),
     ).toBe(false);
-  });
-
-  it("reads an attested group only on its own place", () => {
-    expect(attestedGroupOf("mac/t3:agents", "mac")).toEqual({ plugin: "t3", group: "agents" });
-    expect(attestedGroupOf("mac/t3:agents", "pi")).toBeNull();
-    expect(attestedGroupOf("mac/t3:a:b", "mac")).toBeNull();
-    expect(attestedGroupOf("Team", "mac")).toBeNull();
   });
 });
 
@@ -633,10 +642,21 @@ describe("the push of a new issue (K-1907)", () => {
         ["issue:claude:claude-accounts.quota_low", "normal", ["alice-phone"]],
       ]);
       putMeta(sql, "notify_mutes:alice", JSON.stringify({ "accounts.logged_out": "forever" }));
+      const budget = { remaining: 1 };
       expect(
-        await notifyCardIssues(sql, graph, cardId, [out], NOW, async () => sent.push(["x", "x", []])),
-      ).toBe(0);
-      expect(sent).toHaveLength(2);
+        await notifyCardIssues(
+          sql,
+          graph,
+          cardId,
+          [out, quota],
+          NOW + 1,
+          async (batch, options) => {
+            sent.push([options.event, options.urgency, devices(batch)]);
+          },
+          budget,
+        ),
+      ).toBe(1);
+      expect(budget.remaining).toBe(0);
     });
   });
 
@@ -692,6 +712,9 @@ describe("the push of a new issue (K-1907)", () => {
           PRIMARY KEY (card_id, capability)
         )
       `);
+      sql.exec(
+        "INSERT INTO card_capabilities (card_id, capability, version, config) VALUES ('place-edge', 'place', 1, '{}')",
+      );
       expect(() =>
         sql.exec(
           "INSERT INTO card_capabilities (card_id, capability, version, config) VALUES ('place-edge', 'accounts', 1, '{}')",
@@ -704,10 +727,23 @@ describe("the push of a new issue (K-1907)", () => {
       );
       const rows = sql
         .exec<{ capability: string }>(
-          "SELECT capability FROM card_capabilities WHERE capability = 'accounts'",
+          "SELECT capability FROM card_capabilities WHERE card_id = 'place-edge' ORDER BY capability",
         )
         .toArray();
-      expect(rows).toHaveLength(1);
+      expect(rows.map((r) => r.capability)).toEqual(["accounts", "place"]);
+      // R2-13: rebuild must restore index and all card_capabilities triggers (3 place-edge + 3 graph guards).
+      const index = sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'card_capabilities_capability'",
+        )
+        .toArray();
+      expect(index).toHaveLength(1);
+      const triggers = sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'card_capabilities' ORDER BY name",
+        )
+        .toArray();
+      expect(triggers).toHaveLength(6);
     });
   });
 });

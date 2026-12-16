@@ -199,7 +199,7 @@ export function accountsPlugin(config: AccountsPluginConfig): Plugin {
         ask: { text: "sign in the account slot {slotId} of {card}" },
         async run(context, input) {
           signedIn(context.caller, "signs in an account");
-          // K-1779: the edge asks for a passkey itself, so a plugin that declares a lower level cannot let a stolen
+          // The edge asks for a fresh passkey itself, so a plugin that declares a lower level cannot let a stolen
           // session swap the account of a slot.
           if (context.caller.passkey !== true)
             throw new PluginError(

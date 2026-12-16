@@ -205,16 +205,17 @@ export const CardGrants = Schema.Struct({
           endsAt: Schema.NullOr(Schema.Int),
           source: Schema.optionalKey(Schema.Literals(["oauth", "wire"])),
           externalId: Schema.optionalKey(Text),
+          excluded: Schema.optionalKey(Schema.Array(Text)),
         }),
       ),
     }),
   ),
   /**
-   * A `compose` card only: the `proxy` cards that its own mesh socket or proxy bridge reaches (`CardId` on `< 4.5.0`,
-   * `MeshProxyTargetSchema` on `4.5.0+` so no host-machine Wire is needed). Absent: the card gets no proxy access.
+   * A `compose` card only: the `proxy` cards that its own mesh socket or proxy bridge reaches (`CardId` on `< 4.6.0`,
+   * `MeshProxyTargetSchema` on `4.6.0+` so no host-machine Wire is needed). Absent: the card gets no proxy access.
    */
   meshProxies: Schema.optionalKey(Schema.Array(Schema.Union([CardId, MeshProxyTargetSchema]))),
-  /** A `compose` card only (`K-818`, protocol 4.5+): exact owner-approved host-access risk strings. */
+  /** A `compose` card only (`K-818`, protocol 4.6+): exact owner-approved host-access risk strings. */
   hostAccess: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX))),
   siteRoute: Schema.optionalKey(Schema.Boolean),
   tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
@@ -543,6 +544,23 @@ export function actionEnvProblem(name: string): string | null {
   return host ? `an Action may not set ${name}, which changes how the machine runs programs` : null;
 }
 
+const WINDOWS_HOST_ENV = new Set(["PATHEXT", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]);
+
+/**
+ * Why a Compose or service app deploy may not set the variable `name` (K-818), or null when it may. The app env passes
+ * into `docker compose` and host supervision, so host-execution variables (`PATH`, `DOCKER_*`, `COMPOSE_*`, `HOME`,
+ * `LD_*`, `*_PROXY`, etc.) are refused; `NODE_ENV` is allowed because Node apps routinely set it and `docker` ignores it.
+ */
+export function composeEnvProblem(name: string): string | null {
+  if (!ENV_NAME.test(name)) return `the variable name ${JSON.stringify(name)} is not a plain name`;
+  const upper = name.toUpperCase();
+  if (upper === "NODE_ENV") return null;
+  if (WINDOWS_HOST_ENV.has(upper))
+    return `an app may not set ${name}, which changes how the machine runs programs`;
+  const problem = actionEnvProblem(name);
+  return problem === null ? null : problem.replace(/^an Action /, "an app ");
+}
+
 /** How the end of a process reads: an exit code, or the signal that ended it (`code` null). */
 const ExitStatus = Schema.Struct({ code: Schema.NullOr(Schema.Int), signal: Schema.NullOr(Text) });
 
@@ -849,7 +867,7 @@ export const IntegrationPresentation = Schema.Struct({
   icon: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/)),
 });
 
-/** One custom Health issue kind declared by an external plugin in its manifest (`protocol 4.5+`). */
+/** One custom Health issue kind declared by an external plugin in its manifest (`protocol 4.6+`). */
 export const PluginIssueDecl = Schema.Struct({
   kind: Schema.String.check(Schema.isPattern(ISSUE_KIND_PATTERN)),
   label: Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}]{1,80}$/u)),
@@ -939,11 +957,11 @@ export const DaemonV3Message = Schema.Union([
      * so the Worker marks the running Jobs of this place that have no job-shim (dial and op Sessions) `lost`.
      */
     bootId: Schema.optionalKey(Text),
-    /** Effective loopback mesh state (`protocol 4.5+`), after local `KITSHN_MESH_PORT=off` override. */
+    /** Effective loopback mesh state (`protocol 4.6+`), after local `KITSHN_MESH_PORT=off` override. */
     mesh: Schema.optionalKey(Schema.Literals(PLACE_MESH_MODES)),
-    /** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on loopback mesh (`protocol 4.5+`). */
+    /** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on loopback mesh (`protocol 4.6+`). */
     uidCheck: Schema.optionalKey(Schema.Literals(UID_CHECK_MODES)),
-    /** Whether this daemon enforces the Compose containment guard (`K-818`, `protocol 4.5+`). */
+    /** Whether this daemon enforces the Compose containment guard (`K-818`, `protocol 4.6+`). */
     composeGuard: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
@@ -996,13 +1014,13 @@ export const DaemonV3Message = Schema.Union([
     type: Schema.Literal("card-health-sync"),
     cards: Schema.Record(CardId, CardHealthSchema),
   }),
-  /** Protocol 4.5: active issues of one card changed (empty list clears). Stored in `plugin_kv` (`card-issue`). */
+  /** Protocol 4.6: active issues of one card changed (empty list clears). Stored in `plugin_kv` (`card-issue`). */
   Schema.Struct({
     type: Schema.Literal("card-issue"),
     cardId: CardId,
     issues: Schema.Array(CardIssueSchema).check(Schema.isMaxLength(CARD_ISSUE_MAX_PER_CARD)),
   }),
-  /** Protocol 4.5, after `accepted`: every card of this machine with active issues. Reconnects diff to 0 writes. */
+  /** Protocol 4.6, after `accepted`: every card of this machine with active issues. Reconnects diff to 0 writes. */
   Schema.Struct({
     type: Schema.Literal("card-issue-sync"),
     cards: Schema.Record(
@@ -1109,7 +1127,7 @@ export const PluginMessage = Schema.Union([
     op: Schema.optionalKey(Text),
     attest: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384))),
   }),
-  /** Protocol 4.5: report active issues for a card owned by this external plugin (empty list clears). */
+  /** Protocol 4.6: report active issues for a card owned by this external plugin (empty list clears). */
   Schema.Struct({
     type: Schema.Literal("card-issue"),
     id: Text,

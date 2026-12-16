@@ -123,10 +123,12 @@ export interface SocketDeps {
   readonly fetch?: typeof fetch;
   readonly now?: () => number;
   /**
-   * A plugin reported the active issues of one of its cards (`card-issue`, already checked): the daemon sends them to
-   * kitshn. Absent: the daemon takes the report and sends nothing.
+   * A plugin reported the active issues of one of its cards (`card-issue`, already checked): the daemon merges per
+   * plugin and sends them to kitshn. Absent: the daemon takes the report and sends nothing.
    */
-  readonly onCardIssue?: (cardId: CardId, issues: readonly CardIssue[]) => void;
+  readonly onCardIssue?: (plugin: string, cardId: CardId, issues: readonly CardIssue[]) => void;
+  /** A registered plugin disconnected: the daemon clears its reported issues. */
+  readonly onPluginClosed?: (plugin: string) => void;
 }
 
 /** The audience of an attestation that may spend the account slots of one `accounts` card, and nothing else. */
@@ -361,7 +363,7 @@ class PluginSession {
             this.#declaredIssues,
           );
           if (problem !== null) throw new Error(problem);
-          this.deps.onCardIssue?.(message.cardId, message.issues);
+          this.deps.onCardIssue?.(name, message.cardId, message.issues);
           return this.#reply(message.id, { ok: true, data: null });
         }
         case "link":
@@ -873,6 +875,7 @@ class PluginSession {
     for (const peer of this.#sessions.values()) peer.end(`the plugin ${this.#name ?? ""} closed its socket`);
     this.#sessions.clear();
     for (const cleanup of this.#cleanups) cleanup();
+    if (this.#name !== null) this.deps.onPluginClosed?.(this.#name);
     const gone = new Error(`the plugin ${this.#name ?? ""} closed its socket`);
     for (const pending of this.#pending.values()) pending.reject(gone);
     this.#pending.clear();

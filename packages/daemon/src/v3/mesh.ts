@@ -14,7 +14,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { endianness } from "node:os";
 import { basename, join } from "node:path";
 import { APP_EVENT_PATH, type AppEvents } from "./app-events.ts";
-import { meshSocketFolder, meshSocketOf, prepareMeshFolder } from "./apphost.ts";
+import { meshSocketFolder, meshSocketOf, prepareMeshFolder, safeUnixSocketPath } from "./apphost.ts";
 import type { GrantTable } from "./grants.ts";
 import {
   type LinkFound,
@@ -130,7 +130,8 @@ export function clientRowUids(text: string, local: string, remote: string): numb
   const uids: number[] = [];
   for (const line of text.split("\n").slice(1)) {
     const fields = line.trim().split(/\s+/);
-    if (fields.length < 8) continue;
+    // Require a non-zero socket inode (field 9) so orphaned FIN_WAIT sockets reporting uid 0 cannot match root.
+    if (fields.length < 10 || fields[9] === "0") continue;
     if (fields[1]?.toUpperCase() !== local || fields[2]?.toUpperCase() !== remote) continue;
     if (!CLIENT_STATES.has(fields[3] ?? "")) continue;
     const uid = Number(fields[7]);
@@ -293,10 +294,19 @@ export function localPeerTarget(
     return { error: `${pathAndSearch} makes no URL.`, status: 400 };
   }
   if (target.host !== host) return { error: `${pathAndSearch} leaves the card.`, status: 400 };
+  if (service.kind === "unix") {
+    const verified = safeUnixSocketPath(service.path);
+    if (verified === null)
+      return {
+        error: `the socket of card ${peer.cardId} is missing or leaves its socket folder.`,
+        status: 502,
+      };
+    return { cardId: peer.cardId, target, local: { unix: verified } };
+  }
   return {
     cardId: peer.cardId,
     target,
-    local: service.kind === "unix" ? { unix: service.path } : {},
+    local: {},
   };
 }
 

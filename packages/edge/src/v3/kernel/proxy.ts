@@ -179,8 +179,9 @@ export async function proxyTarget(
   const upstream = upstreamUrl(base.url, route.rest, route.search);
   if (upstream === null) return refuse(400, "invalid", `The path ${route.rest} leaves the proxy ${cardId}.`);
   if (!isMethod(method)) return refuse(405, "invalid", `The proxy ${cardId} takes no ${method}.`);
-  if (config.rules !== undefined || narrower !== null) {
-    // Rules match the final upstream path, so nothing that an upstream decodes later may walk out of a rule.
+  const basePath = new URL(base.url).pathname;
+  if (config.rules !== undefined || narrower !== null || (basePath !== "" && basePath !== "/")) {
+    // Rules and a non-empty base path match the final upstream path, so nothing an upstream decodes later may walk out.
     const problem = routePathProblem(upstream.pathname);
     if (problem !== null) return refuse(400, "invalid", `The proxy ${cardId}: ${problem}.`);
   }

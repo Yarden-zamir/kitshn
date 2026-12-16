@@ -1,13 +1,21 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
 import { request } from "node:http";
+import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { APP_EVENT_BODY_MAX_BYTES, APP_EVENT_BURST, APP_EVENT_REFILL_MS, AppEvents } from "./app-events.ts";
-import { meshSocketFolder, meshSocketOf } from "./apphost.ts";
+import { meshSocketFolder, meshSocketOf, safeUnixSocketPath } from "./apphost.ts";
 import { GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable, peerTarget } from "./link.ts";
 import { OpRefused } from "./machine-ops.ts";
-import { CardMeshSockets, meshPortOf, meshRoutes, resolveMeshHost, serveMesh } from "./mesh.ts";
+import {
+  CardMeshSockets,
+  clientRowUids,
+  meshPortOf,
+  meshRoutes,
+  resolveMeshHost,
+  serveMesh,
+} from "./mesh.ts";
 import type { Peer } from "./protocol.ts";
 import { C, tempFolder } from "./testkit.ts";
 
@@ -739,5 +747,39 @@ describe("the own mesh socket of a card", () => {
       });
     expect(await post("kitshn.localhost")).toBe(404);
     expect(await post("app.kitshn.localhost")).toBe(403);
+  });
+
+  it("refuses symlinked Unix sockets escaping the app socket directory and ignores inode-0 /proc/net/tcp rows", () => {
+    const dir = tempFolder();
+    const appDir = join(dir, "s");
+    const slotDir = join(appDir, "a");
+    const outsideDir = join(dir, "outside");
+    mkdirSync(slotDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    const realSock = join(slotDir, "default.sock");
+    const realServer = Bun.serve({ unix: realSock, fetch: () => new Response("ok") });
+    onTestFinished(() => void realServer.stop(true));
+
+    const outsideSock = join(outsideDir, "plugins.sock");
+    const outsideServer = Bun.serve({ unix: outsideSock, fetch: () => new Response("secret") });
+    onTestFinished(() => void outsideServer.stop(true));
+
+    const inFolderLink = join(appDir, "default.sock");
+    symlinkSync(join("a", "default.sock"), inFolderLink);
+    const escapingLink = join(appDir, "escaped.sock");
+    symlinkSync(outsideSock, escapingLink);
+
+    expect(safeUnixSocketPath(realSock)).toBeTruthy();
+    expect(safeUnixSocketPath(inFolderLink)).toBeTruthy();
+    expect(safeUnixSocketPath(escapingLink)).toBeNull();
+
+    // /proc/net/tcp rows with inode 0 (e.g. TIME_WAIT / half-closed / kernel orphan) are ignored.
+    const table = [
+      "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+      "   0: 0100007F:C350 0100007F:12AF 01 00000000:00000000 00:00000000 00000000     0        0 0 1 0",
+      "   1: 0100007F:C350 0100007F:12AF 01 00000000:00000000 00:00000000 00000000  1000        0 54321 1 0",
+    ].join("\n");
+    expect(clientRowUids(table, "0100007F:C350", "0100007F:12AF")).toEqual([1000]);
   });
 });

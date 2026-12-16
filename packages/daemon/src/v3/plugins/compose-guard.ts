@@ -132,11 +132,24 @@ export function inKitshnRun(path: string): boolean {
 const shortPaths = (entry: string) => entry.split(":").filter((part) => part.startsWith("/"));
 
 /**
+ * K-818: `docker compose config --format json` escapes every literal `$` as `$$`, and `docker compose up -f -` turns
+ * `$$` back into `$`. Unescape before checking paths and settings so the guard checks the exact paths Docker mounts.
+ */
+export function unescapeComposeConfig(value: unknown): unknown {
+  if (typeof value === "string") return value.replaceAll("$$", "$");
+  if (Array.isArray(value)) return value.map(unescapeComposeConfig);
+  if (isMapping(value))
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unescapeComposeConfig(v)]));
+  return value;
+}
+
+/**
  * The settings of a service that no approval lets through: the name `kitshn-mesh` (as service, container name, network
  * alias or link alias) and any mount, tmpfs, secret or config at or under `/run/kitshn`. Reads both raw YAML and
  * `docker compose config --format json`.
  */
-export function forbiddenSettings(config: unknown): Array<string> {
+export function forbiddenSettings(rawConfig: unknown): Array<string> {
+  const config = unescapeComposeConfig(rawConfig);
   const found = new Set<string>();
   const taken = (name: unknown) => typeof name === "string" && name.toLowerCase() === MESH_SIDECAR;
   for (const [name, service] of Object.entries(record(record(config)["services"]))) {
@@ -253,7 +266,8 @@ export function envFileRisks(
           continue;
         }
         const resolved = real(isAbsolute(path) ? path : join(roots[0], path));
-        if (!under(resolved, source) && !allowed.has(resolved)) risks.add(`${key}:${resolve(path)}`);
+        if (!under(resolved, source) && !allowed.has(resolved))
+          risks.add(`${key}:${resolve(roots[0], path)}`);
       }
     }
   }
@@ -282,19 +296,28 @@ export function fileSources(config: unknown): Array<string> {
 }
 
 /**
- * K-818: bind and file sources under a writable bind source of the same app, after symlinks. Docker follows symlinks at
- * each container start, so through the outer bind the app can turn the inner source into a link to any host path, and a
- * restart mounts that path. The same path twice is fine: no container can replace the root of its own mount.
+ * K-818: bind and file sources under a writable bind source of the same app (or of a currently running release of the
+ * app in `extraWritable`), after symlinks. Docker follows symlinks at each container start, so through the outer bind
+ * the app can turn the inner source into a link to any host path, and a restart or next release mounts that path. The
+ * same path twice is fine: no container can replace the root of its own mount.
  */
-export function nestedSources(config: unknown, real: (path: string) => string): Array<string> {
-  const writable = Object.values(record(record(config)["services"])).flatMap((service) =>
-    list(record(service)["volumes"]).flatMap((volume) => {
-      const v = record(volume);
-      return v["type"] === "bind" && typeof v["source"] === "string" && v["read_only"] !== true
-        ? [real(v["source"])]
-        : [];
-    }),
-  );
+export function nestedSources(
+  rawConfig: unknown,
+  real: (path: string) => string,
+  extraWritable: readonly string[] = [],
+): Array<string> {
+  const config = unescapeComposeConfig(rawConfig);
+  const writable = [
+    ...Object.values(record(record(config)["services"])).flatMap((service) =>
+      list(record(service)["volumes"]).flatMap((volume) => {
+        const v = record(volume);
+        return v["type"] === "bind" && typeof v["source"] === "string" && v["read_only"] !== true
+          ? [real(v["source"])]
+          : [];
+      }),
+    ),
+    ...extraWritable.map(real),
+  ];
   return [...bindSources(config), ...fileSources(config)].filter((path) => {
     const resolved = real(path);
     return writable.some((outer) => resolved.startsWith(`${outer}/`));
@@ -306,7 +329,13 @@ export function nestedSources(config: unknown, real: (path: string) => string): 
  * link inside them, which the app can re-point before a restart, and one under a writable bind. The daemon checks them
  * with the config, and again right before `up` (`realpathOnDisk` refuses a dangling link).
  */
-export function sourceRisks(config: unknown, roots: Roots, real: (path: string) => string): Array<string> {
+export function sourceRisks(
+  rawConfig: unknown,
+  roots: readonly string[],
+  real: (path: string) => string,
+  extraWritable: readonly string[] = [],
+): Array<string> {
+  const config = unescapeComposeConfig(rawConfig);
   const realRoots = roots.map(real);
   const inside = (path: string) => realRoots.some((root) => under(real(path), root));
   const link = (path: string) => {
@@ -326,7 +355,7 @@ export function sourceRisks(config: unknown, roots: Roots, real: (path: string) 
       ...binds.filter((path) => !inside(path)).map((path) => `bind:${resolve(path)}`),
       ...files.filter((path) => !inside(path)).map((path) => `file:${resolve(path)}`),
       ...[...binds, ...files].filter(link).map((path) => `link:${resolve(path)}`),
-      ...nestedSources(config, real).map((path) => `nested:${resolve(path)}`),
+      ...nestedSources(config, real, extraWritable).map((path) => `nested:${resolve(path)}`),
     ]),
   ].sort();
 }
@@ -380,16 +409,21 @@ function ownPort(entry: unknown, ownPorts: readonly number[]): boolean {
  * projects whose names the app owns: the project of the slot first, then the project of the card (`pinVolumes`).
  */
 export function composeRisks(
-  config: unknown,
+  rawConfig: unknown,
   projects: readonly [project: string, ...others: string[]],
   roots: Roots,
   real: (path: string) => string,
   options: {
     /** The loopback port of the slot (`${KITSHN_PORT}`): the app may publish it on loopback with no allowance. */
     readonly ownPorts?: readonly number[];
+    /** Allowed bind/file roots when narrower than `roots` (so `apps/<cardId>` with `kitshn.json` is not bindable). */
+    readonly bindRoots?: readonly string[];
+    /** Writable bind sources of currently running releases of this card, for cross-release nested-bind checks. */
+    readonly extraWritable?: readonly string[];
   } = {},
 ): Array<string> {
-  const risks = new Set<string>(sourceRisks(config, roots, real));
+  const config = unescapeComposeConfig(rawConfig);
+  const risks = new Set<string>(sourceRisks(config, options.bindRoots ?? roots, real, options.extraWritable));
   // Compose names build inputs relative to the project, which is the source.
   const fromSource = (path: string) => (isAbsolute(path) ? path : join(roots[0], path));
   const inSource = (path: string) => under(real(fromSource(path)), real(roots[0]));
@@ -422,6 +456,13 @@ export function composeRisks(
       });
     };
     if (s["build"] !== undefined && s["image"] !== undefined && !own(s["image"])) risks.add("image");
+    // K-818: never let an app reference another card's kept release image (`kitshn-rel/<other>`) even without `build`.
+    if (
+      typeof s["image"] === "string" &&
+      s["image"].startsWith("kitshn-rel/") &&
+      !projects.some((each) => (s["image"] as string).startsWith(`kitshn-rel/${each}:`))
+    )
+      risks.add("image");
     if (s["container_name"] !== undefined && !ownNames.includes(String(s["container_name"])))
       risks.add("container_name");
     if ([s["labels"], record(s["build"])["labels"], record(s["deploy"])["labels"]].some(composeLabel))
@@ -507,12 +548,66 @@ export function composeRisks(
 }
 
 /**
+ * K-818: rejects explicit YAML directives (`%YAML`, `%TAG`) and explicit YAML tags (`!!binary`, `!!merge`, `!reset`,
+ * `!override`, `!<...>`) outside quoted strings, comments and block scalars. Compose interprets tags such as
+ * `!!binary aW5jbHVkZQ==:` or `!!merge` differently from Bun.YAML, which would hide `include` or `extends`.
+ */
+export function yamlTagOrDirectiveProblem(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  let blockIndent: number | null = null;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (blockIndent !== null) {
+      if (trimmed === "" || indent > blockIndent) continue;
+      blockIndent = null;
+    }
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("%")) return "a Compose file may not use YAML directives (K-818)";
+    let quote: "'" | '"' | null = null;
+    for (let i = 0; i < rawLine.length; i++) {
+      const ch = rawLine[i]!;
+      if (quote === "'") {
+        if (ch === "'" && rawLine[i + 1] === "'") i += 1;
+        else if (ch === "'") quote = null;
+        continue;
+      }
+      if (quote === '"') {
+        if (ch === "\\") i += 1;
+        else if (ch === '"') quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        continue;
+      }
+      if (ch === "#" && (i === 0 || /\s/.test(rawLine[i - 1]!))) break;
+      if (
+        (ch === "|" || ch === ">") &&
+        (i === 0 || /[\s:[,]/.test(rawLine[i - 1]!)) &&
+        /^[+-]?\d*(\s+#.*)?$/.test(rawLine.slice(i + 1))
+      ) {
+        blockIndent = indent;
+        break;
+      }
+      if (ch === "!" && (i === 0 || /[\s:[{,]/.test(rawLine[i - 1]!))) {
+        return "a Compose file may not use explicit YAML tags such as !!binary, !!merge, !reset or !override (K-818)";
+      }
+    }
+  }
+  return null;
+}
+
+/**
  * K-818: `docker compose config` inlines `include` and `extends`, so their files and env files never show in its
  * output. The raw Compose file of the app must not use them without an allowance. A real YAML parse sees them in every
- * form: quoted keys, flow style, JSON and merge keys. Throws on a file that is not one YAML mapping, on a merge key that
- * does not expand, and on a setting that no approval lets through (`ComposeForbidden`).
+ * form: quoted keys, flow style, JSON and merge keys. Throws on explicit YAML tags/directives, on a file that is not
+ * one YAML mapping, on a merge key that does not expand, and on a setting that no approval lets through
+ * (`ComposeForbidden`).
  */
 export function rawRisks(text: string): Array<string> {
+  const tagProblem = yamlTagOrDirectiveProblem(text);
+  if (tagProblem !== null) throw new Error(tagProblem);
   let document: unknown;
   try {
     document = Bun.YAML.parse(text);

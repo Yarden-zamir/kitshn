@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SessionHandlers } from "../lib/session.ts";
 import { DEMO_ACCOUNTS, demoGraph } from "../rooms/demo.ts";
 import type { AccountsSource, LoginTransport } from "./AccountsPanel.tsx";
-import { accountsOf, slotState } from "./AccountsPanel.tsx";
+import { AccountsPanel, accountsOf, slotState } from "./AccountsPanel.tsx";
 import AccountsLoginModal, { authLink, decodeLoginLine } from "./AccountsLoginModal.tsx";
 
 const ORIGINS = DEMO_ACCOUNTS.authOrigins;
@@ -64,6 +64,10 @@ describe("slot state", () => {
     expect(slotState("claude", issues, true)).toBe("logged_out");
     expect(slotState("codex", issues, true)).toBe("ready");
     expect(slotState("codex", [], false)).toBe("unknown");
+    // A card-wide accounts.* issue (without slotId) prevents slots from falsely showing Ready.
+    expect(slotState("codex", [{ kind: "accounts.error", severity: "warning", since: 1 }], true)).toBe(
+      "error",
+    );
   });
 });
 
@@ -148,6 +152,7 @@ describe("AccountsLoginModal", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(within(dialog).getByText("claude.ai")).toBeTruthy();
+    expect(within(dialog).getByText("Note from attic: Use Max")).toBeTruthy();
     expect(within(dialog).getByRole("note").textContent).toContain("localhost");
     expect(within(dialog).getByRole("note").textContent).toContain("instead of attic");
   });
@@ -227,5 +232,86 @@ describe("AccountsLoginModal", () => {
     expect(within(dialog).getByText("claude")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: /Continue with passkey/ })).toBeNull();
     expect(login).not.toHaveBeenCalled();
+  });
+
+  it("does not open a Session if cancelled while waiting for accounts.login", async () => {
+    let resolveLogin!: (value: Awaited<ReturnType<AccountsSource["login"]>>) => void;
+    const open = vi.fn(() => () => {});
+    const source: AccountsSource = {
+      login: () =>
+        new Promise((resolve) => {
+          resolveLogin = resolve;
+        }),
+      logout: vi.fn(async () => {}),
+      transport: { thumbprint: async () => "thumb", open },
+    };
+    const { dialog } = renderModal(source);
+    await start();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel sign-in" }));
+    await act(async () => {
+      resolveLogin({
+        ok: true,
+        data: {
+          kind: "session",
+          jobId: "job-late" as SessionGrant["jobId"],
+          placeId: "attic" as CardId,
+          pass: "pass-late" as SessionGrant["pass"],
+          expiresAt: Date.now() + 60_000,
+          direct: "",
+          relay: "",
+        },
+      });
+    });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("hides Log out when loginOp is absent and renders logout failures inside the dialog", async () => {
+    const graph = buildGraph(demoGraph(Date.now()));
+    const card = graph.cards.get("agent-accounts" as CardId)!;
+    const noLoginCard = {
+      ...card,
+      capabilities: {
+        ...card.capabilities,
+        accounts: {
+          ...card.capabilities.accounts!,
+          config: { slots: DEMO_ACCOUNTS.slots },
+        },
+      },
+    };
+    const { unmount } = render(
+      <AccountsPanel
+        card={noLoginCard}
+        graph={graph}
+        viewer={"you" as never}
+        now={Date.now()}
+        issues={[{ kind: "accounts.error", severity: "warning", since: 1, detail: "Keyring locked" }]}
+        issuesKnown
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("Keyring locked");
+    unmount();
+
+    const failSource: AccountsSource = {
+      login: vi.fn(async () => ({ ok: false as const, error: { code: "refused" as const, message: "no" } })),
+      logout: vi.fn(async () => {
+        throw new Error("Manager refused logout");
+      }),
+    };
+    render(
+      <AccountsPanel
+        card={card}
+        graph={graph}
+        viewer={"you" as never}
+        now={Date.now()}
+        source={failSource}
+        issues={[]}
+        issuesKnown
+      />,
+    );
+    await userEvent.click(screen.getAllByRole("button", { name: "Log out" })[0]!);
+    const confirmDialog = screen.getByRole("dialog");
+    await userEvent.click(within(confirmDialog).getByRole("button", { name: "Log out" }));
+    expect(within(confirmDialog).getByRole("alert").textContent).toContain("Manager refused logout");
   });
 });

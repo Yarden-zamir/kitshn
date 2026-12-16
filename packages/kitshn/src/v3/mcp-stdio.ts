@@ -4,9 +4,10 @@
 // lists a local tool, and each answer goes to stdout as one line. stdout carries JSON-RPC only, so every diagnostic
 // goes to stderr.
 //
-// K-701 containment: an attested caller (`KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`) gets no local tools. Both local
-// routes add the machine's token for a peer on another machine, so a thread that the daemon narrowed to its own
-// identity must reach neither. Any other caller prefers the link socket of the daemon (`link.sock`, 0600), which works
+// K-701 tool guard: an attested caller (`KITSHN_ATTEST` or `KITSHN_ATTEST_FILE`) gets no local tools. Both local
+// routes add the machine's token for a peer on another machine, so an attested agent session does not accidentally
+// spend the machine's grants (this is a cooperative tool guard, not an OS user boundary: a same-uid process could
+// clear its own environment). Any other caller prefers the link socket of the daemon (`link.sock`, 0600), which works
 // when the map turns the loopback mesh off, and falls back to the loopback mesh port.
 import { statSync } from "node:fs";
 import { request as httpRequest } from "node:http";

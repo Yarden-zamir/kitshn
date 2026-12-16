@@ -12,6 +12,7 @@
 | Add data and live updates to a Site | [Active Sites](user/active-sites.md) |
 | Identify visitors | [App identity](user/app-identity.md) |
 | Call an API without sharing its key, from a machine, a container or outside kitshn | [Proxies](user/proxies.md) |
+| Manage local account slots and guided login on a machine | [Managed local accounts](user/accounts.md) |
 | Run a named task by hand or on a schedule | [Actions](user/actions.md) |
 | React to a change | [Events and subscriptions](user/events.md) |
 | Work from a terminal or agent | [CLI, vault and MCP](user/local-cli.md) · [Command coverage](reference/commands.md) |

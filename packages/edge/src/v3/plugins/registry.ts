@@ -177,7 +177,8 @@ export function createRegistry(list: readonly Plugin[]): Registry {
             : `The op ${name} names no requirement.`,
         );
       const prefixes = [name, ...(op.requirementOps ?? [])].map((each) => `${each}.`);
-      const requirementOp = (need: Need) => {
+      const requirementOp = (need: Need): string | null => {
+        if (need.op === null) return null;
         if (need.op === undefined) return name;
         // A requirement op as is, such as `exec.run` on the machine of a host command (A1).
         if (op.requirementOps?.includes(need.op) === true) return need.op;

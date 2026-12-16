@@ -13,6 +13,7 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
+import { decodeFeed } from "../panels/source.ts";
 import { demoCardIssues, demoGraph, demoLiveMachines } from "../rooms/demo.ts";
 import {
   activeRules,
@@ -350,6 +351,21 @@ describe("ignoring", () => {
     expect(
       rulesHiding(issue, { machine_unguarded: "forever", "machine_unguarded@studio": "forever" }, NOW),
     ).toEqual(["machine_unguarded", "machine_unguarded@studio"]);
+  });
+
+  it("lets the notification bell decode /api/notifications when Health issue mutes are present (R2-B1)", () => {
+    const decoded = decodeFeed({
+      events: [],
+      mutes: {
+        ask: "forever",
+        machine_unguarded: "forever",
+        "accounts.stale@agent-accounts": NOW + 5_000,
+      },
+    });
+    expect(decoded).toEqual({ events: [], mutes: { ask: "forever" } });
+    expect(() => decodeFeed({ events: [], mutes: { machine_unguarded: "invalid-until" } })).toThrow(
+      /bad mutes/,
+    );
   });
 });
 

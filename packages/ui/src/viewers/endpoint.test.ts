@@ -146,24 +146,33 @@ describe("secret headers", () => {
 });
 
 describe("issued tokens", () => {
-  it("reads the token list and drops a row that it cannot read", () => {
+  it("reads the token list including orphaned Wire-removed rows (endsAt: null) and active flags", () => {
     expect(
       decodeTokens({
         tokens: [
-          { memberId: "m2", name: "", endsAt: 20, rules: [{ methods: ["GET"], path: "/v1/*" }] },
-          { memberId: "m1", name: "CI", endsAt: 10, createdAt: 1, rules: "bad" },
+          {
+            memberId: "m2",
+            name: "",
+            endsAt: 20,
+            active: true,
+            rules: [{ methods: ["GET"], path: "/v1/*" }],
+          },
+          { memberId: "m1", name: "CI", endsAt: 10, active: false, createdAt: 1, rules: "bad" },
+          { memberId: "m3", name: "Orphan", endsAt: null, active: false, rules: null },
           { name: "no member", endsAt: 5 },
         ],
       }),
     ).toEqual([
-      { memberId: "m1", name: "CI", endsAt: 10, createdAt: 1, rules: null },
+      { memberId: "m1", name: "CI", endsAt: 10, active: false, createdAt: 1, rules: null },
       {
         memberId: "m2",
         name: "m2",
         endsAt: 20,
+        active: true,
         createdAt: null,
         rules: [{ methods: ["GET"], path: "/v1/*" }],
       },
+      { memberId: "m3", name: "Orphan", endsAt: null, active: false, createdAt: null, rules: null },
     ]);
     expect(() => decodeTokens({})).toThrow();
   });

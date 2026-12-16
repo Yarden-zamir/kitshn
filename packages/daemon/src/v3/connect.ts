@@ -268,8 +268,8 @@ export interface ConnectionDeps {
   };
   /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
   readonly drops?: { ready(): void };
-  /** Protocol 4.6: active plugin-reported card issues for `card-issue-sync` on reconnect. */
-  readonly cardIssues?: () => Record<CardId, readonly CardIssue[]>;
+  /** Protocol 4.6: active plugin-reported card issues for `card-issue-sync` on reconnect; null skips syncing during startup grace. */
+  readonly cardIssues?: () => Readonly<Record<CardId, readonly CardIssue[]>> | null;
   /**
    * Protocol 4.6: the effective containment of this machine for `status`: the loopback mesh after `KITSHN_MESH_PORT`,
    * its OS-user check (K-701), and whether Compose deploys run the guard (K-818). Missing: `status` names none.
@@ -563,8 +563,10 @@ export class Connection {
       if (this.#workerStats && this.deps.metrics !== undefined)
         this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
       // Protocol 4.6: sync active plugin-reported card issues; identical syncs cost 0 DO writes.
-      if (this.#workerContainment && this.deps.cardIssues !== undefined)
-        this.#send({ type: "card-issue-sync", cards: this.deps.cardIssues() });
+      if (this.#workerContainment && this.deps.cardIssues !== undefined) {
+        const cards = this.deps.cardIssues();
+        if (cards !== null) this.#send({ type: "card-issue-sync", cards });
+      }
       // An older Worker serves no `/connect/drops`, so the daemon asks only a Worker of 4.2.
       if (speaksDrops(message.protocol)) this.deps.drops?.ready();
       // A Worker before 4.3 has no deliveries.
@@ -848,6 +850,12 @@ export class Connection {
   cardIssue(cardId: CardId, issues: readonly CardIssue[]) {
     if (this.#phase !== "accepted" || !this.#workerContainment) return;
     this.#send({ type: "card-issue", cardId, issues });
+  }
+
+  /** Protocol 4.6: sync every card's active issues (used after the startup grace window elapses). */
+  cardIssueSync(cards: Readonly<Record<CardId, readonly CardIssue[]>>) {
+    if (this.#phase !== "accepted" || !this.#workerContainment) return;
+    this.#send({ type: "card-issue-sync", cards });
   }
 
   cardStatus(cardId: CardId, status: "online" | "offline") {

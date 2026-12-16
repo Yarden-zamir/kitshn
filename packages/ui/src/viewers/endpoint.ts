@@ -111,7 +111,10 @@ export interface ProxyToken {
   /** The `proxy_token` leaf Member that the token signs in as; `proxy.revoke_token` takes it. */
   readonly memberId: string;
   readonly name: string;
-  readonly endsAt: number;
+  /** Expiry epoch ms, or null when the token's Wire was removed and only its Member remains. */
+  readonly endsAt: number | null;
+  /** Worker-reported active state (false when expired, paused, or Wire removed), or null when omitted. */
+  readonly active?: boolean | null;
   readonly createdAt: number | null;
   /** The narrower rules of the token, or null: the rules of the proxy. */
   readonly rules: readonly ProxyRouteRule[] | null;
@@ -171,11 +174,13 @@ const isRule = (value: unknown): value is ProxyRouteRule =>
 function decodeToken(value: unknown): ProxyToken | null {
   if (!isRecord(value)) return null;
   const memberId = typeof value.memberId === "string" ? value.memberId : null;
-  if (memberId === null || typeof value.endsAt !== "number") return null;
+  const endsAt = value.endsAt === null ? null : typeof value.endsAt === "number" ? value.endsAt : undefined;
+  if (memberId === null || endsAt === undefined) return null;
   return {
     memberId,
     name: typeof value.name === "string" && value.name !== "" ? value.name : memberId,
-    endsAt: value.endsAt,
+    endsAt,
+    ...(typeof value.active === "boolean" ? { active: value.active } : {}),
     createdAt: typeof value.createdAt === "number" ? value.createdAt : null,
     rules: Array.isArray(value.rules) && value.rules.every(isRule) ? value.rules : null,
   };
@@ -184,7 +189,9 @@ function decodeToken(value: unknown): ProxyToken | null {
 export function decodeTokens(data: unknown): ProxyToken[] {
   const rows = isRecord(data) && Array.isArray(data.tokens) ? data.tokens : null;
   if (rows === null) throw new Error(`${LIST_TOKENS_OP}: no tokens list`);
-  return rows.flatMap((row) => decodeToken(row) ?? []).sort((a, b) => a.endsAt - b.endsAt);
+  return rows
+    .flatMap((row) => decodeToken(row) ?? [])
+    .sort((a, b) => (a.endsAt ?? Number.POSITIVE_INFINITY) - (b.endsAt ?? Number.POSITIVE_INFINITY));
 }
 
 export function decodeIssued(data: unknown): IssuedToken {

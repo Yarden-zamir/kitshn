@@ -5,9 +5,18 @@
 // policy for a service).
 import type { CardId } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readlinkSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { AccessTable } from "./grants.ts";
+import { composeEnvProblem } from "./protocol.ts";
 
 /** The socket that an app serves when it has no port (K-607). */
 export const APP_SOCKET = "default.sock";
@@ -68,6 +77,36 @@ export function prepareAppFolders(data: string, cardId: CardId) {
 export type AppFolders = ReturnType<typeof prepareAppFolders>;
 
 /**
+ * K-818: verifies a Unix socket path before the daemon connects to it as the daemon user. Accepts only a real Unix
+ * socket at `socketPath`, or a symlink (such as kitshn's blue/green `<slot>/default.sock`) whose real target stays
+ * strictly inside `dirname(socketPath)` and is itself a real Unix socket. Refuses symlinks escaping the app's socket
+ * folder (for example to `/var/run/docker.sock` or `link.sock`).
+ */
+export function safeUnixSocketPath(socketPath: string): string | null {
+  try {
+    const stat = lstatSync(socketPath);
+    if (stat.isSocket()) return socketPath;
+    if (!stat.isSymbolicLink()) return null;
+    // Resolve parent directories rather than calling `realpathSync` on the socket itself: macOS/Bun returns
+    // `EOPNOTSUPP` when `realpathSync` tries to open a Unix socket.
+    const folder = realpathSync(dirname(socketPath));
+    let cur = socketPath;
+    for (let hops = 0; hops < 8; hops += 1) {
+      const raw = resolve(dirname(cur), readlinkSync(cur));
+      const next = join(realpathSync(dirname(raw)), basename(raw));
+      if (!next.startsWith(folder + sep)) return null;
+      const nextStat = lstatSync(next);
+      if (nextStat.isSocket()) return next;
+      if (!nextStat.isSymbolicLink()) return null;
+      cur = next;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * K-822: the variables of an app: its Access values, its own `env`, then the kitshn values, which win over `env`. The
  * Access values come from the table that the Worker pushes, so each start reads the current ones. The socket folder and
  * the port are those of the slot that the app starts in (a Compose slot, or the one folder of a service).
@@ -80,6 +119,10 @@ export function appEnv(
   env: Readonly<Record<string, string>>,
   slot: { readonly socketDir: string; readonly port: number | null },
 ): Record<string, string> {
+  for (const name of Object.keys(env)) {
+    const problem = composeEnvProblem(name);
+    if (problem !== null) throw new Error(`env.${name}: ${problem}.`);
+  }
   const teamDomain = access?.teamDomain ?? null;
   const audiences = access?.audiences(cardId) ?? [];
   return {

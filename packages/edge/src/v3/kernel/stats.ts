@@ -276,7 +276,7 @@ export function applyCardHealthSync(
 
 // ── Card issues (`card-issue`, `card-issue-sync`) ─────────────────────────────
 //
-// Protocol 4.5: a daemon reports the active issues of a card that a plugin of its machine keeps, such as an account
+// Protocol 4.6: a daemon reports the active issues of a card that a plugin of its machine keeps, such as an account
 // slot that needs sign-in (`accounts.*`) or a kind that the plugin declares (`<plugin>.<kind>`). Like health, one
 // `plugin_kv` row per place (kind `card-issue`) holds every card with an issue: no schema change, no Attachment bytes,
 // no alarm. A write happens only when the stored issues of a card change, so a reconnect costs no write.

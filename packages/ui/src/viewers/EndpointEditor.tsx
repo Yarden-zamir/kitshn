@@ -691,15 +691,24 @@ function ProxyTokens({
       ) : (
         <ul className="ep-token-list">
           {list.state.data.map((token) => {
-            const active = token.endsAt > now;
+            const active = token.active ?? (token.endsAt !== null && token.endsAt > now);
+            const statusLabel = active
+              ? "Active"
+              : token.endsAt === null
+                ? "Wire removed"
+                : token.endsAt <= now
+                  ? "Expired"
+                  : "Inactive";
             return (
               <li key={token.memberId} className={active ? "ep-token" : "ep-token expired"}>
                 <div className="ep-token-head">
                   <strong>{token.name}</strong>
-                  <Tag tone={active ? "green" : "stone"}>{active ? "Active" : "Expired"}</Tag>
-                  <span className="muted">
-                    {active ? "ends" : "ended"} {dateOf(token.endsAt)}
-                  </span>
+                  <Tag tone={active ? "green" : "stone"}>{statusLabel}</Tag>
+                  {token.endsAt !== null && (
+                    <span className="muted">
+                      {active ? "ends" : "ended"} {dateOf(token.endsAt)}
+                    </span>
+                  )}
                   <span className="grow" />
                   <Button
                     size="sm"

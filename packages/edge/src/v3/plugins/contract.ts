@@ -164,10 +164,11 @@ export interface OpContext {
 }
 
 /**
- * One `(target, level)` that an op needs. The registry adds the op name to make a core `Requirement`, or takes `op`:
- * the op name with one more segment (`secrets.read.API_KEY`), or one of `requirementOps` of the op with one.
+ * One `(target, level)` that an op needs. The registry adds the op name to make a core `Requirement`, takes `op: null`
+ * for full-level access on the target (no op scoping), or takes `op`: the op name with one more segment
+ * (`secrets.read.API_KEY`), or one of `requirementOps` of the op with one.
  */
-export type Need = Target & { readonly level: Level; readonly op?: string };
+export type Need = Target & { readonly level: Level; readonly op?: string | null };
 
 /**
  * The methods use method syntax on purpose: it lets a handler of a narrow input sit in a record of `PluginOp`. The

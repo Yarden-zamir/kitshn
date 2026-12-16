@@ -286,15 +286,19 @@ const JOB_FAILURE_SHOWN_MS = 7 * DAY;
 
 const mutesKey = (viewer: MemberId) => `notify_mutes:${viewer}`;
 
-/**
- * The stored mutes of a viewer. A row that does not decode throws, so a bad row never reads as "nothing muted". A key
- * that this Worker does not know is left out (a newer Worker may have written it).
- */
-function readMutes(sql: SqlStorage, viewer: MemberId): Mutes {
+/** Raw decoded mutes (including keys a newer Worker wrote so a rollback write never drops them). */
+function readRawMutes(sql: SqlStorage, viewer: MemberId): Mutes {
   const raw = store.getMeta(sql, mutesKey(viewer));
   if (raw === null) return {};
-  const stored = Schema.decodeUnknownSync(Schema.fromJsonString(StoredMutes))(raw);
-  return Object.fromEntries(Object.entries(stored).filter(([key]) => isMuteKey(key)));
+  return Schema.decodeUnknownSync(Schema.fromJsonString(StoredMutes))(raw);
+}
+
+/**
+ * The stored mutes of a viewer. A row that does not decode throws, so a bad row never reads as "nothing muted". A key
+ * that this Worker does not know is left out on read (a newer Worker may have written it).
+ */
+function readMutes(sql: SqlStorage, viewer: MemberId): Mutes {
+  return Object.fromEntries(Object.entries(readRawMutes(sql, viewer)).filter(([key]) => isMuteKey(key)));
 }
 
 /** The mutes that still hold at `now`: a snooze that ended reads as no mute, without a write. */
@@ -403,11 +407,13 @@ async function mute(request: Request, context: ParityContext): Promise<Response>
   }
   if (typeof until === "number" && until <= context.now)
     return error(400, "invalid", "A snooze ends in the future.");
-  const { [key]: _old, ...rest } = viewerMutes(context.sql, context.viewer, context.now);
-  const mutes: Mutes = until === null ? rest : { ...rest, [key]: until };
-  if (Object.keys(mutes).length > MUTES_MAX)
+  // Preserve unknown future keys on write so a rollback never erases a newer Worker's mutes.
+  const { [key]: _old, ...rest } = activeMutes(readRawMutes(context.sql, context.viewer), context.now);
+  const storedMutes: Mutes = until === null ? rest : { ...rest, [key]: until };
+  if (Object.keys(storedMutes).length > MUTES_MAX)
     return error(400, "invalid", `A member mutes at most ${MUTES_MAX} kinds. Unmute one first.`);
-  store.putMeta(context.sql, mutesKey(context.viewer), JSON.stringify(mutes));
+  store.putMeta(context.sql, mutesKey(context.viewer), JSON.stringify(storedMutes));
+  const mutes = Object.fromEntries(Object.entries(storedMutes).filter(([k]) => isMuteKey(k)));
   return ok({ mutes });
 }
 
@@ -877,8 +883,9 @@ export type SendPushBatch = (
   options: { readonly urgency: "normal" | "high"; readonly event: string },
 ) => Promise<unknown>;
 
-/** Cap Web Push batches per issue report to stay well inside the K-406 subrequest budget. */
+/** Cap Web Push batches per issue report and total target subrequests per message (K-406). */
 export const MAX_ISSUE_PUSH_BATCHES = 8;
+export const MAX_ISSUE_PUSH_TARGETS = 40;
 
 /**
  * Pushes the issues of a card that show for the first time (`added` of `recordCardIssue` or `syncCardIssues`). A muted
@@ -891,16 +898,23 @@ export async function notifyCardIssues(
   added: readonly CardIssue[],
   now: number,
   send: SendPushBatch,
+  budget: { remaining: number } = { remaining: MAX_ISSUE_PUSH_TARGETS },
 ): Promise<number> {
   let sent = 0;
   for (const issue of added) {
-    if (sent >= MAX_ISSUE_PUSH_BATCHES) break;
+    if (sent >= MAX_ISSUE_PUSH_BATCHES || budget.remaining <= 0) break;
     const batch = cardIssuePush(sql, graph, cardId, issue, now);
     if (batch === null) continue;
-    await send(batch, {
-      urgency: issue.severity === "critical" ? "high" : "normal",
-      event: batch.message.tag,
-    });
+    const targets = batch.targets.slice(0, budget.remaining);
+    if (targets.length === 0) break;
+    budget.remaining -= targets.length;
+    await send(
+      { ...batch, targets },
+      {
+        urgency: issue.severity === "critical" ? "high" : "normal",
+        event: batch.message.tag,
+      },
+    );
     sent += 1;
   }
   return sent;

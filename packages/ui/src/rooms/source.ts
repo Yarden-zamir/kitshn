@@ -69,13 +69,12 @@ export interface RoomsSnapshot {
   readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
   /**
    * The active issues that card managers and external plugins report (`accounts.*`, `<plugin>.<kind>`), kept live by
-   * `card.issue`. A missing card has none. Optional: a Worker before protocol 4.5 sends none.
+   * `card.issue`. A missing card has none. Optional: a Worker before protocol 4.6 sends none.
    */
   readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
   /**
-   * The machines whose daemon reported to this tab, kept live by `place.status`; an offline machine leaves it. Known
-   * limit: `/api/state` does not carry it, so it holds only what changed since the tab opened. The join dialog needs
-   * no more; revisit when the map draws machine status from it.
+   * The connected machines that reported status (seeded from `/api/state` and kept live by `place.status`); an offline
+   * machine leaves it. Optional: a Worker before protocol 4.6 omits it from `/api/state`.
    */
   readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
 }
@@ -100,7 +99,7 @@ export type LiveEvent =
   | { readonly type: "card.alerts"; readonly cardId: string }
   /** Only to tabs whose viewer sees the card; null when it is healthy again. */
   | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
-  /** Only to tabs whose viewer sees the card; an empty list clears its issues (protocol 4.5). */
+  /** Only to tabs whose viewer sees the card; an empty list clears its issues (protocol 4.6). */
   | { readonly type: "card.issue"; readonly cardId: string; readonly issues: readonly CardIssue[] }
   /** Only to tabs whose viewer sees the place card; null when its machine went offline. */
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };

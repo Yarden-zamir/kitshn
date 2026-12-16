@@ -31,7 +31,6 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
-import { PLUGIN_NAME } from "@kitshn/core/attest";
 import { accountsConfigOf } from "../plugins/accounts.ts";
 import * as store from "../db/store.ts";
 import { askAudience, askState, askUrl, decodeSpec, fingerprint, grantOrigin, type AskSpec } from "./asks.ts";
@@ -285,22 +284,6 @@ function stateOf(
   return c.state;
 }
 
-/**
- * The attested group of a Member set named `<placeId>/<plugin>:<group>` on this place, or null. A token with that
- * `group` matches the set locally, so a new subject of the group needs no Member row (`makesLeaf: false`).
- */
-export function attestedGroupOf(
-  name: string,
-  placeId: string,
-): { readonly plugin: string; readonly group: string } | null {
-  const prefix = placeId + "/";
-  if (!name.startsWith(prefix)) return null;
-  const parts = name.slice(prefix.length).split(":");
-  if (parts.length !== 2) return null;
-  const [plugin, group] = parts as [string, string];
-  return PLUGIN_NAME.test(plugin) && PLUGIN_NAME.test(group) ? { plugin, group } : null;
-}
-
 /** The sets that a Wire to `who` reaches, `who` included: a Wire to a set of sets reaches each nested group. */
 function setsUnder(graph: Graph, who: MemberId): MemberId[] {
   const seen = new Set<MemberId>();
@@ -323,10 +306,11 @@ const lasts = (grant: ClientGrant) => grant.endsAt ?? Number.POSITIVE_INFINITY;
 
 /**
  * The `accounts.use.<slotId>` grants of the cards of `placeId` that hold `accounts`, at `at`. Each active Wire on
- * the card (or inherited from its Room) whose ops cover a configured slot gives one row per slot for each ordinary leaf
- * it reaches, and one per attested group set (`<placeId>/<plugin>:<group>`) it reaches, with `externalId` naming the
- * leaf or the group. `accounts.use.*` and a Wire with no op list cover every configured slot. `everyone`, OAuth and
- * proxy-token leaves get none: no local caller proves them.
+ * the card (or inherited from its Room) whose ops cover a configured slot gives one row per slot for each attested
+ * machine leaf (`verifier === "place"`, `externalId` under `<placeId>/`) it reaches, and one per attested group set
+ * (`grp-<sha>` id) it reaches with `excluded` listing any existing machine leaves that are not in the set (so a leaf
+ * an owner removed from the group stays refused locally). `accounts.use.*` and a Wire with no op list cover every
+ * configured slot. Non-machine leaves, `everyone`, OAuth and proxy-token leaves get none.
  */
 export function accountUseGrants(
   graph: Graph,
@@ -334,6 +318,11 @@ export function accountUseGrants(
   at: number,
 ): ReadonlyMap<string, readonly ClientGrant[]> {
   const map = new Map<string, ClientGrant[]>();
+  const prefix = `${placeId}/`;
+  const placeLeaves = [...graph.members.values()].filter(
+    (member): member is Extract<typeof member, { kind: "leaf" }> =>
+      member.kind === "leaf" && member.verifier === "place" && member.externalId.startsWith(prefix),
+  );
   for (const card of graph.cards.values()) {
     if (machinePlace(card) !== placeId) continue;
     const accounts = accountsConfigOf(card);
@@ -368,18 +357,33 @@ export function accountUseGrants(
       };
       for (const leafId of graph.leavesOf.get(wire.who) ?? []) {
         const leaf = graph.members.get(leafId);
-        if (leaf?.kind !== "leaf" || leaf.id === EVERYONE_MEMBER_ID || isRestrictedVerifier(leaf.verifier))
+        if (
+          leaf?.kind !== "leaf" ||
+          leaf.id === EVERYONE_MEMBER_ID ||
+          isRestrictedVerifier(leaf.verifier) ||
+          leaf.verifier !== "place" ||
+          !leaf.externalId.startsWith(prefix)
+        )
           continue;
         for (const op of covered) add({ ...base, memberId: leaf.id, op, externalId: leaf.externalId });
       }
       for (const setId of setsUnder(graph, wire.who)) {
         const set = graph.members.get(setId)!;
-        const named = attestedGroupOf(set.name, placeId) !== null;
-        if (!named && !set.id.startsWith("grp-")) continue;
-        // Include both the canonical `<placeId>/<plugin>:<group>` name when unchanged and the stable `grp-<sha>` ID
-        // so renamed attested group sets (including prettified `T3 agents on <machine>`) still match locally.
-        const externalId = named ? set.name : set.id;
-        for (const op of covered) add({ ...base, memberId: set.id, op, externalId });
+        // Match attested groups strictly by their stable `grp-<sha>` id, never by mutable set name.
+        if (!set.id.startsWith("grp-")) continue;
+        const members = graph.leavesOf.get(set.id) ?? new Set<MemberId>();
+        const excluded = placeLeaves
+          .filter((leaf) => !members.has(leaf.id))
+          .map((leaf) => leaf.externalId)
+          .sort();
+        for (const op of covered)
+          add({
+            ...base,
+            memberId: set.id,
+            op,
+            externalId: set.id,
+            ...(excluded.length === 0 ? {} : { excluded }),
+          });
       }
     }
     if (rows.size > 0)

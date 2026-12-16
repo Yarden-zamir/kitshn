@@ -51,7 +51,7 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
-import type { PluginReport } from "../../../../daemon/src/v3/protocol.ts";
+import { composeEnvProblem, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   COMPOSE_PROXIES_MAX,
   RecipeActions,
@@ -1247,7 +1247,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             card.placeId !== PLACE_EDGE_ID &&
             addedHostAccess(card, input.hostAccess).length > 0
           )
-            needs.push({ ...cardTarget(card.placeId as CardId), level: "control" });
+            needs.push({ ...cardTarget(card.placeId as CardId), level: "control", op: null });
           return needs;
         },
         // The bundle input names the env keys of the app, never their values: those go over the Session.
@@ -1284,6 +1284,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           });
           const hostProblem = hostAccessProblem(card, input.hostAccess);
           if (hostProblem !== null) throw new PluginError("refused", hostProblem);
+          if (isRecord(input.bundle["env"])) {
+            for (const name of Object.keys(input.bundle["env"])) {
+              const problem = composeEnvProblem(name);
+              if (problem !== null) throw new PluginError("invalid", `env.${name}: ${problem}.`);
+            }
+          }
           // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
           if (input.actions !== undefined)
             checkActions(

@@ -202,7 +202,7 @@ export function HealthView(props: HealthViewProps) {
               )}
             </>
           )}
-          {ignored.length > 0 && (
+          {(ignored.length > 0 || rules.length > 0) && (
             <Button
               size="sm"
               className="health-ignored-pill"
@@ -211,7 +211,9 @@ export function HealthView(props: HealthViewProps) {
               aria-controls="health-ignored"
               onClick={() => setShowIgnored((open) => !open)}
             >
-              {`${ignored.length} ignored`}
+              {ignored.length > 0
+                ? `${ignored.length} ignored`
+                : `${rules.length} ignore ${rules.length === 1 ? "rule" : "rules"}`}
             </Button>
           )}
           {!admin && (
@@ -239,7 +241,7 @@ export function HealthView(props: HealthViewProps) {
             </Button>
           </div>
         )}
-        {showIgnored && ignored.length > 0 && (
+        {showIgnored && (ignored.length > 0 || rules.length > 0) && (
           <IgnoredPanel
             {...props}
             ignored={ignored}
@@ -508,7 +510,9 @@ function IgnoredPanel(
     rule.cardId === null ? undefined : graph.cards.get(rule.cardId as CardId);
   return (
     <section id="health-ignored" className="view-area health-ignored" aria-label="Ignored issues">
-      <h2 className="label">Ignored · {ignored.length}</h2>
+      <h2 className="label">
+        {ignored.length > 0 ? `Ignored · ${ignored.length}` : `Ignore rules · ${rules.length}`}
+      </h2>
       <p className="muted">
         Ignoring hides an issue from your Health list and your notifications. It changes no access, and the
         issue stays until someone fixes it.
@@ -553,23 +557,25 @@ function IgnoredPanel(
           })}
         </ul>
       )}
-      <ul className="health-rules" aria-label="Ignored issues">
-        {ignored.map((issue) => (
-          <li key={issue.id} className={cx("health-rule", "health-ignored-issue", issue.severity)}>
-            <Tag tone={issue.severity === "critical" ? "coral" : "warning"}>
-              {issue.severity === "critical" ? "Critical" : "Warning"}
-            </Tag>
-            <span className="health-rule-what">{issue.title}</span>
-            <Button
-              size="sm"
-              aria-label={`Un-ignore ${issue.title}`}
-              onClick={() => props.onUnignoreIssue(issue)}
-            >
-              Un-ignore
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {ignored.length > 0 && (
+        <ul className="health-rules" aria-label="Ignored issues">
+          {ignored.map((issue) => (
+            <li key={issue.id} className={cx("health-rule", "health-ignored-issue", issue.severity)}>
+              <Tag tone={issue.severity === "critical" ? "coral" : "warning"}>
+                {issue.severity === "critical" ? "Critical" : "Warning"}
+              </Tag>
+              <span className="health-rule-what">{issue.title}</span>
+              <Button
+                size="sm"
+                aria-label={`Un-ignore ${issue.title}`}
+                onClick={() => props.onUnignoreIssue(issue)}
+              >
+                Un-ignore
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

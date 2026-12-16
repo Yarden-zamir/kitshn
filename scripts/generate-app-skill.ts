@@ -51,6 +51,12 @@ const guides: Record<string, string[]> = {
   actions: ["Define Actions in a recipe", "HTTP Actions", "Who can define Actions"],
   events: ["What runs", "In a recipe", "Offline", "From the CLI or an agent"],
   proxies: ["Configure a proxy from the CLI", "Give access", "Call it from a Compose container"],
+  accounts: [
+    "Configure account slots",
+    "Grant slot access",
+    "Checking an attested caller (`check`)",
+    "Reporting card issues (`card-issue`)",
+  ],
 };
 
 function guide(name: string, selected: string[]) {

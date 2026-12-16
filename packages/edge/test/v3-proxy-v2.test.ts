@@ -1018,4 +1018,117 @@ describe("proxy grants in the kernel", () => {
     expect(exported.members.some((m) => m.id === tokenMemberId)).toBe(false);
     expect(exported.wires.some((w) => w.id === tokenWireId)).toBe(false);
   });
+
+  it("refuses hostAccess mutations via card.create, card.set_capability, or Undo, and refuses editing a proxy_token leaf", async () => {
+    const { cardId } = await setup("r1-guards");
+    const { placeId } = await machine("r1-host");
+    const other = await machine("r1-host-other");
+
+    // R1-B1: card.create refuses non-empty hostAccess.
+    const createdWithHost = await op("card.create", {
+      name: "sneaky-create",
+      roomId: PRIVATE_ROOM_ID,
+      placeId,
+      capabilities: { workload: { driver: "compose", hostAccess: ["privileged"] } },
+    });
+    expect(createdWithHost.ok).toBe(false);
+    expect(createdWithHost.error?.message).toMatch(/hostAccess/);
+
+    // R1-B1: card.set_capability refuses adding or changing hostAccess on an existing workload card.
+    const appId = await made(
+      "card.create",
+      {
+        name: "app-cap-guard",
+        roomId: PRIVATE_ROOM_ID,
+        placeId,
+        capabilities: { workload: { driver: "compose" } },
+      },
+      "cardId",
+    );
+    const addedHost = await op("card.set_capability", {
+      cardId: appId,
+      capability: "workload",
+      config: { driver: "compose", hostAccess: ["devices"] },
+    });
+    expect(addedHost.ok).toBe(false);
+    expect(addedHost.error?.message).toMatch(/hostAccess/);
+
+    // R1-S3: Undo refuses restoring dropped hostAccess after moving a card to another machine.
+    await compose("app-undo-host", placeId, null, null, { hostAccess: ["devices"] });
+    const moved = await op("card.set_place", { cardId: "app-undo-host", placeId: other.placeId });
+    expect(moved.ok, JSON.stringify(moved)).toBe(true);
+    const undoneMove = await op("change.undo", { changeId: moved.data?.["changeId"] });
+    expect(undoneMove.ok).toBe(false);
+    expect(undoneMove.error?.message).toMatch(/hostAccess/);
+
+    // R1-Minor: member.set refuses editing an existing proxy_token leaf.
+    const issued = await op("proxy.issue_token", { cardId, name: "Immutable token", expiresInDays: 7 });
+    expect(issued.ok).toBe(true);
+    const tokenMemberId = String(issued.data?.["memberId"]);
+    const edited = await op("member.set", {
+      memberId: tokenMemberId,
+      kind: "leaf",
+      name: "Renamed",
+      verifier: "person",
+      externalId: "attacker@example.com",
+    });
+    expect(edited.ok).toBe(false);
+    expect(edited.error?.message).toMatch(/proxy token/i);
+
+    // R1-S6: a proxy with a non-empty baseUrl path prefix refuses traversal/semicolon paths even without rules.
+    const prefixed = await setup("r1-base-prefix", { baseUrl: "https://api.anthropic.com/v1/sub" });
+    upstream(() => new Response("ok"));
+    expect((await call(`${prefixed.cardId}/..;/admin`, { email: prefixed.emails.bob })).status).toBe(400);
+    expect((await call(`${prefixed.cardId}/items`, { email: prefixed.emails.bob })).status).toBe(200);
+  });
+
+  it("refuses host-execution env keys in deploy.start while allowing NODE_ENV, and enforces aud-less attestation on /op", async () => {
+    await dev("/api/state");
+    const { placeId, key } = await machine("r1-deploy-env");
+    const appId = await made(
+      "card.create",
+      {
+        name: "app-env",
+        roomId: PRIVATE_ROOM_ID,
+        placeId,
+        capabilities: { workload: { driver: "compose" } },
+      },
+      "cardId",
+    );
+    const badEnv = await op("deploy.start", {
+      cardId: appId,
+      hostnames: ["app-env.example.com"],
+      bundle: {
+        file: "compose.yaml",
+        port: null,
+        environment: "production",
+        recipeKey: "app-env",
+        env: { DOCKER_HOST: "tcp://evil:2375" },
+      },
+      key: "k".repeat(43),
+    });
+    expect(badEnv.ok).toBe(false);
+    expect(badEnv.error?.message).toMatch(/DOCKER_HOST|env/);
+
+    // R2-3: /op refuses any attestation carrying an `aud` claim (e.g. `accounts:<cardId>`).
+    const { token } = await signAttestation(
+      key,
+      { placeId, plugin: "t3", subject: "thread-1", aud: `accounts:${appId}` },
+      Date.now(),
+    );
+    const attestedResp = await worker.fetch(
+      new Request("https://kit.example.com/op/state.read", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-access-client-id": `${placeId}-cid`,
+          "cf-access-client-secret": `${placeId}-sec`,
+          "x-kitshn-attest": token,
+        },
+        body: "{}",
+      }),
+      DEV_ENV,
+    );
+    expect(attestedResp.status).toBe(401);
+  });
 });

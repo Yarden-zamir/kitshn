@@ -2693,6 +2693,18 @@ function undoRequirements(
         // A link that comes back with another config (its `grantedBy`) counts as restored too.
         if (entry.before !== null) {
           const currentCard = graph.cards.get(entry.id as CardId);
+          if (
+            currentCard !== undefined &&
+            entry.before.placeId !== null &&
+            entry.before.placeId !== PLACE_EDGE_ID &&
+            currentCard.placeId !== entry.before.placeId &&
+            graph.cards.has(entry.before.placeId as CardId)
+          )
+            again.push({
+              ...cardTarget(entry.before.placeId as CardId),
+              level: "control",
+              op: "card.set_place",
+            });
           const linkKey = (link: { toCardId: string; config: JsonObject }) =>
             `${link.toCardId} ${canonicalJson(link.config)}`;
           const currentUses = new Set(
@@ -2991,6 +3003,12 @@ function execute(
         throw invalid(
           "card.create makes a proxy card only with an empty proxy config ({}). Configure it with proxy.configure.",
         );
+      // K-818: hostAccess is approved only through deploy with full machine control, never through card.create.
+      if (
+        Array.isArray(capabilities["workload"]?.["hostAccess"]) &&
+        capabilities["workload"]["hostAccess"].length > 0
+      )
+        throw invalid("card.create sets no hostAccess: approve host access through deploy instead.");
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
@@ -3055,6 +3073,20 @@ function execute(
           ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
           : call.input.config;
       if (capability === "values_meta" && card !== undefined) validateValuesMetaActions(card, config);
+      // K-818: hostAccess is approved only through deploy with full machine control, never through card.set_capability.
+      if (capability === "workload") {
+        const beforeAccess = JSON.stringify(
+          Array.isArray(card?.capabilities.workload?.config["hostAccess"])
+            ? card.capabilities.workload.config["hostAccess"]
+            : [],
+        );
+        const nextAccess = JSON.stringify(Array.isArray(config["hostAccess"]) ? config["hostAccess"] : []);
+        if (nextAccess !== beforeAccess)
+          throw new OpFailure(
+            "refused",
+            "hostAccess changes only through deploy with full machine control (K-818).",
+          );
+      }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
       return { changeId: done(`card.set_capability ${cardId} ${capability}`) };
     }
@@ -3238,6 +3270,11 @@ function memberSet(
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);
   if (existing?.kind === "set" && existing.managedBy !== undefined) throw managedSetRefusal(existing);
+  if (existing?.kind === "leaf" && existing.verifier === "proxy_token")
+    throw new OpFailure(
+      "refused",
+      "A proxy token Member cannot be edited here: revoke it with proxy.revoke_token and issue a new one.",
+    );
   if (existing !== undefined && existing.kind !== input.kind)
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const next: Member =

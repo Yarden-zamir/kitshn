@@ -116,8 +116,11 @@ interface ReleaseMeta {
 export const recordFileOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "kitshn.json");
 const pendingFileOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "pending.json");
 const releasesFolderOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "releases");
-export const readRecord = (data: string, cardId: CardId) =>
-  readJson<AppRecord | null>(recordFileOf(data, cardId), null);
+export const readRecord = (data: string, cardId: CardId): AppRecord | null => {
+  const record = readJson<AppRecord | null>(recordFileOf(data, cardId), null);
+  // Key records strictly by their folder name so a tampered file can never claim another card's identity.
+  return record !== null && record.cardId === cardId ? record : null;
+};
 
 /**
  * The settings of `up` (JSON) with the folder of the card's own mesh socket bound read-only into every service at
@@ -299,6 +302,10 @@ export interface GuardInput {
   readonly allowedFiles: readonly string[];
   /** The loopback port of the slot, which the app publishes with no allowance. */
   readonly ownPorts?: readonly number[];
+  /** Allowed bind/file roots when narrower than `roots` (excludes `apps/<cardId>` with `kitshn.json`). */
+  readonly bindRoots?: readonly string[];
+  /** Writable bind sources of currently running releases of this card, for cross-release nested-bind checks. */
+  readonly extraWritable?: readonly string[];
   readonly real?: (path: string) => string;
 }
 
@@ -315,6 +322,8 @@ export function containmentRisks(input: GuardInput): string[] {
       }),
       ...composeRisks(input.interpolated, input.projects, input.roots, real, {
         ownPorts: input.ownPorts ?? [],
+        ...(input.bindRoots === undefined ? {} : { bindRoots: input.bindRoots }),
+        ...(input.extraWritable === undefined ? {} : { extraWritable: input.extraWritable }),
       }),
     ]),
   ].sort();
@@ -640,6 +649,52 @@ async function down(runner: Runner, project: string, emit: (text: string) => voi
 }
 
 /**
+ * K-818: writable bind sources of any currently running containers of `cardId`, so a new release cannot bind a path
+ * strictly inside a folder that a still-running container can swap for a symlink between the guard and `up`.
+ */
+async function runningWritableBinds(runner: Runner, cardId: CardId): Promise<string[]> {
+  const mounts = new Set<string>();
+  for (const proj of allProjects(cardId)) {
+    const listed = await runner.run([
+      "docker",
+      "ps",
+      "-q",
+      "--filter",
+      `label=com.docker.compose.project=${proj}`,
+    ]);
+    if (listed.code !== 0) continue;
+    const ids = listed.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (ids.length === 0) continue;
+    const inspected = await runner.run(["docker", "inspect", "--format", "{{json .Mounts}}", ...ids]);
+    if (inspected.code !== 0) continue;
+    for (const line of inspected.stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (!Array.isArray(parsed)) continue;
+        for (const each of parsed) {
+          if (
+            typeof each === "object" &&
+            each !== null &&
+            (each as { Type?: unknown }).Type === "bind" &&
+            (each as { RW?: unknown }).RW === true &&
+            typeof (each as { Source?: unknown }).Source === "string"
+          )
+            mounts.add((each as { Source: string }).Source);
+        }
+      } catch {
+        // Ignore unparseable mock/runner inspect output.
+      }
+    }
+  }
+  return [...mounts];
+}
+
+/**
  * Starts a release in its slot and switches to it. A blue/green failure leaves the running slot, its socket and its
  * proxy as they were, and removes the new slot (never its volumes).
  */
@@ -689,10 +744,17 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   const rawText = readFileSync(rawFile, "utf8");
   const interpolated = withoutPreviewParent(JSON.parse(settings) as unknown, plan.record.preview ?? null);
   const appFolder = appFolderOf(data, cardId);
+  const dataDir = join(appFolder, "data");
+  const logDir = join(appFolder, "logs");
+  // K-818: `apps/<cardId>` holds kitshn.json and releases/, so it is never a bind root; only data, logs, sockets
+  // (and a staged bundle's own `src-*` folder) may be bound without hostAccess approval.
   const roots: Roots =
-    source.release === null
-      ? [source.cwd, join(appFolder, "data"), join(appFolder, "logs"), sockets]
-      : [appFolder, sockets];
+    source.release === null ? [source.cwd, dataDir, logDir, sockets] : [appFolder, dataDir, logDir, sockets];
+  const bindRoots: readonly string[] =
+    source.release === null && source.cwd !== appFolder
+      ? [source.cwd, dataDir, logDir, sockets]
+      : [dataDir, logDir, sockets];
+  const extraWritable = await runningWritableBinds(runner, cardId);
   const kitshnVars: Record<string, string> = Object.fromEntries(
     Object.entries(env).filter(([name]) => name.startsWith("KITSHN_")),
   );
@@ -703,6 +765,8 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     uninterpolated: kept ?? (Bun.YAML.parse(rawText) as unknown),
     interpolated,
     roots,
+    bindRoots,
+    extraWritable,
     kitshnVars,
     allowedFiles: kitshnVars["KITSHN_PARAMS_FILE"] === undefined ? [] : [kitshnVars["KITSHN_PARAMS_FILE"]],
     ownPorts: slotPort === null ? [] : [slotPort],
@@ -738,7 +802,7 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
     (plan.healthcheck?.timeoutMs ?? HEALTHCHECK_LIMITS.timeoutMs.default) / 1000,
   );
   // K-818: the bind and file sources once more, right before `up`: a link that changed since the guard is refused.
-  const late = unapproved(sourceRisks(interpolated, roots, realpathOnDisk), allowed);
+  const late = unapproved(sourceRisks(interpolated, bindRoots, realpathOnDisk, extraWritable), allowed);
   if (late.length > 0) {
     clearPending();
     throw new ContainmentRefused(cardId, late, previewGroup !== null);

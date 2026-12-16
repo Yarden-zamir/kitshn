@@ -134,6 +134,7 @@ export class GrantTable {
     cardId: CardId,
     op: string,
     externalIds: readonly string[],
+    subjectId?: string,
   ): { readonly allowed: boolean; readonly reason: string | null; readonly grant?: ClientGrant } {
     const refuse = (reason: string) => ({ allowed: false, reason });
     if (!ACCOUNT_USE_OP.test(op)) return refuse(`${op} is no accounts.use.<slotId> op`);
@@ -154,6 +155,7 @@ export class GrantTable {
         each.op === op &&
         each.externalId !== undefined &&
         ids.has(each.externalId) &&
+        (subjectId === undefined || !(each.excluded?.includes(subjectId) ?? false)) &&
         (each.endsAt === null || now < each.endsAt),
     );
     return grant ? { allowed: true, reason: null, grant } : refuse(`the caller holds no ${op} on this card`);
@@ -161,8 +163,9 @@ export class GrantTable {
 
   /**
    * `checkAccountGrant` for an attested subject: its own leaf (`<placeId>/<plugin>:<subject>`) or, with a `group`, the
-   * Member set of its group (`<placeId>/<plugin>:<group>`), so a new subject of the group needs no Member row. The
-   * caller verifies the token and its audience first.
+   * deterministic Member set of its group (`grp-<sha>`), so a new subject of the group needs no Member row, while a
+   * subject an owner removed from the set (`excluded`) stays refused and a `group` claim can never collide with a leaf
+   * subject of the same name. The caller verifies the token and its audience first.
    */
   checkAttestedOp(
     plugin: string,
@@ -170,13 +173,14 @@ export class GrantTable {
     op: string,
     payload: Pick<AttestPayload, "placeId" | "plugin" | "subject" | "group">,
   ): ReturnType<GrantTable["checkAccountGrant"]> {
-    const ids = [attestedExternalId(payload.placeId, payload.plugin, payload.subject)];
+    const subjectId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const ids = [subjectId];
     if (payload.group !== undefined) {
       const groupName = attestedGroupName(payload.placeId, payload.plugin, payload.group);
       const groupId = `grp-${createHash("sha256").update(groupName).digest("hex").slice(0, 40)}`;
-      ids.push(groupName, groupId);
+      ids.push(groupId);
     }
-    return this.checkAccountGrant(plugin, cardId, op, ids);
+    return this.checkAccountGrant(plugin, cardId, op, ids, subjectId);
   }
 
   /** The number of cards that the table names. */

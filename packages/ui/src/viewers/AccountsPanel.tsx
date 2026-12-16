@@ -121,11 +121,17 @@ export const SLOT_STATE: Readonly<Record<SlotState, { readonly label: string; re
 
 /**
  * The state of one slot from the active issues of its card. `known` is false when the Worker sends no issues at all
- * (before protocol 4.5): then no slot reads as ready, since nothing says so.
+ * (before protocol 4.6): then no slot reads as ready, since nothing says so. A card-wide `accounts.*` issue (with no
+ * `slotId`) also applies to every slot so none reads as ready while the manager is broken.
  */
 export function slotState(slotId: string, issues: readonly CardIssue[], known: boolean): SlotState {
   const kinds = new Set(
-    issues.filter((issue) => issue.slotId === slotId).map((issue) => issue.kind.replace(/^accounts\./, "")),
+    issues
+      .filter(
+        (issue) =>
+          issue.slotId === slotId || (issue.slotId === undefined && issue.kind.startsWith("accounts.")),
+      )
+      .map((issue) => issue.kind.replace(/^accounts\./, "")),
   );
   return STATE_ORDER.find((state) => kinds.has(state)) ?? (known ? "ready" : "unknown");
 }
@@ -153,20 +159,35 @@ export function AccountsPanel({
   const [signIn, setSignIn] = useState<AccountSlot | null>(null);
   const [logout, setLogout] = useState<AccountSlot | null>(null);
   const [busy, setBusy] = useState(false);
-  const [alert, setAlert] = useState<string | null>(null);
+  const [logoutAlert, setLogoutAlert] = useState<string | null>(null);
   const loginGate = cardOpGate(graph, viewer, card, "control", ACCOUNTS_LOGIN_OP, now);
   const logoutGate = cardOpGate(graph, viewer, card, "control", ACCOUNTS_LOGOUT_OP, now);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const machineName = host === undefined ? "its machine" : cardFace(host).title;
+  const cardWideIssues = issues.filter(
+    (issue) => issue.slotId === undefined && issue.kind.startsWith("accounts."),
+  );
+
+  const openLogout = (slot: AccountSlot) => {
+    setLogoutAlert(null);
+    setLogout(slot);
+  };
+
+  const closeLogout = () => {
+    setLogoutAlert(null);
+    setLogout(null);
+  };
 
   const runLogout = async (slot: AccountSlot) => {
     setBusy(true);
-    setAlert(null);
+    setLogoutAlert(null);
     try {
       await source.logout(card.id, slot.id);
       setLogout(null);
     } catch (error) {
-      setAlert(error instanceof PluginOpRefused || error instanceof Error ? error.message : String(error));
+      setLogoutAlert(
+        error instanceof PluginOpRefused || error instanceof Error ? error.message : String(error),
+      );
     } finally {
       setBusy(false);
     }
@@ -174,6 +195,11 @@ export function AccountsPanel({
 
   return (
     <div className="accounts" aria-label={`Accounts of ${cardFace(card).title}`} role="group">
+      {cardWideIssues.map((issue) => (
+        <p key={issue.kind} className="matrix-alert" role="alert">
+          {issue.detail ?? `${machineName} reported ${issue.kind}.`}
+        </p>
+      ))}
       {view.slots.length === 0 ? (
         <p className="muted">No account slots yet. An owner adds them with accounts.configure.</p>
       ) : (
@@ -189,8 +215,8 @@ export function AccountsPanel({
                   <span className="grow" />
                   <Tag tone={SLOT_STATE[state].tone}>{SLOT_STATE[state].label}</Tag>
                 </div>
-                <div className="accounts-slot-actions">
-                  {view.loginOp !== null && (
+                {view.loginOp !== null && (
+                  <div className="accounts-slot-actions">
                     <Button
                       size="sm"
                       variant={state === "logged_out" || state === "stale" ? "primary" : "default"}
@@ -199,16 +225,16 @@ export function AccountsPanel({
                     >
                       Sign in
                     </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    disabled={logoutGate.kind === "deny" || busy}
-                    onClick={() => setLogout(slot)}
-                  >
-                    Log out
-                  </Button>
-                  <GateTag gate={loginGate} />
-                </div>
+                    <Button
+                      size="sm"
+                      disabled={logoutGate.kind === "deny" || busy}
+                      onClick={() => openLogout(slot)}
+                    >
+                      Log out
+                    </Button>
+                    <GateTag gate={loginGate} />
+                  </div>
+                )}
               </li>
             );
           })}
@@ -217,11 +243,6 @@ export function AccountsPanel({
       {view.loginOp === null && view.slots.length > 0 && (
         <p className="muted">
           This card names no login op, so sign in on {machineName} with its account manager.
-        </p>
-      )}
-      {alert !== null && (
-        <p className="matrix-alert" role="alert">
-          {alert}
         </p>
       )}
       {signIn !== null && (
@@ -239,11 +260,11 @@ export function AccountsPanel({
       <Dialog
         open={logout !== null}
         busy={busy}
-        onClose={() => setLogout(null)}
+        onClose={closeLogout}
         heading={logout === null ? "" : `Log out ${logout.label}?`}
         footer={
           <>
-            <Button onClick={() => setLogout(null)}>Keep it</Button>
+            <Button onClick={closeLogout}>Keep it</Button>
             <Button
               variant="danger"
               disabled={busy}
@@ -258,6 +279,11 @@ export function AccountsPanel({
           {machineName} deletes its local login for this slot. Apps that use it fail until someone signs in
           again.
         </p>
+        {logoutAlert !== null && (
+          <p className="matrix-alert" role="alert">
+            {logoutAlert}
+          </p>
+        )}
       </Dialog>
     </div>
   );

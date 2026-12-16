@@ -502,6 +502,34 @@ function proxyTokenUndoProblem(sql: SqlStorage, patch: readonly RowPatch[], entr
   return null;
 }
 
+const hostAccessList = (config: JsonObject | undefined): readonly unknown[] =>
+  Array.isArray(config?.["hostAccess"]) ? config["hostAccess"] : [];
+
+/**
+ * Why Undo may not restore this card's place or workload `hostAccess` (K-818), or null. Approved host access belongs
+ * to one machine and one approval, so Undo neither carries it across a `card.set_place` nor restores dropped settings.
+ */
+function hostAccessUndoProblem(sql: SqlStorage, entry: RowPatch): string | null {
+  if (entry.table === "cards" && entry.before !== null) {
+    const current = store.getCard(sql, entry.id);
+    if (
+      current !== null &&
+      current.placeId !== entry.before.placeId &&
+      hostAccessList(current.capabilities.workload?.config).length > 0
+    )
+      return `it moves ${entry.id} to another machine while it holds hostAccess; move it with card.set_place instead`;
+  }
+  if (entry.table === "card_capabilities" && entry.capability === "workload" && entry.before !== null) {
+    const before = hostAccessList(entry.before.config);
+    if (before.length > 0) {
+      const current = hostAccessList(store.getCard(sql, entry.cardId)?.capabilities.workload?.config);
+      if (JSON.stringify(before) !== JSON.stringify(current))
+        return `it restores hostAccess on ${entry.cardId}; approve it through deploy instead`;
+    }
+  }
+  return null;
+}
+
 /**
  * Why Undo may not write back this patch, or null: the one check of `change.undo` and of `GET /api/changes/<id>`, so the
  * History never offers an Undo that the op refuses. As `card.delete` does, the values of a card never leave with an
@@ -525,7 +553,10 @@ export function undoProblem(
     if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
       return `it deletes ${entry.id}, which holds keys. Delete its keys first`;
   for (const entry of patch) {
-    const problem = linkUndoProblem(sql, entry) ?? proxyTokenUndoProblem(sql, patch, entry);
+    const problem =
+      linkUndoProblem(sql, entry) ??
+      proxyTokenUndoProblem(sql, patch, entry) ??
+      hostAccessUndoProblem(sql, entry);
     if (problem !== null) return problem;
   }
   for (const entry of patch)

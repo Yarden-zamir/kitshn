@@ -1,6 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { composeEnvProblem } from "../protocol.ts";
 import { tempFolder } from "../testkit.ts";
 import {
   assertNotForbidden,
@@ -378,5 +379,120 @@ describe("unapproved", () => {
     expect(unapproved(["bind:/data/media", "devices", "devices"], ["bind:/data", "devices"])).toEqual([
       "bind:/data/media",
     ]);
+  });
+});
+
+describe("containment hardening regressions (R1)", () => {
+  it("blocks host-execution env keys for Compose while still allowing NODE_ENV", () => {
+    expect(composeEnvProblem("NODE_ENV")).toBeNull();
+    expect(composeEnvProblem("API_BASE_URL")).toBeNull();
+    for (const bad of [
+      "PATH",
+      "DOCKER_HOST",
+      "DOCKER_CONFIG",
+      "COMPOSE_ENV_FILES",
+      "HOME",
+      "LD_PRELOAD",
+      "NODE_OPTIONS",
+      "PATHEXT",
+      "COMSPEC",
+      "USERPROFILE",
+    ])
+      expect(composeEnvProblem(bad), bad).not.toBeNull();
+  });
+
+  it("unescapes $$ in Compose config before checking bind paths and links", () => {
+    const { roots, data } = app();
+    symlinkSync("/", join(data, "a$b"));
+    const risks = composeRisks(
+      {
+        name: "shop-b",
+        services: {
+          web: {
+            image: "nginx",
+            volumes: [{ type: "bind", source: join(data, "a$$b"), target: "/host" }],
+          },
+        },
+      },
+      ["shop-b"],
+      roots,
+      realpathOnDisk,
+    );
+    expect(risks).toEqual([`bind:${join(data, "a$b")}`, `link:${join(data, "a$b")}`]);
+  });
+
+  it("refuses YAML directives and explicit tags outside quotes, comments and block scalars", () => {
+    expect(() =>
+      rawRisks("services:\n  web:\n    image: nginx\n    !!binary aW5jbHVkZQ==:\n      - /etc/passwd\n"),
+    ).toThrow(/explicit YAML tags/);
+    expect(() => rawRisks("%TAG !e! tag:example.com,2000:\nservices:\n  web:\n    image: nginx\n")).toThrow(
+      /YAML directives/,
+    );
+    expect(() =>
+      rawRisks("services:\n  web:\n    image: nginx\n    environment:\n      - !reset []\n"),
+    ).toThrow(/explicit YAML tags/);
+    // Quoted strings, comments and block scalars with `!` stay allowed.
+    expect(
+      rawRisks(
+        [
+          "# !not-a-tag",
+          "services:",
+          "  web:",
+          "    image: nginx",
+          "    environment:",
+          '      MSG: "hello !!world"',
+          "      SCRIPT: |",
+          "        #!/bin/sh",
+          "        echo !reset",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("checks new binds against extraWritable roots from running containers", () => {
+    const { roots, data } = app();
+    const shared = join(data, "uploads");
+    mkdirSync(shared, { recursive: true });
+    const risks = sourceRisks(
+      {
+        name: "shop-b",
+        services: {
+          web: {
+            image: "nginx",
+            volumes: [{ type: "bind", source: join(shared, "sub"), target: "/sub" }],
+          },
+        },
+      },
+      roots,
+      realpathOnDisk,
+      [shared],
+    );
+    expect(risks).toContain(`nested:${join(shared, "sub")}`);
+  });
+
+  it("enforces narrower bindRoots so the app root cannot be bound to tamper with kitshn.json", () => {
+    const { root, source, data, logs, sockets } = app();
+    const risks = composeRisks(
+      {
+        name: "shop-b",
+        services: {
+          web: {
+            image: "nginx",
+            volumes: [{ type: "bind", source: root, target: "/app-meta" }],
+          },
+        },
+      },
+      ["shop-b"],
+      [root, data, logs, sockets],
+      realpathOnDisk,
+      { bindRoots: [source, data, logs, sockets] },
+    );
+    expect(risks).toContain(`bind:${root}`);
+  });
+
+  it("flags kitshn-rel images of another app even without build, while allowing official hyphenated images", () => {
+    expect(risksOf({ web: { image: "kitshn-rel/other-app:latest" } })).toContain("image");
+    expect(risksOf({ web: { image: "mongo-express:latest" } })).toEqual([]);
+    expect(risksOf({ web: { image: "hello-world" } })).toEqual([]);
   });
 });

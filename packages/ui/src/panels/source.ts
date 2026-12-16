@@ -328,7 +328,8 @@ export function decodeChangeDetail(body: unknown): ChangeDetail {
 
 const isKind = (value: unknown): value is NotificationKind =>
   NOTIFICATION_KINDS.some((kind) => kind === value);
-const isMuteUntil = (value: unknown) => value === "forever" || typeof value === "number";
+const isMuteUntil = (value: unknown): value is MuteUntil =>
+  value === "forever" || (typeof value === "number" && Number.isFinite(value));
 
 export function decodeFeed(body: unknown): NotificationFeed {
   const path = "/api/notifications";
@@ -339,9 +340,14 @@ export function decodeFeed(body: unknown): NotificationFeed {
     title: str,
     muted: bool,
   });
-  const mutes = isRecord(body) ? body.mutes : undefined;
-  if (!isRecord(mutes) || !Object.entries(mutes).every(([kind, until]) => isKind(kind) && isMuteUntil(until)))
+  const rawMutes = isRecord(body) ? body.mutes : undefined;
+  if (!isRecord(rawMutes) || !Object.values(rawMutes).every(isMuteUntil))
     throw new Error(`${path}: bad mutes`);
+  // `notify_mutes` also holds Health issue mute keys (`<kind>` or `<kind>@<cardId>`); keep only bell kinds here.
+  const mutes: Partial<Record<NotificationKind, MuteUntil>> = {};
+  for (const [kind, until] of Object.entries(rawMutes)) {
+    if (isKind(kind) && isMuteUntil(until)) mutes[kind] = until;
+  }
   return { events, mutes };
 }
 

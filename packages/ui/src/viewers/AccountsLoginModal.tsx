@@ -158,7 +158,7 @@ export interface AccountsLoginModalProps {
   readonly authOrigins: readonly string[];
   readonly source: AccountsSource;
   readonly onClose: () => void;
-  /** Tests set it; the page reads its own host. */
+  /** Optional explicit override when an install is known to have no Session domain. */
   readonly zoneless?: boolean;
   readonly now?: () => number;
 }
@@ -201,7 +201,7 @@ export default function AccountsLoginModal({
   authOrigins,
   source,
   onClose,
-  zoneless = typeof window !== "undefined" && isZoneless(window.location.hostname),
+  zoneless = false,
   now = Date.now,
 }: AccountsLoginModalProps) {
   const [phase, setPhase] = useState<Phase>({ kind: "intro" });
@@ -210,9 +210,13 @@ export default function AccountsLoginModal({
     readonly stdin: ReturnType<typeof stdinQueue>;
     readonly close: () => void;
   } | null>(null);
+  const aborted = useRef(false);
+  const startSeq = useRef(0);
   const transport = source.transport ?? httpLoginTransport;
 
   const stop = (cancel: boolean) => {
+    aborted.current = true;
+    startSeq.current += 1;
     const open = session.current;
     session.current = null;
     if (open === null) return;
@@ -225,10 +229,15 @@ export default function AccountsLoginModal({
   useEffect(() => () => stop(true), []);
 
   const start = async () => {
+    aborted.current = false;
+    const seq = (startSeq.current += 1);
     setPhase({ kind: "starting" });
     let grant: SessionGrant | null;
     try {
-      const result = await source.login(card.id, slot.id, await transport.thumbprint());
+      const thumbprint = await transport.thumbprint();
+      if (aborted.current || seq !== startSeq.current) return;
+      const result = await source.login(card.id, slot.id, thumbprint);
+      if (aborted.current || seq !== startSeq.current) return;
       if (!result.ok) {
         setPhase({
           kind: "failed",
@@ -243,9 +252,11 @@ export default function AccountsLoginModal({
       }
       grant = grantOf(result.data);
     } catch (error) {
+      if (aborted.current || seq !== startSeq.current) return;
       setPhase({ kind: "failed", text: error instanceof Error ? error.message : String(error) });
       return;
     }
+    if (aborted.current || seq !== startSeq.current) return;
     if (grant === null) {
       setPhase({ kind: "failed", text: "kitshn answered no Session for the login." });
       return;
@@ -253,6 +264,7 @@ export default function AccountsLoginModal({
     const stdin = stdinQueue();
     let finished = false;
     const lines = lineSplitter((line) => {
+      if (aborted.current || seq !== startSeq.current) return;
       const message = decodeLoginLine(line);
       if (message === null) return;
       if (message.kind === "done") {
@@ -268,11 +280,16 @@ export default function AccountsLoginModal({
     const close = transport.open(
       grant,
       {
-        onReady: () => setPhase((current) => (current.kind === "starting" ? { kind: "waiting" } : current)),
+        onReady: () => {
+          if (aborted.current || seq !== startSeq.current) return;
+          setPhase((current) => (current.kind === "starting" ? { kind: "waiting" } : current));
+        },
         onOutput: (channel, chunk) => {
+          if (aborted.current || seq !== startSeq.current) return;
           if (channel === "stdout") lines.push(chunk);
         },
         onEnd: (end) => {
+          if (aborted.current || seq !== startSeq.current) return;
           lines.flush();
           session.current = null;
           if (finished) return;
@@ -292,6 +309,12 @@ export default function AccountsLoginModal({
       },
       stdin.iterable,
     );
+    if (aborted.current || seq !== startSeq.current) {
+      stdin.send({ kind: "cancel" });
+      stdin.close();
+      setTimeout(close, 0);
+      return;
+    }
     session.current = { stdin, close };
   };
 
@@ -425,7 +448,11 @@ function LoginStep(props: {
       return (
         <div className="accounts-step">
           <SignInLink raw={message.authUrl} origins={authOrigins} label="Open the sign-in page" />
-          {message.hint !== null && <p>{message.hint}</p>}
+          {message.hint !== null && (
+            <p className="muted">
+              Note from {machineName}: {message.hint}
+            </p>
+          )}
           <div className="accounts-note" role="note">
             <strong>Then the provider sends you to a localhost address.</strong> It goes to a fixed port on
             the computer you browse from. If that computer runs the same account manager, the redirect can

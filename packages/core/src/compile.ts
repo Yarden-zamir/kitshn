@@ -159,8 +159,10 @@ export interface ClientGrant {
   readonly endsAt: number | null;
   /** How this grant was projected: `oauth` (connected client, default) or `wire` (op-scoped Wire such as `accounts.use.<slot>`). */
   readonly source?: "oauth" | "wire";
-  /** External identity of the leaf or virtual attested group (`<placeId>/<plugin>:<group>`) for local `check`. */
+  /** External identity of the leaf or attested group (`grp-<sha>`) for local `check`. */
   readonly externalId?: string;
+  /** Existing machine leaves removed from this attested group set, which must not match the group locally. */
+  readonly excluded?: readonly string[];
 }
 
 export interface ClientGrants {

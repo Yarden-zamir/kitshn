@@ -309,7 +309,7 @@ export const ProxyTokenViewSchema = Schema.Struct({
 });
 export type ProxyTokenView = typeof ProxyTokenViewSchema.Type;
 
-/** The lifetime of a new token: 1 to 365 days, 90 when the caller names none. No token lives forever. */
+/** The lifetime of a new token: 1 to 365 days, 30 when the caller names none. No token lives forever. */
 export const PROXY_TOKEN_DEFAULT_DAYS = 30;
 export const PROXY_TOKEN_MAX_DAYS = 365;
 const DAY_MS = 24 * 60 * 60_000;

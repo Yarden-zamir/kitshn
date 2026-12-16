@@ -37,7 +37,9 @@ import {
   MissingError,
   RunOnTargetSchema,
   canUsePasskey,
+  callerLeaves,
   cardTarget,
+  covers,
   evaluateAnswer,
   evaluateRule,
   leavesOf,
@@ -549,11 +551,30 @@ function deployView(
     ...(deploy.proxies !== undefined && deploy.proxies.length > 0
       ? {
           proxies: deploy.proxies.map((cardId) => {
-            const card = approver ? graph.cards.get(cardId as CardId) : undefined;
+            const target = cardId as CardId;
+            const canSee = (() => {
+              if (viewer === undefined || !graph.cards.has(target)) return false;
+              const leaves = callerLeaves(graph, viewer);
+              const topNeed: Requirement = {
+                ...roomTarget(KITSHN_ROOM_ID),
+                level: "control",
+                op: "state.read",
+              };
+              if (
+                effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.some(
+                  (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, topNeed, true),
+                )
+              )
+                return true;
+              return effectiveAudience(graph, cardTarget(target), now).grants.some((grant) =>
+                leaves.has(grant.leafId),
+              );
+            })();
+            const card = canSee ? graph.cards.get(target) : undefined;
             return {
               cardId,
               name: card ? cardTitle(card) : cardId,
-              publicSpend: approver ? publicSpendOf(cardId as CardId) : false,
+              publicSpend: canSee ? publicSpendOf(target) : false,
             };
           }),
         }

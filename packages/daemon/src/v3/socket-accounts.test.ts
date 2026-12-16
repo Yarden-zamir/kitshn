@@ -4,10 +4,12 @@
 import { signAttestation, verifyAttestation } from "@kitshn/core/attest";
 import { newMachineKey } from "@kitshn/core/machine";
 import type { CardIssue, ClientGrant } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { ExposureOutcomes, MachineInfo, PluginStates } from "./connect.ts";
+import { CardIssueStore } from "./daemon.ts";
 import { AccessTable, GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
@@ -84,7 +86,8 @@ async function setup() {
   const folder = tempFolder();
   const key = await newMachineKey();
   const calls: string[] = [];
-  const issues: Array<{ cardId: string; issues: readonly CardIssue[] }> = [];
+  const issues: Array<{ plugin: string; cardId: string; issues: readonly CardIssue[] }> = [];
+  const closedPlugins: string[] = [];
   const machine = new MachineInfo("m1");
   machine.accept({ machineName: "Kitchen Mac", zone: "example.com" });
   const grants = new GrantTable();
@@ -123,7 +126,9 @@ async function setup() {
       return Response.json({ ok: true, data: null });
     }) as typeof fetch,
     now: () => NOW,
-    onCardIssue: (cardId: string, list: readonly CardIssue[]) => issues.push({ cardId, issues: list }),
+    onCardIssue: (plugin: string, cardId: string, list: readonly CardIssue[]) =>
+      issues.push({ plugin, cardId, issues: list }),
+    onPluginClosed: (plugin: string) => closedPlugins.push(plugin),
   };
   const path = join(folder, "plugins.sock");
   const server = await servePlugins(path, deps, OWNER_ONLY);
@@ -146,7 +151,7 @@ async function setup() {
   };
   const token = (claim: { subject: string; group?: string; aud?: string; plugin?: string }) =>
     signAttestation(key, { placeId: "m1", plugin: claim.plugin ?? "t3", ...claim }, NOW).then((t) => t.token);
-  return { deps, path, key, calls, issues, lease, manager, token };
+  return { deps, path, key, calls, issues, closedPlugins, lease, manager, token };
 }
 
 const ACCOUNTS = ["accounts", "external:claude-accounts"];
@@ -164,12 +169,16 @@ describe("plugins.sock check of an accounts.use op with an audience-bound attest
     return answer["data"] as { allowed: boolean; reason: string | null; visitor: unknown };
   };
 
-  it("allows the exact leaf and a new subject of a wired group, and nothing else", async () => {
+  it("allows the exact leaf and a new subject of a wired grp-* group, excludes removed leaves, and prevents group/leaf collision", async () => {
     const s = await setup();
+    const agentsGroupId = `grp-${createHash("sha256").update("m1/t3:agents").digest("hex").slice(0, 40)}`;
     s.lease([
       table("claude", ACCOUNTS, [
         grant("m1/t3:thread-1"),
-        grant("m1/t3:agents"),
+        grant(agentsGroupId, "accounts.use.claude_max", {
+          memberId: agentsGroupId as never,
+          excluded: ["m1/t3:thread-removed"],
+        }),
         grant("m1/t3:thread-9", "accounts.use.other"),
       ]),
     ]);
@@ -183,12 +192,24 @@ describe("plugins.sock check of an accounts.use op with an audience-bound attest
       reason: null,
       visitor: { verifier: "place", externalId: "m1/t3:thread-1", passkey: false },
     });
-    // A brand-new thread of the group matches the group set locally: no Member row, no Worker call.
+    // A brand-new thread of the group matches the deterministic grp-* set locally: no Member row, no Worker call.
     const group = await check(client, {
       op,
       attest: await s.token({ subject: "thread-new", group: "agents", aud }),
     });
     expect(group.allowed).toBe(true);
+    // A leaf removed from the grp-* set is listed in `excluded` and refused locally even if it claims `group: "agents"`.
+    const removed = await check(client, {
+      op,
+      attest: await s.token({ subject: "thread-removed", group: "agents", aud }),
+    });
+    expect(removed.allowed).toBe(false);
+    // A thread claiming `group: "thread-1"` cannot impersonate the individual leaf `subject: "thread-1"`.
+    const collided = await check(client, {
+      op,
+      attest: await s.token({ subject: "thread-other", group: "thread-1", aud }),
+    });
+    expect(collided.allowed).toBe(false);
     // Another group, a subject with no grant, and a grant of another slot all fail.
     for (const claim of [
       { subject: "thread-new", group: "humans", aud },
@@ -368,8 +389,12 @@ describe("plugins.sock card-issue", () => {
     });
     expect(await send("2", CARD, [])).toMatchObject({ ok: true });
     expect(s.issues).toEqual([
-      { cardId: CARD, issues: [issue("accounts.logged_out"), issue("claude-accounts.quota_low")] },
-      { cardId: CARD, issues: [] },
+      {
+        plugin: "claude-accounts",
+        cardId: CARD,
+        issues: [issue("accounts.logged_out"), issue("claude-accounts.quota_low")],
+      },
+      { plugin: "claude-accounts", cardId: CARD, issues: [] },
     ]);
     const refused: Array<[string, string, CardIssue[], RegExp]> = [
       ["3", CARD, [issue("t3.quota_low")], /reports only accounts.\* kinds or its own/],
@@ -424,5 +449,56 @@ describe("plugins.sock card-issue", () => {
       group: "agents",
     });
     expect(allowed.allowed).toBe(true);
+  });
+
+  it("isolates plugins per card, clears issues on plugin close, clamps since, flushes debounce, and delays startup sync", async () => {
+    let now = 1_000_000;
+    const sent: Array<{ cardId: string; issues: readonly CardIssue[] }> = [];
+    const syncs: Array<Readonly<Record<string, readonly CardIssue[]>>> = [];
+    const store = new CardIssueStore({
+      onCardIssue: (cardId, list) => sent.push({ cardId, issues: list }),
+      onSync: (cards) => syncs.push(cards),
+      now: () => now,
+      debounceMs: 30,
+      startupGraceMs: 40,
+    });
+    onTestFinished(() => store.stop());
+
+    // During startup grace before any plugin reports, syncSnapshot returns null (avoiding empty wipe on restart).
+    expect(store.syncSnapshot()).toBeNull();
+
+    // Two plugins report on the same card: neither clobbers the other, and `since: 0` is clamped to daemon first-seen.
+    store.report("p1", CARD, [{ kind: "accounts.error", severity: "warning", slotId: "claude", since: 0 }]);
+    expect(sent.at(-1)?.issues).toEqual([
+      { kind: "accounts.error", severity: "warning", slotId: "claude", since: 1_000_000 },
+    ]);
+    store.report("p2", CARD, [{ kind: "p2.disk_low", severity: "warning", since: 999_000 }]);
+    expect(sent.at(-1)?.issues.map((each) => each.kind)).toEqual(["accounts.error", "p2.disk_low"]);
+
+    // After debounceMs elapses, the daemon flushes the transient warning automatically even if p1 stays silent.
+    const beforeFlush = sent.length;
+    now += 40;
+    await until(() => sent.length > beforeFlush, "debounce flush");
+    expect(sent.at(-1)?.issues.map((each) => each.kind)).toEqual(["accounts.error", "p2.disk_low"]);
+
+    // Closing p1 clears only p1's issues; p2's stay intact.
+    store.pluginClosed("p1");
+    expect(sent.at(-1)?.issues.map((each) => each.kind)).toEqual(["p2.disk_low"]);
+
+    // Closing p2 clears the card completely.
+    store.pluginClosed("p2");
+    expect(sent.at(-1)?.issues).toEqual([]);
+    expect(store.syncSnapshot()).toEqual({});
+
+    // A fresh store with no reports fires onSync once startupGraceMs elapses.
+    const quiet = new CardIssueStore({
+      onCardIssue: () => {},
+      onSync: (cards) => syncs.push(cards),
+      now: () => now,
+      startupGraceMs: 25,
+    });
+    onTestFinished(() => quiet.stop());
+    await until(() => syncs.length > 0, "startup sync");
+    expect(syncs[0]).toEqual({});
   });
 });

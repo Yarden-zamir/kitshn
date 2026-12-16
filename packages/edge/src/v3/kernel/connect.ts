@@ -52,6 +52,7 @@ import {
   HOSTNAME,
   SESSION_EXPOSURE_PLUGIN,
   V3_PROTOCOL,
+  composeEnvProblem,
   isRelease,
   speaksDrops,
   speaksEvents,
@@ -603,7 +604,9 @@ export class ConnectBridge {
     /** The event engine, for the `events` push of protocol 4.3; null pushes none. */
     private readonly events: EventEngine | null = null,
     /** Protocol 4.6: newly shown card issues that should trigger lock-screen-safe Web Push (`notifyCardIssues`). */
-    private readonly onCardIssues: (cardId: CardId, added: readonly CardIssue[]) => void = () => {},
+    private readonly onCardIssues: (
+      entries: readonly { readonly cardId: CardId; readonly added: readonly CardIssue[] }[],
+    ) => void = () => {},
   ) {
     if (config.listAccessApps)
       this.machineAccess = new MachineAccess(this.ctx.storage.sql, config.listAccessApps, (read) => {
@@ -981,7 +984,7 @@ export class ConnectBridge {
             },
           ]);
         }
-        if (result.added.length > 0) this.onCardIssues(message.cardId, result.added);
+        if (result.added.length > 0) this.onCardIssues([{ cardId: message.cardId, added: result.added }]);
         return;
       }
       case "card-issue-sync": {
@@ -999,8 +1002,8 @@ export class ConnectBridge {
               to: { card: cardId },
             })),
           );
-          for (const { cardId, added } of synced.changedCards)
-            if (added.length > 0) this.onCardIssues(cardId, added);
+          const withAdded = synced.changedCards.filter(({ added }) => added.length > 0);
+          if (withAdded.length > 0) this.onCardIssues(withAdded);
         }
         return;
       }
@@ -1907,6 +1910,12 @@ export class ConnectBridge {
         "The actions or preview limits of the deploy do not match the recipe.",
       );
     const { actions, previewLimits, proxies, proxyAliases } = decoded.value;
+    if (isRecord(rawInput) && isRecord(rawInput["env"])) {
+      for (const name of Object.keys(rawInput["env"])) {
+        const problem = composeEnvProblem(name);
+        if (problem !== null) throw new PluginError("invalid", `env.${name}: ${problem}.`);
+      }
+    }
     const sql = this.ctx.storage.sql;
     // K-818: the exact host-access settings of the deploy. A new one needs `control` on the machine; a preview gets none.
     const rawHostAccess = isRecord(rawInput) ? rawInput["hostAccess"] : undefined;

@@ -516,6 +516,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private offOnce: readonly PluginOff[] = [];
   private cloudflareOnce: CloudflareConfig | null | undefined;
   private connectOnce: ConnectBridge | null | undefined;
+  /** Cooldown per `(cardId, kind, slotId)` so a daemon restart or plugin flap cannot repeat Web Push within 15m. */
+  private readonly issuePushCooldown = new Map<string, number>();
   private backupsOnce: Backups | null | undefined;
   private askKeyOnce: Promise<Uint8Array<ArrayBuffer>> | undefined;
   private secretsKeyOnce: Promise<CryptoKey> | undefined;
@@ -2149,7 +2151,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
           preview: caller.preview,
           passkey: true,
-          requirements: [{ ...cardTarget(cardId), level: "control", op: loginOp }],
+          requirements: [{ ...cardTarget(cardId), level: "control", op: "accounts.login" }],
           spec: { kind: "op", op: loginOp, cardId, caller: daemonCaller(graph, caller.memberId), input },
           ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
           ...(caller.cause === undefined ? {} : { cause: caller.cause }),
@@ -2251,13 +2253,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               (placeId) => this.machineCameOnline(placeId),
               (placeId) => this.machineBooted(placeId),
               this.events(),
-              (cardId, added) => {
+              (entries) => {
                 if (pauseModeOf(this.ctx.storage.sql) !== "off") return;
-                this.pushLater(`issues on ${cardId}`, async () => {
+                this.pushLater(`issues on ${entries.length} card(s)`, async () => {
                   const sql = this.ctx.storage.sql;
-                  await notifyCardIssues(sql, loadGraph(sql), cardId, added, Date.now(), (batch, options) =>
-                    this.deliverPush(batch.targets, batch.message, options),
-                  );
+                  const graph = loadGraph(sql);
+                  const now = Date.now();
+                  // K-406: share one target subrequest budget across every card of a single daemon report/sync.
+                  const budget = { remaining: 40 };
+                  for (const [key, until] of this.issuePushCooldown)
+                    if (until <= now) this.issuePushCooldown.delete(key);
+                  for (const { cardId, added } of entries) {
+                    if (budget.remaining <= 0) break;
+                    const fresh = added.filter((issue) => {
+                      const key = `${cardId}\u0000${issue.kind}\u0000${issue.slotId ?? ""}`;
+                      const until = this.issuePushCooldown.get(key) ?? 0;
+                      if (until > now) return false;
+                      this.issuePushCooldown.set(key, now + 15 * 60_000);
+                      return true;
+                    });
+                    if (fresh.length === 0) continue;
+                    await notifyCardIssues(
+                      sql,
+                      graph,
+                      cardId,
+                      fresh,
+                      now,
+                      (batch, options) => this.deliverPush(batch.targets, batch.message, options),
+                      budget,
+                    );
+                  }
                 });
               },
             );
@@ -3590,6 +3615,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!check.ok) return error(403, "refused", `The attestation is not valid: ${check.reason}.`);
       if (check.payload.placeId !== machine.placeId)
         return error(403, "refused", "The attestation names another machine than its service token.");
+      if (check.payload.aud !== undefined)
+        return error(
+          403,
+          "refused",
+          "An audience-bound attestation proves one local use and cannot call kernel routes.",
+        );
       const leaf = await this.attestedLeaf(check.payload, path.makesLeaf);
       if (leaf === "paused")
         return error(423, "paused", "kitshn is paused, so it makes no new attested Member.");

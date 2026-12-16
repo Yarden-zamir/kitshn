@@ -722,8 +722,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const links = await serveLinks(linkSocket, linkOptions, pluginAccess);
   /** Set once the plugin socket serves; `status` cannot run before. Null while the mesh is off. */
   let mesh: MeshServer | null = null;
-  /** Active plugin-reported issues per card, synced on reconnect (`card-issue-sync`). */
-  const cardIssues = new Map<CardId, readonly CardIssue[]>();
+  /** Active plugin-reported issues per plugin and card, synced on reconnect (`card-issue-sync`). */
+  const cardIssues = new CardIssueStore({
+    onCardIssue: (cardId, issues) => current?.cardIssue(cardId, issues),
+    onSync: (cards) => current?.cardIssueSync(cards),
+  });
   /** K-701: the effective mesh (it listens), its OS-user check, and the Compose guard (K-818) of this daemon. */
   const containment = (): { mesh: PlaceMeshMode; uidCheck: UidCheckMode; composeGuard: boolean } => {
     const on = mesh !== null && mesh.port !== null;
@@ -746,11 +749,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
         identity,
         allowedPlugins: options.allowedPlugins,
         log,
-        onCardIssue: (cardId, issues) => {
-          if (issues.length === 0) cardIssues.delete(cardId);
-          else cardIssues.set(cardId, issues);
-          current?.cardIssue(cardId, issues);
-        },
+        onCardIssue: (plugin, cardId, issues) => cardIssues.report(plugin, cardId, issues),
+        onPluginClosed: (plugin) => cardIssues.pluginClosed(plugin),
         status: async () => {
           const checks = await liveChecks(
             async () => (await current?.ping(STATUS_PING_MS)) ?? null,
@@ -916,9 +916,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       ),
     async sync() {
       const liveCards = new Set(grants.all().map((table) => table.cardId));
-      for (const cardId of cardIssues.keys()) {
-        if (!liveCards.has(cardId)) cardIssues.delete(cardId);
-      }
+      cardIssues.pruneCards(liveCards);
       const wanted = wantedDoors(grants.all());
       await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors(), syncMesh()]);
       if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
@@ -991,7 +989,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       drops,
       facts: () => facts,
       containment,
-      cardIssues: () => Object.fromEntries(cardIssues) as Record<CardId, readonly CardIssue[]>,
+      cardIssues: () => cardIssues.syncSnapshot(),
       events: (message) => {
         triggers.replace(message.triggers);
         localEvents.online(message.subscribed);
@@ -1041,6 +1039,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     cardMesh.stop();
     dropContainment();
     lanDoors.stop();
+    cardIssues.stop();
     plugins.stop();
     stopSessions();
     await service.stopAll();
@@ -1259,5 +1258,203 @@ async function refreshVaultCache(identity: MachineIdentity, log: (text: string) 
     if (dropped > 0) log(`dropped ${dropped} entries of the offline vault cache that kitshn no longer gives`);
   } catch (error) {
     log(`the offline vault cache was not refreshed: ${errorText(error)}`);
+  }
+}
+
+/** Matches the Worker's 15-minute debounce for transient warnings (`stats.ts`). */
+export const ISSUE_DEBOUNCE_MS = 15 * 60_000;
+/** Startup grace before sending an empty `card-issue-sync` while local plugins reconnect after daemon restart. */
+export const ISSUE_STARTUP_GRACE_MS = 30_000;
+const TRANSIENT_ISSUE_KINDS: ReadonlySet<string> = new Set(["accounts.expiring", "accounts.error"]);
+
+export interface CardIssueStoreOptions {
+  readonly onCardIssue: (cardId: CardId, issues: readonly CardIssue[]) => void;
+  readonly onSync?: (cards: Readonly<Record<CardId, readonly CardIssue[]>>) => void;
+  readonly now?: () => number;
+  readonly debounceMs?: number;
+  readonly startupGraceMs?: number;
+}
+
+/**
+ * Tracks active plugin-reported card issues per plugin and card:
+ * - Merges issues from multiple plugins on the same card without clobbering.
+ * - Clamps each issue's `since` to the daemon's own first-seen timestamp so a plugin cannot skip debounce with `since: 0`.
+ * - Re-sends a card's issues once a transient warning crosses the 15-minute debounce even if the plugin stays quiet.
+ * - Clears a plugin's issues when its socket closes.
+ * - Delays an empty `card-issue-sync` on cold startup so reconnecting plugins do not cause a wipe-and-push storm.
+ */
+export class CardIssueStore {
+  readonly #onCardIssue: (cardId: CardId, issues: readonly CardIssue[]) => void;
+  readonly #onSync: ((cards: Readonly<Record<CardId, readonly CardIssue[]>>) => void) | undefined;
+  readonly #now: () => number;
+  readonly #debounceMs: number;
+  readonly #startupGraceMs: number;
+  readonly #startedAt: number;
+  readonly #byPlugin = new Map<string, Map<CardId, readonly CardIssue[]>>();
+  readonly #firstSeen = new Map<string, number>();
+  readonly #timers = new Map<CardId, ReturnType<typeof setTimeout>>();
+  #startupTimer: ReturnType<typeof setTimeout> | null = null;
+  #hasReport = false;
+  #stopped = false;
+
+  constructor(options: CardIssueStoreOptions) {
+    this.#onCardIssue = options.onCardIssue;
+    this.#onSync = options.onSync;
+    this.#now = options.now ?? Date.now;
+    this.#debounceMs = options.debounceMs ?? ISSUE_DEBOUNCE_MS;
+    this.#startupGraceMs = options.startupGraceMs ?? ISSUE_STARTUP_GRACE_MS;
+    this.#startedAt = this.#now();
+    if (this.#onSync !== undefined && this.#startupGraceMs > 0) {
+      this.#startupTimer = setTimeout(() => {
+        this.#startupTimer = null;
+        if (!this.#stopped && !this.#hasReport) this.#onSync?.(this.snapshot());
+      }, this.#startupGraceMs);
+      this.#startupTimer.unref?.();
+    }
+  }
+
+  report(plugin: string, cardId: CardId, incoming: readonly CardIssue[]): readonly CardIssue[] {
+    this.#hasReport = true;
+    if (this.#startupTimer !== null) {
+      clearTimeout(this.#startupTimer);
+      this.#startupTimer = null;
+    }
+    const now = this.#now();
+    const prefix = `${plugin}\u0000${cardId}\u0000`;
+    const activeKeys = new Set<string>();
+    const clamped: CardIssue[] = incoming.map((issue) => {
+      const key = `${prefix}${issue.kind}\u0000${issue.slotId ?? ""}`;
+      activeKeys.add(key);
+      const seen = this.#firstSeen.get(key) ?? now;
+      this.#firstSeen.set(key, seen);
+      // Clamp `since` to `[seen, now]` so a plugin cannot backdate `since: 0` to bypass debounce.
+      const since = Math.min(Math.max(issue.since, seen), now);
+      return since === issue.since ? issue : { ...issue, since };
+    });
+    for (const key of this.#firstSeen.keys()) {
+      if (key.startsWith(prefix) && !activeKeys.has(key)) this.#firstSeen.delete(key);
+    }
+    let cards = this.#byPlugin.get(plugin);
+    if (cards === undefined) {
+      cards = new Map();
+      this.#byPlugin.set(plugin, cards);
+    }
+    if (clamped.length === 0) cards.delete(cardId);
+    else cards.set(cardId, clamped);
+    if (cards.size === 0) this.#byPlugin.delete(plugin);
+
+    const merged = this.#mergedFor(cardId);
+    this.#scheduleDebounce(cardId, merged, now);
+    this.#onCardIssue(cardId, merged);
+    return merged;
+  }
+
+  pluginClosed(plugin: string): void {
+    const cards = this.#byPlugin.get(plugin);
+    const prefix = `${plugin}\u0000`;
+    for (const key of this.#firstSeen.keys()) {
+      if (key.startsWith(prefix)) this.#firstSeen.delete(key);
+    }
+    if (cards === undefined) return;
+    const affected = [...cards.keys()];
+    this.#byPlugin.delete(plugin);
+    const now = this.#now();
+    for (const cardId of affected) {
+      const merged = this.#mergedFor(cardId);
+      this.#scheduleDebounce(cardId, merged, now);
+      this.#onCardIssue(cardId, merged);
+    }
+  }
+
+  pruneCards(liveCards: ReadonlySet<CardId>): void {
+    for (const [plugin, cards] of this.#byPlugin) {
+      for (const cardId of cards.keys()) {
+        if (liveCards.has(cardId)) continue;
+        cards.delete(cardId);
+        const prefix = `${plugin}\u0000${cardId}\u0000`;
+        for (const key of this.#firstSeen.keys()) {
+          if (key.startsWith(prefix)) this.#firstSeen.delete(key);
+        }
+        this.#clearTimer(cardId);
+      }
+      if (cards.size === 0) this.#byPlugin.delete(plugin);
+    }
+  }
+
+  /** Merged issues for every card with at least one active issue. */
+  snapshot(): Record<CardId, readonly CardIssue[]> {
+    const ids = new Set<CardId>();
+    for (const cards of this.#byPlugin.values()) {
+      for (const cardId of cards.keys()) ids.add(cardId);
+    }
+    const out: Record<CardId, readonly CardIssue[]> = {} as Record<CardId, readonly CardIssue[]>;
+    for (const cardId of ids) {
+      const merged = this.#mergedFor(cardId);
+      if (merged.length > 0) out[cardId] = merged;
+    }
+    return out;
+  }
+
+  /** Snapshot for `card-issue-sync` on reconnect, or null during startup grace before any plugin reports. */
+  syncSnapshot(): Record<CardId, readonly CardIssue[]> | null {
+    if (!this.#hasReport && this.#now() - this.#startedAt < this.#startupGraceMs) return null;
+    return this.snapshot();
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    if (this.#startupTimer !== null) {
+      clearTimeout(this.#startupTimer);
+      this.#startupTimer = null;
+    }
+    for (const timer of this.#timers.values()) clearTimeout(timer);
+    this.#timers.clear();
+  }
+
+  #mergedFor(cardId: CardId): CardIssue[] {
+    const out: CardIssue[] = [];
+    const seen = new Set<string>();
+    for (const cards of this.#byPlugin.values()) {
+      const list = cards.get(cardId);
+      if (list === undefined) continue;
+      for (const issue of list) {
+        const key = `${issue.kind}\u0000${issue.slotId ?? ""}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(issue);
+      }
+    }
+    return out;
+  }
+
+  #clearTimer(cardId: CardId): void {
+    const existing = this.#timers.get(cardId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.#timers.delete(cardId);
+    }
+  }
+
+  #scheduleDebounce(cardId: CardId, merged: readonly CardIssue[], now: number): void {
+    this.#clearTimer(cardId);
+    if (this.#stopped) return;
+    let soonest: number | null = null;
+    for (const issue of merged) {
+      if (issue.severity !== "warning" || !TRANSIENT_ISSUE_KINDS.has(issue.kind)) continue;
+      const remaining = this.#debounceMs - (now - issue.since);
+      if (remaining > 0 && (soonest === null || remaining < soonest)) soonest = remaining;
+    }
+    if (soonest === null) return;
+    const timer = setTimeout(() => {
+      this.#timers.delete(cardId);
+      if (this.#stopped) return;
+      const current = this.#mergedFor(cardId);
+      if (current.length > 0) {
+        this.#scheduleDebounce(cardId, current, this.#now());
+        this.#onCardIssue(cardId, current);
+      }
+    }, soonest + 25);
+    timer.unref?.();
+    this.#timers.set(cardId, timer);
   }
 }

@@ -3,6 +3,7 @@ import { createServer, request, type IncomingMessage, type ServerResponse } from
 import { connect, type Socket } from "node:net";
 import { jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
+import { safeUnixSocketPath } from "./apphost.ts";
 import {
   type AccessTable,
   type GrantTable,
@@ -143,11 +144,17 @@ export async function tunnelGate(
       res.end();
       return;
     }
+    const socketPath = service.kind === "unix" ? safeUnixSocketPath(service.path) : null;
+    if (service.kind === "unix" && socketPath === null) {
+      res.writeHead(502);
+      res.end();
+      return;
+    }
     const upstream = request(
       {
-        ...(service.kind === "unix"
-          ? { socketPath: service.path }
-          : { host: "127.0.0.1", port: service.port }),
+        ...(socketPath !== null
+          ? { socketPath }
+          : { host: "127.0.0.1", port: (service as { port: number }).port }),
         method: req.method,
         path: req.url,
         headers: req.headers,
@@ -177,8 +184,15 @@ export async function tunnelGate(
           client.destroy();
           return;
         }
+        const socketPath = service.kind === "unix" ? safeUnixSocketPath(service.path) : null;
+        if (service.kind === "unix" && socketPath === null) {
+          client.destroy();
+          return;
+        }
         const upstream = connect(
-          service.kind === "unix" ? { path: service.path } : { host: "127.0.0.1", port: service.port },
+          socketPath !== null
+            ? { path: socketPath }
+            : { host: "127.0.0.1", port: (service as { port: number }).port },
         );
         upstream.on("error", () => client.destroy());
         upstream.on("close", () => client.destroy());
