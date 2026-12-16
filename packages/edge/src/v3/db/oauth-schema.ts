@@ -1,5 +1,5 @@
 import { READ_SCOPE, readResource } from "../oauth/discovery.ts";
-import { MAX_SHARED_CARDS } from "../oauth/read-policy.ts";
+import { MAX_SHARED_CARDS } from "@kitshn/core/client";
 
 // Digest columns take lowercase SHA-256 hex. The caller hashes before binding SQL parameters.
 const digest = (name: string) => `TEXT CHECK (length(${name}) = 64 AND ${name} NOT GLOB '*[^0-9a-f]*')`;

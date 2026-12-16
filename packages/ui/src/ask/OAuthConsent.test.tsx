@@ -67,7 +67,7 @@ it("forgets removed and unavailable Cards even if they return", () => {
   const { change, onApprove } = mount();
   fireEvent.click(checkbox(/Studio/));
   fireEvent.click(checkbox(/Private/));
-  change({ cards: [desk, { ...files, unavailableReason: "Access withdrawn" }] });
+  change({ cards: [desk, { ...files, durations: [], unavailableReason: "Access withdrawn" }] });
   expect(checkbox(/Access withdrawn/).disabled).toBe(true);
   expect(checkbox(/Private/).checked).toBe(false);
   fireEvent.click(share());
@@ -142,4 +142,19 @@ it("blocks approval when a selected Card can no longer be shared for that long",
   change({ cards: [{ ...desk, durations: [] }] });
   expect(checkbox(/Studio/).checked).toBe(false);
   expect(checkbox(/Studio/).disabled).toBe(true);
+});
+
+it("identifies time limits on each row and hides an empty duration group", () => {
+  mount({
+    cards: [
+      { ...desk, durations: ["1h"] },
+      { ...files, durations: ["1d"] },
+    ],
+  });
+  expect(checkbox(/Studio.*1 hour/)).toBeTruthy();
+  fireEvent.click(checkbox(/Studio/));
+  fireEvent.click(checkbox(/Private/));
+  expect(screen.queryByRole("group", { name: "Access duration" })).toBeNull();
+  expect(share().disabled).toBe(true);
+  expect(button("Deny").disabled).toBe(false);
 });

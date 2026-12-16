@@ -35,14 +35,17 @@ export type StagedRead = {
 // Only return names for Cards this person can share. The app never receives this list.
 export function consentCards(graph: Graph, personId: MemberId, now: number) {
   const cards: ConsentCard[] = [];
+  if (!Number.isSafeInteger(now) || now < 0) return cards;
   for (const card of graph.cards.values()) {
-    const durations = SHARE_DURATIONS.filter((duration) =>
-      canShareCard(graph, personId, card.id, now + durationMs[duration], now),
+    const durations = SHARE_DURATIONS.filter(
+      (duration) =>
+        Number.isSafeInteger(now + durationMs[duration]) &&
+        canShareCard(graph, personId, card.id, now + durationMs[duration], now),
     );
     if (!durations.length) continue;
     cards.push({
       cardId: card.id,
-      name: card.name || card.id,
+      name: card.name.trim() || card.id,
       roomName: graph.rooms.get(card.roomId)?.name ?? "",
       durations,
     });

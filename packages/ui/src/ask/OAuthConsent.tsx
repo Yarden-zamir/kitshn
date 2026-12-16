@@ -53,7 +53,7 @@ function Request({
       card.cardId,
       choices.has(card.cardId)
         ? { ...card, unavailableReason: "Duplicate Card ID" }
-        : card.durations.length
+        : card.unavailableReason !== undefined || card.durations.length
           ? card
           : { ...card, unavailableReason: "No sharing time available" },
     );
@@ -95,45 +95,62 @@ function Request({
             Cards · {cardIds.length} selected
           </h2>
           <div className="oauth-choices" role="group" aria-label="Cards">
-            {Array.from(choices.values(), ({ cardId, name, roomName, unavailableReason }) => {
-              const checked = cardIds.includes(cardId);
-              const unavailable = unavailableReason !== undefined;
-              return (
-                <Checkbox
-                  key={cardId}
-                  checked={checked}
-                  disabled={busy || unavailable || (full && !checked)}
-                  label={
-                    <>
-                      <strong>
-                        <bdi>{name}</bdi>
-                      </strong>{" "}
-                      · <bdi>{roomName}</bdi>
-                      <bdi className="mono muted">{cardId}</bdi>
-                      {unavailable && <span>{unavailableReason || "Unavailable"}</span>}
-                    </>
-                  }
-                  onChange={(event) =>
-                    setSelected(
-                      event.target.checked ? [...cardIds, cardId] : cardIds.filter((id) => id !== cardId),
-                    )
-                  }
-                />
-              );
-            })}
+            {Array.from(
+              choices.values(),
+              ({ cardId, name, roomName, durations: times, unavailableReason }) => {
+                const checked = cardIds.includes(cardId);
+                const unavailable = unavailableReason !== undefined;
+                return (
+                  <Checkbox
+                    key={cardId}
+                    checked={checked}
+                    disabled={busy || unavailable || (full && !checked)}
+                    label={
+                      <>
+                        <strong>
+                          <bdi>{name}</bdi>
+                        </strong>
+                        {roomName.trim() && (
+                          <>
+                            {" "}
+                            · <bdi>{roomName}</bdi>
+                          </>
+                        )}
+                        <span className="mono muted">
+                          <bdi>{cardId}</bdi>
+                          {!unavailable && times.length < durations.length && (
+                            <> · {times.map((time) => labels[time]).join(" or ")}</>
+                          )}
+                        </span>
+                        {unavailable && <span>{unavailableReason || "Unavailable"}</span>}
+                      </>
+                    }
+                    onChange={(event) =>
+                      setSelected(
+                        event.target.checked ? [...cardIds, cardId] : cardIds.filter((id) => id !== cardId),
+                      )
+                    }
+                  />
+                );
+              },
+            )}
           </div>
           {!choices.size && <p>No Cards are available to share.</p>}
           {full && <p role="status">To choose another Card, deselect one of the {limit} first.</p>}
         </section>
         <section className="client-section">
           <h2 className="label">Access duration</h2>
-          <Segmented
-            label="Access duration"
-            value={duration}
-            options={available}
-            disabled={busy}
-            onChange={setDuration}
-          />
+          {available.length > 0 && (
+            <Segmented
+              label="Access duration"
+              value={duration}
+              options={available}
+              disabled={busy}
+              onChange={(next) => {
+                if (!busy) setDuration(next);
+              }}
+            />
+          )}
           {!validDuration && (
             <p role="alert" className="client-problem">
               {available.length

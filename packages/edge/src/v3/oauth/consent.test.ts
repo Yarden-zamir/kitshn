@@ -48,3 +48,8 @@ it("rejects empty, repeated, unknown, overlong or expanded selections", () => {
   ])
     expect(stageRead(graph, request, M("alice"), invalid, now)).toBeNull();
 });
+
+it("never offers a duration for invalid or overflowing timestamps", () => {
+  for (const time of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER])
+    expect(consentCards(graph, M("alice"), time)).toEqual([]);
+});
