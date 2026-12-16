@@ -1138,7 +1138,7 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
       const path = `${key}.site.active.hooks.${name}.target`;
       if (!target || !app.needs?.apps?.includes(sibling))
         issues.push({ path, message: `Hook target ${sibling} must be a dependency in this recipe.` });
-      else if (!target.compose && !target.service && !target["cf-app"]?.hostname)
+      else if (!target.compose && !target.service?.hostname && !target["cf-app"]?.hostname)
         issues.push({
           path,
           message: `Hook target ${sibling} needs a Compose app, service or Worker with a hostname.`,
@@ -1167,4 +1167,11 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
   const order = deployOrder(apps);
   if ("error" in order) issues.push({ path: "", message: order.error });
   return issues;
+}
+
+// A stored recipe can omit siblings the viewer cannot see. This read only discovers the app's plugin.
+export function storedPluginKind(key: string, input: unknown): string | null {
+  const decoded = Schema.decodeUnknownOption(App)(input);
+  if (decoded._tag === "None" || appIssues(key, decoded.value).length) return null;
+  return pluginKindOf(decoded.value);
 }

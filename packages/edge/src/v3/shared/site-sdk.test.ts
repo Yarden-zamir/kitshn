@@ -124,6 +124,16 @@ describe("the Active Site client module", () => {
     expect(values.size).toBe(0);
     expect(calls.filter((c) => c.url.endsWith("init"))).toHaveLength(2);
   });
+  it("preserves sync hook clipping and rejects a failed delivery", async () => {
+    const hook = sdk.default.hook as (name: string) => Promise<unknown>;
+    for (const flags of [{}, { truncated: true }]) {
+      const result = { status: "delivered", body: "{}", upstreamStatus: 200, ...flags };
+      answer = () => Response.json(result);
+      expect(await hook("calculate")).toStrictEqual(result);
+    }
+    answer = () => Response.json({ status: "failed" }, { status: 502 });
+    await expect(hook("calculate")).rejects.toMatchObject({ status: 502 });
+  });
   it("requests a collection total only when selected", async () => {
     const collection = sdk.default.collection as (name: string) => { list(opts?: object): Promise<unknown> };
     const tasks = collection("tasks");

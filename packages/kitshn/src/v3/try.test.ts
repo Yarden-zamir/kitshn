@@ -373,6 +373,51 @@ describe("kitshn try: Ctrl-C", () => {
 });
 
 describe("kitshn try: an Active Site", () => {
+  const target = { kind: "app", app: "api", path: "/calculate" } as const;
+  const hookApps: Apps = {
+    board: { site: { output: "dist", active: { hooks: { sum: { target } } } }, needs: { apps: ["api"] } },
+    api: {
+      "cf-app": { main: "worker.js", compatibilityDate: "2026-10-20", hostname: "api.example.com" },
+      env: {},
+      stores: [],
+    },
+  };
+  it("does not run a backend for queued or Turnstile-only hooks", async () => {
+    files({ "dist/index.html": "ok" });
+    const fake = fakeDeps();
+    const hooks = {
+      queued: { target, delivery: "queue" as const },
+      verified: { target, turnstile: { secretStore: { storeId: "store", key: "TOKEN" } } },
+    };
+    const apps = {
+      ...hookApps,
+      board: { site: { output: "dist", active: { hooks } }, needs: { apps: ["api"] } },
+    };
+    expect(
+      await tryApp(apps, options({ app: "board", port: await freePort() }), io, { ...fake.deps, freePort }),
+    ).toBe(true);
+    expect(fake.started).toHaveLength(1);
+  });
+  it.each(["exit", "stop"])("never reports ready after a backend %s during startup", async (mode) => {
+    files({ "dist/index.html": "ok", "worker.js": "export default {}" });
+    const fake = fakeDeps();
+    const port = await freePort();
+    const deps = {
+      ...fake.deps,
+      freePort: vi.fn(freePort).mockResolvedValueOnce(port),
+      fetch: async () => {
+        if (mode === "exit") fake.started[0]!.exit();
+        else fake.ctrlC();
+        return new Response("ok");
+      },
+    };
+    expect(await tryApp(hookApps, options({ app: "board", port, env: ["SITE_ONLY=1"] }), io, deps)).toBe(
+      false,
+    );
+    expect(fake.started).toHaveLength(1);
+    if (mode === "exit") expect(err.join(" ")).toContain("api stopped");
+    else expect(err.join(" ")).not.toContain("did not start");
+  });
   it("starts one sibling, routes only its sync hooks and stops both processes", async () => {
     files({ "dist/index.html": "ok", "worker.js": "export default {}" });
     const fake = fakeDeps();

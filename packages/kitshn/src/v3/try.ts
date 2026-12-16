@@ -417,6 +417,7 @@ async function firstAnswer(deps: TryDeps, address: string, gaveUp: Promise<unkno
     try {
       const response = await deps.fetch(address, { redirect: "manual", signal: AbortSignal.timeout(5000) });
       await response.body?.cancel();
+      if (over) return null;
       return {
         status: response.status,
         contentType: response.headers.get("content-type") ?? "no content type",
@@ -458,7 +459,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     Object.entries(config?.hooks ?? {}).map(([name, hook]) => {
       const target = hook.target;
       if (target.kind !== "app") return [name, hook];
-      siblings.set(name, target.app);
+      if (hook.delivery !== "queue" && !hook.turnstile) siblings.set(name, target.app);
       const { app: backend, ...rest } = target;
       return [name, { ...hook, target: { ...rest, kind: "card", cardId: backend } }];
     }),
@@ -466,13 +467,27 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   const decoded =
     config === null
       ? null
-      : Schema.decodeUnknownSync(ActiveConfigSchema)(siblings.size ? { ...config, hooks } : config);
+      : Schema.decodeUnknownSync(ActiveConfigSchema)(config.hooks ? { ...config, hooks } : config);
   const active = hasActiveFeatures(decoded) ? decoded : null;
   const values =
     active === null ? localEnv(key, app, envText, options.env) : localValues(envText, options.env);
   // Check `.dev.vars` quoting before running any build or esbuild step (K-815).
   const varsText = field === "cf-app" ? devVars(values) : "";
   const backends = new Set(siblings.values());
+  const plans = [...backends].map((name) => {
+    const backend = apps[name]!;
+    const cf = backend["cf-app"];
+    if (!cf && !backend.compose)
+      fail(`Run ${name} separately. Local Site hooks support Worker and Compose backends.`);
+    if (backend.compose && (!options.build || backend.compose.port !== undefined))
+      fail(`Local hook target ${name} needs a socket-based Compose app with builds enabled.`);
+    const takesEnv =
+      Object.keys(backend.env ?? {}).length > 0 ||
+      (backend.stores?.length ?? 0) > 0 ||
+      backend.secrets !== undefined;
+    const env = localEnv(name, backend, envText, takesEnv ? options.env : []);
+    return { name, backend, cf, env, vars: cf ? devVars(env) : "" };
+  });
   const needed = (app.needs?.apps ?? []).filter((name) => !backends.has(name));
   if (needed.length > 0)
     io.err(`kitshn: try runs ${key} alone; it does not start ${needed.join(", ")}, which ${key} needs.`);
@@ -497,43 +512,61 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     stopping: stopping.signal,
     hurry: hurry.signal,
   };
-  const siblingProcesses: Proc[] = [];
+  const exits: Promise<string>[] = [];
+  let dead: string | undefined;
+  const track = (name: string, proc: Proc) => {
+    exits.push(
+      proc.exited.then(() => {
+        dead ??= name;
+        return name;
+      }),
+    );
+  };
+  const interrupted = () => {
+    if (stopping.signal.aborted) return true;
+    if (!dead) return false;
+    io.err(`kitshn: ${dead} stopped.`);
+    return true;
+  };
+  const reserved = new Set([options.port]);
+  async function nextPort() {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const port = await deps.freePort();
+      if (!reserved.has(port)) {
+        reserved.add(port);
+        return port;
+      }
+    }
+    return fail("Could not find a separate local port for each app.");
+  }
   try {
     const localHooks = new Map<string, HookDispatch>();
-    for (const name of backends) {
-      const backend = apps[name]!;
-      const cf = backend["cf-app"];
-      if (!cf && !backend.compose)
-        fail(`Run ${name} separately. Local Site hooks support Worker and Compose backends.`);
-      if (backend.compose && (!options.build || backend.compose.port !== undefined))
-        fail(`Local hook target ${name} needs a socket-based Compose app with builds enabled.`);
+    for (const { name, backend, cf, env, vars } of plans) {
+      if (interrupted()) return false;
       io.err(`kitshn: starting local hook target ${name} for ${key}.`);
       const child = { ...run, root: mkdtempSync(join(root, "backend-")) };
-      const port = await deps.freePort();
-      if (port === options.port) fail("The local Site and backend need different ports.");
-      const env = localEnv(
-        name,
-        backend,
-        envText,
-        backend.env || backend.stores || backend.secrets ? options.env : [],
-      );
+      const port = await nextPort();
+      if (interrupted()) return false;
       if (options.build && cf?.build) await step(child, "the backend build", ["sh", "-c", cf.build]);
+      const main = cf ? await workerModule(child, io, cf) : null;
+      if (interrupted()) return false;
       const proc = cf
         ? startWrangler(
             child,
             workerConfig(
               cf,
-              await workerModule(child, io, cf),
+              main!,
               cf.assets ? insideRepo(options.dir, cf.assets.folder, "the assets folder") : null,
             ),
             port,
-            devVars(env),
+            vars,
           )
         : await startCompose(child, name, backend, port, env);
-      siblingProcesses.push(proc);
+      track(name, proc);
       const origin = `http://127.0.0.1:${port}`;
-      if (!(await firstAnswer(deps, origin + "/", Promise.race([proc.exited, stopped]))))
-        fail(`Local hook target ${name} did not start.`);
+      const ready = await firstAnswer(deps, origin + "/", Promise.race([...exits, stopped]));
+      if (interrupted()) return false;
+      if (!ready) fail(`Local hook target ${name} did not start.`);
       for (const [hook, backendName] of siblings) {
         if (backendName !== name) continue;
         const target = active?.hooks?.[hook]?.target;
@@ -552,8 +585,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       io.err(`kitshn: building with: ${build}`);
       await step(run, "the build", ["sh", "-c", build]);
     }
-    const port =
-      (field === "compose" ? app.compose!.port : undefined) ?? options.port ?? (await deps.freePort());
+    const port = (field === "compose" ? app.compose!.port : undefined) ?? options.port ?? (await nextPort());
+    if (interrupted()) return false;
     // An Active Site: kitshn answers /_kitshn/* on the port of try and passes the rest to wrangler on a port of its own.
     let fallback: Uint8Array | undefined;
     if (app.site) {
@@ -563,13 +596,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       const path = siteFallback(app.site.spa);
       if (path) fallback = readFileSync(join(folder, path));
     }
-    let wranglerPort = port;
-    if (active !== null || fallback) {
-      // freePort releases its socket, so the next allocation can return the same number.
-      for (let attempt = 0; attempt < 3 && wranglerPort === port; attempt++)
-        wranglerPort = await deps.freePort();
-      if (wranglerPort === port) throw new CliError("Could not find a separate port for Wrangler.");
-    }
+    const wranglerPort = active !== null || fallback ? await nextPort() : port;
+    if (interrupted()) return false;
     if (active === null && fallback)
       run.cleanups.push(await startStaticTry(port, new URL("http://127.0.0.1:" + wranglerPort), fallback));
     if (active !== null) {
@@ -590,6 +618,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
         `kitshn: ${key} answers /_kitshn/ here with local data, as ${front.site.visit.caller.leafId} (${front.site.visit.caller.level ?? "no grant"}). Only local sibling sync hooks run here. Queues, op buttons and notifications need place-edge.`,
       );
     }
+    if (interrupted()) return false;
     const cf = app["cf-app"];
     const proc =
       field === "compose"
@@ -613,8 +642,10 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
               varsText,
             );
     const address = `http://127.0.0.1:${port}/`;
-    const exited = Promise.race([proc, ...siblingProcesses].map((child) => child.exited));
+    track(key, proc);
+    const exited = Promise.race(exits);
     const answer = await firstAnswer(deps, address, Promise.race([exited, stopped]));
+    if (interrupted()) return false;
     if (answer === null) {
       if (!stopping.signal.aborted) io.err(`kitshn: ${address} gave no answer.`);
       return false;
@@ -623,8 +654,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     const ok = answer.status < 500;
     if (options.check) return ok;
     io.out(`kitshn: ${key} runs at ${address}. Ctrl-C stops it and removes what try made.`);
-    const byApp = await Promise.race([exited.then(() => true), stopped.then(() => false)]);
-    if (byApp) io.err(`kitshn: ${key} stopped.`);
+    const byApp = await Promise.race([exited, stopped]);
+    if (byApp) io.err(`kitshn: ${byApp} stopped.`);
     return ok && !byApp;
   } finally {
     // The handler stays until the end, so a second Ctrl-C hurries the cleanup instead of killing kitshn.

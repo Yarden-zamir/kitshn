@@ -83,7 +83,7 @@ import {
   pluginFieldOf,
   pluginKindOf,
   secretsCardsOf,
-  validateRecipe,
+  storedPluginKind,
   type App,
 } from "./recipe.ts";
 import { StoredRecipe } from "./context.ts";
@@ -1535,7 +1535,10 @@ async function kindOfCard(
     const { cards, apps } = stored.value.current;
     const key = Object.keys(cards).find((each) => cards[each] === cardId);
     const app = key === undefined ? undefined : apps[key];
-    if (key !== undefined && validateRecipe({ [key]: app }).length === 0) return pluginKindOf(app as App);
+    if (key !== undefined) {
+      const kind = storedPluginKind(key, app);
+      if (kind) return kind;
+    }
   }
   if (!existsSync(join(dir, RECIPE_FILE)))
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
