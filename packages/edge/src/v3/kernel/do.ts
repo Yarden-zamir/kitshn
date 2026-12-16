@@ -102,7 +102,14 @@ import { eventInput } from "@kitshn/core/subscription-rules";
 import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
-import { passHash, sessionHostname, isMachineCard, disconnected, canCheckRoute } from "@kitshn/core";
+import {
+  passHash,
+  sessionHostname,
+  isMachineCard,
+  disconnected,
+  visibleConnection,
+  canCheckRoute,
+} from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
@@ -487,7 +494,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
   private readonly infrastructure = new InfrastructureManager();
-  protected installation(): Installation | null {
+  protected installation(): Omit<Installation, "enabled"> | null {
     return null;
   }
   private cloudflareOnce: CloudflareConfig | null | undefined;
@@ -1264,7 +1271,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ) {
     const sql = this.ctx.storage.sql;
     const admission = this.admit(sql, verified, true);
-    if (!admission.ok) return { outcome: "refused" } as const;
+    if (!admission.ok)
+      return admission.status === 401
+        ? ({ outcome: "login", http: 401 } as const)
+        : ({ outcome: "refused" } as const);
     const identity = admission.caller;
     const token = await this.relayToken();
     const graph = loadGraph(sql);
@@ -3021,7 +3031,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!member || !installation) return error(403, "refused", "Open Infrastructure as the owner.");
       return this.infrastructure.serve(
         this.ctx.storage,
-        installation,
+        { ...installation, enabled: this.cloudflare() !== null },
         member,
         forwardedCaller.passkey,
         Option.getOrUndefined(input),
@@ -3035,6 +3045,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           this.pushGrants();
         },
+        url.searchParams.get("zone"),
       );
     }
     if (url.pathname === CONNECT_PATH) {
@@ -3182,7 +3193,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             connections: Object.fromEntries(
               state.cards
                 .filter(isMachineCard)
-                .map((card) => [card.id, bridge?.connection(card.id) ?? disconnected()]),
+                .map((card) => [
+                  card.id,
+                  visibleConnection(
+                    bridge?.connection(card.id) ?? disconnected(),
+                    canCheckRoute(graph, memberId, card.id, now),
+                  ),
+                ]),
             ),
           });
         });
@@ -3700,6 +3717,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     let graph: Graph | null = null;
     for (const { event, to } of broadcasts) {
+      const restricted = new Set<WebSocket>();
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
@@ -3708,6 +3726,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 graph ??= loadGraph(this.ctx.storage.sql);
                 const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
                   MemberId | undefined;
+                if (
+                  viewer &&
+                  (event.type === "place.connection" || event.type === "place.status") &&
+                  !canCheckRoute(graph, viewer, event.placeId as CardId, Date.now())
+                )
+                  restricted.add(socket);
                 return (
                   viewer !== undefined &&
                   seesCard(graph, viewer, to.card as CardId, Date.now()) &&
@@ -3717,9 +3741,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
+      const limited =
+        restricted.size && event.type === "place.connection"
+          ? JSON.stringify({ ...event, connection: visibleConnection(event.connection, false) })
+          : restricted.size && event.type === "place.status" && event.status?.connection
+            ? JSON.stringify({
+                ...event,
+                status: { ...event.status, connection: visibleConnection(event.status.connection, false) },
+              })
+            : message;
       for (const socket of sockets) {
         try {
-          socket.send(message);
+          socket.send(restricted.has(socket) ? limited : message);
         } catch (sendError) {
           // A tab that closed meanwhile misses the event; it reads fresh state when it opens again.
           console.warn("v3 live event not sent", sendError);

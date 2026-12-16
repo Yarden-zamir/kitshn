@@ -5,6 +5,7 @@ import {
   disconnected,
   type RouteScope,
   type RouteResult,
+  localConnection,
   type MachineConnection,
 } from "@kitshn/core/client";
 import type {
@@ -193,7 +194,13 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
-  ...(state.connections ? { connections: state.connections } : {}),
+  ...(state.connections
+    ? {
+        connections: Object.fromEntries(
+          Object.entries(state.connections).map(([id, info]) => [id, localConnection(info)]),
+        ),
+      }
+    : {}),
   reservedSites: state.reservedSites ?? [],
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
@@ -227,7 +234,7 @@ export function withPlaceStatus(
   const info = status === null ? disconnected(snapshot.connections?.[placeId]?.lastSeen) : status.connection;
   return {
     ...snapshot,
-    ...(info ? { connections: { ...snapshot.connections, [placeId]: info } } : {}),
+    ...(info ? { connections: { ...snapshot.connections, [placeId]: localConnection(info) } } : {}),
     liveMachines: status === null ? rest : { ...rest, [placeId]: status },
   };
 }

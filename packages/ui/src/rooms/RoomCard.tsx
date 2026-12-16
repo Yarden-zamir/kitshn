@@ -1,5 +1,5 @@
 import { useSiteFace } from "./site-face.ts";
-import { useConnection } from "../panels/Connection.tsx";
+import { useMachineBadge } from "../panels/Connection.tsx";
 import { cardLook, isMachineCard } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import { memo, type CSSProperties, type PointerEvent, type ReactElement, type ReactNode } from "react";
@@ -344,7 +344,7 @@ export function TileFace(props: TileFaceProps) {
       <CardMark card={card} meta={meta} fallback={face.icon} />
     </span>,
   );
-  const detail = useConnection(card.id);
+  const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
   const dot = detail?.dot ?? tileStatus(card, face, props.health);
   const status = tip(
     tips,
@@ -568,7 +568,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   /** Settings → "Show card part tooltips". */
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
-  const detail = useConnection(card.id);
+  const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
   const dot = detail?.dot ?? tileStatus(card, face, props.health);
   return (
     <>
@@ -700,6 +700,11 @@ export interface FolderFaceProps {
   readonly onCardDown?: (card: Card, event: PointerEvent<HTMLElement>) => void;
 }
 
+function FolderMachineDot({ id }: { id: CardId }) {
+  const badge = useMachineBadge(id);
+  return <Dot state={badge?.dot ?? "unknown"} />;
+}
+
 /**
  * The inside of a Folder tile, like a Florb launcher folder. At `1×1`: a 2×2 preview of its cards and a count. Larger:
  * its cards in `folderSlots` slots on each axis over a title bar, and when they do not all fit, the last slot previews
@@ -743,7 +748,11 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
               <span className="tile-icon">
                 <SiteCardMark card={card} siteMeta={siteMeta} />
               </span>
-              <Dot state={tileStatus(card, face)} />
+              {isMachineCard(card) ? (
+                <FolderMachineDot id={card.id} />
+              ) : (
+                <Dot state={tileStatus(card, face)} />
+              )}
               <span className="folder-slot-name clip" data-rename-card={card.id}>
                 {face.title}
               </span>

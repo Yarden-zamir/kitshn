@@ -2,7 +2,7 @@ import { PLACE_EDGE_ID } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
-import { deleteCard, getCard, putMeta, putCfObject, getCfObject } from "../src/v3/db/store.ts";
+import { putMember, deleteCard, getCard, putMeta, putCfObject, getCfObject } from "../src/v3/db/store.ts";
 import { tunnelHostProblem } from "../src/v3/kernel/connect.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import { runtimeZones } from "../src/v3/kernel/infrastructure.ts";
@@ -60,6 +60,9 @@ function setup(state: DurableObjectState) {
     creates: 0,
     requests: 0,
     routes: [] as string[],
+    pending: false,
+    zoneError: false,
+    partial: false,
   };
   const version = crypto.randomUUID();
   stubAccessCerts();
@@ -83,6 +86,8 @@ function setup(state: DurableObjectState) {
           ...(status.bound ? [{ name: "BUCKET", type: "r2_bucket", bucket_name: "kitshn" }] : []),
         ],
       });
+    if (url.endsWith("/versions"))
+      return ok({ items: [{ id: status.pending ? crypto.randomUUID() : version }] });
     if (url.endsWith("/deployments"))
       return ok({ deployments: [{ versions: [{ percentage: 100, version_id: version }] }] });
     if (url.endsWith("/r2/buckets/kitshn")) {
@@ -97,7 +102,12 @@ function setup(state: DurableObjectState) {
       return ok({});
     }
     const details = { ...zone, account: { id: status.account }, status: "active" };
-    if (url.includes("/zones?")) return ok([details]);
+    if (url.includes("/zones?"))
+      return status.zoneError
+        ? fail(503, "offline")
+        : status.partial
+          ? Response.json({ success: true, result: [], result_info: { total_pages: 2 } })
+          : ok([details]);
     if (url.endsWith("/zones/" + zone.id)) return ok(details);
     if (url.endsWith("/workers/routes")) return ok(status.routes);
     if (url.includes("/workers/domains?") || url.includes("/dns_records?")) return ok([]);
@@ -108,10 +118,11 @@ function setup(state: DurableObjectState) {
     email = owner,
     aud = body ? "passkey-aud" : "admin-aud",
     path = body ? "/op/passkey/infrastructure" : "/op/infrastructure",
+    issuedAt = Math.floor(Date.now() / 1000),
   ) => {
     const request = new Request("https://" + host + path, {
       headers: {
-        "cf-access-jwt-assertion": await accessToken(aud, { email }),
+        "cf-access-jwt-assertion": await accessToken(aud, { email }, { issuedAt }),
         "Content-Type": "application/json",
       },
       ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
@@ -137,8 +148,8 @@ function setup(state: DurableObjectState) {
     get map() {
       return map;
     },
-    restart() {
-      map = new MapObject(state, status.bound ? settings : noBucket);
+    restart(overrides: Partial<V3Env> = {}) {
+      map = new MapObject(state, { ...(status.bound ? settings : noBucket), ...overrides });
     },
   };
 }
@@ -219,7 +230,10 @@ it("recovers a lost bucket reply across a restart and verifies a real local R2 r
     expect((await call(intent)).status).toBe(409);
     ctx.restart();
     expect((await read()).storage).toBe("unbound");
-    expect(await (await call(intent)).json()).toMatchObject({ plan: { previous: version, account, host } });
+    expect(await (await call(intent)).json()).toMatchObject({ bindingVersion: version });
+    status.pending = true;
+    expect((await read()).bindingVersion).toBeNull();
+    status.pending = false;
     expect(status.creates).toBe(1);
     status.bound = true;
     expect((await read()).storage).toBe("pending");
@@ -252,7 +266,117 @@ it("rechecks Pause between the provider observation and commit", () =>
       if (String(input).includes("/dns_records?")) putMeta(ctx.sql, "pause_mode", "pause");
       return result;
     });
-    expect((await ctx.call(intent)).status).toBe(409);
+    expect((await ctx.call(intent)).status).toBe(403);
     expect(runtimeZones(ctx.sql)).toEqual([]);
     expect(getCard(ctx.sql, "zone-garden_example")).toBeNull();
+  }));
+
+it("requests fresh proof at the passkey boundary without reading inventory", () =>
+  fixture(async ({ call, status }) => {
+    const response = await call(
+      undefined,
+      owner,
+      "passkey-aud",
+      "/op/passkey/infrastructure",
+      Math.floor(Date.now() / 1000) - 600,
+    );
+    expect(await response.json()).toMatchObject({ problem: "passkey" });
+    expect(status.requests).toBe(0);
+  }));
+
+it("retires managed ingress and retries a failed policy deletion after losing the app", () =>
+  fixture(async (ctx) => {
+    const { sql, call, change } = ctx;
+    expect((await call(await change("attach"))).status).toBe(200);
+    const host = "app.garden.example";
+    const row = (kind: string, key: string, body: Record<string, string | { hostname: string }[]>) =>
+      putCfObject(sql, {
+        kind,
+        key,
+        desired: body,
+        applied: { id: key, aud: "", body },
+        retryAt: null,
+        error: null,
+      });
+    row("tunnel_ingress", "old", { ingress: [{ hostname: "other.example" }] });
+    row("tunnel_ingress", "mixed", {
+      ingress: [{ hostname: "kept.garden.example" }, { hostname: "other.example" }],
+    });
+    row("tunnel_ingress", "managed", { ingress: [{ hostname: host }] });
+    row("access_app", "kept:kept.garden.example", {
+      name: "kitshn kept.garden.example",
+      domain: "kept.garden.example",
+    });
+    row("access_app", "app:" + host, { name: "kitshn " + host, domain: host });
+    row("access_policy", "app:allow", { name: "kitshn app allow" });
+    row("access_policy", "legacy:allow", { name: "kitshn legacy allow" });
+    ctx.map.fake.fail((c) => c.op === "remove" && c.kind === "access_policy", 503);
+    await ctx.map.alarm();
+    expect(getCfObject(sql, "tunnel_ingress", "managed")).toBeNull();
+    for (const key of ["old", "mixed"]) expect(getCfObject(sql, "tunnel_ingress", key)).not.toBeNull();
+    expect(getCfObject(sql, "access_app", "app:" + host)).toBeNull();
+    expect(getCfObject(sql, "access_app", "kept:kept.garden.example")).not.toBeNull();
+    expect(getCfObject(sql, "access_policy", "app:allow")?.error).toBeTruthy();
+    sql.exec("DELETE FROM cf_objects WHERE key IN ('mixed','kept:kept.garden.example')");
+    expect((await call(await change("detach"))).status).toBe(409);
+    sql.exec("UPDATE cf_objects SET retry_at=0 WHERE key='app:allow'");
+    ctx.restart();
+    await ctx.map.alarm();
+    expect(getCfObject(sql, "access_policy", "app:allow")).toBeNull();
+    expect(getCfObject(sql, "access_policy", "legacy:allow")).not.toBeNull();
+    expect((await call(await change("detach"))).status).toBe(200);
+  }));
+
+it("checks routes without mutation and preserves the revision and upload evidence on refusal", () =>
+  fixture(async ({ status, call, change, read, restart }) => {
+    status.bound = status.exists = true;
+    restart();
+    const test = await change("test");
+    expect((await call(test)).status).toBe(200);
+    const before = await read();
+    status.routes = ["other.example/*"];
+    const check = await call(undefined, owner, "admin-aud", "/op/infrastructure?zone=" + zone.id);
+    expect(await check.json()).toMatchObject({ zoneCheck: { id: zone.id, problem: "conflict" } });
+    expect((await call(await change("attach"))).status).toBe(409);
+    status.error = 503;
+    expect((await call(await change("test"))).status).toBe(409);
+    status.error = 0;
+    expect(await read()).toMatchObject({
+      revision: before.revision,
+      verifiedAt: before.verifiedAt,
+      storage: "verified",
+    });
+  }));
+
+it("keeps unconfirmed zones distinct from inactive zones and refuses attachment without reconciliation", () =>
+  fixture(async ({ status, call, change, read, restart }) => {
+    restart({ KITSHN_OLD_HOST: "old.example" });
+    expect(await read()).toMatchObject({ zoneProblem: "unsupported", available: [] });
+    expect((await call(await change("attach"))).status).toBe(409);
+    restart();
+    expect((await call(await change("attach"))).status).toBe(200);
+    status.partial = true;
+    expect(await read()).toMatchObject({ zones: [{ observed: null }], zoneProblem: "partial" });
+    status.zoneError = true;
+    expect(await read()).toMatchObject({ zones: [{ observed: null }], zoneProblem: "unavailable" });
+    status.zoneError = status.partial = false;
+    expect(await read()).toMatchObject({ zones: [{ observed: true }] });
+  }));
+
+it("reports the binding alone to a member even without an upload receipt", () =>
+  fixture(async ({ status, call, restart, sql }) => {
+    putMember(sql, {
+      id: "guest",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "guest@example.com",
+      body: { name: "Guest" },
+    });
+    status.bound = true;
+    restart();
+    expect(await (await call(undefined, "guest@example.com")).json()).toEqual({
+      problem: "owner",
+      bound: true,
+    });
+    expect(status.requests).toBe(0);
   }));
