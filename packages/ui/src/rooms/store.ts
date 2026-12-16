@@ -647,7 +647,6 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 
   return {
-    readiness: source.readiness,
     snapshot: view,
     access: source.access,
     actions,
@@ -683,7 +682,6 @@ export type TrackAction = <T>(
 
 export interface RoomsStore {
   readonly access?: RoomsSource["access"];
-  readonly readiness?: RoomsSource["readiness"];
   readonly run: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
   readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
   readonly setNotice: (notice: string | null) => void;

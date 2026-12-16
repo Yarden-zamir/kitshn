@@ -44,22 +44,22 @@ Discovery never runs the app. Running `kitshn do groceries search area=dairy` is
 
 ## Check an operation
 
-Open a machine or Site Card and choose **Check readiness**. In Share, review a proposed Wire or removal first. For a staged Site, use the original deployment in Activity. The check leaves the draft in place. It never opens an approval or passkey prompt.
+Run `kitshn ready` to list the checks this CLI knows. Check an operation by exact ID before you start it. Add `--json` for the decision, reason, requirements, next action and unconfirmed effects. The check never opens an approval or passkey prompt.
 
-Run `kitshn ready` to list the checks this CLI knows. Use an exact ID and add `--json` for the decision, reason, requirements, next action and unconfirmed effects.
+A check exits 0 for `ready` or `complete`, 1 for every other decision, and 2 for invalid arguments. For `complete`, the operation already succeeded. Do not repeat it.
 
 ~~~sh
 kitshn ready files.publish menu index.html
 kitshn ready exec.run kitchen
 kitshn ready exec.forward kitchen 8080
-kitshn ready wire.set menu alex
+kitshn ready wire.set menu alex --level use --until 2099-01-01T12:00Z
 kitshn ready wire.delete wire-id
 kitshn ready release.activate menu revision-id --json
 ~~~
 
 - **Static Site** checks an existing edge Site, path, content type, direct access and storage binding. A successful write and a working public or private address still need verification. Use a release for immutable Sites.
-- **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check route** or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
-- **Wire** checks a new permanent view grant or removal by Wire ID. Use the Wire editor or `kitshn access` to review the exact terms and audience.
+- **Session** checks machine access and the agent connection. The server cannot verify the route from your device. When offered, choose **Check again** on the machine Card or run `kitshn connection <machine>` separately. A relay response does not confirm execution. Never send command contents, keys or environment values to a readiness check.
+- **Wire** checks the proposed grant or removal by Wire ID. Specify the level and either `--until` or `--permanent`. Use the same conditions and exact Member IDs as the intended `access grant`. Use the Wire editor or `kitshn access` to review the exact terms and audience.
 - **Activation** checks the original caller and the stored release plan. Continue the same revision in the original client. Never send a manifest or artifact to this check.
 
 **Ready to attempt** reserves nothing. Execution checks authority again. If a check fails or the answer is unknown, resolve the missing condition before acting. Repeating a check has no effect on the operation.

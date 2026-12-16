@@ -1063,6 +1063,29 @@ function unboundUpload(op: string, verifiedFile?: string) {
 const UNBOUND_UPLOAD =
   "A one-time approval cannot verify the uploaded bytes. This upload needs direct access.";
 
+/** The same authority check applies to passive proposals and to execution, before any Ask is opened. */
+export function operationVerdict(
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "passkey">,
+  call: { op: string; requirements: readonly Requirement[]; verifiedFile?: string },
+  now: number,
+) {
+  const rule = (passkey: boolean) =>
+    evaluateRule(graph, { caller: caller.memberId, passkey, requirements: call.requirements }, now);
+  const verdict = rule(caller.passkey);
+  // A one-time approval cannot bind arbitrary bytes, even after a step-up.
+  if (
+    unboundUpload(call.op, call.verifiedFile) &&
+    (verdict.verdict === "ask" ||
+      (verdict.verdict === "refuse" &&
+        verdict.reason === "missing" &&
+        verdict.passkeyHelps &&
+        rule(true).verdict === "ask"))
+  )
+    return { verdict: "direct-upload" } as const;
+  return verdict;
+}
+
 /**
  * The one rule and the Ask lifecycle of a call: the Ask to answer with, or the approval that the run uses (null when
  * a Wire covers the call outright). A refusal throws.
@@ -1147,23 +1170,9 @@ export function gate(
       }
     }
   }
-  const verdict = evaluateRule(
-    graph,
-    { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
-    now,
-  );
-  if (verdict.verdict === "refuse") {
-    // A passkey is useful here only when it grants direct access to the bytes.
-    if (
-      verdict.reason === "missing" &&
-      verdict.passkeyHelps &&
-      unboundUpload(call.op, call.verifiedFile) &&
-      evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: call.requirements }, now)
-        .verdict === "ask"
-    )
-      throw new OpFailure("refused", UNBOUND_UPLOAD);
-    throw refusal(graph, caller.memberId, verdict, call.op, now);
-  }
+  const verdict = operationVerdict(graph, caller, call, now);
+  if (verdict.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
@@ -1179,7 +1188,6 @@ export function gate(
     command?.requireExactAsk(undefined);
     return { kind: "run", approval: null };
   }
-  if (unboundUpload(call.op, call.verifiedFile)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");

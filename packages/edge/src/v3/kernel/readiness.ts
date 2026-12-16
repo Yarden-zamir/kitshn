@@ -4,7 +4,7 @@ import {
   canUsePasskey,
   canCheckRoute,
   cardTarget,
-  evaluateRule,
+  checkK105,
   execOps,
   isMachineCard,
   workloadDriver,
@@ -18,7 +18,7 @@ import { CardIdSchema, PluginError, callOp } from "../plugins/contract.ts";
 import { publishContentType, publishGate, siteDestinations } from "../plugins/files.ts";
 import { loadGraph } from "./graph.ts";
 import type { IntrospectSource } from "./introspect.ts";
-import { pauseModeOf, pickApprover } from "./op.ts";
+import { operationVerdict, pauseModeOf, pickApprover } from "./op.ts";
 import { sessionUrls } from "./passes.ts";
 import { freshReleaseRoute, releaseRevision } from "./release.ts";
 import { activeSiteRevision } from "./release-store.ts";
@@ -120,11 +120,7 @@ const reasons = {
     "review-access",
     "A static upload needs direct control. A one-time approval cannot verify the bytes.",
   ],
-  storage: [
-    "owner",
-    "review-storage",
-    "Ask the owner to review Site storage. Static uploads are unavailable.",
-  ],
+  storage: ["owner", "review-storage", "Ask an owner to review Site storage in Settings → Infrastructure."],
   destination: [
     "refused",
     "review-upload",
@@ -191,6 +187,7 @@ const Output = Schema.Struct({
   action: Action,
   routeScope: Schema.optionalKey(Schema.Struct({ viewer: Schema.String, generation: Schema.String })),
   approverId: Schema.optionalKey(Schema.String),
+  approverName: Schema.optionalKey(Schema.String),
   requirements: Schema.Array(
     Schema.Literals(["control", "direct-control", "agent-connected", "release-owner", "storage-bound"]),
   ),
@@ -230,12 +227,15 @@ export const readiness = (source: IntrospectSource) =>
       const member = graph.members.get(memberId);
       if (preview || memberId === EVERYONE_MEMBER_ID || member?.kind !== "leaf") return answer("unavailable");
 
-      const approver = (id: MemberId | null) =>
-        id !== null &&
-        (holdsTopRoom(graph, memberId, READ_MAP, now) ||
-          visibleGraph(graph, memberId, now).members.some((member) => member.id === id))
-          ? { approverId: id }
-          : {};
+      const approver = (id: MemberId | null) => {
+        if (id === null) return {};
+        const visible = holdsTopRoom(graph, memberId, READ_MAP, now)
+          ? graph.members.get(id)
+          : visibleGraph(graph, memberId, now).members.find((member) => member.id === id);
+        if (!visible) return {};
+        const name = visible.name.trim();
+        return { approverId: id, ...(name && name !== id && { approverName: name }) };
+      };
 
       if (!supportedCall(call))
         return answer(seesCard(graph, memberId, call.input.cardId, now) ? "unsupported" : "unavailable");
@@ -260,19 +260,35 @@ export const readiness = (source: IntrospectSource) =>
       if (!seesCard(graph, memberId, cardId, now)) return answer("unavailable");
       if (pauseModeOf(sql) !== "off") return answer("paused");
       const target = graph.cards.get(cardId)!;
-      const access = (requirements: readonly Requirement[], upload = false) => {
-        const required = upload ? (["direct-control"] as const) : (["control"] as const);
-        const rule = (proof: boolean) =>
-          evaluateRule(graph, { caller: memberId, passkey: proof, requirements }, now);
-        const verdict = rule(passkey);
+      const ownerAction = (
+        reason: "storage" | "session-config",
+        requirements: typeof Output.Type.requirements,
+      ) => {
+        const result = answer(reason, requirements);
+        const owners = checkK105(graph, now);
+        return owners.ok && owners.owners.includes(memberId)
+          ? {
+              ...result,
+              message:
+                reason === "storage"
+                  ? "Open Settings → Infrastructure to review Site storage."
+                  : "Check the publishing zone and admin host for interactive Sessions.",
+            }
+          : result;
+      };
+      const access = (requirements: readonly Requirement[]) => {
+        const required = call.op === "files.publish" ? (["direct-control"] as const) : (["control"] as const);
+        const verdict = operationVerdict(graph, { memberId, passkey }, { op: call.op, requirements }, now);
         if (verdict.verdict === "run") return null;
+        if (verdict.verdict === "direct-upload") return answer("direct-upload", required);
         if (verdict.verdict === "ask")
-          return upload
-            ? answer("direct-upload", required)
-            : { ...answer("approval", required), ...approver(pickApprover(verdict.pending)) };
-        if (verdict.reason === "missing" && verdict.passkeyHelps && canUsePasskey(member.verifier))
-          return answer(upload && rule(true).verdict !== "run" ? "direct-upload" : "caller-proof", required);
-        return answer("missing-access", required);
+          return { ...answer("approval", required), ...approver(pickApprover(verdict.pending)) };
+        return answer(
+          verdict.reason === "missing" && verdict.passkeyHelps && canUsePasskey(member.verifier)
+            ? "caller-proof"
+            : "missing-access",
+          required,
+        );
       };
       if (call.op === "release.activate") {
         if (!call.input.revision) return answer("revision");
@@ -282,7 +298,7 @@ export const readiness = (source: IntrospectSource) =>
           return answer(canUsePasskey(member.verifier) ? "caller-proof" : "missing-access", [
             "release-owner",
           ]);
-        if (release.state === "storage") return answer("storage", ["release-owner"]);
+        if (release.state === "storage") return ownerAction("storage", ["release-owner"]);
         if (release.state === "unavailable" || release.state === "changed" || release.state === "busy")
           return answer(release.state);
         const phase = release.state === "disconnected" ? release.phase : release.state;
@@ -304,10 +320,7 @@ export const readiness = (source: IntrospectSource) =>
       if (call.op === "files.publish") {
         // Single-file replacements have a separate byte-bound approval path.
         if (siteFile(target) !== null) return answer("unsupported");
-        const issue = access(
-          publishGate.requires({ cardId }).map((need) => ({ ...need, op: call.op })),
-          true,
-        );
+        const issue = access(publishGate.requires({ cardId }).map((need) => ({ ...need, op: call.op })));
         if (issue) return issue;
         if (workloadDriver(target) !== "site" || target.placeId !== PLACE_EDGE_ID)
           return answer("destination");
@@ -321,7 +334,7 @@ export const readiness = (source: IntrospectSource) =>
           if (error instanceof PluginError) return answer("destination");
           throw error;
         }
-        if (!source.registry().ops.has(call.op)) return answer("storage", ["direct-control"]);
+        if (!source.registry().ops.has(call.op)) return ownerAction("storage", ["direct-control"]);
         if (!call.input.contentType) return answer("contentType");
         return answer("upload", ["direct-control", "storage-bound"], ["upload"]);
       }
@@ -331,7 +344,8 @@ export const readiness = (source: IntrospectSource) =>
         const issue = access([{ ...cardTarget(cardId), level: execOps[call.op].level, op: call.op }]);
         if (issue) return issue;
         const hosts = source.deployment();
-        if (!hosts || typeof sessionUrls(cardId, "", hosts) === "string") return answer("session-config");
+        if (!hosts || typeof sessionUrls(cardId, "", hosts) === "string")
+          return ownerAction("session-config", ["control"]);
         const connection = source.machine(cardId).connection;
         if (!connection) return answer("agent-unknown", ["control"], ["session"]);
         if (connection.agent === "legacy") return answer("legacy", ["control"], ["session"]);

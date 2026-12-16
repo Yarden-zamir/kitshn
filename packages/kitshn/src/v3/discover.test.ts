@@ -27,12 +27,14 @@ let scope: string;
 let advertised: boolean;
 let allowed: boolean;
 let readiness: boolean;
+let decision: Record<string, unknown> | null;
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "kitshn-discover-"));
   scope = "viewer-a";
   advertised = allowed = true;
   readiness = false;
+  decision = {};
   server = await fakeKitshn(({ path }) => {
     if (path === "/token") return { json: { value: "synthetic" } };
     if (path === "/deploy/version")
@@ -46,11 +48,13 @@ beforeEach(async () => {
             _meta: { "kitshn.com/discovery-scope": scope },
             tools: [
               { name: "state.read", _meta: { "kitshn.com/passive": advertised ? 1 : 0 } },
+              { name: "state.access", _meta: { "kitshn.com/passive": advertised ? 1 : 0 } },
               { name: "state.readiness", _meta: { "kitshn.com/passive": readiness ? 1 : 0 } },
             ],
           },
         },
       };
+    if (path === "/op/state.readiness" && !decision) return ask("unexpected");
     if (path === "/op/state.readiness")
       return run({
         decision: "unknown",
@@ -61,6 +65,7 @@ beforeEach(async () => {
         observedAt: null,
         requirements: ["control"],
         unconfirmed: ["session"],
+        ...decision,
       });
     if (path === "/op/state.read" || path === "/deploy/op/state.read")
       return run({
@@ -108,9 +113,108 @@ describe("passive readiness", () => {
     expect(JSON.parse(out.join(""))).toContain("release.activate");
     expect(server.calls).toHaveLength(0);
   });
+  it("checks the requested grant without assuming a level or lifetime", async () => {
+    readiness = true;
+    const grant = ["ready", "wire.set", "menu", "sam"];
+    expect((await cli(...grant)).code).toBe(EXIT.usage);
+    expect((await cli("ready", "exec.run", "box", "--permanent")).code).toBe(EXIT.usage);
+    expect(server.calls).toHaveLength(0);
+    decision = {
+      decision: "ready",
+      action: "review-wire",
+      reason: "direct",
+      message: "Review the change.",
+      unconfirmed: ["access"],
+    };
+    const result = await cli(
+      ...grant,
+      "--level",
+      "use",
+      "--until",
+      "2099-01-01T12:00Z",
+      "--op",
+      "action.search",
+      "--require-passkey",
+      "--approver",
+      "alex",
+    );
+    expect(result.code).toBe(EXIT.ok);
+    expect(result.out.join("\n")).not.toMatch(/kitshn connection|passkey|http/);
+    expect(server.calls[1]?.input).toEqual({
+      _passive: true,
+      call: {
+        op: "wire.set",
+        input: {
+          targetKind: "card",
+          targetId: "menu",
+          who: "sam",
+          level: "use",
+          endsAt: Date.parse("2099-01-01T12:00Z"),
+          ops: ["action.search"],
+          asks: "alex",
+          needsPasskey: true,
+          wireId: null,
+        },
+      },
+    });
+  });
+  it("links to the configured Card and scopes route checks to the machine", async () => {
+    readiness = true;
+    const result = await cli("ready", "exec.run", "studio-2");
+    expect(result.code).toBe(EXIT.failed);
+    expect(result.out).toContain("Card · " + server.url + "/#card/studio-2");
+    expect(result.out.join("\n")).toContain("kitshn connection studio-2 --server " + server.url);
+    decision = {
+      decision: "refused",
+      reason: "missing-access",
+      action: "review-access",
+      message: "Review access.",
+    };
+    const refused = await cli("ready", "exec.run", "studio-2");
+    expect(refused.code).toBe(EXIT.failed);
+    expect(refused.out.join("\n")).toContain("kitshn access studio-2 --server " + server.url);
+    expect(refused.out.join("\n")).not.toMatch(/connection|passkey/);
+  });
+  it("distinguishes Activity, hidden targets, visible names and already confirmed releases", async () => {
+    readiness = true;
+    const release = () => cli("ready", "release.activate", "menu", "r1");
+    decision = { reason: "routing", action: "continue-release", message: "Check routing." };
+    expect((await release()).out).toContain("Activity · " + server.url + "/#activity/menu");
+    decision = { decision: "complete", reason: "confirmed", action: "stop", message: "Confirmed." };
+    expect((await release()).code).toBe(EXIT.ok);
+    decision = { decision: "unavailable", reason: "unavailable", action: "stop", message: "Unavailable." };
+    expect((await release()).out).toContain("Map · " + server.url + "/");
+    decision = {
+      decision: "approval",
+      reason: "approval",
+      action: "review-access",
+      message: "Request approval.",
+      approverId: "member_123",
+    };
+    const run = () => cli("ready", "exec.run", "box");
+    expect((await run()).out.join("\n")).not.toContain("member_123");
+    decision = { ...decision, approverName: "Alex" };
+    expect((await run()).out).toContain("Approver · Alex");
+  });
+  it("does not treat an unexpected Ask as a pending operation or recommend unsupported commands", async () => {
+    readiness = true;
+    decision = null;
+    const error = await cli("ready", "exec.run", "box");
+    expect(error.code).toBe(EXIT.failed);
+    expect(error.err.join("\n")).toContain(server.url + "/#card/box");
+    expect(error.err.join("\n")).not.toMatch(/asks wait|--passkey/);
+    advertised = false;
+    decision = {
+      decision: "refused",
+      reason: "missing-access",
+      action: "review-access",
+      message: "Review access.",
+    };
+    expect((await cli("ready", "exec.run", "box")).out.join("\n")).not.toContain("kitshn access");
+  });
   it("never probes an older server and preserves target discovery", async () => {
     const result = await cli("ready", "exec.run", "box", "--json");
-    expect(result.code).toBe(EXIT.ok);
+    expect(result.code).toBe(EXIT.failed);
     expect(JSON.parse(result.out.join(""))).toMatchObject({ decision: "unknown", reason: "unsupported" });
     expect(server.calls.map((c) => c.path)).toEqual(["/mcp"]);
     expect((await cli("show", "groceries")).code).toBe(EXIT.ok);
@@ -118,7 +222,7 @@ describe("passive readiness", () => {
   it("sends only the chosen target and safe inputs", async () => {
     readiness = true;
     const result = await cli("ready", "exec.forward", "box", "8080", "--json");
-    expect(result.code).toBe(EXIT.ok);
+    expect(result.code).toBe(EXIT.failed);
     expect(JSON.parse(result.out.join(""))).toMatchObject({
       decision: "unknown",
       observedAt: null,

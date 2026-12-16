@@ -2916,6 +2916,7 @@ export type AdapterOperations = {
         | "stop";
       readonly routeScope?: { readonly viewer: string; readonly generation: string };
       readonly approverId?: string;
+      readonly approverName?: string;
       readonly requirements: globalThis.ReadonlyArray<
         "control" | "direct-control" | "agent-connected" | "release-owner" | "storage-bound"
       >;

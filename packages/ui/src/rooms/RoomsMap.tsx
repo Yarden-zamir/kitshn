@@ -561,7 +561,6 @@ export interface RoomsMapProps {
   readonly now: number;
   readonly store: {
     readonly access?: ReturnType<typeof useRooms>["access"];
-    readonly readiness?: ReturnType<typeof useRooms>["readiness"];
   } & Pick<
     ReturnType<typeof useRooms>,
     "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta" | "trackAction"
@@ -3272,7 +3271,6 @@ export function RoomsMap(props: RoomsMapProps) {
             graph={graph}
             snapshot={snapshot}
             read={store.access}
-            readiness={store.readiness}
             runCall={store.runCall}
             now={now}
             onNewMember={onNewMember}
