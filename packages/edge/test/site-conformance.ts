@@ -127,7 +127,7 @@ export async function checkSite(
   const { identity, level, denied } = scenario;
   const owner = level === "control";
   const use = owner || level === "use";
-  const call = async (path: string, status: number, method = "GET", body = "{}") => {
+  const call = async (path: string, status: number, method = "GET", body = "{}", action?: string) => {
     const response = await send(
       "/_kitshn/" + path,
       method === "GET"
@@ -136,6 +136,7 @@ export async function checkSite(
             method,
             headers: {
               "x-kitshn-requested": "1",
+              ...(action ? { "x-kitshn-request-id": action } : {}),
               "content-type": "application/json",
               "content-length": String(new TextEncoder().encode(body).length),
             },
@@ -155,6 +156,19 @@ export async function checkSite(
   await call("state", use ? 200 : denied, "PUT");
   await call("kv/me/draft", use ? 200 : denied, "PUT");
   await call("data/notes", owner ? 201 : denied, "POST");
+  const action = (await call(
+    "recovery/init",
+    owner ? 200 : denied,
+    "POST",
+    JSON.stringify({ collection: "notes" }),
+  )) as { id: string };
+  if (owner) {
+    const ack = await call("recovery/create/notes", 201, "POST", "{}", action.id);
+    expect(await call("recovery/create/notes", 200, "POST", "{}", action.id)).toEqual(ack);
+    expect(
+      await call("recovery/status", 200, "POST", JSON.stringify({ id: action.id, collection: "notes" })),
+    ).toEqual(ack);
+  }
   // The create rule must still refuse the second request before the one-attempt limit applies.
   for (let i = 0; i < 2; i++) await call("data/locked", denied, "POST");
   if (identity === "anonymous") {

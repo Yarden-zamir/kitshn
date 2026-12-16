@@ -1168,6 +1168,57 @@ describe("an Active Site collection", () => {
     expect(restore.error?.message).toContain("data.title");
     expect((await json(await visit(host, path + "/old", emails.ana))).body).toEqual(row);
   });
+  it("recovers a lost create reply for the issuing leaf after deletion and refuses changed intent", async () => {
+    const { host, emails } = await board("recover-row", { collections: { tasks: {} } });
+    const post = (path: string, who: Who, body: unknown, headers: Record<string, string> = {}) =>
+      write(host, "/_kitshn/" + path, who, "POST", body, headers);
+    const collection = "tasks";
+    const { id } = (await (await post("recovery/init", emails.ana, { collection })).json()) as { id: string };
+    const header = { "x-kitshn-request-id": id };
+    const submit = (title: string) => post("recovery/create/tasks", emails.ana, { title }, header);
+    const status = async (who: Who) => (await post("recovery/status", who, { collection, id })).json();
+    expect(await status(emails.ana)).toEqual({ status: "unknown" });
+    const answers = await Promise.all([submit("first"), submit("first")]);
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 201]);
+    const proof = (await status(emails.ana)) as { id: string };
+    expect(proof).toEqual({ status: "committed", id: expect.any(String) });
+    for (const response of answers) expect(await response.json()).toEqual(proof);
+    expect(await status(emails.anaPhone)).toEqual({ status: "unknown" });
+    expect(await status(emails.bob)).toEqual({ status: "unknown" });
+    expect((await submit("changed")).status).toBe(400);
+    expect((await write(host, "/_kitshn/data/tasks/" + proof.id, emails.ana, "DELETE")).status).toBe(204);
+    expect(await (await submit("first")).json()).toEqual(proof);
+    expect((await visit(host, "/_kitshn/data/tasks/" + proof.id, emails.ana)).status).toBe(404);
+  });
+  it("requires the same anonymous browser context and current create authority", async () => {
+    const { host, cardId } = await board("recover-public", {
+      collections: { inbox: { rules: { create: "view", read: "none" } } },
+    });
+    const send = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+      write(host, "/_kitshn/" + path, null, "POST", body, headers);
+    const collection = "inbox";
+    const init = await send("recovery/init", { collection });
+    const cookie = init.headers.get("set-cookie")!;
+    expect(cookie).toContain("HttpOnly");
+    const { id } = (await init.json()) as { id: string };
+    const header = { "x-kitshn-request-id": id };
+    expect((await send("recovery/create/inbox", {}, header)).status).toBe(400);
+    const context = { cookie: cookie.split(";")[0]! };
+    expect((await send("recovery/create/inbox", {}, { ...header, ...context })).status).toBe(201);
+    expect(await (await send("recovery/status", { collection, id })).json()).toEqual({ status: "unknown" });
+    expect(await (await send("recovery/status", { collection, id }, context)).json()).toMatchObject({
+      status: "committed",
+    });
+    expect(
+      (
+        await op("site.configure", {
+          cardId,
+          active: { collections: { inbox: { rules: { create: "none" } } } },
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await send("recovery/status", { collection, id }, context)).status).toBe(401);
+  });
   it("limits creation per visitor and collection, while edits and other collections stay available", async () => {
     const requests = {
       rules: { create: "view" },

@@ -4,6 +4,8 @@
 // queued calls, rows and queries to the backend and upload bytes to the bucket. It needs no Worker runtime, so the
 // daemon serves the same routes.
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
+import { REQUEST_HEADER, RECEIPT_TTL } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
 import {
   ACTIVE_PREFIX,
   queryLevel,
@@ -199,6 +201,9 @@ function refuse(site: Site, need: Level): Response {
 function me(site: Site): Response {
   const { caller } = site;
   return json({
+    ...(site.config.collections
+      ? { recovery: { version: 1, actions: ["row.create"], serverTime: Date.now() } }
+      : {}),
     signedIn: caller.signedIn,
     principalId: caller.principalId,
     leafId: caller.leafId,
@@ -508,6 +513,54 @@ function writeGuard(request: Request, url: URL, site: Site): Response | null {
 
 const rowResponse = (row: SiteRow, status = 200) => json(row, status, { etag: etagOf(row.version) });
 
+const RECOVERY_COOKIE = "__Host-kitshn-recovery";
+function browserContext(request: Request) {
+  return request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-kitshn-recovery=([a-f0-9]{32})(?:;|$)/)?.[1];
+}
+function recoveryScope(site: Site, url: URL, collection: string, context?: string) {
+  const actor = site.caller.signedIn
+    ? JSON.stringify([site.caller.leafId, site.caller.principalId])
+    : context
+      ? "guest-" + createHash("sha256").update(context).digest("hex")
+      : null;
+  return actor ? { site: site.cardId, origin: url.origin, actor, collection } : null;
+}
+async function recovery(
+  request: Request,
+  url: URL,
+  site: Site,
+  backend: ActiveSiteBackend | null,
+  init: boolean,
+) {
+  if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
+  const refused = writeGuard(request, url, site);
+  if (refused) return refused;
+  if (!backend) return noBackend();
+  const body = await readBody(request, 1024);
+  if (body instanceof Response) return body;
+  if (!isJsonObject(body.value) || typeof body.value["collection"] !== "string")
+    return fail(400, "invalid", "Name the collection.");
+  const name = body.value["collection"];
+  const collection = own(site.config.collections, name);
+  if (!collection || !ruleAllows(rulesOf(collection).create, ruleCaller(site), undefined))
+    return refuseRule(site, "submit to this collection");
+  const context =
+    browserContext(request) ??
+    (init && !site.caller.signedIn ? crypto.randomUUID().replaceAll("-", "") : undefined);
+  const scope = recoveryScope(site, url, name, context);
+  if (!scope) return json({ status: "unknown" });
+  if (init) {
+    const headers: Record<string, string> = {};
+    if (!site.caller.signedIn)
+      headers["set-cookie"] =
+        `${RECOVERY_COOKIE}=${context}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${RECEIPT_TTL / 1000}`;
+    return json(await backend.issueRequest(scope), 200, headers);
+  }
+  if (typeof body.value["id"] !== "string") return fail(400, "invalid", "Supply the action ID.");
+  const id = await backend.createdRow(scope, body.value["id"], name);
+  return json(id === null ? { status: "unknown" } : { status: "committed", id });
+}
+
 const isScalar = (value: Json): value is SqlParam => value === null || typeof value !== "object";
 
 /** Parse one collection page and its optional matching total. */
@@ -642,14 +695,23 @@ async function data(
     if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
     change = { kind: "create", id: chosen, data: body.value };
   }
+  const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/create/")
+    ? request.headers.get(REQUEST_HEADER)
+    : null;
+  const scope = requestId !== null ? recoveryScope(site, url, name, browserContext(request)) : null;
+  if (requestId !== null && (change.kind !== "create" || !scope))
+    return fail(400, "invalid", "Initialize a recoverable create before sending it.");
   const result: RowWriteResult = await backend.writeRow({
     ...(collection.shape ? { shape: collection.shape } : {}),
+    ...(scope && requestId !== null ? { request: { scope, id: requestId } } : {}),
     collection: name,
     change,
     ifMatch,
     guard: { caller, allow, read: rules.read },
     indexes,
   });
+  if (result.ok && requestId !== null)
+    return json({ status: "committed", id: result.replayId ?? result.row!.id }, result.replayId ? 200 : 201);
   if (result.ok)
     return result.row === null
       ? new Response(null, { status: 204, headers: HEADERS })
@@ -1173,6 +1235,8 @@ function logout(request: Request): Response {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
   const headers = new Headers({ ...HEADERS, location: ACCESS_LOGOUT_PATH });
   headers.append("set-cookie", passkeyCookie("", 0));
+  if (browserContext(request))
+    headers.append("set-cookie", `${RECOVERY_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
   headers.append(
     "set-cookie",
     `CF_Authorization=; Max-Age=0; Path=${LOGIN_PASSKEY_PATH}; Secure; HttpOnly; SameSite=Lax`,
@@ -1188,6 +1252,15 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const { config } = site;
   if (path === "me") return request.method === "GET" ? me(site) : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
+  if (path === "recovery/init" || path === "recovery/status")
+    return recovery(request, url, site, backend(), path === "recovery/init");
+  // A rollback to a server without recovery must never turn a retry into an ordinary create.
+  if (path.startsWith("recovery/create/")) {
+    const name = path.slice("recovery/create/".length);
+    if (request.method !== "POST" || name.includes("/") || !request.headers.get(REQUEST_HEADER))
+      return fail(400, "invalid", "Use POST with an initialized action ID.");
+    return data(request, url, site, name, backend());
+  }
   if (path.startsWith(OP_ROUTE)) return opButton(request, url, site, path.slice(OP_ROUTE.length), runtime);
   if (path.startsWith(ASK_ROUTE)) return askStatus(request, site, path.slice(ASK_ROUTE.length), runtime);
   if (path.startsWith(INBOUND_ROUTE))

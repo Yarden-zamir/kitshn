@@ -4,7 +4,7 @@ import { RECEIPT_TTL, REQUEST_ID } from "@kitshn/core/client";
 import { SiteData, type SiteSql } from "./site-data.ts";
 import { checkRequest, commitRequest, issueRequest, PRUNE_BATCH, RECEIPT_LIMIT } from "./site-receipts.ts";
 
-const owner = { site: "board", origin: "https://board.example.com", actor: "leaf-a" };
+const owner = { site: "board", origin: "https://board.example.com", actor: "leaf-a", collection: "tasks" };
 const now = 1700000000000;
 const intent = { collection: "tasks", action: "create", data: { title: "private text", done: false } };
 function setup() {

@@ -33,6 +33,7 @@ import {
   type RowPage,
   type RowRule,
   type RowWrite,
+  type ReceiptScope,
   type RowWriteResult,
   type RuleCaller,
   type SiteImport,
@@ -45,7 +46,7 @@ import {
 } from "@kitshn/core/active-site";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
 import { canonicalJson } from "@kitshn/core/client";
-import { RECEIPT_SCHEMAS } from "./site-receipts.ts";
+import { RECEIPT_SCHEMAS, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
 
 export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   scope      TEXT NOT NULL,
@@ -533,6 +534,19 @@ export class SiteData {
     );
   }
 
+  issueRequest(scope: ReceiptScope) {
+    return issueRequest(this.sql, scope, Date.now());
+  }
+  createdRow(scope: ReceiptScope, id: string, collection: string) {
+    const check = checkRequest(this.sql, scope, id, Date.now());
+    return check.status === "committed" &&
+      check.result.kind === "row" &&
+      check.result.action === "create" &&
+      check.result.collection === collection
+      ? check.result.id
+      : null;
+  }
+
   /** The edge records a submission in its transaction and defers the live event until it commits. */
   writeRow(
     write: RowWrite,
@@ -544,6 +558,25 @@ export class SiteData {
     const by = guard.caller.principalId;
     if (change.kind === "create") {
       if (!ruleAllows(guard.allow, guard.caller, undefined)) return { ok: false, reason: "refused" };
+      const request = write.request;
+      const receipt =
+        request && checkRequest(this.sql, request.scope, request.id, now, { collection, change, ifMatch });
+      if (receipt?.status === "committed") {
+        if (receipt.result.kind !== "row")
+          return { ok: false, reason: "invalid", message: "Unexpected receipt." };
+        return { ok: true, row: null, replayId: receipt.result.id };
+      }
+      if (receipt?.status === "full")
+        return { ok: false, reason: "full", message: "No room for another recoverable action." };
+      if (receipt?.status === "unknown" || receipt?.status === "changed")
+        return {
+          ok: false,
+          reason: "invalid",
+          message:
+            receipt.status === "unknown"
+              ? "This action cannot be verified."
+              : "This action ID was used for different input.",
+        };
       const id = change.id ?? crypto.randomUUID();
       if (this.getRow(collection, id) !== null) return { ok: false, reason: "exists" };
       if (this.#usage(collection).items >= MAX_ROWS_PER_COLLECTION)
@@ -575,6 +608,8 @@ export class SiteData {
         now,
         now,
       );
+      if (request && receipt?.status === "new")
+        commitRequest(this.sql, request.id, receipt, { kind: "row", collection, id, action: "create" });
       onCreate(row);
       return { ok: true, row };
     }
@@ -993,6 +1028,9 @@ export class SiteData {
 
 /** Node and Bun both serve local SQLite. Each transport finishes its own WebSocket upgrade. */
 export abstract class DiskSiteBackend implements ActiveSiteBackend {
+  issueRequest: ActiveSiteBackend["issueRequest"] = async (scope) => this.data.issueRequest(scope);
+  createdRow: ActiveSiteBackend["createdRow"] = async (scope, id, collection) =>
+    this.data.createdRow(scope, id, collection);
   abstract readonly data: SiteData;
   abstract readonly live: ActiveSiteBackend["live"];
   read = async (scope: string, key: string) => this.data.read(scope, key);
@@ -1001,7 +1039,15 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
     this.data.rateLimit(buckets, windowSec);
   getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);
   listRows: ActiveSiteBackend["listRows"] = async (query) => this.data.listRows(query);
-  writeRow: ActiveSiteBackend["writeRow"] = async (write) => this.data.writeRow(write);
+  writeRow: ActiveSiteBackend["writeRow"] = async (write) => {
+    if (!write.request) return this.data.writeRow(write);
+    let result!: RowWriteResult;
+    this.data.sql.transaction(() => {
+      result = this.data.writeRow(write, () => {});
+    });
+    if (result.ok && result.row) this.data.rowCreated(result.row, write.guard.read);
+    return result;
+  };
   runQuery: ActiveSiteBackend["runQuery"] = async (sql, params) => this.data.runQuery(sql, params);
   recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes) =>
     this.data.recordUpload(upload, maxTotalBytes);

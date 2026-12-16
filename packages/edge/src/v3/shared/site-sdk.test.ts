@@ -58,6 +58,26 @@ afterEach(() => {
 const headersOf = (index: number) => calls[index]!.init.headers as Record<string, string>;
 
 describe("the Active Site client module", () => {
+  it("keeps recovery IDs out of URLs and uses a dedicated endpoint that older servers refuse", async () => {
+    const collection = sdk.default.collection as (name: string) => {
+      prepareAdd(): Promise<{ id: string }>;
+      submit(data: object, action: { id: string }): Promise<unknown>;
+      addStatus(id: string): Promise<unknown>;
+    };
+    const tasks = collection("tasks");
+    answer = () => Response.json({ id: "action", expires: 1 });
+    const action = await tasks.prepareAdd();
+    answer = () => Response.json({ status: "committed", id: "row" });
+    await tasks.submit({ title: "hello" }, action);
+    expect(await tasks.addStatus(action.id)).toEqual({ status: "committed", id: "row" });
+    expect(calls.map((c) => c.url)).toEqual([
+      "/_kitshn/recovery/init",
+      "/_kitshn/recovery/create/tasks",
+      "/_kitshn/recovery/status",
+    ]);
+    expect(headersOf(1)["x-kitshn-request-id"]).toBe("action");
+    expect(calls[2]!.init.body).toBe(JSON.stringify({ collection: "tasks", id: "action" }));
+  });
   it("requests a collection total only when selected", async () => {
     const collection = sdk.default.collection as (name: string) => { list(opts?: object): Promise<unknown> };
     const tasks = collection("tasks");

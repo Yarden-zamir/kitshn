@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { canonicalJson, RECEIPT_TTL, REQUEST_ID } from "@kitshn/core/client";
 import type { SiteSql } from "./site-data.ts";
+import type { ReceiptScope } from "@kitshn/core/active-site";
 
 export const RECEIPT_LIMIT = 20_000;
 export const PRUNE_BATCH = 64;
@@ -11,12 +12,6 @@ export const RECEIPT_SCHEMAS = [
   "CREATE INDEX IF NOT EXISTS site_receipt_expiry ON site_receipts(expires)",
 ] as const;
 
-// The router supplies the current Site, environment and authenticated leaf or anonymous context digest.
-export interface ReceiptScope {
-  site: string;
-  origin: string;
-  actor: string;
-}
 export type ReceiptResult =
   | { kind: "row"; collection: string; action: "create" | "patch" | "delete"; id: string }
   | { kind: "key"; key: string; personal: boolean }

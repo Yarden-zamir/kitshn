@@ -602,6 +602,34 @@ export default defineApp(
 - A `queue` hook retries after 10 s, 20 s, 40 s and so on, at most every hour, up to `maxAttempts` (default 10). While the machine is offline, a call waits without spending attempts, for at most 7 days.
 - Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. `site.deliveries` lists the queue, and `site.replay` sends a delivered or failed call again.
 
+#### Check a submission after a lost reply
+
+Use `prepareAdd()` before sending a create that you may need to verify. Store the handle before transmitting any data. This example keeps one outstanding handle in the current tab and stores no task text.
+
+```js
+const pending = "todos.pending";
+async function submitTask(data) {
+  if (sessionStorage.getItem(pending)) throw new Error("Check the previous submission first.");
+  const action = await todos.prepareAdd();
+  sessionStorage.setItem(pending, JSON.stringify(action));
+  const proof = await todos.submit(data, action);
+  sessionStorage.removeItem(pending);
+  return proof.id;
+}
+
+async function checkSubmission() {
+  const saved = sessionStorage.getItem(pending);
+  if (!saved) return;
+  const result = await todos.addStatus(JSON.parse(saved).id);
+  if (result.status === "committed") sessionStorage.removeItem(pending);
+  return result;
+}
+```
+
+A committed result confirms creation and includes the original row ID. The row may have changed or been deleted since then. An identical retry with the same handle returns that ID without creating another row or submission event. Changed input is refused. An unknown result cannot establish whether the write landed. Verify the outcome before starting a new submission.
+
+The handle belongs to one Site, origin, collection and signed-in leaf. Anonymous submissions require the same browser’s HttpOnly cookie. Current create permission is required. Handles expire seven days after issuance. A Site retains at most 20,000 receipts, and a full Site refuses new recoverable writes. Ordinary `add()` remains available without recovery.
+
 #### Page through open tasks
 
 Use `rows.length` for the number on screen. To show the number of open tasks across all pages, request `includeTotal` on the first read.
