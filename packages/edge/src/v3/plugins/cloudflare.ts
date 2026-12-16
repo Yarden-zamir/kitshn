@@ -11,6 +11,7 @@ export class CloudflareError extends Error {
 
 interface Envelope<T> {
   readonly success: boolean;
+  readonly result_info?: unknown;
   readonly result: T;
   readonly errors?: ReadonlyArray<{ readonly code: number; readonly message: string }>;
 }
@@ -57,4 +58,9 @@ async function envelope<T>(
     );
   }
   return envelope;
+}
+
+/** Keep pagination evidence for callers that must establish completeness. */
+export function cloudflarePage(token: string, path: string) {
+  return envelope<unknown>(token, "GET", path);
 }

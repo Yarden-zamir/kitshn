@@ -4,6 +4,7 @@
 // needs an exact Worker dispatcher and a closed fallback for every other descendant.
 // No prefix fallback. /oauth/authorize, /mcp, /op and old hosts stay outside this plan.
 // A plan proves neither provider acceptance nor read-back of the policy or routing.
+import type { CfObjectStore } from "./engine.ts";
 import { Option, Schema } from "effect";
 import { ACCESS_NAME_PREFIX, type DesiredCfObject, type PlanInput } from "./plan.ts";
 
@@ -16,11 +17,11 @@ const paths = [
   "/oauth/mcp",
 ] as const;
 const key = ":mcp-oauth";
+const policyKey = `${key}:bypass`;
 const name = `${ACCESS_NAME_PREFIX}mcp oauth` as const;
 const policyName = `${name} bypass` as const;
 
 function desired(host: string): DesiredCfObject[] {
-  const policyKey = `${key}:bypass`;
   const destinations = paths.map((path) => ({ type: "public" as const, uri: host + path }));
   return [
     {
@@ -164,4 +165,36 @@ export function planMcpOAuth(input: Simulation): Plan {
   }
   if (enable && !admin) return { status: "blocked", reason: "missing admin application" };
   return { status: "planned", objects: enable ? desired(host) : [] };
+}
+
+const scopedKey = (kind: string) =>
+  kind === "access_app" ? key : kind === "access_policy" ? policyKey : null;
+
+// Separate engines must each see only their own rows. A missing desired object means delete.
+// Use exact lookups for the two OAuth rows on both workers.dev and custom zones.
+export function partitionMcpStore(store: CfObjectStore) {
+  function scope(managed: boolean): CfObjectStore {
+    const owns = (kind: string, id: string) => (scopedKey(kind) === id) === managed;
+    function check(kind: string, id: string) {
+      if (!owns(kind, id)) throw new Error("Outside Access reconciliation scope");
+    }
+    return {
+      get: (kind, id) => (owns(kind, id) ? store.get(kind, id) : null),
+      list(kind) {
+        if (!managed) return store.list(kind).filter((row) => owns(kind, row.key));
+        const id = scopedKey(kind);
+        const row = id === null ? null : store.get(kind, id);
+        return row ? [row] : [];
+      },
+      put(row) {
+        check(row.kind, row.key);
+        store.put(row);
+      },
+      remove(kind, id) {
+        check(kind, id);
+        store.remove(kind, id);
+      },
+    };
+  }
+  return { ordinary: scope(false), oauth: scope(true) };
 }

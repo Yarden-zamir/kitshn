@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcile } from "./engine.ts";
-import { planMcpOAuth } from "./mcp-oauth.ts";
+import { partitionMcpStore, planMcpOAuth } from "./mcp-oauth.ts";
 import { FakeCloudflare, MemoryStore, T0, plan, wire, world } from "./testkit.ts";
 
 const host = "kitshn.example.com";
@@ -241,4 +241,26 @@ describe("MCP OAuth Access simulation", () => {
       expect([...store.rows.values()]).toEqual(original);
     },
   );
+});
+
+it("holds managed rows during ordinary cleanup and preserves unrelated rows on OAuth removal", async () => {
+  const client = new FakeCloudflare();
+  const store = new MemoryStore();
+  const { ordinary, oauth } = partitionMcpStore(store);
+  const result = planMcpOAuth(input);
+  if (result.status === "blocked") throw new Error(result.reason);
+  await reconcile({ desired: result.objects, client, store: oauth, now: T0 });
+  const managed = [...store.rows.values()];
+  expect(managed).toHaveLength(2);
+  client.take();
+  await reconcile({ desired: [], client, store: ordinary, now: T0 });
+  expect(client.take()).toEqual([]);
+  expect([...store.rows.values()]).toEqual(managed);
+  const peer = { ...managed[0]!, key: ":public-op" };
+  ordinary.put(peer);
+  expect(oauth.get(peer.kind, peer.key)).toBeNull();
+  expect(() => oauth.remove(peer.kind, peer.key)).toThrow("scope");
+  expect(() => ordinary.put(managed[0]!)).toThrow("scope");
+  await reconcile({ desired: [], client, store: oauth, now: T0 });
+  expect([...store.rows.values()]).toEqual([peer]);
 });
