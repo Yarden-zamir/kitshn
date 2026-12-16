@@ -292,7 +292,7 @@ async function kv(
     return entryResponse(viewOf(entry));
   }
   const ifMatch = parseIfMatch(request.headers.get("if-match"));
-  if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes "v<version>" or *.');
+  if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes a revision, "v<version>" or *.');
   let change: KvChange;
   if (method === "DELETE") change = { kind: "delete" };
   else {
@@ -677,7 +677,7 @@ async function data(
       : refuseRule(site, `read ${name}`);
   }
   const ifMatch = parseIfMatch(request.headers.get("if-match"));
-  if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes "v<version>" or *.');
+  if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes a revision, "v<version>" or *.');
   let change: RowChange;
   const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/create/")
     ? (request.headers.get(REQUEST_HEADER) ?? "")

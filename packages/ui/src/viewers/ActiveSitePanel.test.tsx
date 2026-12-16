@@ -166,7 +166,7 @@ describe("ActiveSitePanel", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Delete row s-01" }));
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(deleteRow).toHaveBeenCalledWith(SITE, "signups", "s-01");
+    expect(deleteRow).toHaveBeenCalledWith(SITE, "signups", "s-01", 1);
     await waitFor(() =>
       expect(
         within(screen.getByRole("list", { name: "Rows of signups" })).getAllByRole("listitem"),

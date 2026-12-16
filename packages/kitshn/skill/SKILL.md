@@ -580,7 +580,7 @@ export default defineApp(
         const item = document.createElement("li");
         item.textContent = row.data.title + " ";
         const done = Object.assign(document.createElement("button"), { textContent: "Done" });
-        done.onclick = () => todos.patch(row.id, { done: true }, { ifVersion: row.version });
+        done.onclick = () => todos.patch(row.id, { done: true }, row.revision ? { ifRevision: row.revision } : { ifVersion: row.version });
         const ask = Object.assign(document.createElement("button"), { textContent: "Ask the agent" });
         ask.onclick = async () => {
           const call = await kitshn.hook("agent", { id: row.id, title: row.data.title });

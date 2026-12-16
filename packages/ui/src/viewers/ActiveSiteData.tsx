@@ -273,7 +273,12 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
     setBusy(true);
     setProblem(null);
     sites
-      .kvSet(card.id, STATE_KEY, value, entry?.version)
+      .kvSet(
+        card.id,
+        STATE_KEY,
+        value,
+        (entry && "revision" in entry ? entry.revision : undefined) ?? entry?.version,
+      )
       .then(
         (next) => {
           setEntry(next);
@@ -383,8 +388,8 @@ function RowsBrowser({
     if (gates.view.kind === "allow") load(current, false);
   }, [current]);
 
-  const remove = (id: string) =>
-    sites.deleteRow(card.id, current, id).then(
+  const remove = (id: string, ifVersion: string | number) =>
+    sites.deleteRow(card.id, current, id, ifVersion).then(
       () => {
         setDeleting(null);
         setPage((old) => (old === null ? old : { ...old, rows: old.rows.filter((row) => row.id !== id) }));
@@ -453,7 +458,11 @@ function RowsBrowser({
                 (deleting === row.id ? (
                   <div className="as-row">
                     <span>Delete {row.id}?</span>
-                    <Button size="sm" variant="danger" onClick={() => void remove(row.id)}>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => void remove(row.id, row.revision ?? row.version)}
+                    >
                       Delete
                     </Button>
                     <Button size="sm" onClick={() => setDeleting(null)}>

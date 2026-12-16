@@ -88,9 +88,19 @@ export interface SitesSource {
   /** `site.configure`: the whole `active` config replaces the stored one. */
   readonly configure: (cardId: CardId, active: ActiveConfig) => Promise<void>;
   readonly kvGet: (cardId: CardId, key: string) => Promise<EntryView>;
-  readonly kvSet: (cardId: CardId, key: string, value: Json, ifVersion?: number) => Promise<EntryView>;
+  readonly kvSet: (
+    cardId: CardId,
+    key: string,
+    value: Json,
+    ifVersion?: number | string,
+  ) => Promise<EntryView>;
   readonly rows: (cardId: CardId, query: RowsQuery) => Promise<RowsPage>;
-  readonly deleteRow: (cardId: CardId, collection: string, id: string) => Promise<void>;
+  readonly deleteRow: (
+    cardId: CardId,
+    collection: string,
+    id: string,
+    ifVersion: number | string,
+  ) => Promise<void>;
   readonly sql: (cardId: CardId, sql: string) => Promise<QueryResult>;
   readonly uploadStats: (cardId: CardId) => Promise<UploadStats>;
   readonly deliveries: (cardId: CardId) => Promise<readonly HookDelivery[]>;
@@ -174,8 +184,8 @@ export const httpSites: SitesSource = {
       "site.kv_set",
     ),
   rows: async (cardId, query) => decodeRows(await call("site.rows_list", { cardId, ...query }, false)),
-  async deleteRow(cardId, collection, id) {
-    await call("site.rows_mutate", { cardId, collection, action: "delete", id });
+  async deleteRow(cardId, collection, id, ifVersion) {
+    await call("site.rows_mutate", { cardId, collection, action: "delete", id, ifVersion });
   },
   sql: async (cardId, sql) => decodeQuery(await call("site.sql", { cardId, sql })),
   async uploadStats(cardId) {

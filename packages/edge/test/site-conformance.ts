@@ -10,6 +10,13 @@ export function removeUsageSchema(run: (statement: string) => void) {
   run("DROP TABLE site_usage");
 }
 
+export function removeRevisions(run: (sql: string) => void) {
+  for (const table of ["rows", "kv"]) {
+    for (const event of ["INSERT", "UPDATE"]) run("DROP TRIGGER site_" + table + "_revision_" + event);
+    run("ALTER TABLE " + table + " DROP COLUMN revision");
+  }
+}
+
 export async function checkDiskQuotas(
   open: () => Promise<{
     data: SiteData;
@@ -20,6 +27,7 @@ export async function checkDiskQuotas(
   const legacy = await open();
   try {
     removeUsageSchema((text) => legacy.data.sql.all(text));
+    removeRevisions((text) => legacy.data.sql.all(text));
     legacy.data.sql.all("INSERT INTO rows VALUES ('items','old','{}',1,'a',1,1)");
     legacy.data.sql.all("INSERT INTO uploads VALUES ('file','k','name','text/plain',5,'a',1)");
   } finally {
@@ -85,8 +93,37 @@ export async function checkDiskQuotas(
     expect(data.deleteUpload("file", "author", caller).ok).toBe(true);
     expect(data.uploadStats()).toEqual({ count: 0, totalBytes: 0 });
     const row = data.getRow("items", "old")!;
+    expect(row.revision).toMatch(/^r[0-9a-f]{32}$/);
+    const kv = {
+      scope: "shared",
+      key: "test",
+      by: "a",
+      ifMatch: null,
+      change: { kind: "put", value: 1 },
+    } as const;
+    expect(data.write(kv).ok).toBe(true);
+    const current = data.read("shared", "test")!;
+    const snapshot = data.exportSite()!;
+    expect(snapshot.rows[0]).not.toHaveProperty("revision");
+    expect(snapshot.kv[0]).not.toHaveProperty("revision");
+    expect(data.importSite({ version: 1, kv: snapshot.kv })).toBeNull();
+    expect(data.write({ ...kv, ifMatch: { kind: "revision", revision: current.revision! } })).toMatchObject({
+      ok: false,
+      reason: "conflict",
+    });
+    expect(data.getRow("items", "old")?.revision).toBe(row.revision);
     expect(data.importSite({ version: 1, rows: [row, { ...row, id: "added" }] })).toBeNull();
     expect(count()).toBe(2);
+    expect(
+      data.writeRow({
+        ...base,
+        change: { kind: "delete", id: row.id },
+        ifMatch: { kind: "revision", revision: row.revision! },
+      }),
+    ).toMatchObject({ ok: false, reason: "conflict" });
+    const before = data.getRow("items", "old")!.revision;
+    data.sql.all("UPDATE rows SET version=version+1 WHERE id='old'");
+    expect(data.getRow("items", "old")?.revision).not.toBe(before);
     data.sql.all("CREATE TRIGGER fail_restore BEFORE INSERT ON rows BEGIN SELECT RAISE(ABORT,'stop'); END");
     expect(() => data.importSite({ version: 1, rows: [row] })).toThrow();
     expect(count()).toBe(2);
