@@ -1,4 +1,4 @@
-import { REQUEST_HEADER } from "@kitshn/core/client";
+import { REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -1004,11 +1004,11 @@ export default defineApps({
     });
   });
 
-  const sibling = (preview = true) => {
+  const sibling = (preview = true, cardless = false) => {
     files({
       "kitshn.recipe.ts": `import {defineApps,site,cfApp} from "kitshn";
         const api = cfApp({main:"worker.js", hostname:true, compatibilityDate:"2026-10-20", ${preview ? "previews:true," : ""}});
-        const board = site({card:"board-prod",output:"dist",hostname:true,previews:true,hooks:{calculate:{target:{kind:"app",app:api,path:"/calculate"}}}});
+        const board = site({${cardless ? "" : 'card:"board-prod",'}output:"dist",hostname:true,previews:true,hooks:{calculate:{target:{kind:"app",app:api,path:"/calculate"}}}});
         export default defineApps({board,api});`,
       "worker.js": "export default {fetch(){return new Response('ok')}}",
       "dist/index.html": "ok",
@@ -1020,7 +1020,7 @@ export default defineApps({
   const deploySibling = (call: Recorded) => {
     if (call.path === "/op/deploy.ensure_card")
       return run({
-        cardId: "real-api-prod",
+        cardId: (call.input as { key: string }).key === "board" ? "board-prod" : "real-api-prod",
         created: false,
         placeId: "place-edge",
         roomId: null,
@@ -1055,6 +1055,39 @@ export default defineApps({
         },
       },
     });
+  });
+  it("hashes the actual target for consent and keeps the app reference in the saved recipe", async () => {
+    sibling(true, true);
+    const code = await cli(["deploy"], deploySibling, { GITHUB_ACTIONS: "true", GITHUB_SHA: "abc" });
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    const stored = op("deploy.recipe_save")?.input as { apps: { board: { site: object; needs: object } } };
+    expect(stored.apps.board).toMatchObject({
+      needs: { apps: ["api"] },
+      site: { active: { hooks: { calculate: { target: { kind: "app", app: "api" } } } } },
+    });
+    const { manifest } = op("release.deploy")?.input as { manifest: { active: object; files: unknown } };
+    expect(manifest.active).toMatchObject({
+      hooks: { calculate: { target: { kind: "card", cardId: "real-api-prod" } } },
+    });
+    const consent = server.calls.filter((c) => c.path === "/op/deploy.ensure_card")[1]!;
+    expect(consent.input).toMatchObject({
+      key: "board",
+      releaseDigest: await jobSpecHash({
+        site: { ...stored.apps.board.site, active: manifest.active },
+        files: manifest.files,
+      }),
+    });
+  });
+  it("removes a preview Site before its sibling", async () => {
+    const event = sibling();
+    writeFileSync(event.GITHUB_EVENT_PATH, JSON.stringify({ action: "closed", pull_request: { number: 7 } }));
+    const code = await cli(["deploy"], deploySibling, event);
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(server.calls.filter((c) => c.path === "/op/deploy.preview_remove").map((c) => c.input)).toEqual([
+      { cardId: "board-prod", pr: 7 },
+      { cardId: "real-api-prod", pr: 7 },
+    ]);
+    expect(op("release.deploy")).toBeUndefined();
   });
   it("never binds a skipped preview to a production backend", async () => {
     const event = sibling(false);
