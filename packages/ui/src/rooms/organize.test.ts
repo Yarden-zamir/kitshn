@@ -1,6 +1,8 @@
 import { type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
+import { httpRoomsSource } from "./source.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { useRooms } from "./store.ts";
 
@@ -36,6 +38,45 @@ describe("one organization request", () => {
     expect(hook.result.current.canUndo).toBe(false);
     expect(hook.result.current.notice).toContain("unconfirmed");
   });
+  it("keeps a replay redirect passive until the user acts", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 302 }));
+    let prompt: PendingLogin | null = null;
+    const unsubscribe = subscribeLoginPrompt((next) => (prompt = next));
+    try {
+      const replay = httpRoomsSource.call(name, input, { passkey: true, interactive: false });
+      await vi.waitFor(() => expect(prompt?.status).toBe("ready"));
+      expect(open).not.toHaveBeenCalled();
+      unsubscribe();
+      await expect(replay).rejects.toMatchObject({ status: 401 });
+    } finally {
+      unsubscribe();
+      open.mockRestore();
+      fetch.mockRestore();
+      resetPasskeySession();
+    }
+  });
+
+  it("stops a socket replay when the Worker adds a passkey requirement", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const pending = await act(() => hook.result.current.run(name, input));
+    if (pending.ok || !("askId" in pending)) throw new Error("Missing Ask");
+    const spy = vi.spyOn(source, "call").mockResolvedValue({
+      ok: false,
+      error: { code: "passkey", message: "Passkey required" },
+    });
+    await act(() =>
+      source.asks.answer(
+        { askId: pending.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" },
+        { passkey: false, keepalive: false },
+      ),
+    );
+    await waitFor(() => expect(hook.result.current.notice).toContain("Passkey required"));
+    expect(spy.mock.calls).toEqual([[name, input, { interactive: false }]]);
+  });
+
   it.each(["approve", "deny"] as const)(
     "keeps the map intact until an answer and retries only on approval (%s)",
     async (answer) => {
@@ -67,7 +108,7 @@ describe("one organization request", () => {
       await waitFor(() => expect(hook.result.current.canUndo).toBe(true));
       expect(spy.mock.calls).toEqual([
         [name, input],
-        [name, input],
+        [name, input, { interactive: false }],
       ]);
       const after = (await source.load()).graph;
       const room = after.rooms.find((room) => room.name === input.name);

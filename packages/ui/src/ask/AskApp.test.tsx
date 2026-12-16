@@ -208,8 +208,14 @@ describe("AskApp", () => {
     expect(screen.getByText("You cannot grant control.")).toBeTruthy();
   });
 
-  it("retries the exact approval after Undo when the Worker requires a passkey", async () => {
-    const { source } = await mount([makeAsk()]);
+  it("waits for an explicit retry after Undo even with a fresh passkey", async () => {
+    const open = openPopup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response()),
+    );
+    await probePasskeySession();
+    const { source } = await mount([makeAsk()], true);
     source.answer
       .mockResolvedValueOnce({
         ok: false,
@@ -218,6 +224,9 @@ describe("AskApp", () => {
       .mockResolvedValueOnce({ ok: true, data: {} });
     await press(/^Approve/);
     await wait(UNDO_MS);
+    expect(source.answer).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    await press("Use passkey");
     expect(source.answer).toHaveBeenCalledTimes(2);
     expect(source.answer.mock.calls[1]![0]).toEqual(source.answer.mock.calls[0]![0]);
     expect(source.answer).toHaveBeenLastCalledWith(
@@ -225,6 +234,22 @@ describe("AskApp", () => {
       { passkey: true, keepalive: false },
     );
     expect(status()).toBe("APPROVED");
+  });
+
+  it("dismisses a stale passkey refusal without sending or opening Access", async () => {
+    const open = openPopup();
+    const { source } = await mount([makeAsk()]);
+    source.answer.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "passkey", message: "Passkey required" },
+    });
+    await press(/^Approve/);
+    await wait(UNDO_MS);
+    await press("Dismiss");
+    expect(screen.queryByRole("button", { name: "Use passkey" })).toBeNull();
+    expect(source.answer).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    expect(status()).toBe("PENDING");
   });
 
   it("opens Access automatically on a late redirect, then sends the approval again", async () => {
@@ -314,7 +339,7 @@ describe("AskApp", () => {
     expect(status()).toBe("APPROVED");
   });
 
-  it("drops the Undo of an earlier answer at once, and shows no Undo beside a login prompt", async () => {
+  it("keeps Ask 2 reversible and names Ask 1 before retrying its approval", async () => {
     const second = makeAsk({ id: "ask-2" as AskId, op: "exec.run" });
     const { source } = await mount([makeAsk(), second]);
     source.answer
@@ -329,11 +354,17 @@ describe("AskApp", () => {
     );
     await press(/^Approve/);
     await press("Next ask");
-    vi.spyOn(window, "open").mockReturnValue(null);
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
     // Approving Ask 2 sends Ask 1 at once: its Undo goes, and Ask 2 has its own.
     await press(/^Approve/);
     await wait(0);
-    // The passkey retry of Ask 1 waits on the login prompt, which hides and pauses the Undo of Ask 2.
+    expect(source.answer).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.getByText(/Approve compose.deploy on riffle for claude-laptop \(ask-1\)/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    await press("Use passkey");
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(source.answer.mock.calls[1]![0]).toEqual(source.answer.mock.calls[0]![0]);
     expect(screen.getByText("Your passkey confirmation is needed to finish this action.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     // While the login prompt is open, Ask 2's Undo window stays paused instead of committing behind the prompt.

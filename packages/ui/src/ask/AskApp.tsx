@@ -1,13 +1,13 @@
 import type { AskId, OpOutput, OpResult } from "@kitshn/core/client";
 import { startTransition, useEffect, useReducer, useRef, useState, useTransition } from "react";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
-import { OpTransportError } from "../lib/op.ts";
+import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
-import { DURATIONS, type AskAnswer, type AskState, type AskView } from "./model.ts";
+import { DURATIONS, statusAt, targetName, type AskAnswer, type AskState, type AskView } from "./model.ts";
 import { EMPTY_QUEUE, queueReducer } from "./queue.ts";
-import { answerAsk, type AskSource } from "./source.ts";
+import type { AskSource } from "./source.ts";
 
 export const UNDO_MS = 5_000;
 
@@ -19,7 +19,7 @@ type UndoWindow = {
 };
 /** The open Undo window's toast. A notice never replaces it, so a failure of one Ask keeps the Undo of another. */
 type UndoToast = { readonly text: string; readonly askId: AskId } | null;
-type Notice = { readonly text: string } | null;
+type Notice = { readonly text: string } | { readonly retry: AskAnswer } | null;
 type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
@@ -129,7 +129,12 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
   const send = async (input: AskAnswer, passkey: boolean, keepalive: boolean) => {
     try {
       setSending((list) => [...list, input.askId]);
-      const result = await answerAsk(source, input, { passkey, keepalive });
+      const result = await source.answer(input, { passkey, keepalive });
+      // Undo can expire on a timer or another Ask's click. Neither authorizes a passkey retry.
+      if (!passkey && !keepalive && isPasskeyRefusal(result)) {
+        setNotice({ retry: input });
+        return;
+      }
       const message = failure(result);
       if (result.ok) {
         const state = answerState(input, result.data);
@@ -227,8 +232,7 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
     startBusy(async () => {
       try {
         let result = await source.revoke(ask.id);
-        if (!result.ok && "error" in result && result.error.code === "passkey")
-          result = await source.revoke(ask.id, true);
+        if (isPasskeyRefusal(result)) result = await source.revoke(ask.id, true);
         if (result.ok && result.data.grants)
           dispatch({ type: "revoked", id: ask.id, grants: result.data.grants });
         else setNotice({ text: failure(result) ?? "Could not confirm the revoke. Refresh before retrying." });
@@ -244,11 +248,12 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
   }, [loginPrompt]);
   const shownUndo = loginPrompt === null ? undoToast : null;
   const ask = asks[queue.index];
-  const serverAsk = queue.asks[queue.index];
+  const retry = notice && "retry" in notice && notice.retry;
+  const original = retry && asks.find((item) => item.id === retry.askId && statusAt(item, now) === "pending");
   const busyRef = useRef(false);
   busyRef.current = busy;
   // Check the passkey login before the click, and again on tab return, so one click opens the popup when it must.
-  const wantsPasskey = serverAsk?.state.status === "pending" && serverAsk.needsPasskey;
+  const wantsPasskey = ask?.state.status === "pending" && ask.needsPasskey;
   useEffect(() => {
     if (!wantsPasskey) return;
     const probe = () => {
@@ -307,7 +312,16 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
               {loginPromptText(loginPrompt)}
             </Toast>
           )}
-          {notice && <Toast onDismiss={() => setNotice(null)}>{notice.text}</Toast>}
+          {notice && "text" in notice && <Toast onDismiss={() => setNotice(null)}>{notice.text}</Toast>}
+          {retry && original && !loginPrompt && (
+            <Toast
+              action={{ label: "Use passkey", onClick: () => answerWithPasskey(retry) }}
+              onDismiss={() => setNotice(null)}
+            >
+              {retry.answer === "approve" ? "Approve" : "Deny"} {original.op} on {targetName(original)} for{" "}
+              {original.caller.name} ({original.id})?
+            </Toast>
+          )}
           {shownUndo && (
             <Toast action={{ label: "Undo", onClick: () => undo.current?.decide("undo") }}>
               {shownUndo.text}

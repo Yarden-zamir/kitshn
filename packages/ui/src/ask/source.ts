@@ -8,7 +8,7 @@ import {
   type RoomId,
 } from "@kitshn/core/client";
 import { KernelReadError, decodeAsk, getJson, isRecord, type KernelAsk } from "../lib/kernel.ts";
-import { callOp, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
+import { callOp, isPasskeyRefusal, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
 import {
   defaultChoice,
@@ -25,16 +25,10 @@ export interface AnswerOptions {
   readonly keepalive: boolean;
 }
 
-/** A stale preview can miss a passkey. Retry only a definite refusal, never a pagehide flush. */
+/** For direct gestures only. Delayed answers need another click before changing routes. */
 export async function answerAsk(source: AskSource, input: AskAnswer, options: AnswerOptions) {
   const result = await source.answer(input, options);
-  if (
-    !options.passkey &&
-    !options.keepalive &&
-    !result.ok &&
-    "error" in result &&
-    result.error.code === "passkey"
-  )
+  if (!options.passkey && !options.keepalive && isPasskeyRefusal(result))
     return source.answer(input, { passkey: true, keepalive: false });
   return result;
 }
