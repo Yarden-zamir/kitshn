@@ -44,6 +44,8 @@ import { cardHealthOf } from "./stats.ts";
  * holds a store value: those stay in `values` and leave only through the `stores` ops.
  */
 export interface V3State {
+  /** Available to map viewers without disclosing provider inventory. */
+  readonly siteStorageBound?: boolean;
   readonly siteReleases: Readonly<
     Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
   >;

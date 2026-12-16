@@ -60,6 +60,7 @@ export type Call = { readonly [K in OpName]: { readonly name: K; readonly input:
 
 export interface RoomsSnapshot {
   readonly connections?: Readonly<Record<string, MachineConnection>>;
+  readonly siteStorageBound?: boolean;
   readonly graph: GraphInput;
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
@@ -202,6 +203,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   pauseMode: state.pauseMode,
   viewer: state.viewer,
   admin: state.admin,
+  ...(typeof state.siteStorageBound === "boolean" ? { siteStorageBound: state.siteStorageBound } : {}),
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),

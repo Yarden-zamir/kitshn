@@ -710,18 +710,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       };
     const drop = await loadDrop().catch(failed("Could not load the drop code"));
     if (drop === null) return;
-    const context = drop.matchContextOf(graphNow, roomId, await plugins, window.location.hostname);
+    const listed = await plugins;
+    const context = {
+      ...drop.matchContextOf(graphNow, roomId, listed, window.location.hostname),
+      storageMissing: listed === null && snapshot?.siteStorageBound === false,
+    };
     const plan = await drop
       .planDrop(taken, context, !demo && !picker, picker?.title)
       .catch(failed("Could not read the drop"));
     if (plan === null) return;
     if (plan.kind === "none") {
       report(
-        (taken.looseFiles.length || taken.entries.length) && context.edgePlugins?.has("files") === false
-          ? "File storage is off. Ask the owner to enable R2 in Cloudflare and run setup again."
-          : picker
-            ? "No plugin on this map can use that file. Choose another file."
-            : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
+        picker
+          ? "No plugin on this map can use that file. Choose another file."
+          : "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
       );
       return;
     }
@@ -1284,6 +1286,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             {panel === "plugins" && <PluginsPanel source={source.panels} onClose={closePanel} />}
             {panel === "settings" && (
               <SettingsPanel
+                demo={demo}
                 source={source.panels}
                 admin={snapshot.admin}
                 now={now}
@@ -1362,6 +1365,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         {ready && dropChoice && (
           <Suspense fallback={null}>
             <DropDialog
+              demo={demo}
+              graph={ready}
+              storageBound={snapshot?.siteStorageBound === true}
               candidates={dropChoice.candidates}
               formats={dropChoice.formats}
               fromPicker={dropChoice.fromPicker}

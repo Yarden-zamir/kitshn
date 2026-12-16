@@ -46,6 +46,7 @@ export interface DropMachine {
 }
 
 export interface MatchContext {
+  readonly storageMissing?: boolean;
   /** A name supplied before matching, for defaults derived from the title. */
   readonly title?: string;
   /** The Room under the drop. */
@@ -115,7 +116,7 @@ export interface DropCandidate {
   readonly defaultTitle: string;
   readonly defaultHostname?: string;
   /** Suggestions from visible zones. Selecting one is optional and never reserves the address. */
-  readonly suggestHostnames?: (title: string) => readonly string[];
+  readonly suggestHostnames?: (title: string, zones?: readonly string[]) => readonly string[];
   readonly defaultPort?: number;
   /** The machines that can run it, for the machine picker; empty for an edge choice. */
   readonly machines?: readonly DropMachine[];
@@ -123,6 +124,7 @@ export interface DropCandidate {
   readonly note?: string;
   /** Why it cannot run from the browser; the dialog shows it disabled. */
   readonly unavailable?: string;
+  readonly afterStorageRepair?: DropCandidate;
   readonly run: (input: DropInput, ops: DropOps) => Promise<DropResult>;
 }
 

@@ -341,10 +341,22 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.KITSHN_STORES_KEY || null;
   }
 
+  protected override installation() {
+    const { env } = this;
+    return {
+      account: env.CLOUDFLARE_ACCOUNT_ID,
+      host: env.KITSHN_HOST,
+      version: env.KITSHN_VERSION,
+      token: env.CLOUDFLARE_API_TOKEN ?? "",
+      bucket: env.BUCKET,
+      installed: this.zones(),
+    };
+  }
+
   protected override zones(): readonly string[] {
     const { env } = this;
     const extra = parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES).map((zone) => zone.name);
-    return env.KITSHN_ZONE ? [env.KITSHN_ZONE, ...extra] : extra;
+    return env.KITSHN_ZONE ? [env.KITSHN_ZONE.toLowerCase(), ...extra] : extra;
   }
 
   protected override deployment(): Deployment {
@@ -631,7 +643,7 @@ async function fromBucket(
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
-    return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+    return text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503);
   const rules = staticRules(new URL(request.url).pathname, answer);
   if (rules instanceof Response) return rules;
   const keys =

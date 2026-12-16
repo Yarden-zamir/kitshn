@@ -186,7 +186,7 @@ export interface ExposureRules {
 /**
  * Why a card may not hold `hostname` on a tunnel, or null when it may: a DNS name inside the primary zone
  * (`*.<zone>`) or a further zone of `KITSHN_ZONES` (`<extra>` or `*.<extra>`, K-817) that is no host of kitshn.
- * `zone` null takes no hostname. `reserved` holds lowercase hosts.
+ * Without a primary zone only attached publishing domains qualify. `reserved` holds lowercase hosts.
  */
 export function tunnelHostProblem(
   hostname: string,
@@ -196,14 +196,15 @@ export function tunnelHostProblem(
 ): string | null {
   const host = hostname.toLowerCase();
   const inZone = zone?.toLowerCase() ?? null;
-  if (inZone === null) return "this kitshn names no zone, so it takes no tunnel exposure";
+  if (inZone === null && !extraZones.length)
+    return "this kitshn names no zone, so it takes no tunnel exposure";
   if (!HOSTNAME.test(host)) return `${host} is no DNS name`;
-  const inPrimary = host.endsWith(`.${inZone}`);
+  const inPrimary = inZone !== null && host.endsWith(`.${inZone}`);
   const inExtra = extraZones.some((extra) => {
     const z = extra.toLowerCase();
     return host === z || host.endsWith(`.${z}`);
   });
-  if (!inPrimary && !inExtra) return `${host} is not inside ${inZone}`;
+  if (!inPrimary && !inExtra) return `${host} is not inside ${inZone ?? "a publishing domain"}`;
   if (reserved.has(host)) return `${host} is a host of kitshn itself`;
   if (isSessionHost(host)) return `${host} is a session host of a machine (${SESSION_HOST_PREFIX}*)`;
   return null;
@@ -1858,7 +1859,7 @@ export class ConnectBridge {
       if (target === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
       checkActions(graph, caller, target, actions, Date.now(), {
         hosts: [...this.reservedHosts()],
-        zones: [this.config.zone ?? "", ...(this.config.extraZones ?? [])],
+        zones: [this.config.zone ?? "", ...(this.config.extraZones ?? [])].filter(Boolean),
       });
     }
     // K-906: the caller never names the group; the Worker sets it only for a preview card.
