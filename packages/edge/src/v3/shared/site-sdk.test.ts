@@ -58,6 +58,16 @@ afterEach(() => {
 const headersOf = (index: number) => calls[index]!.init.headers as Record<string, string>;
 
 describe("the Active Site client module", () => {
+  it("requests a collection total only when selected", async () => {
+    const collection = sdk.default.collection as (name: string) => { list(opts?: object): Promise<unknown> };
+    const tasks = collection("tasks");
+    await tasks.list();
+    expect(calls[0]!.url).toBe("/_kitshn/data/tasks");
+    answer = () => Response.json({ rows: [], cursor: null, total: 3 });
+    expect(await tasks.list({ cursor: "next", includeTotal: true })).toMatchObject({ total: 3 });
+    expect(calls[1]!.url).toBe("/_kitshn/data/tasks?cursor=next&includeTotal=true");
+  });
+
   it("stays small: at most 4500 bytes gzipped", () => {
     expect(gzipSync(SDK_SOURCE).byteLength).toBeLessThanOrEqual(4500);
   });

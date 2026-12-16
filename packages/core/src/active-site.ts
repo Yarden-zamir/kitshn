@@ -230,6 +230,8 @@ export const MAX_ROWS_PER_COLLECTION = 10_000;
 export const MAX_VALUE_BYTES = 256 * 1024;
 export const MAX_WHERE_FILTERS = 8;
 export const MAX_LIST_LIMIT = 200;
+/** A page boundary also has to fit the site.rows_list input and an ordinary URL. */
+export const MAX_ROW_CURSOR_LENGTH = 200;
 export const DEFAULT_LIST_LIMIT = 50;
 /** Cloudflare refuses a request body past 100 MiB, so no upload can be larger. */
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
@@ -313,6 +315,7 @@ const FORBIDDEN_TEXT = [
   "hook_deliveries",
   "site_outbox",
   "site_usage",
+  "site_import_epoch",
   "cron_state",
   "sqlite_",
   "pragma",
@@ -1427,6 +1430,8 @@ export interface RowListQuery {
   };
   readonly limit: number;
   readonly cursor: string | null;
+  /** Count the whole authorized result in the page's snapshot. Filtered totals may scan all matches. */
+  readonly includeTotal?: boolean;
   /** `readScope`: `own` lists only the rows of `caller.principalId`. */
   readonly scope: "all" | "own";
   readonly principalId: string | null;
@@ -1443,6 +1448,7 @@ export function sortBy(text: string): RowListQuery["sort"]["by"] | null {
 
 export interface RowPage {
   readonly rows: readonly SiteRow[];
+  readonly total?: number;
   /** Opaque: pass it back for the next page; null on the last page. */
   readonly cursor: string | null;
 }

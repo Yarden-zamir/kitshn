@@ -4,7 +4,6 @@
 // caller has checked access already: this module trusts every call it gets. It needs no Worker runtime.
 import {
   DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
-  FIELD_PATTERN,
   MAX_EXPORT_BYTES,
   MAX_KEYS_PER_SCOPE,
   MAX_QUERY_ROWS,
@@ -41,6 +40,7 @@ import {
   type SqlParam,
   type UploadDeleteResult,
 } from "@kitshn/core/active-site";
+import { fieldSql, rowPagination } from "./site-pagination.ts";
 
 export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   scope      TEXT NOT NULL,
@@ -87,7 +87,7 @@ export const ROWS_SCHEMA = `CREATE TABLE IF NOT EXISTS rows (
   PRIMARY KEY (collection, id)
 )`;
 const ROWS_INDEX =
-  "CREATE INDEX IF NOT EXISTS idx_rows_col_created ON rows (collection, created_at DESC, id)";
+  "CREATE INDEX IF NOT EXISTS idx_rows_col_created ON rows (collection, created_at DESC, id DESC)";
 
 /** The uploads of the site; the bytes live in the upload bucket (R2, or a folder on a machine). */
 export const UPLOADS_SCHEMA = `CREATE TABLE IF NOT EXISTS uploads (
@@ -130,6 +130,7 @@ export const DATA_SCHEMAS = [
   ROWS_INDEX,
   UPLOADS_SCHEMA,
   ...USAGE_SCHEMAS,
+  "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
 /** A site holds at most this many uploads. */
@@ -210,31 +211,12 @@ const uploadOf = (record: UploadRecord): SiteUpload => ({
 
 type KvRow = { value_json: string; version: number; updated_at: number; updated_by: string | null };
 
-/** The SQL of a JSON field of a row. Only a name that matches `FIELD_PATTERN` reaches it, so it cannot inject. */
-function fieldSql(field: string): string {
-  if (!FIELD_PATTERN.test(field)) throw new Error(`${JSON.stringify(field)} is not a field name.`);
-  return `json_extract(data_json, '$.${field}')`;
+function fieldIndex(field: string) {
+  return "idx_rows_" + [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
 }
 
 const bindable = (value: SqlParam): string | number | null =>
   typeof value === "boolean" ? (value ? 1 : 0) : value;
-
-/** A list cursor is the offset of the next page. Known limit: a write between pages can shift rows by one. */
-const encodeCursor = (offset: number) => btoa(`o:${offset}`);
-function decodeCursor(cursor: string | null): number | null {
-  if (cursor === null) return 0;
-  let text: string;
-  try {
-    text = atob(cursor);
-  } catch {
-    return null;
-  }
-  const digits = text.startsWith("o:") ? text.slice(2) : "";
-  const offset = Number(digits);
-  return digits !== "" && Number.isSafeInteger(offset) && offset >= 0 && String(offset) === digits
-    ? offset
-    : null;
-}
 
 /** Thrown inside a query transaction so that it always rolls back. */
 const ROLLBACK = Symbol("rollback");
@@ -365,11 +347,13 @@ export class SiteData {
    * One expression index per declared field, shared by every collection (`collection` leads it). Known limit: an index
    * that a config no longer declares stays until the site is purged; revisit if index storage matters.
    */
-  #ensureIndexes(fields: readonly string[]): void {
+  #ensureIndexes(fields: readonly string[], required?: string): void {
     for (const field of fields) {
-      if (this.#indexed.has(field)) continue;
-      const name = [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
-      this.sql.all(`CREATE INDEX IF NOT EXISTS idx_rows_${name} ON rows (collection, ${fieldSql(field)})`);
+      // A surrounding write can roll back DDL without rolling back the in-memory cache.
+      if (field !== required && this.#indexed.has(field)) continue;
+      this.sql.all(
+        `CREATE INDEX IF NOT EXISTS ${fieldIndex(field)} ON rows (collection, ${fieldSql(field)}, id)`,
+      );
       this.#indexed.add(field);
     }
   }
@@ -385,10 +369,35 @@ export class SiteData {
 
   /** One page of a collection, filtered, sorted and limited in SQL. */
   listRows(query: RowListQuery): RowPage | { readonly problem: string } {
-    const offset = decodeCursor(query.cursor);
-    if (offset === null) return { problem: "The cursor is not one that kitshn made." };
-    if (query.scope === "own" && query.principalId === null) return { rows: [], cursor: null };
-    this.#ensureIndexes(query.indexes);
+    if (!query.includeTotal) return this.#page(query);
+    let answer: RowPage | { readonly problem: string };
+    this.sql.transaction(() => {
+      answer = this.#page(query);
+    });
+    return answer!;
+  }
+
+  #page(query: RowListQuery): RowPage | { readonly problem: string } {
+    if (query.scope === "own" && query.principalId === null)
+      return { rows: [], cursor: null, ...(query.includeTotal ? { total: 0 } : {}) };
+    const page = rowPagination(query, {
+      epoch: (issue) => {
+        const current = this.sql.all<{ epoch: string }>(
+          "SELECT epoch FROM site_import_epoch WHERE id = 1",
+        )[0];
+        if (current || !issue) return current?.epoch;
+        this.sql.all("INSERT OR IGNORE INTO site_import_epoch VALUES(1, ?)", crypto.randomUUID());
+        return this.sql.all<{ epoch: string }>("SELECT epoch FROM site_import_epoch WHERE id = 1")[0]!.epoch;
+      },
+      lookup: (id) => this.getRow(query.collection, id),
+    });
+    if ("problem" in page) return page;
+    const by = query.sort.by;
+    const required =
+      query.cursor !== null && typeof by === "object" && query.indexes.includes(by.field)
+        ? by.field
+        : undefined;
+    this.#ensureIndexes(query.indexes, required);
     const where = ["collection = ?"];
     const bindings: (string | number | null)[] = [query.collection];
     if (query.scope === "own") {
@@ -402,30 +411,44 @@ export class SiteData {
         bindings.push(bindable(value));
       }
     }
-    const { by, dir } = query.sort;
-    const column = by === "createdAt" ? "created_at" : by === "updatedAt" ? "updated_at" : fieldSql(by.field);
-    const order = dir === "asc" ? "ASC" : "DESC";
-    const records = this.sql.all<RowRecord>(
-      `SELECT * FROM rows WHERE ${where.join(" AND ")} ORDER BY ${column} ${order}, id ${order} LIMIT ? OFFSET ?`,
-      ...bindings,
-      query.limit + 1,
-      offset,
-    );
-    const pageRecords = records.slice(0, query.limit);
+    // Count before applying the boundary. The same WHERE clause enforces the reader's scope on both.
+    const summary = query.includeTotal
+      ? {
+          total:
+            where.length === 1
+              ? this.#usage(query.collection).items
+              : this.sql.all<{ n: number }>(
+                  `SELECT COUNT(*) AS n FROM rows WHERE ${where.join(" AND ")}`,
+                  ...bindings,
+                )[0]!.n,
+        }
+      : {};
     const rows: SiteRow[] = [];
     let pageBytes = 0;
-    let budgetHit = false;
-    for (const record of pageRecords) {
-      const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
-      if (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES) {
-        budgetHit = true;
-        break;
+    let more = false;
+    // On older two-column expression indexes SQLite prefers an ID scan to sorting
+    // the few equal keys. A second filter index can cause the same full-page rescan.
+    const source = required === undefined ? "rows" : `rows INDEXED BY ${fieldIndex(required)}`;
+    ranges: for (const range of page.ranges) {
+      const conditions = range.after ? [...where, range.after] : where;
+      const records = this.sql.iterate(
+        `SELECT * FROM ${source} WHERE ${conditions.join(" AND ")} ORDER BY ${range.orderBy} LIMIT ?`,
+        ...bindings,
+        ...range.bindings,
+        query.limit + 1 - rows.length,
+      );
+      for (const item of records) {
+        const record = item as RowRecord;
+        const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
+        if (rows.length === query.limit || (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES)) {
+          more = true;
+          break ranges;
+        }
+        pageBytes += entryBytes;
+        rows.push(rowOf(record));
       }
-      pageBytes += entryBytes;
-      rows.push(rowOf(record));
     }
-    const more = records.length > query.limit || budgetHit;
-    return { rows, cursor: more ? encodeCursor(offset + rows.length) : null };
+    return { rows, cursor: more ? page.cursorFor(rows.at(-1)!) : null, ...summary };
   }
 
   /** Notify readers once the site transaction commits. */
@@ -688,6 +711,7 @@ export class SiteData {
           );
       }
       if (snapshot.rows !== undefined) {
+        this.sql.all("INSERT OR REPLACE INTO site_import_epoch VALUES(1, ?)", crypto.randomUUID());
         // Rebuild once per collection instead of charging one tally write per deleted and inserted row.
         this.sql.all("DELETE FROM site_usage WHERE scope <> ''");
         this.sql.all("DELETE FROM rows");

@@ -11,6 +11,7 @@ import {
   FIELD_PATTERN,
   HOOK_NAME_PATTERN,
   MAX_LIST_LIMIT,
+  MAX_ROW_CURSOR_LENGTH,
   MAX_QUERY_PARAM_CHARS,
   MAX_QUERY_SQL_CHARS,
   MAX_WHERE_FILTERS,
@@ -298,7 +299,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       rows_list: callOp({
         description:
-          "List the rows of a collection of an Active Site, newest first by default, under its read rule. where matches JSON fields exactly; sort is createdAt, updatedAt or data.<field>.",
+          "List authorized rows of a collection, newest first by default. where matches JSON fields. Sort by createdAt, updatedAt or data.<field>. includeTotal counts all matching rows in the same snapshot and can cost a scan.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           collection: Slug,
@@ -312,9 +313,14 @@ export function sitePlugin(config: SiteConfig): Plugin {
           limit: Schema.optionalKey(
             Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MAX_LIST_LIMIT)),
           ),
-          cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+          cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(MAX_ROW_CURSOR_LENGTH))),
+          includeTotal: Schema.optionalKey(Schema.Boolean),
         }),
-        output: Schema.Struct({ rows: Schema.Array(Row), cursor: Schema.NullOr(Schema.String) }),
+        output: Schema.Struct({
+          rows: Schema.Array(Row),
+          cursor: Schema.NullOr(Schema.String),
+          total: Schema.optionalKey(Schema.Int),
+        }),
         ...onCard("view"),
         read: "rule",
         async run(context, input) {
@@ -334,12 +340,13 @@ export function sitePlugin(config: SiteConfig): Plugin {
             sort: { by, dir: input.dir ?? "desc" },
             limit: input.limit ?? DEFAULT_LIST_LIMIT,
             cursor: input.cursor ?? null,
+            includeTotal: input.includeTotal ?? false,
             scope,
             principalId: caller.principalId,
             indexes,
           });
           if ("problem" in page) throw new PluginError("invalid", page.problem);
-          return { rows: [...page.rows] as SiteRow[], cursor: page.cursor };
+          return { ...page, rows: [...page.rows] as SiteRow[] };
         },
       }),
       rows_mutate: callOp({

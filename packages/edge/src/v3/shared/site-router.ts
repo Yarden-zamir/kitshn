@@ -509,7 +509,7 @@ const rowResponse = (row: SiteRow, status = 200) => json(row, status, { etag: et
 
 const isScalar = (value: Json): value is SqlParam => value === null || typeof value !== "object";
 
-/** The list query of `GET /_kitshn/data/<name>`: `where` (a JSON object), `sort`, `dir`, `limit` and `cursor`. */
+/** Parse one collection page and its optional matching total. */
 function listQuery(
   url: URL,
 ): Omit<RowListQuery, "collection" | "scope" | "principalId" | "indexes"> | Response {
@@ -534,6 +534,9 @@ function listQuery(
     if (where.length > MAX_WHERE_FILTERS)
       return fail(400, "invalid", `where holds at most ${MAX_WHERE_FILTERS} fields.`);
   }
+  const total = params.getAll("includeTotal");
+  if (total.length > 1 || (total.length === 1 && total[0] !== "true" && total[0] !== "false"))
+    return fail(400, "invalid", "Supply includeTotal once as true or false.");
   const by = sortBy(params.get("sort") ?? "createdAt");
   if (by === null) return fail(400, "invalid", "sort is createdAt, updatedAt or data.<field>.");
   const dir = params.get("dir") ?? "desc";
@@ -547,6 +550,7 @@ function listQuery(
     sort: { by, dir },
     limit,
     cursor: params.get("cursor"),
+    includeTotal: total[0] === "true",
   };
 }
 

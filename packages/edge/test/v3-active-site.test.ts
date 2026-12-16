@@ -1224,14 +1224,68 @@ describe("an Active Site collection", () => {
     const first = await list(`where=${where}&sort=data.priority&dir=asc&limit=2`);
     expect(rows(first).map((row) => (row["data"] as { priority: number }).priority)).toEqual([1, 2]);
     expect(first["cursor"]).toEqual(expect.any(String));
+    expect(first).not.toHaveProperty("total");
+    expect(await list("includeTotal=false")).not.toHaveProperty("total");
     const second = await list(
-      `where=${where}&sort=data.priority&dir=asc&limit=2&cursor=${String(first["cursor"])}`,
+      `where=${where}&sort=data.priority&dir=asc&limit=2&cursor=${String(first["cursor"])}&includeTotal=true`,
     );
     expect(rows(second).map((row) => (row["data"] as { priority: number }).priority)).toEqual([3]);
     expect(second["cursor"]).toBeNull();
+    expect(second["total"]).toBe(3);
+    for (const invalid of ["1", "", "true&includeTotal=false"])
+      expect((await visit(host, "/_kitshn/data/items?includeTotal=" + invalid, null)).status).toBe(400);
     expect(rows(await list("")).length).toBe(4);
     for (const bad of ["sort=data.a-b", "limit=0", "limit=201", "dir=up", "where=[1]", "cursor=nope"])
       expect((await visit(host, `/_kitshn/data/items?${bad}`, null)).status, bad).toBe(400);
+  });
+
+  it("keeps an agent's total scoped to all matching rows while paging past intervening changes", async () => {
+    const { cardId, host, emails } = await board("page-total", {
+      collections: { items: { rules: { read: "author" } } },
+    });
+    const list = (cursor?: string) =>
+      op("site.rows_list", {
+        cardId,
+        collection: "items",
+        where: { done: false },
+        sort: "data.rank",
+        dir: "asc",
+        limit: 2,
+        includeTotal: true,
+        ...(cursor ? { cursor } : {}),
+      });
+    const add = (rank: number, done = false) =>
+      op("site.rows_mutate", {
+        cardId,
+        collection: "items",
+        action: "create",
+        id: "row" + rank,
+        data: { rank, done },
+      });
+    for (const rank of [1, 2, 3, 4]) expect((await add(rank)).ok).toBe(true);
+    await add(5, true);
+    expect(
+      (await write(host, "/_kitshn/data/items", emails.ana, "POST", { rank: 0, done: false })).status,
+    ).toBe(201);
+    const first = await list();
+    expect(first.data).toMatchObject({ total: 4, rows: [{ id: "row1" }, { id: "row2" }] });
+    const cursor = String(first.data!["cursor"]);
+    await add(0);
+    expect((await list(cursor)).data).toMatchObject({
+      total: 5,
+      rows: [{ id: "row3" }, { id: "row4" }],
+      cursor: null,
+    });
+    for (const id of ["row1", "row3", "row4"])
+      expect((await op("site.rows_mutate", { cardId, collection: "items", action: "delete", id })).ok).toBe(
+        true,
+      );
+    expect((await list(cursor)).data).toEqual({ total: 2, rows: [], cursor: null });
+    expect(
+      (await op("site.rows_mutate", { cardId, collection: "items", action: "delete", id: "row2" })).ok,
+    ).toBe(true);
+    expect((await list(cursor)).error?.message).toMatch(/restart/i);
+    expect((await list(btoa("o:2"))).error?.message).toMatch(/restart/i);
   });
 
   it("keeps author rows to their author, in lists, reads and live events", async () => {
@@ -1264,6 +1318,13 @@ describe("an Active Site collection", () => {
 
     expect(rows((await json(await visit(host, "/_kitshn/data/diary", emails.anaPhone))).body).length).toBe(1);
     expect(rows((await json(await visit(host, "/_kitshn/data/diary", emails.bob))).body)).toEqual([]);
+    for (const [who, total] of [
+      [emails.anaPhone, 1],
+      [emails.bob, 0],
+    ] as const)
+      expect(
+        (await json(await visit(host, "/_kitshn/data/diary?includeTotal=true", who))).body,
+      ).toMatchObject({ total });
     expect((await visit(host, "/_kitshn/data/diary", null)).status).toBe(401);
     expect((await visit(host, `/_kitshn/data/diary/${String(entry["id"])}`, emails.bob)).status).toBe(403);
     // A missing row answers Bob the same as a row of Ana, so he never learns which ids exist.

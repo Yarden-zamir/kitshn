@@ -1743,6 +1743,7 @@ export type AdapterOperations = {
       readonly dir?: "asc" | "desc";
       readonly limit?: number;
       readonly cursor?: string;
+      readonly includeTotal?: boolean;
     };
     readonly output: {
       readonly rows: globalThis.ReadonlyArray<{
@@ -1755,6 +1756,7 @@ export type AdapterOperations = {
         readonly updatedAt: number;
       }>;
       readonly cursor: string | null;
+      readonly total?: number;
     };
   };
   readonly "site.rows_mutate": {

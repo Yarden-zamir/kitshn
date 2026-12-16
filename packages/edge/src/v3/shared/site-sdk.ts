@@ -212,7 +212,7 @@ export function collection(name) {
       const o = opts || {};
       const q = new URLSearchParams();
       if (o.where) q.set("where", JSON.stringify(o.where));
-      for (const k of ["sort", "dir", "limit", "cursor"]) if (o[k] != null) q.set(k, String(o[k]));
+      for (const k of ["sort", "dir", "limit", "cursor", "includeTotal"]) if (o[k] != null) q.set(k, String(o[k]));
       const text = String(q);
       return call("GET", path + (text ? "?" + text : ""));
     },
