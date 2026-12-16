@@ -15,6 +15,7 @@ import {
 } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
+import { Field } from "../primitives/Field.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
@@ -40,7 +41,7 @@ export const EXPIRY_PRESETS = [
   { value: "7d", label: "7d", ms: 7 * 24 * 60 * MINUTE },
 ] as const;
 /** `keep`: an edit leaves the end time of the Wire as it is. */
-type Expiry = (typeof EXPIRY_PRESETS)[number]["value"] | "keep";
+type Expiry = (typeof EXPIRY_PRESETS)[number]["value"] | "keep" | "custom";
 
 const EXTEND = [
   { label: "+15m", ms: 15 * MINUTE },
@@ -179,6 +180,9 @@ export function AsksPicker({
 }
 
 export interface WireEditorProps {
+  readonly invite?: boolean;
+  readonly canRemove?: boolean;
+  readonly review?: boolean;
   readonly graph: Graph;
   readonly target: Target;
   /** null: a new Wire. */
@@ -197,20 +201,42 @@ export function WireEditor(props: WireEditorProps) {
   const { graph, target, wire, now } = props;
   const [who, setWho] = useState<MemberId | null>(wire?.who ?? null);
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
-  const [expiry, setExpiry] = useState<Expiry>(wire ? "keep" : "permanent");
+  const [expiry, setExpiry] = useState<Expiry>(
+    wire
+      ? props.review && wire.endsAt !== null && wire.endsAt <= now
+        ? "custom"
+        : "keep"
+      : props.invite
+        ? "24h"
+        : "permanent",
+  );
+  const [deadline, setDeadline] = useState("");
+  const custom = expiry === "custom";
+  const end = custom ? new Date(deadline).getTime() : null;
+  const [checkedAt, setCheckedAt] = useState(now);
+  const invalidEnd = end !== null && (!Number.isFinite(end) || end <= Math.max(now, checkedAt));
   const [ops, setOps] = useState<readonly string[]>(wire?.ops ?? []);
   const [asks, setAsks] = useState<MemberId | null>(wire?.asks ?? null);
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
 
   // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
   const members = [...graph.members.values()]
-    .filter((member) => canAssignMember(member))
+    .filter(
+      (member) =>
+        canAssignMember(member) &&
+        (!props.invite || (member.kind === "leaf" && member.verifier === "person")),
+    )
     .sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
   const passkeyOk = who !== null && passkeyHelps(graph, who);
 
   const save = () => {
-    if (who === null) return;
+    if (who === null || invalidEnd) return;
+    const at = Date.now();
+    if (end !== null && end <= at) {
+      setCheckedAt(at);
+      return;
+    }
     props.onSend({
       name: "wire.set",
       input: wireSetInput(target, wire?.id ?? null, {
@@ -219,20 +245,21 @@ export function WireEditor(props: WireEditorProps) {
         ops: ops.length === 0 ? null : ops,
         needsPasskey: needsPasskey && passkeyOk,
         asks,
-        endsAt: endsAtOf(expiry, wire?.endsAt ?? null, Date.now()),
+        endsAt: end ?? endsAtOf(expiry, wire?.endsAt ?? null, Date.now()),
       }),
     });
     props.onClose();
   };
   /** A quick change of the end time of the existing Wire, sent at once. */
   const setEnd = (endsAt: number | null) => {
-    if (wire)
-      props.onSend({ name: "wire.set", input: wireSetInput(target, wire.id, { ...fieldsOf(wire), endsAt }) });
+    if (!wire) return;
+    props.onSend({ name: "wire.set", input: wireSetInput(target, wire.id, { ...fieldsOf(wire), endsAt }) });
+    if (props.review) props.onClose();
   };
 
   const dismiss = (
     <>
-      {wire && (
+      {wire && props.canRemove !== false && (
         <Button
           size="sm"
           variant="danger"
@@ -263,6 +290,7 @@ export function WireEditor(props: WireEditorProps) {
   const expiryOptions = [
     ...(wire ? [{ value: "keep" as const, label: "Keep" }] : []),
     ...EXPIRY_PRESETS.map(({ value, label }) => ({ value, label })),
+    ...(props.review ? [{ value: "custom" as const, label: "Until…" }] : []),
   ];
 
   return (
@@ -273,7 +301,7 @@ export function WireEditor(props: WireEditorProps) {
     >
       {wire === null ? (
         <>
-          <span className="label">Who</span>
+          <span className="label">{props.invite ? "Invite someone" : "Who"}</span>
           <div className="pick" role="group" aria-label="Who">
             {members.map((member) => (
               <Button
@@ -309,6 +337,15 @@ export function WireEditor(props: WireEditorProps) {
       <>
         <span className="label">Expiry</span>
         <Segmented label="Expiry" options={expiryOptions} value={expiry} onChange={setExpiry} />
+        {custom && (
+          <Field
+            type="datetime-local"
+            label={"Share until · " + Intl.DateTimeFormat().resolvedOptions().timeZone}
+            value={deadline}
+            onChange={(event) => setDeadline(event.target.value)}
+            error={deadline && invalidEnd ? "Choose a future time." : null}
+          />
+        )}
         {wire?.endsAt != null && (
           <div className="matrix-actions" role="group" aria-label="Timer">
             {EXTEND.map(({ label, ms }) => (
@@ -319,27 +356,40 @@ export function WireEditor(props: WireEditorProps) {
             <Button size="sm" onClick={() => setEnd(null)}>
               Make permanent
             </Button>
-            <Button size="sm" onClick={() => setEnd(Date.now())}>
-              End now
-            </Button>
+            {props.canRemove !== false && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (!props.review) return setEnd(Date.now());
+                  props.onSend({ name: "wire.delete", input: { wireId: wire.id } });
+                  props.onClose();
+                }}
+              >
+                End now
+              </Button>
+            )}
           </div>
         )}
 
-        <OpsField graph={graph} ops={ops} onChange={setOps} />
-        <AsksPicker members={members} asks={asks} onChange={setAsks} />
+        {!props.invite && (
+          <>
+            <OpsField graph={graph} ops={ops} onChange={setOps} />
+            <AsksPicker members={members} asks={asks} onChange={setAsks} />
 
-        <Checkbox
-          label="Needs a passkey"
-          checked={needsPasskey && passkeyOk}
-          disabled={!passkeyOk}
-          onChange={(event) => setNeedsPasskey(event.target.checked)}
-        />
-        {who !== null && !passkeyOk && <p className="matrix-note">Only a person can prove a passkey.</p>}
+            <Checkbox
+              label="Needs a passkey"
+              checked={needsPasskey && passkeyOk}
+              disabled={!passkeyOk}
+              onChange={(event) => setNeedsPasskey(event.target.checked)}
+            />
+            {who !== null && !passkeyOk && <p className="matrix-note">Only a person can prove a passkey.</p>}
+          </>
+        )}
       </>
 
       <div className="matrix-actions">
-        <Button size="sm" variant="primary" disabled={who === null} onClick={save}>
-          {wire ? "Save" : "Add Wire"}
+        <Button size="sm" variant="primary" disabled={who === null || invalidEnd} onClick={save}>
+          {props.review ? "Review access" : wire ? "Save" : "Add Wire"}
         </Button>
         {dismiss}
       </div>

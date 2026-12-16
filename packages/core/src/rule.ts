@@ -95,6 +95,22 @@ export const isOAuthCardRead = (wire: Wire, now: number) =>
   wire.endsAt > 0 &&
   isActive(wire, now);
 
+/** Access displays include consented app reads without expanding ordinary kernel authority. */
+export function* mapGrants(graph: Graph, target: Target, now: number): Iterable<Grant> {
+  yield* effectiveAudience(graph, target, now).grants;
+  for (const wire of graph.wiresOn.get(targetKey(target)) ?? []) {
+    const member = graph.members.get(wire.who);
+    if (member?.kind !== "leaf" || member.verifier !== "oauth" || !isOAuthCardRead(wire, now)) continue;
+    yield {
+      ...wire,
+      leafId: wire.who,
+      verifier: member.verifier,
+      externalId: member.externalId,
+      source: { wireId: wire.id, who: wire.who, on: target },
+    };
+  }
+}
+
 /** Only a direct, expiring Card read is supported. OAuth Wires never enter the ordinary audience. */
 export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: number): Run | Refuse {
   const caller = graph.members.get(request.caller);

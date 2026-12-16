@@ -45,6 +45,7 @@ import { Menu, MenuPopover, type MenuAnchor, type MenuItem } from "../primitives
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
+import { Share } from "./Share.tsx";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
 import { kernelCall, newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
@@ -558,7 +559,7 @@ export interface RoomsMapProps {
   /** One card that a panel points at, such as the target of a History entry. It wins over the search. */
   readonly spotlight?: CardId | null;
   readonly now: number;
-  readonly store: Pick<
+  readonly store: { readonly access?: ReturnType<typeof useRooms>["access"] } & Pick<
     ReturnType<typeof useRooms>,
     "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta" | "trackAction"
   >;
@@ -730,6 +731,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const fitted = useRef(false);
   const [openFolder, setOpenFolder] = useState<RoomId | null>(null);
   /** The target of the floating Access Matrix: a Room, a Folder, or a card from its menu. */
+  const [sharing, setSharing] = useState<Target | null>(null);
   const [matrix, setMatrix] = useState<Target | null>(null);
   const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
     null,
@@ -2911,6 +2913,11 @@ export function RoomsMap(props: RoomsMapProps) {
   };
   const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>
     onOpenHistory ? [{ id: "history", label: "View history", onSelect: () => onOpenHistory(init) }] : [];
+  const shareItem = (target: Target): MenuItem => ({
+    id: "access",
+    label: store.access ? "Share" : "Access Matrix",
+    onSelect: () => (store.access ? setSharing(target) : setMatrix(target)),
+  });
   const cardItems = (card: Card): MenuItem[] => {
     const address = cardFace(card).address;
     return [
@@ -2922,7 +2929,7 @@ export function RoomsMap(props: RoomsMapProps) {
         .kind !== "deny"
         ? [{ id: "icon", label: "Change icon…", onSelect: () => onChangeIcon(card.id) }]
         : []),
-      { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
+      shareItem(cardTarget(card.id)),
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
       ...historyItem({ cardId: card.id }),
       { id: "copy-id", label: "Copy card ID", onSelect: () => copy(card.id) },
@@ -2959,11 +2966,12 @@ export function RoomsMap(props: RoomsMapProps) {
   });
   /** The actions of a top-level Room: its `⋯` menu and its right-click menu. */
   const roomItems = (box: RoomBox): MenuItem[] => [
+    ...(box.isPrivate && store.access ? [shareItem(roomTarget(box.room.id))] : []),
     // The kernel never wires or renames Private.
     ...(box.isPrivate
       ? []
       : [
-          { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(box.room.id)) },
+          shareItem(roomTarget(box.room.id)),
           { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(box.room.id), true) },
         ]),
     { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
@@ -3014,7 +3022,7 @@ export function RoomsMap(props: RoomsMapProps) {
         label: openFolder === folder.id ? "Close" : "Open",
         onSelect: () => setOpenFolder(openFolder === folder.id ? null : folder.id),
       },
-      { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(folder.id)) },
+      shareItem(roomTarget(folder.id)),
       { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(folder.id)) },
       ...historyItem({ roomId: folder.id }),
       { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(folder.id) },
@@ -3250,6 +3258,23 @@ export function RoomsMap(props: RoomsMapProps) {
 
   return (
     <>
+      {sharing &&
+        store.access &&
+        (sharing.targetKind === "card"
+          ? graph.cards.has(sharing.targetId)
+          : graph.rooms.has(sharing.targetId)) && (
+          <Share
+            key={targetKey(sharing)}
+            target={sharing}
+            graph={graph}
+            snapshot={snapshot}
+            read={store.access}
+            runCall={store.runCall}
+            now={now}
+            onNewMember={onNewMember}
+            onClose={() => setSharing(null)}
+          />
+        )}
       <div
         ref={viewport}
         className={cx(

@@ -43,6 +43,7 @@ function fixture(extra: Wire[] = [], pause = "off") {
         return { toArray: () => [{ value: pause }] };
       if (query.startsWith("SELECT id FROM asks WHERE state = 'pending'"))
         return { toArray: () => [{ id: "mine" }, { id: "other" }] };
+      if (query.startsWith("SELECT a.id FROM asks")) return { toArray: () => [] };
       if (query.startsWith("SELECT * FROM asks WHERE id = ?"))
         return {
           toArray: () => [
@@ -81,6 +82,45 @@ function fixture(extra: Wire[] = [], pause = "off") {
 }
 
 describe("passive state.access", () => {
+  it("limits Room access and impact to the original visible descendants, even through a Folder", async () => {
+    const { run } = fixture();
+    expect(await run({ roomId: "private" })).toMatchObject({ canInvite: false, canRemove: false });
+    expect(await run({ roomId: "work" })).toMatchObject({
+      kind: "room",
+      canInvite: true,
+      canRemove: true,
+      canEnroll: true,
+      partial: false,
+      descendants: [{ target: onRoom("proj") }, { target: onCard("app") }, { target: onCard("doc") }],
+    });
+    vi.mocked(graph.loadGraph).mockReturnValue(buildGraph(world([owner, direct])));
+    const limited = await run({ roomId: "work" }, "bob");
+    expect(limited).toMatchObject({
+      kind: "room",
+      canInvite: false,
+      canRemove: false,
+      canEnroll: false,
+      partial: true,
+      descendants: [{ target: onRoom("proj") }, { target: onCard("app"), site: null }],
+    });
+    expect(JSON.stringify(limited)).not.toMatch(/"doc"|"owner"/);
+    expect(await run({ roomId: "home" }, "bob")).toEqual(await run({ roomId: "missing" }, "bob"));
+    const control = wire("manage", onRoom("work"), "bob", { level: "control" });
+    vi.mocked(graph.loadGraph).mockReturnValue(buildGraph(world([owner, control, direct])));
+    const review = await run({ call: { ...grant, input: { ...grant.input, ...onRoom("work") } } }, "bob");
+    expect(review).toMatchObject({
+      kind: "direct",
+      partial: true,
+      targets: [
+        { target: onRoom("work") },
+        { target: onRoom("proj") },
+        { target: onCard("app") },
+        { target: onCard("doc") },
+      ],
+    });
+    expect(JSON.stringify(review)).not.toContain('"owner"');
+  });
+
   it("reports named query audiences only in a full view", async () => {
     const { run } = fixture();
     const app = card("reportsite", "work", {
@@ -229,8 +269,31 @@ describe("passive state.access", () => {
       reason: "above-caller",
     });
   });
+  it("does not offer proof-only actions to a token", async () => {
+    const { run } = fixture([
+      wire("read", onRoom("kitshn"), "ci", { ops: ["state.read"] }),
+      wire("proof", onRoom("kitshn"), "ci", { level: "control", needsPasskey: true }),
+    ]);
+    expect(await run({ cardId: "app" }, "ci")).toMatchObject({
+      canInvite: false,
+      canRemove: false,
+      canEnroll: false,
+    });
+  });
+  it("does not offer a removal requiring approval while paused", async () => {
+    const { run } = fixture(
+      [wire("ask", onCard("app"), "bob", { level: "control", asks: "alice" })],
+      "pause",
+    );
+    expect(await run({ cardId: "app" }, "bob")).toMatchObject({ canRemove: false });
+  });
   it("uses the current Pause without mutating or spending consent", async () => {
     const { run } = fixture([], "lockdown");
+    expect(await run({ cardId: "app" })).toMatchObject({
+      canInvite: false,
+      canRemove: true,
+      canEnroll: false,
+    });
     expect(await run({ call: grant })).toMatchObject({ kind: "blocked", reason: "paused" });
     expect(await run({ call: revoke })).toMatchObject({ kind: "direct" });
   });

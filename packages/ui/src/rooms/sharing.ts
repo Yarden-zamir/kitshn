@@ -1,0 +1,176 @@
+import {
+  canonicalJson,
+  type BuiltinOutput,
+  type Graph,
+  type Level,
+  type MemberId,
+  type RoomId,
+  type CardId,
+  type Wire,
+  type Target,
+  type AskId,
+} from "@kitshn/core/client";
+import { cardFace } from "./face.ts";
+import type { DiffChip } from "./impact.ts";
+import type { Call, RoomsSource } from "./source.ts";
+
+type Access = BuiltinOutput<"state.access">;
+export type Lookup = Extract<Access, { kind: "card" | "room" }>;
+export type Impact = Extract<Access, { kind: "direct" | "approval" | "caller-proof" }>;
+export type ReadAccess = NonNullable<RoomsSource["access"]>;
+export type WireCall = Extract<Call, { name: "wire.set" | "wire.delete" }>;
+export interface Intent {
+  call: WireCall;
+  before: Wire | null;
+  requestId: string;
+}
+export interface PendingShare extends Intent {
+  askId: AskId;
+  impactId: string;
+}
+export const nameOf = (graph: Graph, id: string) => graph.members.get(id as MemberId)?.name ?? id;
+export function titleOf(graph: Graph, target: { targetKind: string; targetId: string }) {
+  if (target.targetKind === "room")
+    return graph.rooms.get(target.targetId as RoomId)?.name ?? target.targetId;
+  const card = graph.cards.get(target.targetId as CardId);
+  return card ? cardFace(card).title : target.targetId;
+}
+export const lifetime = (endsAt: number | null) =>
+  endsAt === null
+    ? "No expiry"
+    : "Ends " +
+      new Intl.DateTimeFormat(undefined, {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+        timeZoneName: "short",
+      }).format(endsAt);
+export function conditions(
+  graph: Graph,
+  wire: Pick<Lookup["wires"][number], "ops" | "asks" | "endsAt" | "needsPasskey">,
+) {
+  return [
+    wire.ops?.join(", "),
+    wire.asks && "Approval by " + nameOf(graph, wire.asks),
+    wire.needsPasskey && "Passkey",
+    lifetime(wire.endsAt),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+const reasons: Record<Extract<Access, { kind: "blocked" }>["reason"], string> = {
+  "above-caller": "This exceeds your access. Try a shorter lifetime, fewer operations or a lower level.",
+  "missing-access": "You need control of the Wire’s source to make this change.",
+  "invalid-wire": "Check the Member and the Wire conditions.",
+  "owner-lockout":
+    "An owner must keep permanent control. Keep this Wire or grant another owner control first.",
+  "no-approver": "No eligible approver can authorize this change.",
+  "caller-proof": "Confirm with a passkey.",
+  "invalid-expiry": "Choose an end time in the future.",
+  paused: "Sharing is paused. You can still remove direct access.",
+  stale: "This Wire changed. Check access again.",
+};
+export class InvalidShare extends Error {}
+
+export async function reviewAccess(
+  read: ReadAccess,
+  viewer: string,
+  target: Target,
+  intent: Intent,
+): Promise<Impact> {
+  const { call, before } = intent;
+  const data = await read({
+    _passive: true,
+    call: { op: call.name, input: call.input } as Extract<
+      Parameters<ReadAccess>[0],
+      { call: unknown }
+    >["call"],
+    ...(before && { expectedWire: before }),
+  });
+  if (data.caller !== viewer) throw Error("Sign-in changed. Reload the map.");
+  if (data.kind === "blocked") {
+    if (data.reason === "paused" || data.reason === "caller-proof") throw Error(reasons[data.reason]);
+    throw new InvalidShare(reasons[data.reason]);
+  }
+  if (
+    !("targets" in data) ||
+    !data.impactId ||
+    canonicalJson(data.previous) !== canonicalJson(before) ||
+    canonicalJson(data.proposed) !== canonicalJson(call.name === "wire.set" ? call.input : null) ||
+    !data.targets.some(
+      (t) => t.target.targetKind === target.targetKind && t.target.targetId === target.targetId,
+    )
+  )
+    throw Error("The Worker could not confirm this change. Check access again.");
+  return data;
+}
+
+// Keep only this tab's exact, non-secret Wire request. Restored requests must pass a new passive review.
+export function savedShares(key: string): PendingShare[] {
+  try {
+    const items: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    if (!Array.isArray(items)) return [];
+    return items.filter(
+      (item: PendingShare) =>
+        item?.askId &&
+        item.impactId &&
+        item.requestId &&
+        (item.call?.name === "wire.set" || item.call?.name === "wire.delete"),
+    );
+  } catch {
+    return [];
+  }
+}
+export function saveShares(key: string, items: PendingShare[]) {
+  try {
+    if (items.length) sessionStorage.setItem(key, JSON.stringify(items));
+    else sessionStorage.removeItem(key);
+  } catch {
+    /* Keep the in-memory list available even when storage is disabled. */
+  }
+}
+
+// Keep the authority's visible sources separate. A lost direct grant and an unchanged inherited one
+// can have the same recipient, tier and operations. Recomputing from a partial map would lose the latter.
+export function reviewDiff(graph: Graph, review: Impact): import("./impact.ts").TierDiff {
+  const tiers: Record<Level, DiffChip[]> = { control: [], use: [], view: [] };
+  const { current, resulting } = review.targets[0]!;
+  type Grant = Lookup["grants"][number];
+  const key = (g: Grant) => JSON.stringify([g.wireId, g.leafId]);
+  const next = new Map(resulting.grants.map((g) => [key(g), g]));
+  const add = (grant: Grant, tone: DiffChip["tone"]) => {
+    const member = graph.members.get(grant.leafId as MemberId);
+    if (!member) return;
+    const { who, level, ops, asks, needsPasskey, endsAt, on, wireId } = grant;
+    const via = [
+      grant.leafId !== who ? nameOf(graph, who) : null,
+      grant.inherited ? titleOf(graph, on) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const wire = { ...on, id: wireId ?? "preview", who, level, ops, asks, needsPasskey, endsAt } as Wire;
+    tiers[level].push({
+      key: tone + key(grant),
+      member,
+      level,
+      via: via || null,
+      wire,
+      was: null,
+      top: false,
+      count: 1,
+      tone,
+    });
+  };
+  for (const grant of current.grants) {
+    const same = next.get(key(grant));
+    if (same && canonicalJson(same) === canonicalJson(grant)) {
+      add(grant, "same");
+      next.delete(key(grant));
+    } else add(grant, "lose");
+  }
+  for (const grant of next.values()) add(grant, "gain");
+  return { total: 1, tiers };
+}

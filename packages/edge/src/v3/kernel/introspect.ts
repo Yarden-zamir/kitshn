@@ -2,11 +2,14 @@
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
+  PRIVATE_ROOM_ID,
   LEVELS,
+  canUsePasskey,
   callerLeaves,
   cardTarget,
   childrenOf,
   effectiveAudience,
+  evaluateRule,
   everyoneViews,
   inheritanceChain,
   kernelOps,
@@ -55,7 +58,7 @@ import {
   type PluginOff,
 } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
-import { answerableAsks, askView, callerAsks, pendingAsks } from "./asks.ts";
+import { answerableAsks, answersAsk, grantOrigin, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
@@ -64,6 +67,7 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
 import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
+import { visibleDescendants } from "./descendants.ts";
 import { accessAudience, previewWire } from "./wire-preview.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
@@ -348,7 +352,9 @@ const WireRecord = Schema.Union([
   Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(roomWire.fields, ["wireId"]) }),
   Schema.Struct({ id: WireDelete.fields.wireId, ...Struct.omit(cardWire.fields, ["wireId"]) }),
 ]);
+const RoomIdSchema = kernelOps["room.delete"].input.fields.roomId;
 const AccessInput = Schema.Union([
+  Schema.Struct({ _passive: Schema.Literal(true), roomId: RoomIdSchema }),
   Schema.Struct({ _passive: Schema.Literal(true), cardId: CardIdSchema }),
   Schema.Struct({
     _passive: Schema.Literal(true),
@@ -398,6 +404,8 @@ const Audience = Schema.Struct({
 });
 const accessScope = { caller: Schema.String, partial: Schema.Boolean };
 const impact = {
+  impactId: Schema.String,
+  approvalId: Schema.optionalKey(Schema.String),
   ...accessScope,
   previous: Schema.NullOr(WireRecord),
   proposed: Schema.NullOr(WireSet),
@@ -412,16 +420,24 @@ const approvalFields = {
   approverNeedsPasskey: Schema.Boolean,
 };
 const directFields = { kind: Schema.Literal("direct") };
+const lookup = {
+  ...accessScope,
+  name: Schema.String,
+  directWiresComplete: Schema.Boolean,
+  wires: Schema.Array(WireRecord),
+  inheritedWires: Schema.Array(WireRecord),
+  ...Audience.fields,
+  canInvite: Schema.Boolean,
+  canRemove: Schema.Boolean,
+  canEnroll: Schema.Boolean,
+};
 const AccessResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("card"), ...lookup, cardId: CardIdSchema }),
   Schema.Struct({
-    kind: Schema.Literal("card"),
-    ...accessScope,
-    cardId: CardIdSchema,
-    name: Schema.String,
-    directWiresComplete: Schema.Boolean,
-    wires: Schema.Array(WireRecord),
-    inheritedWires: Schema.Array(WireRecord),
-    ...Audience.fields,
+    kind: Schema.Literal("room"),
+    ...lookup,
+    roomId: RoomIdSchema,
+    descendants: Schema.Array(Schema.Struct({ target: TargetView, ...Audience.fields })),
   }),
   Schema.Struct({ kind: Schema.Literal("unavailable"), ...accessScope }),
   Schema.Struct({
@@ -457,37 +473,82 @@ function readAccess(
   const { memberId, preview, passkey = false } = caller;
   const identity = { caller: memberId, partial: !holdsTopRoom(graph, memberId, READ_MAP, now) };
   const unavailable = { kind: "unavailable", ...identity } as const;
-  if (preview || memberId === EVERYONE_MEMBER_ID || graph.members.get(memberId)?.kind !== "leaf")
-    return unavailable;
+  const viewer = graph.members.get(memberId);
+  if (preview || memberId === EVERYONE_MEMBER_ID || viewer?.kind !== "leaf") return unavailable;
   // Passive dispatch excludes plugin and Site-button callers before invoking this handler.
   const context = { memberId, preview, passkey, plugin: null, now, pauseMode: pauseModeOf(sql) };
-  if ("call" in input)
-    return {
-      ...identity,
-      ...previewWire(graph, input.call, {
-        ...context,
-        pending: callerAsks(sql, memberId, now),
-        ...(input.expectedWire && { expectedWire: input.expectedWire }),
-      }),
-    };
+  if ("call" in input) {
+    const result = previewWire(graph, input.call, {
+      ...context,
+      pending: callerAsks(sql, memberId, now),
+      ...(input.expectedWire && { expectedWire: input.expectedWire }),
+    });
+    // Withdrawal is a separate, all-grants operation. Only link the original approver to a readable Ask.
+    if ("previous" in result && result.previous && input.call.op === "wire.delete") {
+      const origin = grantOrigin(result.previous);
+      const row = sql
+        .exec<{ id: string }>(
+          `SELECT a.id FROM asks a, json_each(a.spec, '$.answer.grants') g
+        WHERE a.state='approved' AND json_extract(a.spec,'$.answer.by')=?
+          AND json_extract(g.value,'$.id')=? AND json_extract(g.value,'$.revision')=? LIMIT 1`,
+          memberId,
+          origin.id,
+          origin.revision,
+        )
+        .toArray()[0];
+      const ask = row && store.getAsk(sql, row.id);
+      if (ask && (answersAsk(graph, ask, memberId, now) || holdsTopRoom(graph, memberId, "ask.read", now)))
+        return { ...identity, ...result, approvalId: ask.id };
+    }
+    return { ...identity, ...result };
+  }
   const { visible, scope } = scopeOf(graph, memberId, READ_MAP, now);
-  const card = visible.cards.find((candidate) => candidate.id === input.cardId);
-  if (!card) return unavailable;
-  const target = cardTarget(card.id);
+  const room = "roomId" in input ? visible.rooms.find((r) => r.id === input.roomId) : undefined;
+  const card = "cardId" in input ? visible.cards.find((c) => c.id === input.cardId) : undefined;
+  if (!room && !card) return unavailable;
+  const target = room ? roomTarget(room.id) : cardTarget(card!.id);
+  const allowed = (op: string, on: Target) =>
+    evaluateRule(
+      graph,
+      {
+        caller: memberId,
+        passkey: passkey || canUsePasskey(viewer.verifier),
+        requirements: [{ ...on, level: "control", op }],
+      },
+      now,
+    ).verdict;
+  const ids = new Set(visible.wires.map((wire) => wire.id));
+  const audience = (on: Target) => accessAudience(graph, on, context, scope.admin, ids);
   const wires = scope.wires.get(targetKey(target)) ?? [];
   const inheritedWires = inheritanceChain(graph, target)
     .slice(1)
     .flatMap((link) => scope.wires.get(targetKey(link)) ?? []);
-  return {
-    kind: "card",
+  const removal = allowed("wire.delete", target);
+  const common = {
     ...identity,
-    cardId: card.id,
-    name: cardTitle(card),
+    canInvite:
+      context.pauseMode === "off" && room?.id !== PRIVATE_ROOM_ID && allowed("wire.set", target) !== "refuse",
+    canRemove:
+      room?.id !== PRIVATE_ROOM_ID &&
+      (removal === "run" || (context.pauseMode === "off" && removal === "ask")),
+    canEnroll: context.pauseMode === "off" && allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run",
     directWiresComplete: controls(scope, target),
     wires,
     inheritedWires,
-    ...accessAudience(graph, target, context, scope.admin, new Set(visible.wires.map((wire) => wire.id))),
+    ...audience(target),
   };
+  if (room)
+    return {
+      kind: "room",
+      ...common,
+      roomId: room.id,
+      name: room.name,
+      descendants: visibleDescendants(graph, new Set([targetKey(target)]), visible).map((child) => ({
+        target: child,
+        ...audience(child),
+      })),
+    };
+  return { kind: "card", ...common, cardId: card!.id, name: cardTitle(card!) };
 }
 
 // ── diagnostics.read ────────────────────────────────────────────────────────
@@ -694,7 +755,7 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
         }),
         access: callOp({
           description:
-            "Read visible access to one card or preview a Wire change. A partial result omits hidden Wires, group members and Site policy.",
+            "Read visible access to a Card or Room and its visible descendants, or preview a Wire change. A partial result omits hidden Wires, group members and Site policy.",
           input: AccessInput,
           output: AccessResult,
           level: "view",
