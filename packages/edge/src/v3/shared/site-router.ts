@@ -199,6 +199,13 @@ function refuse(site: Site, need: Level): Response {
   return fail(403, "refused", `This needs ${need} on the site.`);
 }
 
+// A precondition, never an authorization grant. Recompute it for the actual write.
+function saveScope(site: Site) {
+  const { leafId, principalId, signedIn } = site.caller;
+  return createHash("sha256")
+    .update(JSON.stringify([site.cardId, leafId, principalId, signedIn]))
+    .digest("base64url");
+}
 function me(site: Site, url: URL): Response {
   const { caller } = site;
   return json({
@@ -206,6 +213,7 @@ function me(site: Site, url: URL): Response {
     (site.caller.signedIn || url.protocol === "https:")
       ? { recovery: { version: 1, actions: ["row.create"], serverTime: Date.now() } }
       : {}),
+    ...(site.config.state || site.config.kv ? { saveScope: saveScope(site) } : {}),
     signedIn: caller.signedIn,
     principalId: caller.principalId,
     leafId: caller.leafId,
@@ -288,7 +296,12 @@ async function kv(
   if (method === "GET") {
     const entry = await backend.read(scope, target.key);
     // The state document always exists to a reader: version 0 is "not written yet".
-    if (entry === null && !target.state) return fail(404, "not-found", `No key ${target.key}.`);
+    if (entry === null && !target.state)
+      return fail(
+        404,
+        url.pathname.startsWith(ACTIVE_PREFIX + "autosave/") ? "missing-key" : "not-found",
+        `No key ${target.key}.`,
+      );
     return entryResponse(viewOf(entry));
   }
   const ifMatch = parseIfMatch(request.headers.get("if-match"));
@@ -1328,7 +1341,16 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
     const feature = url.searchParams.has("table") ? "visitorChoices" : "live";
     return config[feature] === true ? live(request, url, site, backend()) : featureOff(feature);
   }
-  if (path === "state")
+  // A prior server must refuse a guarded write rather than ignore the extra header.
+  const guarded = path.startsWith("autosave/");
+  const keyPath = guarded ? path.slice("autosave/".length) : path;
+  if (
+    guarded &&
+    (keyPath === "state" || keyPath.startsWith("kv/")) &&
+    request.headers.get("x-kitshn-scope") !== saveScope(site)
+  )
+    return fail(409, "identity-changed", "The Site or account changed. Open a new editor.");
+  if (keyPath === "state")
     return config.state === true
       ? kv(request, url, site, backend(), { personal: false, key: STATE_KEY, state: true })
       : featureOff("state");
@@ -1336,11 +1358,11 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
     ["kv/me/", true],
     ["kv/", false],
   ] as const) {
-    if (!path.startsWith(prefix)) continue;
+    if (!keyPath.startsWith(prefix)) continue;
     if (config.kv !== true) return featureOff("kv");
     let key: string;
     try {
-      key = decodeURIComponent(path.slice(prefix.length));
+      key = decodeURIComponent(keyPath.slice(prefix.length));
     } catch {
       return fail(400, "invalid", "The key is not valid URL encoding.");
     }

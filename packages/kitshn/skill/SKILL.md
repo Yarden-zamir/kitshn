@@ -541,6 +541,23 @@ site({
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
+### Save a draft without racing a delete
+
+Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Changing the signed-in account or leaf invalidates the handle.
+
+```js
+const draft = kitshn.kv("draft", { scope: "me", debounceMs: 200 });
+const original = await draft.get();
+const condition = original.version === 0 ? { ifVersion: 0 } : { ifRevision: original.revision };
+const saved = draft.set({ text: "Review this" }, condition);
+const [entry] = await Promise.all([saved, draft.flush()]);
+await draft.delete({ ifRevision: entry.revision });
+```
+
+- `flush()` sends pending changes now. A full value replaces pending patches in its window and can absorb later patches with the same condition. Separate merge patches run in order so that removing and recreating an object drops its old fields. When patches share a condition, each subsequent request checks the revision returned by the previous write. A concurrent change stops the sequence. Earlier successful writes remain committed. A different condition during the same window is refused. Wait for the first save before editing its result.
+- Call `cancel()` on unmount. It returns the number of unsent requests removed and rejects their promises with `AbortError`. Leaving the page or calling the SDK login or logout methods also cancels pending work. A request already sent can still commit.
+- A debounced key’s `delete()` cancels unsent changes, waits for an in-flight save and checks the revision before deleting. A lost save reply blocks deletion. Keep your draft, check the saved value through a new handle and resolve any uncertainty before retrying. Use a new handle after deletion or failure.
+
 ### Personal checklist with an agent hook
 
 Your list follows you from phone to laptop. "Ask the agent" queues a call to a card on your laptop. When the laptop is offline, the call waits and goes when the laptop connects again. Wires: your account with `use` on `todo`.

@@ -27,9 +27,10 @@ class FakeSocket {
   }
 }
 
+const events = new EventTarget();
 let sdk: Sdk;
 const calls: { url: string; init: RequestInit }[] = [];
-let answer: (url: string) => Response = () => Response.json({});
+let answer: (url: string) => Response | Promise<Response> = () => Response.json({});
 
 beforeAll(async () => {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-sdk-"));
@@ -42,6 +43,7 @@ beforeAll(async () => {
     search: "",
     hash: "",
   });
+  vi.stubGlobal("addEventListener", events.addEventListener.bind(events));
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     calls.push({ url, init });
@@ -299,8 +301,288 @@ describe("the Active Site client module", () => {
     await expect(state.set({}, { ifRevision: "*" })).rejects.toThrow("revision");
     expect(calls).toHaveLength(1);
   });
+  function editor() {
+    return (
+      sdk.default.kv as (
+        key: string,
+        opts: object,
+      ) => {
+        get: () => Promise<unknown>;
+        set: (v: unknown, o?: object) => Promise<unknown>;
+        patch: (v: unknown, o?: object) => Promise<unknown>;
+        delete: () => Promise<unknown>;
+        flush: () => Promise<unknown>;
+        cancel: () => number;
+      }
+    )("draft", { debounceMs: 5000 });
+  }
+  const initial = "r" + "1".repeat(32);
+  const next = "r" + "2".repeat(32);
+  it.each([{ ifRevision: initial }, { ifVersion: 1 }, { ifVersion: 0 }])(
+    "chains same-window patch conditions %j through the returned revision",
+    async (opts) => {
+      vi.useFakeTimers();
+      try {
+        let expected = opts.ifRevision
+          ? JSON.stringify(opts.ifRevision)
+          : JSON.stringify("v" + opts.ifVersion);
+        answer = (url) => {
+          if (url.endsWith("/me")) return Response.json({ saveScope: "leaf" });
+          if (headersOf(calls.length - 1)["if-match"] !== expected) return Response.json({}, { status: 409 });
+          expected = JSON.stringify(next);
+          return Response.json({ revision: next });
+        };
+        const key = editor();
+        const writes = [key.patch({ nested: null }, opts), key.patch({ nested: { fresh: true } }, opts)];
+        if (opts.ifVersion === 0) await vi.advanceTimersByTimeAsync(5000);
+        else await key.flush();
+        await Promise.all(writes);
+        expect(calls.slice(1).map((c) => c.init.body)).toEqual([
+          '{"nested":null}',
+          '{"nested":{"fresh":true}}',
+        ]);
+        expect(headersOf(2)["if-match"]).toBe(JSON.stringify(next));
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it("keeps a concurrent change between sibling patches", async () => {
+    answer = (url) =>
+      url.endsWith("/me")
+        ? Response.json({ saveScope: "leaf" })
+        : calls.length === 2
+          ? Response.json({ revision: next })
+          : Response.json({}, { status: 409 });
+    const key = editor(),
+      opts = { ifRevision: initial };
+    const first = key.patch({ title: "first" }, opts),
+      second = key.patch({ body: "later" }, opts);
+    await Promise.all([
+      first,
+      expect(second).rejects.toMatchObject({ status: 409 }),
+      expect(key.flush()).rejects.toMatchObject({ status: 409 }),
+    ]);
+    expect(headersOf(2)["if-match"]).toBe(JSON.stringify(next));
+  });
+  it("supersedes all pending patches with one conditional PUT", async () => {
+    answer = (url) => Response.json(url.endsWith("/me") ? { saveScope: "leaf" } : { revision: next });
+    const key = editor(),
+      opts = { ifRevision: initial };
+    const writes = [
+      key.patch({ a: 1 }, opts),
+      key.patch({ b: 2 }, opts),
+      key.set({ final: true }, opts),
+      key.flush(),
+    ];
+    expect(await Promise.all(writes)).toEqual(Array(4).fill({ revision: next }));
+    expect(calls.map((c) => c.init.method)).toEqual(["GET", "PUT"]);
+    expect(headersOf(1)["if-match"]).toBe(JSON.stringify(initial));
+    expect(calls[1]!.init.body).toBe('{"final":true}');
+  });
+  it.each([404, 409])("checks v0 when deleting a missing draft (%i)", async (status) => {
+    answer = (url) =>
+      url.endsWith("/me")
+        ? Response.json({ saveScope: "leaf" })
+        : calls.length === 2
+          ? Response.json({ error: { code: "missing-key" } }, { status: 404 })
+          : Response.json({}, { status });
+    const key = editor();
+    if (status === 409) expect(await key.get()).toMatchObject({ version: 0 });
+    await expect(key.delete()).rejects.toMatchObject({ status });
+    expect(headersOf(2)["if-match"]).toBe('"v0"');
+  });
+  it("does not treat a rolled back route as a missing key", async () => {
+    answer = (url) =>
+      url.endsWith("/me")
+        ? Response.json({ saveScope: "leaf" })
+        : Response.json({ error: { code: "not-found" } }, { status: 404 });
+    await expect(editor().get()).rejects.toMatchObject({ status: 404 });
+  });
+  it("preserves the canceled edit condition while identity lookup is pending", async () => {
+    const identity = Promise.withResolvers<Response>();
+    answer = (url) => (url.endsWith("/me") ? identity.promise : Response.json({}, { status: 409 }));
+    const key = editor();
+    const save = key.set("edit", { ifRevision: initial }),
+      flush = key.flush(),
+      remove = key.delete();
+    identity.resolve(Response.json({ saveScope: "leaf" }));
+    await Promise.all([
+      expect(save).rejects.toMatchObject({ name: "AbortError" }),
+      expect(flush).rejects.toMatchObject({ name: "AbortError" }),
+      expect(remove).rejects.toMatchObject({ status: 409 }),
+    ]);
+    expect(calls.map((c) => c.init.method)).toEqual(["GET", "DELETE"]);
+    expect(headersOf(1)["if-match"]).toBe(JSON.stringify(initial));
+  });
+  it("cancels a delete awaiting its preliminary read", async () => {
+    const read = Promise.withResolvers<Response>(),
+      started = Promise.withResolvers<void>();
+    answer = (url) => {
+      if (url.endsWith("/me")) return Response.json({ saveScope: "leaf" });
+      started.resolve();
+      return read.promise;
+    };
+    const key = editor(),
+      remove = key.delete();
+    await started.promise;
+    key.cancel();
+    read.resolve(Response.json({ revision: next }));
+    await expect(remove).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls.map((c) => c.init.method)).toEqual(["GET", "GET"]);
+  });
+  it.each(["login", "logout"])("cancels pending edits at %s", async (method) => {
+    answer = () => Response.json({ saveScope: "leaf" });
+    const pending = editor().set(1);
+    (sdk.default[method] as () => void)();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls).toHaveLength(1);
+  });
+  it("serializes removal then recreation of a nested value and snapshots input", async () => {
+    answer = () => Response.json({ saveScope: "leaf" });
+    const key = editor();
+    const patch = { nested: { new: true } };
+    const a = key.patch({ nested: null }),
+      b = key.patch(patch);
+    patch.nested.new = false;
+    await key.flush();
+    await Promise.all([a, b]);
+    expect(calls.slice(1).map((c) => c.init.body)).toEqual(['{"nested":null}', '{"nested":{"new":true}}']);
+    expect(headersOf(1)["x-kitshn-scope"]).toBe("leaf");
+  });
+  it.each([true, false])(
+    "serializes timer saves when the second timer fires before the reply: %s",
+    async (early) => {
+      vi.useFakeTimers();
+      try {
+        const reply = Promise.withResolvers<Response>();
+        answer = (url) =>
+          url.endsWith("/me")
+            ? Response.json({ saveScope: "leaf" })
+            : calls.length === 2
+              ? reply.promise
+              : Response.json({ revision: next });
+        const key = editor();
+        const first = key.set(1);
+        await vi.advanceTimersByTimeAsync(5000);
+        const second = key.set(2);
+        if (early) await vi.advanceTimersByTimeAsync(5000);
+        expect(calls).toHaveLength(2);
+        reply.resolve(Response.json({ revision: initial }));
+        await first;
+        if (!early) {
+          expect(calls).toHaveLength(2);
+          await vi.advanceTimersByTimeAsync(5000);
+        }
+        await second;
+        expect(calls.slice(1).map((c) => c.init.body)).toEqual(["1", "2"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it("cancels unsent waiters and conditionally deletes after an in-flight save", async () => {
+    const reply = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    answer = (url) => {
+      if (url.endsWith("/me")) return Response.json({ saveScope: "leaf" });
+      if (calls.length === 2) {
+        started.resolve();
+        return reply.promise;
+      }
+      return new Response(null, { status: 204 });
+    };
+    const key = editor();
+    const first = key.set(1);
+    const flushed = key.flush();
+    await started.promise;
+    const waiting = key.set(2);
+    const removed = key.delete();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls).toHaveLength(2);
+    const revision = "r" + "a".repeat(32);
+    reply.resolve(Response.json({ revision }));
+    await Promise.all([first, flushed, removed]);
+    expect(calls.map((c) => c.init.method)).toEqual(["GET", "PUT", "DELETE"]);
+    expect(headersOf(2)["if-match"]).toBe(JSON.stringify(revision));
+    await expect(key.set(3)).rejects.toThrow("closed");
+  });
+  it("deletes only the revision observed by the editor, even if the key has been replaced", async () => {
+    const revision = "r" + "c".repeat(32);
+    answer = (url) =>
+      url.endsWith("/me")
+        ? Response.json({ saveScope: "leaf" })
+        : calls.length === 2
+          ? Response.json({ revision })
+          : Response.json({ error: { code: "conflict" } }, { status: 409 });
+    const key = editor();
+    await key.get();
+    await expect(key.delete()).rejects.toMatchObject({ status: 409 });
+    expect(headersOf(2)["if-match"]).toBe(JSON.stringify(revision));
+    expect(calls.map((c) => c.init.method)).toEqual(["GET", "GET", "DELETE"]);
+  });
+  it("keeps the unsent draft condition on delete and rejects every canceled waiter", async () => {
+    answer = (url) =>
+      url.endsWith("/me") ? Response.json({ saveScope: "leaf" }) : new Response(null, { status: 204 });
+    const key = editor();
+    const ifRevision = "r" + "2".repeat(32);
+    const saves = [key.set(1, { ifRevision }), key.set(2, { ifRevision })];
+    const result = key.delete();
+    await Promise.all(saves.map((s) => expect(s).rejects.toMatchObject({ name: "AbortError" })));
+    await result;
+    expect(calls.map((c) => c.init.method)).toEqual(["GET", "DELETE"]);
+    expect(headersOf(1)["if-match"]).toBe(JSON.stringify(ifRevision));
+  });
+  it("drops pending drafts on page exit and refuses an older host without account binding", async () => {
+    answer = () => Response.json({ saveScope: "leaf" });
+    const first = editor();
+    const pending = first.set("private");
+    events.dispatchEvent(new Event("pagehide"));
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await first.flush();
+    answer = () => Response.json({});
+    const old = editor();
+    const write = old.set("private");
+    await Promise.all([
+      expect(write).rejects.toThrow("account"),
+      expect(old.flush()).rejects.toThrow("account"),
+    ]);
+    expect(calls.map((c) => c.url)).toEqual(["/_kitshn/me", "/_kitshn/me"]);
+  });
+  it("propagates uncertainty to a delete queued during the save", async () => {
+    const reply = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    answer = (url) => {
+      if (url.endsWith("/me")) return Response.json({ saveScope: "leaf" });
+      started.resolve();
+      return reply.promise;
+    };
+    const key = editor();
+    const save = key.set(1),
+      flush = key.flush();
+    await started.promise;
+    const drop = key.delete();
+    reply.reject(Error("lost"));
+    await Promise.all([save, flush, drop].map((p) => expect(p).rejects.toThrow("lost")));
+    expect(calls).toHaveLength(2);
+  });
+  it("never deletes after a lost save reply or sends an explicitly canceled draft", async () => {
+    answer = (url) => {
+      if (url.endsWith("/me")) return Response.json({ saveScope: "leaf" });
+      throw Error("lost");
+    };
+    const key = editor();
+    const draft = key.set("cancel");
+    expect(key.cancel()).toBe(1);
+    await expect(draft).rejects.toMatchObject({ name: "AbortError" });
+    const save = key.set("lost");
+    await Promise.all([expect(save).rejects.toThrow("lost"), expect(key.flush()).rejects.toThrow("lost")]);
+    await expect(key.delete()).rejects.toThrow("lost");
+    expect(calls.map((c) => c.init.method)).toEqual(["GET", "PUT"]);
+  });
   it("rejects an undefined revision before it can join or poison a debounced save", async () => {
     vi.useFakeTimers();
+    answer = () => Response.json({ saveScope: "leaf" });
     try {
       const state = (
         sdk.default.state as (o: object) => { set: (v: number, o?: object) => Promise<unknown> }
@@ -311,7 +593,7 @@ describe("the Active Site client module", () => {
       await expect(invalid()).rejects.toThrow("revision");
       await vi.advanceTimersByTimeAsync(50);
       await first;
-      expect(calls.map((c) => c.init.body)).toEqual(["1"]);
+      expect(calls.slice(1).map((c) => c.init.body)).toEqual(["1"]);
       const original = "r" + "1".repeat(32);
       const options = { ifRevision: original };
       const guarded = state.set(2, options);
@@ -319,14 +601,15 @@ describe("the Active Site client module", () => {
       await expect(state.set(3, options)).rejects.toThrow("different conditional");
       await vi.advanceTimersByTimeAsync(50);
       await guarded;
-      expect(headersOf(1)["if-match"]).toBe(JSON.stringify(original));
-      expect(calls[1]!.init.body).toBe("2");
+      expect(headersOf(2)["if-match"]).toBe(JSON.stringify(original));
+      expect(calls[2]!.init.body).toBe("2");
     } finally {
       vi.useRealTimers();
     }
   });
   it("debounces state writes into one call", async () => {
     vi.useFakeTimers();
+    answer = () => Response.json({ saveScope: "leaf" });
     try {
       const state = (
         sdk.default["state"] as (o: unknown) => Record<string, (v: unknown) => Promise<unknown>>
@@ -337,7 +620,8 @@ describe("the Active Site client module", () => {
       await vi.advanceTimersByTimeAsync(50);
       await Promise.all(writes);
       expect(calls.map((call) => [call.init.method, call.url, call.init.body])).toEqual([
-        ["PUT", "/_kitshn/state", '{"a":1,"c":3,"d":4}'],
+        ["GET", "/_kitshn/me", undefined],
+        ["PUT", "/_kitshn/autosave/state", '{"a":1,"c":3,"d":4}'],
       ]);
     } finally {
       vi.useRealTimers();
