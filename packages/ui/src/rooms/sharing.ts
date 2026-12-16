@@ -73,6 +73,8 @@ const reasons: Record<Extract<Access, { kind: "blocked" }>["reason"], string> = 
   paused: "Sharing is paused. You can still remove direct access.",
   stale: "This Wire changed. Check access again.",
 };
+export class InvalidShare extends Error {}
+
 export async function reviewAccess(
   read: ReadAccess,
   viewer: string,
@@ -89,7 +91,10 @@ export async function reviewAccess(
     ...(before && { expectedWire: before }),
   });
   if (data.caller !== viewer) throw Error("Sign-in changed. Reload the map.");
-  if (data.kind === "blocked") throw Error(reasons[data.reason]);
+  if (data.kind === "blocked") {
+    if (data.reason === "paused" || data.reason === "caller-proof") throw Error(reasons[data.reason]);
+    throw new InvalidShare(reasons[data.reason]);
+  }
   if (
     !("targets" in data) ||
     !data.impactId ||

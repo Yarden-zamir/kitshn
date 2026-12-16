@@ -26,6 +26,7 @@ import { isConnectedApp } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 import {
+  InvalidShare,
   conditions,
   lifetime,
   nameOf,
@@ -242,7 +243,7 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
   const key = "kitshn.share." + JSON.stringify([snapshot.viewer, targetKey(target)]);
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [requests, setRequests] = useState(() => savedShares(key));
-  const [intent, setIntent] = useState<Intent | null>(initial ?? requests[0] ?? null);
+  const [intent, setIntent] = useState<Intent | null>(initial ?? null);
   const pending = requests.find((r) => r.requestId === intent?.requestId);
   const [review, setReview] = useState<Impact | null>(null);
   const [editor, setEditor] = useState<"invite" | "advanced" | Wire | null>(null);
@@ -332,6 +333,10 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
     setBusy(true);
     try {
       const result = await runCall({ name: "ask.cancel", input: { askId: id } });
+      if (!result.ok && "error" in result && result.error.code === "invalid") {
+        await check(id);
+        return;
+      }
       if (!result.ok && !("error" in result && result.error.code === "not-found")) {
         setStatus("Cancellation unconfirmed. Check the approval before continuing.");
         return;
@@ -351,16 +356,23 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
       const answer = await runCall({ name: "ask.read", input: { askId: id } });
       if (!answer.ok && "error" in answer && answer.error.code === "not-found") {
         setStatus("Approval unavailable. Check current access.");
-        remember(null);
+        remember(null, id);
         refresh();
         return;
       }
+      if (!answer.ok && "error" in answer) {
+        setStatus(answer.error.message);
+        return;
+      }
       if (!answer.ok || !("next" in answer.data)) throw Error();
+      setError("");
       setStatus(answer.data.next);
       const action = answer.data.nextAction;
       if (action?.kind === "stop" || (action?.kind === "verify" && action.reason !== "paused")) {
-        remember(null);
+        remember(null, id);
         refresh();
+      } else if (action?.kind === "retryExact" && !pending) {
+        setStatus("Already approved. Resume the request to check the change.");
       } else if (action?.kind === "retryExact" && pending) {
         setStatus("");
         if (
@@ -376,17 +388,22 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
         try {
           fresh = await reviewAccess(read, snapshot.viewer, target, pending);
         } catch (error) {
+          if (error instanceof InvalidShare) remember(null, id);
           setError(error instanceof Error ? error.message : "Could not review the approved change.");
           return;
         }
         if (fresh.impactId !== pending.impactId) {
+          remember(null, id);
           setError("Access changed since approval. Review the current Wires.");
           return;
         }
         setError("");
         setReview(fresh);
         setRetry(true);
-      } else setRetry(false);
+      } else {
+        setRetry(false);
+        if (error && pending) setVersion((v) => v + 1);
+      }
     } catch {
       setStatus("Could not check approval. Try again.");
     } finally {
@@ -610,7 +627,10 @@ function Sheet(props: Props & { navigate: (target: Target) => void; back: (() =>
             <div className="share-note" key={request.askId}>
               <p>
                 {request.call.name === "wire.set"
-                  ? "Share with " + nameOf(graph, request.call.input.who)
+                  ? (request.before ? "Edit access for " : "Share with ") +
+                    nameOf(graph, request.call.input.who) +
+                    " · " +
+                    request.call.input.level
                   : "Remove access"}{" "}
                 ·{" "}
                 {request.call.name === "wire.set"

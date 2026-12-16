@@ -172,6 +172,7 @@ it("rechecks the audience before enabling Finish sharing", async () => {
   });
   await click("Check approval");
   expect(await screen.findByText(/Access changed since approval/)).toBeTruthy();
+  expect(sessionStorage.length).toBe(0);
   expect(screen.queryByText("Finish sharing")).toBeNull();
   expect(runCall).toHaveBeenCalledTimes(2);
 });
@@ -261,6 +262,7 @@ it("retains the exact deadline and request ID across an Ask and reload and only 
   await screen.findByText("Open approval");
   first.unmount();
   open();
+  await click("Resume approval");
   const guidance = (kind: string) => ({
     ok: true as const,
     data: { next: kind, nextAction: { kind } } as OpOutput<"ask.read">,
@@ -356,6 +358,37 @@ it("explains a refused recheck without directing the person to finish", async ()
   });
   await click("Check approval");
   await screen.findByText(/Choose an end time in the future/);
+  expect(sessionStorage.length).toBe(0);
   expect(screen.queryByText("Retry now")).toBeNull();
   expect(screen.queryByText("Finish sharing")).toBeNull();
+});
+
+it("refreshes a failed review on wait and reconciles cancellation with a terminal Ask", async () => {
+  const { open, click, runCall, read } = fixture(false, true);
+  open();
+  await click("Invite someone");
+  await click("bob");
+  await click("Review access");
+  runCall.mockResolvedValueOnce({ ok: false, askId: "waiting" as AskId });
+  await click("Request approval");
+  await click("View access");
+  await screen.findByText("Resume approval");
+  read.mockRejectedValueOnce(Error("Offline"));
+  await click("Resume approval");
+  await screen.findByText("Offline");
+  const status = (kind: string) => ({
+    ok: true as const,
+    data: { next: kind, nextAction: { kind } } as OpOutput<"ask.read">,
+  });
+  runCall.mockResolvedValueOnce(status("wait"));
+  await click("Check approval");
+  await screen.findByText("Open approval");
+  expect(screen.queryByText("Offline")).toBeNull();
+  runCall
+    .mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "No longer pending" } })
+    .mockResolvedValueOnce(status("stop"));
+  await click("Cancel request");
+  await screen.findByText("Who has access");
+  expect(screen.queryByText("Resume approval")).toBeNull();
+  expect(sessionStorage.length).toBe(0);
 });
