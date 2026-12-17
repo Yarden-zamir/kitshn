@@ -159,6 +159,7 @@ export const DATA_SCHEMAS = [
 
 /** A site holds at most this many uploads. */
 export const MAX_UPLOADS = 10_000;
+const MAX_PENDING_UPLOADS = 32;
 /** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 /** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
@@ -882,7 +883,10 @@ export class SiteData {
     const [pending] = this.sql.all<{ n: number; bytes: number }>(
       "SELECT COUNT(*) n, coalesce(sum(bytes),0) bytes FROM site_receipts_uploads",
     );
-    if (pending!.n >= 32 || pending!.bytes + this.uploadStats().totalBytes + upload.sizeBytes > maxBytes)
+    if (
+      pending!.n >= MAX_PENDING_UPLOADS ||
+      pending!.bytes + this.uploadStats().totalBytes + upload.sizeBytes > maxBytes
+    )
       return "full";
     this.sql.all(
       "INSERT INTO site_receipts_uploads VALUES (?,?,?)",
@@ -954,7 +958,13 @@ export class SiteData {
   ): "ok" | "count" | "quota" {
     const { count, totalBytes } = this.uploadStats();
     if (count >= MAX_UPLOADS) return "count";
-    if (totalBytes + upload.sizeBytes > maxTotalBytes) return "quota";
+    // A staged transfer has already reserved its own bytes. Keep charging all other attempts
+    // and outstanding bucket deletes, including when the next upload uses the ordinary route.
+    const [pending] = this.sql.all<{ bytes: number }>(
+      "SELECT coalesce(sum(bytes),0) bytes FROM site_receipts_uploads WHERE object<>?",
+      upload.r2Key,
+    );
+    if (totalBytes + pending!.bytes + upload.sizeBytes > maxTotalBytes) return "quota";
     this.sql.all(
       `INSERT INTO uploads (id, r2_key, filename, content_type, size_bytes, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -983,7 +993,12 @@ export class SiteData {
     let result: UploadDeleteResult = { ok: false, reason: "attached" };
     this.sql.transaction(() => {
       if (this.attachment(id) !== "unattached") return;
-      this.sql.all("INSERT INTO site_receipts_uploads VALUES (?,0,0)", upload.r2Key);
+      const [pending] = this.sql.all<{ n: number }>("SELECT COUNT(*) n FROM site_receipts_uploads");
+      if (pending!.n >= MAX_PENDING_UPLOADS) {
+        result = { ok: false, reason: "full" };
+        return;
+      }
+      this.sql.all("INSERT INTO site_receipts_uploads VALUES (?,?,0)", upload.r2Key, upload.sizeBytes);
       this.sql.all("DELETE FROM uploads WHERE id = ?", id);
       result = { ok: true, upload };
     });

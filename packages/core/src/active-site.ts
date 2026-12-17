@@ -1696,7 +1696,7 @@ export type UploadCommit = SiteUpload | "count" | "quota" | "invalid" | "removed
 export type UploadStage = "full" | "invalid" | "ready" | "replay";
 export type UploadDeleteResult =
   | { readonly ok: true; readonly upload: SiteUpload }
-  | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" };
+  | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" | "full" };
 
 /** The R2 key of an upload: `files/<cardId>/_uploads/<id>/<name>`. */
 export const uploadKey = (cardId: string, id: string, filename: string) =>

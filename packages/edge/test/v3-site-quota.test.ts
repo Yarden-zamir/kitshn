@@ -89,6 +89,8 @@ it("bounds the count and byte checks for a full upload directory", async () => {
     expect(data.recordUpload(upload("extra"))).toBe("count");
     expect(data.deleteUpload("0", "author", caller).ok).toBe(true);
     expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS)).toBe("quota");
+    expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS + 1)).toBe("quota");
+    data.retireUploads(["0"]);
     expect(data.recordUpload(upload("extra", 2), MAX_UPLOADS + 1)).toBe("ok");
     const reopened = measured(storage);
     reopened.clear();
@@ -97,6 +99,22 @@ it("bounds the count and byte checks for a full upload directory", async () => {
     expect(reopened.cost().writes).toBe(0);
   });
 }, 30000);
+
+it("bounds deferred cleanup when the bucket cannot delete files", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("blocked-cleanup"), (_, { storage }) => {
+    const { data } = measured(storage);
+    for (let i = 0; i < 33; i++) expect(data.recordUpload(upload(String(i)), 33)).toBe("ok");
+    for (let i = 0; i < 32; i++) expect(data.deleteUpload(String(i), "author", caller).ok).toBe(true);
+    expect(data.deleteUpload("32", "author", caller)).toEqual({ ok: false, reason: "full" });
+    expect(data.getUpload("32")).toBeTruthy();
+    expect(data.recordUpload(upload("next"), 33)).toBe("quota");
+    const due = data.retireUploads([]);
+    expect(due).toHaveLength(4);
+    data.retireUploads(due);
+    expect(data.deleteUpload("32", "author", caller).ok).toBe(true);
+    expect(data.recordUpload(upload("next"), 33)).toBe("ok");
+  });
+});
 
 it("seeds old data once, tracks prior writers, and rolls back a failed write", async () => {
   await runInDurableObject(env.SITE_DO!.getByName("upgrade"), (_, { storage }) => {

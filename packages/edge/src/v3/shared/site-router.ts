@@ -1032,8 +1032,8 @@ async function upload(
   if (handle instanceof Response) return handle;
   const hash = handle ? createHash("sha256") : null;
   let replay = false;
+  await sweepUploads(backend, bucket);
   if (handle) {
-    await sweepUploads(backend, bucket);
     const stage = await backend.stageUpload(handle, record, maxTotalBytes);
     if (stage === "invalid") return fail(400, "invalid", "Unknown upload handle.");
     if (stage === "full") return fail(409, "full", "No space to stage this upload.");
@@ -1133,7 +1133,13 @@ async function uploads(
   if (method === "POST") return upload(request, url, site, backend, bucket);
   const rules = uploadRulesOf(config);
   if (method === "DELETE") {
-    const result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
+    let result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
+    if (!result.ok && result.reason === "full") {
+      await sweepUploads(backend, bucket);
+      result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
+      if (!result.ok && result.reason === "full")
+        return fail(503, "full", "File cleanup is busy. Try again later.");
+    }
     if (!result.ok)
       return result.reason === "attached"
         ? fail(409, "attached", "A row still references this upload.")
