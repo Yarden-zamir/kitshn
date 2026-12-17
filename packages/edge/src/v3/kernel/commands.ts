@@ -12,8 +12,7 @@ import {
   execOps,
   type OpError,
 } from "@kitshn/core";
-import { getAsk } from "../db/store.ts";
-import { loadGraph } from "./graph.ts";
+import { getAsk, getMember, identityEnabled } from "../db/store.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
 export class CommandError extends Error {
@@ -44,7 +43,7 @@ export const MAX_ASK_REFERENCES = 8;
 function scopeOf(sql: SqlStorage, key: Uint8Array<ArrayBuffer>, caller: Caller, requestId: string) {
   if (!REQUEST_ID.test(requestId)) throw new CommandError("invalid", "Invalid command request id.");
   // A preview, a site button and a bare plugin must never recover the user's own result.
-  const principal = loadGraph(sql).members.get(caller.memberId);
+  const principal = getMember(sql, caller.memberId);
   return askBinding(key, "command.scope", {
     identity: principal?.kind === "leaf" ? [principal.verifier, principal.externalId] : null,
     member: caller.memberId,
@@ -70,6 +69,36 @@ export async function commandStatus(
   const row = read(sql, scope);
   if (!row) {
     const link = read(sql, askScope(scope));
+    if (link && identityEnabled(sql)) {
+      const request = sql
+        .exec<{ closed: string | null; closed_at: number | null; outcome: string | null }>(
+          `SELECT p.closed,p.closed_at,r.outcome FROM request_parents p
+         LEFT JOIN request_receipts r ON r.parent=p.id
+         WHERE p.id=? AND p.caller=? AND json_extract(p.frozen,'$.op')=?
+         AND json_extract(p.frozen,'$.origin.reference.kind')='command'
+         AND json_extract(p.frozen,'$.origin.reference.scope')=?
+         AND json_extract(p.frozen,'$.origin.reference.binding')=?`,
+          link.id,
+          caller.memberId,
+          link.op,
+          scope,
+          link.binding,
+        )
+        .toArray()[0];
+      if (request) {
+        const data =
+          request.closed === "consumed" && request.outcome
+            ? {
+                id: link.id,
+                op: link.op,
+                acceptedAt: request.closed_at,
+                outcome: request.outcome,
+                result: null,
+              }
+            : { outcome: "ask", op: link.op, askId: link.id };
+        return { result: { ok: true, data }, events: [] };
+      }
+    }
     if (link && getAsk(sql, link.id)?.caller === caller.memberId)
       return { result: { ok: true, data: { outcome: "ask", op: link.op, askId: link.id } }, events: [] };
     throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
@@ -155,6 +184,12 @@ export class Command {
         "refused",
         "This request already has an Ask. Read it before taking further action.",
       );
+  }
+
+  // requestAdapter.start reserves this exact reference inside its creation transaction.
+  requestReference() {
+    if (this.askRecovery !== "eligible") return null;
+    return { kind: "command" as const, scope: this.scope, binding: this.binding };
   }
 
   // Called inside createAsk's transaction, including when the gate reuses a pending Ask.

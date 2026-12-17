@@ -31,9 +31,11 @@ export const REQUEST_SCHEMA = [
     principal TEXT,
     decision TEXT NOT NULL CHECK (json_valid(decision)),
     PRIMARY KEY (parent,row_id),
-    UNIQUE (parent,principal),
     FOREIGN KEY (parent,row_id) REFERENCES request_rows(parent,id) ON DELETE CASCADE
   ) STRICT, WITHOUT ROWID`,
+  // A denial closes the request. Only affirmative answers reserve a principal.
+  `CREATE UNIQUE INDEX request_approvals ON request_answers(parent,principal)
+    WHERE json_extract(decision,'$.action')='approve'`,
   `CREATE TABLE request_receipts (
     parent TEXT PRIMARY KEY REFERENCES request_parents(id) ON DELETE CASCADE,
     outcome TEXT NOT NULL CHECK (outcome IN ('committed','confirmed'))

@@ -24,6 +24,14 @@ export const IDENTITY_TABLES = ["wire_requirements", "trust_settings"] as const;
 export const identityMigration = [
   ...identitySchema,
   ...REQUEST_SCHEMA,
+  `CREATE TRIGGER request_command_retention AFTER UPDATE OF closed ON request_parents
+    WHEN NEW.closed='consumed' AND json_extract(NEW.frozen,'$.origin.reference.kind')='command'
+    BEGIN
+      UPDATE command_receipts SET accepted_at=NEW.closed_at
+      WHERE scope='ask:' || json_extract(NEW.frozen,'$.origin.reference.scope')
+        AND id=NEW.id AND binding=json_extract(NEW.frozen,'$.origin.reference.binding')
+        AND op=json_extract(NEW.frozen,'$.op');
+    END`,
   ...signedCheckSchema,
   `CREATE TABLE wire_requirements (
     wire_id TEXT PRIMARY KEY,

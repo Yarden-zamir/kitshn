@@ -151,6 +151,15 @@ it("reserves only feasible distinct principals, rejects a late denial and dismis
   expect(f.count("effects")).toBe(0);
 });
 
+it("lets an eligible principal deny another row after approving a sibling", () => {
+  const f = fixture();
+  f.requests.create(ask, [approval, { ...approval, id: "b" }], null, 0);
+  expect(f.requests.answer(f.response(), approver, proof, 1)).toBe(true);
+  expect(f.requests.answer(f.response("b", "deny"), approver, proof, 2)).toBe(true);
+  expect(f.restart().retry("ask", origin, null, 3)).toEqual({ state: "denied" });
+  expect(f.count("effects")).toBe(0);
+});
+
 it("finishes checks before verification, rotates the nonce once, retains approvals and never extends the deadline", () => {
   const f = fixture();
   f.requests.create(ask, [approval, verification, signed], login, 0);

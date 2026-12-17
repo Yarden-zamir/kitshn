@@ -1,3 +1,5 @@
+import { askBinding } from "@kitshn/core";
+import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
 import {
   changeIdentity,
   identitySnapshot,
@@ -2457,6 +2459,59 @@ describe("Identity reader and activation", () => {
       expect(stateRows(sql).wire_requirements).toEqual([]);
       sql.exec("DROP TRIGGER extended_wire_update");
       expect(() => migrateV3(storage)).toThrow("incomplete");
+    }));
+
+  it("keeps exact extended command recovery until the protected receipt expires", () =>
+    withDb(async (sql, storage) => {
+      seed(sql);
+      migrateV3(storage, "activate-identity");
+      const key = new Uint8Array(32);
+      const caller = {
+        memberId: "ana" as MemberId,
+        preview: false,
+        passkey: false,
+        plugin: null,
+        ask: { intent: null, requestedDuration: "once" as const, noAsk: false, labels: null },
+      };
+      const requestId = "first";
+      const scope = await askBinding(key, "command.scope", {
+        identity: ["person", "ana"],
+        member: "ana",
+        plugin: null,
+        preview: false,
+        repo: null,
+        pr: null,
+        site: null,
+        cause: null,
+        requestId,
+      });
+      const command = new Command(sql, scope, "deploy", "digest", 1, "eligible");
+      const reference = command.requestReference();
+      expect(reference).toEqual({ kind: "command", scope, binding: "digest" });
+      sql.exec(
+        "INSERT INTO command_receipts VALUES(?, 'req','deploy','digest',1,'unknown',NULL)",
+        "ask:" + scope,
+      );
+      sql.exec(
+        "INSERT INTO request_parents VALUES('req','ana',?,NULL,100,NULL,NULL)",
+        JSON.stringify({ id: "req", op: "deploy", origin: { caller: "ana", reference }, expiresAt: 100 }),
+      );
+      const status = () => commandStatus(sql, caller, requestId, key);
+      expect((await status()).result).toMatchObject({ ok: true, data: { outcome: "ask", askId: "req" } });
+      await expect(
+        commandStatus(sql, { ...caller, memberId: "bob" as MemberId }, requestId, key),
+      ).rejects.toThrow();
+      sql.exec("INSERT INTO request_receipts VALUES('req','confirmed')");
+      sql.exec("UPDATE request_parents SET closed='consumed',closed_at=95 WHERE id='req'");
+      expect(
+        sql.exec("SELECT accepted_at FROM command_receipts WHERE scope=?", "ask:" + scope).one().accepted_at,
+      ).toBe(95);
+      expect((await status()).result).toEqual({
+        ok: true,
+        data: { id: "req", op: "deploy", outcome: "confirmed", acceptedAt: 95, result: null },
+      });
+      sql.exec("UPDATE command_receipts SET binding='different' WHERE scope=?", "ask:" + scope);
+      await expect(status()).rejects.toThrow();
     }));
 
   function privateRows(sql: SqlStorage) {
