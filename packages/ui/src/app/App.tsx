@@ -86,6 +86,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, lookName, lookOf } from "../rooms/face.ts";
+import { Placements, placementWarning } from "../rooms/placement.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
@@ -1592,7 +1593,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       refresh={store.refresh}
       live={demo || store.live === "open"}
     >
-      <SiteReleases value={snapshot?.siteReleases ?? {}}>{shell}</SiteReleases>
+      <Placements value={snapshot?.placements}>
+        <SiteReleases value={snapshot?.siteReleases ?? {}}>{shell}</SiteReleases>
+      </Placements>
     </Connections>
   );
 }
@@ -1691,7 +1694,8 @@ function CardPanel({
 }: CardPanelProps) {
   const face = cardFace(card);
   const health = healthOf(snapshot.cardHealth, card.id);
-  const status = effectiveStatus(face.status, health);
+  const mismatch = placementWarning(card, snapshot.placements);
+  const status = mismatch ? "unknown" : effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({
     source,
@@ -1821,6 +1825,7 @@ function CardPanel({
           <Tag>{lookName(lookOf(card))}</Tag>
           {/* A machine shows its live connection in its details below. */}
           {routing && <Tag tone="warning">Checking route</Tag>}
+          {mismatch && <Tag tone="warning">{mismatch}</Tag>}
           {!machine && !routing && (
             <>
               <Dot state={status} />
@@ -1829,7 +1834,12 @@ function CardPanel({
           )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
           {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
-          {host && <CardChip card={host} nav={nav} />}
+          {host && (
+            <>
+              <span className="muted">Configured place</span>
+              <CardChip card={host} nav={nav} />
+            </>
+          )}
           <span className="grow" />
           <Button size="sm" onClick={onHistory}>
             History

@@ -36,6 +36,7 @@ export interface SiteReleaseStatus {
 export interface KernelState {
   readonly siteStorageBound?: boolean;
   readonly reservedSites?: readonly string[];
+  readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];

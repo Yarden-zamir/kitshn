@@ -833,6 +833,7 @@ export function demoRoomsSource({
       attic: { agent: "connected", generation: null, lastSeen: null, tunnel: null },
     },
     cardHealth: demoHealth(Date.now()),
+    placements: { riffle: { lastDeploy: "studio", deployed: true, busy: false } },
     siteReleases: {
       "trek-site": {
         revision: "20261201134000000-239b468ac1f0b6774de752",

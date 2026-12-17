@@ -11,7 +11,8 @@ import {
   type MemberId,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
-import { useState } from "react";
+import { Placements } from "../rooms/placement.ts";
+import { useContext, useState } from "react";
 import type { KernelState, SiteReleaseStatus } from "../lib/kernel.ts";
 import { pluginData } from "../lib/plugin-op.ts";
 import { ago, fullTime } from "../panels/history.ts";
@@ -73,7 +74,7 @@ export function ReleasesView(props: ReleasesViewProps) {
     liveTick,
   );
   const items: readonly HistoryItem[] = feed.state.status === "ready" ? feed.state.data : [];
-  const rows = releaseRows(graph, items, cardHealth, props.siteReleases);
+  const rows = releaseRows(graph, items, cardHealth, props.siteReleases, useContext(Placements));
   const open = rows.find((row) => row.card.id === cardId) ?? null;
   const attention = rows.filter(
     (row) => row.waiting !== null || !["active", "none"].includes(releaseStanding(row).kind),
@@ -164,7 +165,11 @@ function ReleaseListRow({
         <p className="view-row-title">
           <span className="view-row-name">{face.title}</span>
           {row.driver !== null && <Tag tone="plain">{DRIVER_LABEL[row.driver]}</Tag>}
-          {place && <span className="muted">on {cardFace(place).title}</span>}
+          {place && (
+            <span className="muted">
+              {row.warning ? "Configured for" : "on"} {cardFace(place).title}
+            </span>
+          )}
         </p>
         <p className="view-row-cause muted">
           {row.site ? (
@@ -186,6 +191,7 @@ function ReleaseListRow({
       <div className="view-row-side">
         {row.site && row.waiting && <Tag tone="warning">Waits for approval</Tag>}
         {row.health !== undefined && <Tag tone="coral">{healthText(row.health)}</Tag>}
+        {row.warning && standing.kind !== "placement" && <Tag tone="warning">{row.warning}</Tag>}
         <Tag tone={standing.tone}>{standing.label}</Tag>
         <Button size="sm" aria-expanded={open} aria-label={`Releases of ${face.title}`} onClick={onToggle}>
           {open ? "Close" : "Open"}
@@ -242,6 +248,9 @@ function ReleaseDetail(props: ReleaseDetailProps) {
   const { row, graph, viewer, now, admin, nav, onCard, onOpenActivity, onOpenInbox } = props;
   const card = row.card;
   const standing = releaseStanding(row, viewer);
+  const lastId = useContext(Placements)?.[card.id]?.lastDeploy;
+  const last = lastId && graph.cards.get(lastId as CardId);
+  const configured = card.placeId && graph.cards.get(card.placeId);
   return (
     <div className="view-detail">
       <div className="view-inspector-head">
@@ -250,13 +259,22 @@ function ReleaseDetail(props: ReleaseDetailProps) {
         </Button>
         <CardChip card={card} nav={nav} />
         <span className="grow" />
+        {row.warning && standing.kind !== "placement" && <Tag tone="warning">{row.warning}</Tag>}
         <Tag tone={standing.tone}>{standing.label}</Tag>
       </div>
       <p className="view-standing">{standing.text}</p>
+      {row.warning && (
+        <dl className="view-facts">
+          <dt>Configured place</dt>
+          <dd>{configured ? cardFace(configured).title : "Unknown"}</dd>
+          <dt>Last deployment</dt>
+          <dd>{last ? cardFace(last).title : "Place unknown"}</dd>
+        </dl>
+      )}
       {row.site && <SiteDetail key={row.site.revision} site={row.site} cardId={card.id} />}
       {!row.site && row.deploy !== null && (
         <dl className="view-facts">
-          <dt>{standing.kind === "failed" ? "Last reported" : "Active release"}</dt>
+          <dt>{row.warning || standing.kind === "failed" ? "Last reported" : "Active release"}</dt>
           <dd className="mono">{row.deploy.activeRelease}</dd>
           <dt>Commit</dt>
           <dd>

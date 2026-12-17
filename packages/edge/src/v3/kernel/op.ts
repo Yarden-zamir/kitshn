@@ -3,6 +3,8 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
+import { previewCardId } from "./deploy.ts";
+import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -16,6 +18,7 @@ import {
   KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
+  previewOf,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   SELF_REPORTED_SET_MESSAGE,
@@ -146,6 +149,7 @@ import {
   restoreConflict,
   touchedLater,
   undoProblem,
+  undoMoves,
 } from "./changes.ts";
 import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -416,6 +420,7 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  readonly checkSiteFiles?: CheckSiteFiles;
   readonly requestId?: string | undefined;
   readonly command?: Command;
   /** K-1714: the key of `askBinding`, from a Worker secret (secrets.ts). */
@@ -674,7 +679,11 @@ async function run(
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
-  const [hash, joinCode] = await Promise.all([
+  const moves: [string, string | null][] = [];
+  if (call.op === "card.set_place") moves.push([call.input.cardId, call.input.placeId]);
+  if (call.op === "change.undo")
+    moves.push(...undoMoves(readChange(storage.sql, changeNumber(call.input.changeId))?.patch ?? []));
+  const [hash, joinCode, verifyMoves] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
@@ -683,6 +692,7 @@ async function run(
         : (reviewed ?? (binding === null ? call.input : { input: call.input, binding })),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
+    moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -849,6 +859,8 @@ async function run(
           plugins.command,
         );
   if (gated.kind === "ask") return gated.outcome;
+  const moveError = verifyMoves?.();
+  if (moveError) throw invalid(moveError);
   // An outright run, including a caller with only wire.set, has no approver to confer access.
   if (requestedWire && !gated.approval) capWire(graph, caller, requestedWire, now);
   // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
@@ -1336,6 +1348,21 @@ async function runPlugin(
   // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
   const sql = storage.sql;
+  let verifyPreview: (() => string | null) | undefined;
+  if (name === "deploy.preview_ensure" && isRecord(call.input)) {
+    const parent = call.input["cardId"] as CardId;
+    const preview = previewCardId(parent, call.input["pr"] as number);
+    const target = store.getCard(sql, parent)?.placeId ?? null;
+    if (!caller.preview || caller.oidcPr === call.input["pr"]) {
+      const verify = await checkSiteMoves(sql, plugins.checkSiteFiles, [[preview, target]]);
+      verifyPreview = () => {
+        const existing = store.getCard(sql, preview);
+        if (!existing || previewOf(existing) !== parent) return null;
+        if (store.getCard(sql, parent)?.placeId !== target) return "The preview destination changed. Retry.";
+        return verify();
+      };
+    }
+  }
   let graph = loadGraph(sql);
   let verifiedFile: string | undefined;
   let uploadEffects: string[] | undefined;
@@ -1426,6 +1453,8 @@ async function runPlugin(
         plugins.command,
       );
   if (gated.kind === "ask") return gated.outcome;
+  const previewProblem = verifyPreview?.();
+  if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
@@ -1550,8 +1579,16 @@ async function withJob(
   save(job);
   if (caller.cause !== undefined) store.putJobCause(storage.sql, job.id, caller.cause);
   let output: unknown;
+  let removedRelease: string | undefined;
   try {
     output = await run();
+    if (call.name === "compose.remove" && cardId !== null) {
+      if (isRecord(output) && typeof output["removedRelease"] === "string")
+        removedRelease = output["removedRelease"];
+      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id, removedRelease);
+      if (problem) throw new PluginError("refused", problem);
+      output = null;
+    }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
     const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
@@ -1568,6 +1605,7 @@ async function withJob(
     state: "succeeded",
     endedAt: Date.now(),
     ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
+    ...(removedRelease === undefined ? {} : { progress: { ...context, removedRelease } }),
   };
   save(done);
   await onJobDone?.(done);
@@ -3098,13 +3136,9 @@ function execute(
       if (!isPlaceCard(getCard(graph, placeId))) throw invalid(`Card ${placeId} is not a place.`);
       const driver = card.capabilities.workload?.config["driver"];
       if (driver === undefined) throw invalid(`Card ${cardId} has no workload to move.`);
-      // The data of an Active Site lives where the site runs (the SiteDO of place-edge, or site.db on its machine), so
-      // it never moves with the card.
-      if (card.capabilities.data !== undefined && placeId !== card.placeId)
-        throw invalid(
-          `Card ${cardId} holds data (an Active Site) that stays where it runs: copy it out (site.export on place-edge, a backup on a machine) and remove its data before it moves.`,
-        );
       checkWorkloadPlace(driver, placeId);
+      const problem = moveProblem(sql, card, placeId);
+      if (problem) throw invalid(problem);
       writer.cardRow(cardId, { ...card, placeId });
       // K-818: the host access that an owner of one machine approved never follows the card to another machine.
       const workload = card.capabilities.workload;

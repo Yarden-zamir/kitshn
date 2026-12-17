@@ -851,7 +851,8 @@ export function composePlugin({
           const { volumes } = decode(RemoveInput, context.input);
           projectOf(cardId);
           return withCardLock(data, cardId, async () => {
-            const preview = record(cardId)?.preview;
+            const previous = record(cardId);
+            const preview = previous?.preview;
             await removeReleases(runner, data, cardId, volumes);
             onRemoved?.(cardId);
             rmSync(socketFolder(cardId), { recursive: true, force: true });
@@ -873,7 +874,7 @@ export function composePlugin({
               !records().some((app) => app.cardId !== cardId && app.preview?.group === preview.group)
             )
               await releasePreviewGroup(cgroup, preview, log);
-            return null;
+            return { removedRelease: previous?.activeRelease ?? null };
           });
         },
       },

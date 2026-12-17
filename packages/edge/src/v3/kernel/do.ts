@@ -1,3 +1,4 @@
+import { recordDeployment } from "./workload-placement.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -232,7 +233,7 @@ import {
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
-import type { Bucket } from "../plugins/files.ts";
+import { SitePublications, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
 import {
   deleteDrop,
@@ -1177,6 +1178,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected async jobDone(job: store.Job): Promise<void> {
     if (job.state !== "succeeded" || job.cardId === null) return;
     try {
+      if (recordDeployment(this.ctx.storage.sql, job) === false) return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
@@ -1428,6 +1430,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** K-1818: the R2 bucket that the daily run measures for the 8 GB guard. null keeps the last measure (0 at first). */
   protected backupBucket(): BucketLister | null {
     return null;
+  }
+
+  protected readonly publications = new SitePublications();
+  private readonly checkSiteFiles = (id: CardId) => this.publications.check(this.filesBucket(), id);
+
+  protected filesBucket(): Pick<Bucket, "list"> | null {
+    return this.releaseBucket();
   }
 
   /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
@@ -3670,6 +3679,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (isParityPath(path))
       return parityRoute(request, path, {
         signedOut: () => this.pushGrants(),
+        checkSiteFiles: this.checkSiteFiles,
         sql,
         graph,
         viewer: memberId,
@@ -4072,6 +4082,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
+      checkSiteFiles: this.checkSiteFiles,
       onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),

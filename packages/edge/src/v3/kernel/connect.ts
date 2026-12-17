@@ -7,6 +7,7 @@
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { teardownProblem } from "./workload-placement.ts";
 import {
   LEASE_MS,
   machinePolicy,
@@ -1821,6 +1822,10 @@ export class ConnectBridge {
             ...base,
             output: Schema.Unknown,
             run: async (context) => {
+              if (name === "compose.remove") {
+                const problem = teardownProblem(this.ctx.storage.sql, cardId, placeId);
+                if (problem) throw new PluginError("refused", problem);
+              }
               if (RELEASE_CALLS.has(name))
                 throw new PluginError("refused", "Only a Site release dispatches this operation.");
               if (configIssues.length > 0)
@@ -1948,6 +1953,9 @@ export class ConnectBridge {
     };
     const sql = this.ctx.storage.sql;
     const { grant, ended } = this.ctx.storage.transactionSync(() => {
+      // Preparing the Pass yielded. A first placement could have changed before the Job pinned it.
+      if (name === "compose.deploy_bundle" && store.getCard(sql, cardId)?.placeId !== placeId)
+        throw new PluginError("refused", "The configured place changed. Retry the deploy.");
       store.putJob(sql, job);
       if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(

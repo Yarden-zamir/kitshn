@@ -65,6 +65,7 @@ export interface RoomsSnapshot {
   readonly siteStorageBound?: boolean;
   readonly graph: GraphInput;
   readonly reservedSites?: readonly string[];
+  readonly placements?: KernelState["placements"];
   readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
@@ -216,6 +217,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
       }
     : {}),
   reservedSites: state.reservedSites ?? [],
+  placements: state.placements,
   siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   viewer: state.viewer,

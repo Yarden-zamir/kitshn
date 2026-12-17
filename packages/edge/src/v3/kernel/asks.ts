@@ -1008,7 +1008,7 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
   } else if (spec.op === "card.set_place" && from?.targetKind === "card" && to) {
     const place = graph.cards.get(from.targetId)?.placeId;
     effects.push(
-      `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)} on the next deploy`,
+      `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)}. Routing changes immediately. No release or data is copied.`,
     );
   }
   if (spec.requestedWire) {

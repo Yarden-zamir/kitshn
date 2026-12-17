@@ -8,7 +8,7 @@ Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, bu
 | `cf-worker` | Your Worker JS (`cfApp`, with `main`) | No |
 | `compose`, `service`, `local-port`, `port` | No | Yes |
 
-A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. On the map, a `site` card moves between `place-edge` and a machine in its panel ([the card panel](cards.md#places-on-the-map)).
+A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. Before deploying a Site, choose `place-edge` or a machine in its panel ([the card panel](cards.md#places-on-the-map)).
 
 ## Which machine a deploy picks: sets and `runsOn`
 
@@ -28,7 +28,7 @@ Your machine labels became sets in place: `deploy` became Deploy machines, a lab
 
 ## A site on a machine
 
-Use a daemon that supports staged Site releases. Make the card on the machine or move a card there, then deploy it. Each deploy publishes one release.
+Use a daemon that supports staged Site releases. Create the Card on that machine or set its place before the first deployment. Each deploy publishes one release.
 
 ```ts
 docs: site({ output: "dist", hostname: "docs", spa: true, card: "docs-card" }),
@@ -49,7 +49,7 @@ An Active Site works on a machine too: give the `site()` its Active Site fields 
 Known limits:
 
 - A site on a machine has state, KV, live, collections, queries and uploads. Hooks, op buttons, inbound webhooks, notify and crons run on `place-edge` only, and `kitshn check` refuses them for a `site()` with `runsOn`.
-- The data stays where the site runs: `card.set_place` refuses to move a site that holds data. Copy it out first (`site.export` on `place-edge`, a backup on a machine).
+- `card.set_place` cannot transfer a deployed release or Active Site data. Back up the data with `site.export` on `place-edge` or a machine backup. See [Places on the map](cards.md#places-on-the-map) for placement and recovery.
 - The `site.*` data ops (`kv_get`, `rows_list`, `export`, ...) work on `place-edge` only; a site on a machine is reached through its own `/_kitshn/*` routes.
 - On a machine every login is its own person: an identity does not join a person's logins, and a passkey Wire does not count.
 

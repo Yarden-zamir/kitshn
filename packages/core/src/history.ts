@@ -73,7 +73,7 @@ const askFailed = (item: HistoryAskItem) => FAILED_ASK_STATES.has(item.state) &&
 export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "card.move": "Moved",
   "routes.configure": "Configured gateway routes",
-  "card.set_place": "Moved",
+  "card.set_place": "Set place",
   "card.create": "Created",
   "card.delete": "Deleted",
   "card.set_data": "Updated",

@@ -23,6 +23,7 @@ import type { KernelState, SiteReleaseStatus } from "../lib/kernel.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { configDriftOf, deployStateOf } from "../rooms/deployments.ts";
 import { cardFace } from "../rooms/face.ts";
+import { placementWarning, type PlacementRecords } from "../rooms/placement.ts";
 import { healthOf } from "../rooms/health.ts";
 
 /** A Site joins the list through its release record, even before its workload changes driver. */
@@ -40,6 +41,7 @@ export const DRIVER_LABEL: Readonly<Record<WorkloadDriver, string>> = {
 export interface ReleaseRow {
   readonly card: Card;
   readonly site: SiteReleaseStatus | null;
+  readonly warning: ReturnType<typeof placementWarning>;
   readonly driver: WorkloadDriver | null;
   /** The release that runs, as the machine reported it; null when no deploy from #384 on reached the card. */
   readonly deploy: CardDeployState | null;
@@ -70,6 +72,7 @@ export function releaseRows(
   feed: readonly HistoryItem[],
   cardHealth: Readonly<Record<string, CardHealth>>,
   siteReleases: KernelState["siteReleases"] = {},
+  placements?: PlacementRecords,
 ): ReleaseRow[] {
   const entries = new Map<CardId, HistoryItem[]>();
   for (const item of feed) {
@@ -87,6 +90,7 @@ export function releaseRows(
       continue;
     rows.push({
       card,
+      warning: placementWarning(card, placements),
       driver,
       site,
       deploy,
@@ -106,11 +110,12 @@ export function releaseRows(
   );
 }
 
-type StandingKind = "deploying" | "waiting" | "failed" | "drift" | "active" | "none";
+type StandingKind = "deploying" | "waiting" | "failed" | "placement" | "drift" | "active" | "none";
 const STANDING_ORDER: Record<StandingKind, number> = {
   failed: 0,
   waiting: 1,
   deploying: 2,
+  placement: 3,
   drift: 3,
   active: 4,
   none: 5,
@@ -172,7 +177,7 @@ export function siteRecoveryCommand(cardId: CardId, site: SiteReleaseStatus) {
  * reported last, and with no report the view says it does not know.
  */
 export function releaseStanding(row: ReleaseRow, viewer?: string): Standing {
-  if (row.site) return SITE_STANDING[row.site.state];
+  if (row.site && (!row.warning || row.site.state !== "confirmed")) return SITE_STANDING[row.site.state];
   const job = row.lastJob?.job;
   const reported =
     row.deploy === null
@@ -205,6 +210,13 @@ export function releaseStanding(row: ReleaseRow, viewer?: string): Standing {
           : "Check the app and its logs. Fix the cause before you retry."),
     };
   }
+  if (row.warning)
+    return {
+      kind: "placement",
+      tone: "warning",
+      label: row.warning,
+      text: "Check where the app is running before changing its place.",
+    };
   if (row.drift !== null)
     return {
       kind: "drift",
