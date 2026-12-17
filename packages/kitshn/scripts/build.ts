@@ -10,7 +10,6 @@ const skill = readFileSync(new URL("../skill/SKILL.md", import.meta.url), "utf8"
 execFileSync("node_modules/.bin/tsc", ["-p", "tsconfig.build.json"], { stdio: "inherit", cwd: root });
 // The optional SDK entry ships separately. Keep the in-memory recipe module self-contained.
 execFileSync("node_modules/.bin/tsc", ["-p", "tsconfig.discovery.json"], { stdio: "inherit", cwd: root });
-execFileSync("node_modules/.bin/tsc", ["-p", "tsconfig.browser.json"], { stdio: "inherit", cwd: root });
 const runtime = readFileSync(new URL("../dist/index.js", import.meta.url), "utf8");
 const declarations = readFileSync(new URL("../dist/index.d.ts", import.meta.url), "utf8");
 for (const [entry, outfile] of [
