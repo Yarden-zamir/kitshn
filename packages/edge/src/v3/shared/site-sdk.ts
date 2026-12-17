@@ -324,7 +324,15 @@ export function watchRelease(offer, preserve) {
       offer({from,to,update});
     }
   }
-  const check = () => pending ||= probe().finally(()=>{ pending = null; });
+  // Element focus and failed images never prompt a probe. Failed chunks and a restored page always do.
+  let last = 0;
+  const check = e => {
+    const own = e?.target === e?.currentTarget, chunk = /^(SCRIPT|LINK)$/.test(e?.target?.tagName);
+    if (e && (e.type == "focus" && !own || e.type == "error" && !chunk ||
+      !chunk && !e.persisted && e.type != "vite:preloadError" && Date.now() - last < 3e4)) return pending;
+    last = Date.now();
+    return pending ||= probe().finally(()=>{ pending = null; });
+  };
   const events = ["pageshow","focus","error","unhandledrejection","vite:preloadError"];
   events.forEach(name=>addEventListener(name,check,true));
   check();

@@ -181,6 +181,48 @@ describe("the Active Site client module", () => {
     expect(calls[1]!.url).toBe("/_kitshn/data/tasks?cursor=next&includeTotal=true");
   });
 
+  it("probes for a new release on window focus and failed chunks, at most every 30 s otherwise", async () => {
+    answer = () => new Response(null, { headers: { "x-kitshn-release": "one" } });
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const probes = () => calls.filter((call) => call.init.method === "HEAD").length;
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+    // A captured event from an element keeps that element as its target.
+    const send = (type: string, target?: object, extra: object = {}) => {
+      const event = Object.assign(new Event(type), extra);
+      if (target) Object.defineProperty(event, "target", { value: target });
+      events.dispatchEvent(event);
+    };
+    try {
+      (sdk.default["watchRelease"] as (offer: () => void) => unknown)(() => {});
+      await settle();
+      expect(probes()).toBe(1);
+      send("focus", { tagName: "INPUT" });
+      send("error", { tagName: "IMG" });
+      send("error");
+      send("focus");
+      send("pageshow");
+      send("unhandledrejection");
+      await settle();
+      expect(probes()).toBe(1);
+      now.mockReturnValue(1_031_000);
+      send("focus");
+      await settle();
+      expect(probes()).toBe(2);
+      for (const [type, target, extra] of [
+        ["error", { tagName: "SCRIPT" }],
+        ["error", { tagName: "LINK" }],
+        ["vite:preloadError"],
+        ["pageshow", undefined, { persisted: true }],
+      ] as const) {
+        send(type, target, extra);
+        await settle();
+      }
+      expect(probes()).toBe(6);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("stays small: at most 5200 bytes gzipped", () => {
     expect(gzipSync(SDK_SOURCE).byteLength).toBeLessThanOrEqual(5200);
   });
