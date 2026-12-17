@@ -1563,10 +1563,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           source: RecipeSnapshot.fields.source,
           inputs: RecipeSnapshot.fields.inputs,
           apps: RecipeSnapshot.fields.apps,
-          cards: Schema.Record(Schema.String, CardIdSchema).check(
-            Schema.isMinProperties(1),
-            Schema.isMaxProperties(10),
-          ),
+          cards: Schema.Record(Schema.String, CardIdSchema).check(Schema.isMinProperties(1)),
           params: Schema.optionalKey(
             Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Z0-9_]{1,64}$/))).check(
               Schema.isMaxLength(100),

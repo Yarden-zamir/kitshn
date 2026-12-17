@@ -172,6 +172,26 @@ function workflow(name: string) {
     >;
   };
 }
+test("the reusable workflow forwards one app as one argument and rejects invalid selectors", () => {
+  const reusable = workflow("kitshn-deploy");
+  expect(reusable.on.workflow_call).toMatchObject({ inputs: { app: { type: "string", default: "*" } } });
+  const step = reusable.jobs.deploy!.steps.find((step) => step.env?.APP)!;
+  expect(step.env?.APP).toBe("${{ inputs.app }}");
+  const invoke = (app: string) =>
+    spawnSync("bash", ["-ec", 'node() { printf "%s\\n" "$@"; }\n' + step.run], {
+      env: { APP: app, SERVER: "https://example.org", RUNNER_TEMP: "/tmp" },
+      encoding: "utf8",
+    });
+  const base = "/tmp/kitshn.mjs\ndeploy\n--server\nhttps://example.org\n";
+  expect(invoke("*").stdout).toBe(base);
+  expect(invoke("field-notes").stdout).toBe(base + "--app\nfield-notes\n");
+  for (const app of ["", "--help", "a b", "a\nb", "a; echo bad", "a-", "a".repeat(21)]) {
+    const result = invoke(app);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+  }
+});
+
 const edge = workflow("edge");
 const publish = edge.jobs.publish!;
 const deploy = edge.jobs.deploy!;

@@ -984,7 +984,7 @@ export const defineApp = (spec: AppSpec | ((inputs: Inputs) => AppSpec)): Recipe
   };
 };
 
-/** The recipe of a repo with up to 10 apps, by key (a lowercase letter, then lowercase letters or digits). */
+/** The named apps of a repo. Each key starts with a lowercase letter and may contain digits and internal hyphens. */
 export const defineApps = <const K extends string>(
   specs: { readonly [P in K]: AppSpec } | ((inputs: Inputs) => { readonly [P in K]: AppSpec }),
 ): Recipe => {

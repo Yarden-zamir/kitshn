@@ -71,8 +71,8 @@ export const workerBindingNames = (app: {
 
 /** K-806, K-815: how Cloudflare serves the assets folder of a Worker app. */
 export const WORKER_ASSETS = { html_handling: "auto-trailing-slash" } as const;
-/** K-804: the key of an app; it has no `-`, so a card id reads left to right. */
-export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9]{0,19}$/));
+/** K-804: app keys also form the end of default hostname labels. */
+export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0,18}[a-z0-9])?$/));
 
 /**
  * K-820: the keys in deploy order: each app after the apps that it names in `needs.apps`, ties by key. A key that no app
@@ -81,23 +81,24 @@ export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9]{0,19}
 export function deployOrder(apps: {
   readonly [key: string]: { readonly needs?: { readonly apps?: ReadonlyArray<string> } };
 }): { readonly order: ReadonlyArray<string> } | { readonly error: string } {
-  const keys = Object.keys(apps).sort();
-  for (const key of keys)
+  const pending = new Set(Object.keys(apps).sort());
+  for (const key of pending)
     for (const before of apps[key]?.needs?.apps ?? []) {
       if (before === key) return { error: `The app ${key} needs itself (K-820).` };
-      if (!keys.includes(before))
+      if (!pending.has(before))
         return { error: `The app ${key} needs ${before}, but no app has that key (K-820).` };
     }
   const order: Array<string> = [];
-  while (order.length < keys.length) {
-    const next = keys.find(
-      (key) =>
-        !order.includes(key) && (apps[key]?.needs?.apps ?? []).every((before) => order.includes(before)),
-    );
-    if (next === undefined) {
-      const left = keys.filter((key) => !order.includes(key));
-      return { error: `The apps ${left.join(", ")} need each other, a cycle (K-820).` };
+  while (pending.size > 0) {
+    let next: string | undefined;
+    for (const key of pending) {
+      if ((apps[key]?.needs?.apps ?? []).some((before) => pending.has(before))) continue;
+      next = key;
+      break;
     }
+    if (next === undefined)
+      return { error: `The apps ${[...pending].join(", ")} need each other, a cycle (K-820).` };
+    pending.delete(next);
     order.push(next);
   }
   return { order };

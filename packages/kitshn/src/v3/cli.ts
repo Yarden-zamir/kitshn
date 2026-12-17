@@ -1202,7 +1202,8 @@ async function deploy(
   if ("error" in ordered) return fail(ordered.error);
   const gh = readGithubContext(io.env);
   const closing = gh.eventName === "pull_request" && gh.action === "closed";
-  const artifacts = artifactsByApp(Object.keys(apps), io.env);
+  const keys = Object.keys(apps);
+  const artifacts = artifactsByApp(keys, io.env);
   if (!(artifacts instanceof Map)) return fail(artifacts.error);
   const order = closing ? [...ordered.order].reverse() : ordered.order;
   const results = new Map<string, AppResult>();
@@ -1212,7 +1213,7 @@ async function deploy(
   for (const key of order) {
     if (only !== null && key !== only) continue;
     const app = apps[key]!;
-    const label = Object.keys(apps).length === 1 ? "" : `[${key}] `;
+    const label = keys.length === 1 ? "" : `[${key}] `;
     const missing = only === null && !closing ? missingNeeds(app, results) : [];
     if (missing.length > 0) {
       io.err(

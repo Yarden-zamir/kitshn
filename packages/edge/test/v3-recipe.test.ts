@@ -527,6 +527,30 @@ describe("stored compiled recipes (K-803)", () => {
     cards: { app: "web" },
   });
 
+  it("checks control of every card in a large recipe and keeps sibling mappings", async () => {
+    const object = await seed();
+    const keys = Array.from({ length: 32 }, (_, i) => `page-${i}`);
+    await inDb(object, (sql) => {
+      for (const id of keys) {
+        putCard(sql, legacyCard({ id, kind: "file", placeId: null, roomId: "team", body: {} }));
+        putWire(sql, wire(`w-shop-${id}`, { targetKind: "card", targetId: id, who: "repo:acme/shop" }));
+      }
+    });
+    const apps = Object.fromEntries(keys.map((key) => [key, { file: { path: `${key}/index.html` } }]));
+    const cards = Object.fromEntries(keys.map((key) => [key, key]));
+    const input = { ...snapshot("many"), apps, cards };
+    const denied = await op(object, shop, "deploy.recipe_save", {
+      ...input,
+      cards: { ...cards, "page-31": "shared" },
+    });
+    expect(denied.status).toBe(403);
+    await data(object, shop, "deploy.recipe_save", input);
+    await data(object, shop, "deploy.recipe_save", { ...input, cards: { "page-2": "page-2" } });
+    expect(await data(object, ana, "deploy.recipe_read", { cardId: "page-31" })).toMatchObject({
+      current: { cards },
+    });
+  });
+
   it("stores a production recipe with the one before it, never a preview's, and shows it only to who sees its cards", async () => {
     const object = await seed();
     const fromPreview = await op(object, shopPreview, "deploy.recipe_save", snapshot("pr"));
