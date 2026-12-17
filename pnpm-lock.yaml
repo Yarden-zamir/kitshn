@@ -190,7 +190,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
 
   packages/daemon:
     dependencies:
@@ -209,6 +209,9 @@ importers:
       kitshn:
         specifier: workspace:*
         version: link:../kitshn
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
     devDependencies:
       '@types/bun':
         specifier: 1.4.4
@@ -218,7 +221,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
 
   packages/edge:
     dependencies:
@@ -237,7 +240,7 @@ importers:
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 1.11.1
-        version: 1.11.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))
+        version: 1.11.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)))
       '@cloudflare/workers-types':
         specifier: 5.20261208.1
         version: 5.20261208.1
@@ -252,10 +255,10 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
       wrangler:
         specifier: 4.172.1
-        version: 4.172.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))
+        version: 4.172.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)))
 
   packages/kitshn:
     devDependencies:
@@ -273,7 +276,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
 
   packages/ui:
     dependencies:
@@ -298,7 +301,7 @@ importers:
         version: link:../edge
       '@rolldown/plugin-babel':
         specifier: 0.3.2
-        version: 0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
       '@testing-library/dom':
         specifier: 10.4.2
         version: 10.4.2
@@ -319,7 +322,7 @@ importers:
         version: 19.3.0(@types/react@19.3.3)
       '@vitejs/plugin-react':
         specifier: 6.3.1
-        version: 6.3.1(@rolldown/plugin-babel@0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 6.3.1(@rolldown/plugin-babel@0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
       babel-plugin-react-compiler:
         specifier: 1.0.0
         version: 1.0.0
@@ -334,10 +337,10 @@ importers:
         version: 7.0.2
       vite:
         specifier: 8.4.2
-        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)
+        version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
 
 packages:
 
@@ -1980,6 +1983,11 @@ packages:
       utf-8-validate:
         optional: true
 
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
   youch-core@0.3.3:
     resolution: {integrity: sha512-ho7XuGjLaJ2hWHoK8yFnsUGy2Y5uDpqSTq1FkHLK4/oqKtyUU1AFbOOxY4IpC9f0fTLjwYbslUz0Po5BpD1wrA==}
 
@@ -2098,12 +2106,12 @@ snapshots:
     optionalDependencies:
       workerd: 1.20261207.1
 
-  '@cloudflare/vitest-plugin@1.11.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))':
+  '@cloudflare/vitest-plugin@1.11.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)))':
     dependencies:
       cjs-module-lexer: 1.2.3
       esbuild: 0.28.2
       miniflare: 5.20261207.1(@types/node@24.19.5)
-      vitest: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+      vitest: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
       zod: 4.6.6
     transitivePeerDependencies:
       - '@types/node'
@@ -2130,14 +2138,14 @@ snapshots:
 
   '@cloudflare/workers-types@5.20261208.1': {}
 
-  '@cloudflare/workers-utils@0.63.0(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))':
+  '@cloudflare/workers-utils@0.63.0(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)))':
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       chalk: 5.3.0
       dotenv: 16.3.1
       undici: 7.30.2
     optionalDependencies:
-      vitest: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+      vitest: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -2472,7 +2480,7 @@ snapshots:
   '@rolldown/binding-win32-x64-msvc@1.4.0':
     optional: true
 
-  '@rolldown/plugin-babel@0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))':
+  '@rolldown/plugin-babel@0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))':
     dependencies:
       '@babel/core': 8.1.5
       artichokie: 0.4.5
@@ -2480,7 +2488,7 @@ snapshots:
       rolldown: 1.4.0
     optionalDependencies:
       '@babel/runtime': 7.29.16
-      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)
+      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)
 
   '@rolldown/pluginutils@1.1.1': {}
 
@@ -2631,22 +2639,22 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@vitejs/plugin-react@6.3.1(@rolldown/plugin-babel@0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))':
+  '@vitejs/plugin-react@6.3.1(@rolldown/plugin-babel@0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)))(babel-plugin-react-compiler@1.0.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
-      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)
+      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)
     optionalDependencies:
-      '@rolldown/plugin-babel': 0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+      '@rolldown/plugin-babel': 0.3.2(@babel/core@8.1.5)(@babel/runtime@7.29.16)(rolldown@1.4.0)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
       babel-plugin-react-compiler: 1.0.0
 
-  '@vitest/mocker@5.1.2(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))':
+  '@vitest/mocker@5.1.2(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
-      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)
+      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)
 
   '@vitest/spy@5.1.2': {}
 
@@ -3180,7 +3188,7 @@ snapshots:
 
   verkit@0.5.0: {}
 
-  vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2):
+  vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -3192,11 +3200,12 @@ snapshots:
       esbuild: 0.28.2
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
+      yaml: 2.9.1
 
-  vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)):
+  vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+      '@vitest/mocker': 5.1.2(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -3207,7 +3216,7 @@ snapshots:
       tinybench: 6.2.5
       tinyexec: 1.3.1
       tinyglobby: 0.2.17
-      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)
+      vite: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 24.19.5
@@ -3236,12 +3245,12 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261207.1
       '@cloudflare/workerd-windows-64': 1.20261207.1
 
-  wrangler@4.172.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))):
+  wrangler@4.172.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1))):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261207.1)
       '@cloudflare/workers-types': 5.20261207.1
-      '@cloudflare/workers-utils': 0.63.0(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))
+      '@cloudflare/workers-utils': 0.63.0(vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(yaml@2.9.1)))
       '@cspotcode/source-map-support': 0.8.1
       '@types/yargs': 17.0.24
       cloudflare: 5.2.0
@@ -3263,6 +3272,8 @@ snapshots:
       - vitest
 
   ws@8.23.1: {}
+
+  yaml@2.9.1: {}
 
   youch-core@0.3.3:
     dependencies:

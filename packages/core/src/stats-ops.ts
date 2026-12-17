@@ -4,7 +4,10 @@
 // so the Worker decodes what the daemon sends with the same shapes that the op answers.
 import { Effect, Schema } from "effect";
 import {
+  CARD_ISSUE_DETAIL_MAX,
   CARD_PROBLEMS,
+  ISSUE_KIND_PATTERN,
+  ISSUE_SEVERITIES,
   PREVIEW_LIMIT_MODES,
   STATS_DEFAULT_POINTS,
   STATS_DEFAULT_WINDOW,
@@ -12,6 +15,7 @@ import {
   STATS_MIN_POINTS,
   STATS_WINDOW_NAMES,
 } from "./health.ts";
+import { ACCOUNT_SLOT_ID } from "./card.ts";
 import { JOB_STATES } from "./jobs.ts";
 import { CardIdSchema as CardId, TimeSchema as Time } from "./ops.ts";
 
@@ -59,6 +63,23 @@ export const CardHealthSchema = Schema.Struct({
   service: Schema.NullOr(Name),
   restarts: Count,
   exitCode: Schema.NullOr(Schema.Int),
+});
+export const CardIssueSchema = Schema.Struct({
+  kind: Schema.String.check(Schema.isPattern(ISSUE_KIND_PATTERN)),
+  severity: Schema.Literals(ISSUE_SEVERITIES),
+  slotId: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isPattern(ACCOUNT_SLOT_ID)))),
+  since: Time,
+  expiresAt: Schema.optionalKey(Schema.NullOr(Time)),
+  detail: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.String.check(
+        Schema.isMaxLength(CARD_ISSUE_DETAIL_MAX),
+        Schema.makeFilter((text: string) => !/\p{Cc}/u.test(text), {
+          expected: "plain text with no control characters",
+        }),
+      ),
+    ),
+  ),
 });
 /**
  * K-906: the shared cap of the previews of one app, as the daemon applies it. `group` is the app card. In

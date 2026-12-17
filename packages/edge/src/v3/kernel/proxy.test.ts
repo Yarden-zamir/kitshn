@@ -209,6 +209,7 @@ describe("resolveProxy", () => {
     expect(await resolveProxy(d, "bob" as MemberId, "api", "POST")).toEqual({
       ok: true,
       baseUrl: "https://api.anthropic.com",
+      url: "https://api.anthropic.com/",
       headers: [
         { name: "anthropic-version", value: "2023-06-01" },
         { name: "x-api-key", value: SECRET },
@@ -330,8 +331,8 @@ describe("the proxy route", () => {
     passkeyApp: false,
     preview: false,
   };
-  const target: ProxyTarget = {
-    ok: true,
+  const target = {
+    ok: true as const,
     baseUrl: "https://api.example.com/v1",
     headers: [{ name: "authorization", value: `Bearer ${SECRET}` }],
   };
@@ -340,7 +341,11 @@ describe("the proxy route", () => {
     const sent: Request[] = [];
     const response = serveProxy(request, {
       verify: async () => (signedIn ? identity : null),
-      resolve: async () => target,
+      // As the kernel does it: the URL of the route below the base URL.
+      resolve: async (_identity, call): Promise<ProxyTarget> => ({
+        ...target,
+        url: upstreamUrl(target.baseUrl, call.route.rest, call.route.search)!.href,
+      }),
       fetch: async (upstream) => {
         sent.push(upstream);
         return answer;

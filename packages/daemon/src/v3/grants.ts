@@ -2,10 +2,13 @@
 // `check` for its plugins from it, so no plugin parses an Access token or evaluates a Wire. Only full-level, no-ask
 // grants of persons, tokens and places reach `check`. Client permissions stay separate from visitor access.
 import {
+  ACCOUNT_SLOT_ID,
   accessPathOrder,
   atLeast,
   externalCapability,
+  isAccountUseOp,
   type CardId,
+  type ClientGrant,
   type ClientGrants,
   type DaemonGrants,
   type DaemonVerifier,
@@ -13,8 +16,13 @@ import {
   type Level,
   type ReachVerifier,
 } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
+import { type AttestPayload, attestedExternalId, attestedGroupName } from "@kitshn/core/attest";
 import { type JWTPayload, type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
 import type { CardAccess, Checked, PlaceClient } from "./protocol.ts";
+
+/** One concrete slot op: `accounts.use.<slotId>`, never the `accounts.use.*` pattern of a Wire. */
+export const ACCOUNT_USE_OP = new RegExp(`^accounts\\.use\\.${ACCOUNT_SLOT_ID.source.slice(1, -1)}$`);
 
 /** A visitor that the daemon verified from the Access token of its request. */
 export interface Visitor {
@@ -32,9 +40,8 @@ function changedCards<T>(before: ReadonlyMap<CardId, T>, after: ReadonlyMap<Card
   );
 }
 
-/** The grant table of a card with what only the daemon reads: `meshProxies` (`CardGrants` of protocol.ts). */
+/** The grant table of a card with what only the daemon reads (`CardGrants` of protocol.ts). */
 export type PlacedGrants = DaemonGrants & {
-  readonly meshProxies?: readonly CardId[];
   readonly siteRoute?: boolean;
   readonly tunnelHosts?: readonly string[];
 };
@@ -103,11 +110,77 @@ export class GrantTable {
   }
 
   clientGrants(plugin: string, cardId: CardId): ClientGrants | null {
-    if (!this.get(cardId)?.capabilities?.includes(externalCapability(plugin))) return null;
+    const capabilities = this.get(cardId)?.capabilities;
+    if (!capabilities?.includes(externalCapability(plugin))) return null;
     const clients = this.#clients.get(cardId);
     if (!clients) return null;
-    // A card can hold more than one external capability.
-    return { paused: clients.paused, grants: clients.grants.filter(({ op }) => op.startsWith(plugin + ".")) };
+    // A card can hold more than one external capability. The manager of an `accounts` card also reads its slots' uses.
+    const accounts = capabilities.includes("accounts");
+    return {
+      paused: clients.paused,
+      grants: clients.grants.filter(
+        ({ op }) => op.startsWith(plugin + ".") || (accounts && isAccountUseOp(op)),
+      ),
+    };
+  }
+
+  /**
+   * Whether one of `externalIds` may spend `op` (`accounts.use.<slotId>`) on the `accounts` card `cardId` that `plugin`
+   * manages, from the lease alone. Fails closed during a Pause, after the lease ran out, and without a current Wire
+   * grant (`source: "wire"`) for exactly that op whose `endsAt` has not passed.
+   */
+  checkAccountGrant(
+    plugin: string,
+    cardId: CardId,
+    op: string,
+    externalIds: readonly string[],
+    subjectId?: string,
+  ): { readonly allowed: boolean; readonly reason: string | null; readonly grant?: ClientGrant } {
+    const refuse = (reason: string) => ({ allowed: false, reason });
+    if (!ACCOUNT_USE_OP.test(op)) return refuse(`${op} is no accounts.use.<slotId> op`);
+    const capabilities = this.get(cardId)?.capabilities;
+    if (!capabilities) return refuse("the card is not placed on this machine");
+    if (!capabilities.includes(externalCapability(plugin)) || !capabilities.includes("accounts"))
+      return refuse("the card is outside this integration's accounts");
+    const now = this.policyTime();
+    if (!(now < this.validUntil)) return refuse("the machine lease ran out; it waits for kitshn");
+    const clients = this.#clients.get(cardId);
+    if (!clients) return refuse("no current account policy for this card");
+    if (clients.paused) return refuse("kitshn is paused");
+    const ids = new Set(externalIds);
+    const grant = clients.grants.find(
+      (each) =>
+        each.source === "wire" &&
+        each.cardId === cardId &&
+        each.op === op &&
+        each.externalId !== undefined &&
+        ids.has(each.externalId) &&
+        (subjectId === undefined || !(each.excluded?.includes(subjectId) ?? false)) &&
+        (each.endsAt === null || now < each.endsAt),
+    );
+    return grant ? { allowed: true, reason: null, grant } : refuse(`the caller holds no ${op} on this card`);
+  }
+
+  /**
+   * `checkAccountGrant` for an attested subject: its own leaf (`<placeId>/<plugin>:<subject>`) or, with a `group`, the
+   * deterministic Member set of its group (`grp-<sha>`), so a new subject of the group needs no Member row, while a
+   * subject an owner removed from the set (`excluded`) stays refused and a `group` claim can never collide with a leaf
+   * subject of the same name. The caller verifies the token and its audience first.
+   */
+  checkAttestedOp(
+    plugin: string,
+    cardId: CardId,
+    op: string,
+    payload: Pick<AttestPayload, "placeId" | "plugin" | "subject" | "group">,
+  ): ReturnType<GrantTable["checkAccountGrant"]> {
+    const subjectId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const ids = [subjectId];
+    if (payload.group !== undefined) {
+      const groupName = attestedGroupName(payload.placeId, payload.plugin, payload.group);
+      const groupId = `grp-${createHash("sha256").update(groupName).digest("hex").slice(0, 40)}`;
+      ids.push(groupId);
+    }
+    return this.checkAccountGrant(plugin, cardId, op, ids, subjectId);
   }
 
   /** The number of cards that the table names. */

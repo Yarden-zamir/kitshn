@@ -1,7 +1,8 @@
 // The capabilities of a card in its panel (docs/v3/architecture.md section 6.2): one row per capability with a summary
 // of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that the
 // panel can add (`card.set_capability`) under `CAPABILITY_RULES`, the place a workload runs on (`card.set_place`) and the
-// ingress of a machine (`place.set_ingress`). The bigger editors of a capability (Actions, Active Site, proxy, values)
+// ingress and loopback mesh of a machine (`place.set_ingress`, `place.set_mesh`), and the account slots of an `accounts`
+// card (AccountsPanel.tsx). The bigger editors of a capability (Actions, Active Site, proxy, values)
 // stay in their own sections of the panel.
 import {
   BUILT_IN_CAPABILITIES,
@@ -15,6 +16,7 @@ import {
   isMachineCard,
   opWritesCapability,
   placeIngress,
+  placeMesh,
   rulesOf,
   workloadDriver,
   workloadPlaceProblem,
@@ -25,6 +27,8 @@ import {
   type JsonValue,
   type MemberId,
   type PlaceIngress,
+  type PlaceLive,
+  type PlaceMeshMode,
 } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -34,6 +38,7 @@ import type { RoomsSource } from "./source.ts";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
+import { AccountsPanel } from "../viewers/AccountsPanel.tsx";
 import { cardOpGate } from "./impact.ts";
 import { cardFace, lookName } from "./face.ts";
 import type { RoomsStore } from "./store.ts";
@@ -52,6 +57,7 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
   data: "Active Site data",
   hooks: "Hooks",
   expose: "Exposure",
+  accounts: "Accounts",
 };
 
 export const capabilityName = (key: CapabilityKey): string =>
@@ -61,6 +67,57 @@ const INGRESS_OPTIONS = [
   { value: "tunnel", label: "Tunnel" },
   { value: "lan", label: "LAN" },
 ] as const satisfies readonly { value: PlaceIngress; label: string }[];
+
+const MESH_OPTIONS = [
+  { value: "loopback", label: "Loopback" },
+  { value: "off", label: "Off" },
+] as const satisfies readonly { value: PlaceMeshMode; label: string }[];
+
+/** The honest words of the OS user check of a loopback mesh (`uidCheck` of protocol 4.6). */
+export const UID_CHECK_LABEL = {
+  enforced: "Blocks other OS users",
+  unsupported: "Other OS users not checked",
+  off: "OS user check off",
+} as const;
+
+/**
+ * What the machine reports about its loopback mesh, beside what the card asks for. The daemon decides: a local
+ * `KITSHN_MESH_PORT=off` keeps it off whatever the card says, so the map never shows the desired state as the real one.
+ */
+export function meshStatus(
+  desired: PlaceMeshMode,
+  live: PlaceLive | undefined,
+): { readonly effective: PlaceMeshMode | null; readonly uid: string | null; readonly note: string } {
+  if (live === undefined)
+    return {
+      effective: null,
+      uid: null,
+      note: "Not connected to this tab yet: the effective state shows once its daemon reports.",
+    };
+  if (live.mesh === undefined)
+    return {
+      effective: null,
+      uid: null,
+      note: `Its daemon (${live.version}) predates 4.6 and does not report its mesh: it runs on loopback unless the machine sets KITSHN_MESH_PORT=off.`,
+    };
+  const uid = live.mesh === "off" || live.uidCheck === undefined ? null : UID_CHECK_LABEL[live.uidCheck];
+  if (desired === "loopback" && live.mesh === "off")
+    return {
+      effective: "off",
+      uid,
+      note: "Off on the machine: its local KITSHN_MESH_PORT=off overrides this setting.",
+    };
+  if (desired === "off" && live.mesh === "loopback")
+    return { effective: "loopback", uid, note: "Still on: the daemon turns it off with its next lease." };
+  return {
+    effective: live.mesh,
+    uid,
+    note:
+      live.mesh === "off"
+        ? "No local process reaches peers through the mesh."
+        : "Local processes reach the peers of this machine on 127.0.0.1.",
+  };
+}
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
@@ -201,6 +258,8 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
   const [adding, setAdding] = useState(false);
   const moves = allowed("card.set_place") ? moveTargets(card, graph) : [];
   const machine = isMachineCard(card);
+  const snapshot = store.snapshot ?? null;
+  const mesh = machine ? meshStatus(placeMesh(card), snapshot?.liveMachines?.[card.id]) : null;
   return (
     <section className="card-capabilities" aria-label="Capabilities">
       <span className="label">Capabilities · {keys.length}</span>
@@ -264,12 +323,48 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                     </span>
                   </div>
                 )}
+                {key === "place" && machine && mesh !== null && (
+                  <div className="capability-head">
+                    <span className="muted">Loopback mesh</span>
+                    <Segmented
+                      label={`Loopback mesh of ${cardFace(card).title}`}
+                      options={MESH_OPTIONS}
+                      value={placeMesh(card)}
+                      disabled={!allowed("place.set_mesh")}
+                      onChange={(value) =>
+                        void store.run("place.set_mesh", { placeId: card.id, mesh: value })
+                      }
+                    />
+                    {mesh.effective !== null && (
+                      <Tag tone={mesh.effective === "off" ? "stone" : "info"}>
+                        {`Effective · ${mesh.effective === "off" ? "Off" : "Loopback"}`}
+                      </Tag>
+                    )}
+                    {mesh.uid !== null && (
+                      <Tag tone={mesh.uid === UID_CHECK_LABEL.enforced ? "green" : "warning"}>{mesh.uid}</Tag>
+                    )}
+                    <span className="muted capability-sum" role="status">
+                      {mesh.note}
+                    </span>
+                  </div>
+                )}
                 {key === "place" && card.id === PLACE_EDGE_ID && (
                   <p className="muted capability-sum">
                     Runs sites and Workers on Cloudflare. It has no daemon: no SSH, exec or machine stats.
                   </p>
                 )}
                 {external && <ExternalFields config={capabilityConfig(card, key) ?? {}} />}
+                {key === "accounts" && (
+                  <AccountsPanel
+                    card={card}
+                    graph={graph}
+                    viewer={viewer}
+                    now={now}
+                    source={props.setup.source.accounts}
+                    issues={snapshot?.cardIssues?.[card.id] ?? []}
+                    issuesKnown={snapshot?.cardIssues !== undefined}
+                  />
+                )}
               </li>
             );
           })}

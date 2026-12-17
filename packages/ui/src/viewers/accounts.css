@@ -1,0 +1,132 @@
+/* The account slots of an `accounts` card, its guided login dialog, and the issued tokens of a proxy. Map-only. */
+.accounts,
+.accounts-login-body,
+.accounts-step,
+.ep-tokens {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.accounts p,
+.accounts-login-body p,
+.ep-tokens p {
+  margin: 0;
+}
+.accounts-slots,
+.ep-token-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.accounts-slot,
+.ep-token {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.accounts-slot-head,
+.accounts-slot-actions,
+.ep-token-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.accounts-slot-head .grow,
+.ep-token-head .grow {
+  flex: 1 1 auto;
+}
+.accounts-disclosure {
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.accounts-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.accounts-host {
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+a.btn {
+  text-decoration: none;
+}
+.accounts-code {
+  font-size: 1.4rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.accounts-warning,
+.ep-token-warning {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  color: #19191b;
+  background: var(--coral);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.accounts-warning .muted,
+.ep-token-warning .muted {
+  color: #19191b;
+}
+.accounts-note {
+  padding: 8px 10px;
+  font-size: 0.84rem;
+  background: var(--raised);
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-card);
+}
+.accounts-callback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 8px;
+}
+.accounts-callback > .field-wrap {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.accounts-cli .address,
+.ep-token-reveal .address {
+  justify-content: space-between;
+  min-width: 0;
+}
+.ep-token-reveal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.ep-token.expired {
+  color: var(--muted);
+}
+.ep-rule {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+/* A token or command too long for the panel ends in an ellipsis; its Copy button stays in view. */
+.accounts-cli .address .clip,
+.ep-token-reveal .address .clip {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

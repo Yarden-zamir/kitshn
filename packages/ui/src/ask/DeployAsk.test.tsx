@@ -301,4 +301,40 @@ describe("move-to-site Ask", () => {
       wires: [],
     });
   });
+
+  it("shows exact hostAccess settings, unguarded machine warnings, and linked proxies with public spend risk", () => {
+    const deploy = existingRoom.deploy!;
+    const askWithContainment: AskView = {
+      ...existingRoom,
+      choices: [
+        {
+          id: "studio" as never,
+          label: "studio",
+          detail: "linux x64",
+          sets: ["Deploy machines"],
+          online: true,
+          canApprove: true,
+          composeGuard: false,
+        },
+      ],
+      chosenPlaceId: "studio" as never,
+      deploy: {
+        ...deploy,
+        hostAccess: ["devices:/dev/dri", "privileged"],
+        proxies: [
+          { cardId: "anthropic-7f3a1b", name: "Anthropic API", publicSpend: true },
+          { cardId: "openai-2c9d41", name: "OpenAI API", publicSpend: false },
+        ],
+      } as AskView["deploy"],
+    };
+    renderDeploy(askWithContainment);
+    const hostAccess = screen.getByRole("region", { name: "Host access" });
+    expect(hostAccess.textContent).toContain("Direct access to the host device /dev/dri");
+    expect(hostAccess.textContent).toContain("Full root privileges on host");
+    expect(hostAccess.textContent).toContain("does not check Compose files");
+    const proxies = screen.getByRole("region", { name: "Proxies" });
+    expect(proxies.textContent).toContain("Anthropic API");
+    expect(proxies.textContent).toContain("OpenAI API");
+    expect(proxies.textContent).toContain("Public spend");
+  });
 });

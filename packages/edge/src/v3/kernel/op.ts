@@ -1183,6 +1183,11 @@ export function gate(
   const wire = call.wireChange;
   if (wire && !allowsWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire))
     throw invalid(oauthRefusal);
+  if (
+    wire &&
+    !allowsProxyTokenWireEdit(graph, wire.wireId === null ? null : graph.wires.get(wire.wireId), wire)
+  )
+    throw invalid(PROXY_TOKEN_REFUSAL);
   const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
@@ -2229,7 +2234,12 @@ async function answer(
         `Multiple machines match (${matches.map((m) => m.name).join(", ")}); pass choice to select one.`,
       );
     }
-    chosenRequirement = { ...cardTarget(chosenPlaceId), level: "control", op: spec.op };
+    const needsFullPlace = (spec.deploy?.hostAccess?.length ?? 0) > 0;
+    chosenRequirement = {
+      ...cardTarget(chosenPlaceId),
+      level: "control",
+      op: needsFullPlace ? null : spec.op,
+    };
   }
   // A first deploy: the approver may put the card in another Room, a new one included, and pick its exact Wires. A new
   // Room needs what `room.create` needs on the Room `kitshn`, and a new Member what `member.set` needs there. With no
@@ -2767,15 +2777,30 @@ function undoRequirements(
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
         // Restoring a `uses` link to a proxy card requires `use` (`proxy.call`) on that proxy card.
+        // A link that comes back with another config (its `grantedBy`) counts as restored too.
         if (entry.before !== null) {
           const currentCard = graph.cards.get(entry.id as CardId);
+          if (
+            currentCard !== undefined &&
+            entry.before.placeId !== null &&
+            entry.before.placeId !== PLACE_EDGE_ID &&
+            currentCard.placeId !== entry.before.placeId &&
+            graph.cards.has(entry.before.placeId as CardId)
+          )
+            again.push({
+              ...cardTarget(entry.before.placeId as CardId),
+              level: "control",
+              op: "card.set_place",
+            });
+          const linkKey = (link: { toCardId: string; config: JsonObject }) =>
+            `${link.toCardId} ${canonicalJson(link.config)}`;
           const currentUses = new Set(
             currentCard === undefined
               ? []
-              : currentCard.links.filter((link) => link.relation === "uses").map((link) => link.toCardId),
+              : currentCard.links.filter((link) => link.relation === "uses").map(linkKey),
           );
           for (const link of entry.before.links) {
-            if (link.relation !== "uses" || currentUses.has(link.toCardId)) continue;
+            if (link.relation !== "uses" || currentUses.has(linkKey(link))) continue;
             const target = graph.cards.get(link.toCardId as CardId);
             if (target !== undefined && target.capabilities.proxy !== undefined)
               again.push({ ...cardTarget(target.id), level: "use", op: "proxy.call" });
@@ -3043,6 +3068,12 @@ function execute(
         );
       checkWorkloadPlace(driver, placeId);
       writer.cardRow(cardId, { ...card, placeId });
+      // K-818: the host access that an owner of one machine approved never follows the card to another machine.
+      const workload = card.capabilities.workload;
+      if (placeId !== card.placeId && workload !== undefined && workload.config["hostAccess"] !== undefined) {
+        const { hostAccess: _hostAccess, ...config } = workload.config;
+        writer.capability(cardId, "workload", { config, grantedBy: workload.grantedBy });
+      }
       return { changeId: done(`card.set_place ${cardId} ${placeId}`) };
     }
     case "card.create": {
@@ -3052,6 +3083,19 @@ function execute(
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
       checkNewCard(placeId, capabilities, rulesFor);
+      // Only `proxy.configure` writes a real proxy config: it records who reads the key (`grantedBy`) and checks the
+      // upstream, which `card.create` does not.
+      const proxyConfig = capabilities["proxy"];
+      if (proxyConfig !== undefined && Object.keys(proxyConfig).length > 0)
+        throw invalid(
+          "card.create makes a proxy card only with an empty proxy config ({}). Configure it with proxy.configure.",
+        );
+      // K-818: hostAccess is approved only through deploy with full machine control, never through card.create.
+      if (
+        Array.isArray(capabilities["workload"]?.["hostAccess"]) &&
+        capabilities["workload"]["hostAccess"].length > 0
+      )
+        throw invalid("card.create sets no hostAccess: approve host access through deploy instead.");
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
@@ -3116,6 +3160,20 @@ function execute(
           ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
           : call.input.config;
       if (capability === "values_meta" && card !== undefined) validateValuesMetaActions(card, config);
+      // K-818: hostAccess is approved only through deploy with full machine control, never through card.set_capability.
+      if (capability === "workload") {
+        const beforeAccess = JSON.stringify(
+          Array.isArray(card?.capabilities.workload?.config["hostAccess"])
+            ? card.capabilities.workload.config["hostAccess"]
+            : [],
+        );
+        const nextAccess = JSON.stringify(Array.isArray(config["hostAccess"]) ? config["hostAccess"] : []);
+        if (nextAccess !== beforeAccess)
+          throw new OpFailure(
+            "refused",
+            "hostAccess changes only through deploy with full machine control (K-818).",
+          );
+      }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
       return { changeId: done(`card.set_capability ${cardId} ${capability}`) };
     }
@@ -3155,6 +3213,19 @@ function execute(
         grantedBy: place.grantedBy,
       });
       return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
+    }
+    case "place.set_mesh": {
+      const { placeId, mesh } = call.input;
+      if (placeId === PLACE_EDGE_ID)
+        throw invalid("place-edge is the Cloudflare edge: it has no loopback mesh.");
+      const card = found(store.getCard(sql, placeId), "card", placeId);
+      const place = card.capabilities.place;
+      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
+      writer.capability(placeId, "place", {
+        config: { ...place.config, mesh },
+        grantedBy: place.grantedBy,
+      });
+      return { changeId: done(`place.set_mesh ${placeId} ${mesh}`) };
     }
     case "room.rename": {
       const { roomId, name } = call.input;
@@ -3286,6 +3357,11 @@ function memberSet(
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);
   if (existing?.kind === "set" && existing.managedBy !== undefined) throw managedSetRefusal(existing);
+  if (existing?.kind === "leaf" && existing.verifier === "proxy_token")
+    throw new OpFailure(
+      "refused",
+      "A proxy token Member cannot be edited here: revoke it with proxy.revoke_token and issue a new one.",
+    );
   if (existing !== undefined && existing.kind !== input.kind)
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const next: Member =
@@ -3446,4 +3522,39 @@ function tokenBody(
     ...(kept === null ? {} : { serviceTokenId: kept }),
     ...(stored !== null && madeByInvite(stored) ? { device: true as const } : {}),
   };
+}
+
+const PROXY_TOKEN_REFUSAL =
+  "A proxy token's Wire can only be shortened or removed here: issue a new token with proxy.issue_token.";
+
+const isProxyToken = (graph: Graph, id: string | null) => {
+  if (id === null) return false;
+  const member = graph.members.get(id as MemberId);
+  return member?.kind === "leaf" && member.verifier === "proxy_token";
+};
+
+/**
+ * Whether `wire.set` may write `next` over `before`: a Wire of a `proxy_token` Member only ends sooner, and no Wire
+ * names one as its approver. Only `proxy.issue_token` gives a token its Wire, so no edit outlives its lifetime cap.
+ */
+function allowsProxyTokenWireEdit(
+  graph: Graph,
+  before: Omit<Wire, "id"> | null | undefined,
+  next: Omit<Wire, "id">,
+): boolean {
+  if (isProxyToken(graph, next.asks)) return false;
+  if (!isProxyToken(graph, next.who)) return !before || !isProxyToken(graph, before.who);
+  return (
+    !!before &&
+    before.who === next.who &&
+    before.targetKind === next.targetKind &&
+    before.targetId === next.targetId &&
+    next.level === before.level &&
+    JSON.stringify(next.ops) === JSON.stringify(before.ops) &&
+    next.needsPasskey === before.needsPasskey &&
+    next.asks === before.asks &&
+    next.endsAt !== null &&
+    before.endsAt !== null &&
+    next.endsAt <= before.endsAt
+  );
 }

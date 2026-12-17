@@ -2,15 +2,20 @@
 // Pure: no I/O. The `effect` import is type-only, so the UI bundle stays free of `effect`.
 import type { Brand } from "effect";
 import type { CardParts } from "./card.ts";
-import type { Level, Verifier } from "./levels.ts";
+import { isRestrictedVerifier, type Level, type Verifier } from "./levels.ts";
 
 export {
   LEVELS,
+  RESTRICTED_VERIFIERS,
   STANDARD_VERIFIERS,
   VERIFIERS,
   atLeast,
   higherLevel,
+  isRestrictedVerifier,
+  isStandardVerifier,
   type Level,
+  type RestrictedVerifier,
+  type StandardVerifier,
   type Verifier,
 } from "./levels.ts";
 
@@ -176,10 +181,10 @@ export type Wire = Target & {
  */
 export const EVERYONE_MEMBER_ID = "everyone" as MemberId;
 
-/** OAuth connections have no ordinary caller authority, including public grants. */
+/** Restricted verifiers (`oauth`, `proxy_token`) have no ordinary caller authority, including public grants. */
 export function callerLeaves(graph: Graph, caller: MemberId): ReadonlySet<MemberId> {
   const member = graph.members.get(caller);
-  if (member?.kind !== "leaf" || member.verifier === "oauth") return new Set();
+  if (member?.kind !== "leaf" || isRestrictedVerifier(member.verifier)) return new Set();
   return new Set([caller, EVERYONE_MEMBER_ID]);
 }
 

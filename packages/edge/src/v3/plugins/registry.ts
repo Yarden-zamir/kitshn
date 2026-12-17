@@ -35,6 +35,12 @@ const isShortOpName = (name: string) => isName(name, `${LOWER}0123456789_`);
 /** Looks of cards whose capability the kernel owns. */
 const KERNEL_LOOKS: ReadonlySet<CardLook> = new Set(["place", "zone"]);
 
+/**
+ * Op names that only a Wire names, never a handler: `accounts.use.<slotId>` is checked by the daemon from its lease
+ * (`clientGrants`), so no plugin may serve an op of that name and turn the Wire into a call.
+ */
+const WIRE_ONLY_OPS: ReadonlySet<string> = new Set(["accounts.use"]);
+
 export class RegistryError extends Error {
   override readonly name = "RegistryError";
 }
@@ -116,6 +122,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       if (driver !== undefined && (checksCallerItself(op) || op.ownSlotOnly !== undefined))
         throw new RegistryError(`Workload op ${plugin.kind}.${short} must go through the rule.`);
       const name = `${plugin.kind}.${short}`;
+      if (WIRE_ONLY_OPS.has(name)) throw new RegistryError(`The op name ${name} belongs to Wires only.`);
       if (op.oneTimeReview && (op.read || op.gate || op.ownSlotOnly || op.unbound || op.body))
         throw new RegistryError(
           `One-time review requires a rule-gated write with fully bound input: ${name}.`,
@@ -178,7 +185,8 @@ export function createRegistry(list: readonly Plugin[]): Registry {
             : `The op ${name} names no requirement.`,
         );
       const prefixes = [name, ...(op.requirementOps ?? [])].map((each) => `${each}.`);
-      const requirementOp = (need: Need) => {
+      const requirementOp = (need: Need): string | null => {
+        if (need.op === null) return null;
         if (need.op === undefined) return name;
         // A requirement op as is, such as `exec.run` on the machine of a host command (A1).
         if (op.requirementOps?.includes(need.op) === true) return need.op;

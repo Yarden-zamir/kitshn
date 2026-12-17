@@ -5,8 +5,15 @@
 //   problem in `plugin_kv` (kind `card-health`, one row per place), never in `cards`, so a badge makes no History,
 //   no Undo and no reconcile. A write happens only when the stored map changes.
 import {
+  BUILT_IN_ISSUE_KINDS,
+  CARD_ISSUE_MAX_PER_CARD,
   CardHealthSchema,
+  CardIssueSchema,
   EVERYONE_MEMBER_ID,
+  ISSUE_KIND_PATTERN,
+  externalCapability,
+  hasCapability,
+  type CardIssue,
   STATS_WINDOWS,
   cardTarget,
   decodeStatsOpInput,
@@ -30,6 +37,7 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
+import { accountsConfigOf } from "../plugins/accounts.ts";
 import { markUsed, requirementsText } from "./asks.ts";
 import { askBinding } from "@kitshn/core";
 import { loadGraph } from "./graph.ts";
@@ -264,6 +272,247 @@ export function applyCardHealthSync(
     cardId: id as CardId,
     health: next[id] ?? null,
   }));
+}
+
+// ── Card issues (`card-issue`, `card-issue-sync`) ─────────────────────────────
+//
+// Protocol 4.6: a daemon reports the active issues of a card that a plugin of its machine keeps, such as an account
+// slot that needs sign-in (`accounts.*`) or a kind that the plugin declares (`<plugin>.<kind>`). Like health, one
+// `plugin_kv` row per place (kind `card-issue`) holds every card with an issue: no schema change, no Attachment bytes,
+// no alarm. A write happens only when the stored issues of a card change, so a reconnect costs no write.
+
+/** The `plugin_kv` kind of the cards with an active issue; the scope key is the place. */
+export const CARD_ISSUE_KIND = "card-issue";
+/** A transient warning shows only once it lasted this long (`since`), so a flapping refresh never notifies. */
+export const ISSUE_DEBOUNCE_MS = 15 * 60_000;
+/** The kinds whose warnings are transient: they wait for `ISSUE_DEBOUNCE_MS` before they show. */
+export const TRANSIENT_ISSUE_KINDS: ReadonlySet<string> = new Set(["accounts.expiring", "accounts.error"]);
+
+const ACCOUNT_ISSUE_KINDS: ReadonlySet<string> = new Set(
+  BUILT_IN_ISSUE_KINDS.filter((kind) => kind.startsWith("accounts.")),
+);
+
+const decodeIssue = Schema.decodeUnknownOption(CardIssueSchema);
+const IssueMap = Schema.Record(Schema.String, Schema.Array(CardIssueSchema));
+const decodeIssueMap = Schema.decodeUnknownOption(IssueMap);
+
+type IssueMap = Readonly<Record<string, readonly CardIssue[]>>;
+
+/** One issue per kind and slot. */
+const issueKey = (issue: Pick<CardIssue, "kind" | "slotId">) => `${issue.kind}\u0000${issue.slotId ?? ""}`;
+
+/** A warning of a transient kind waits for the debounce before it shows. */
+export const isTransientIssue = (issue: Pick<CardIssue, "kind" | "severity">): boolean =>
+  issue.severity === "warning" && TRANSIENT_ISSUE_KINDS.has(issue.kind);
+
+/**
+ * Why the card may not carry an issue of `kind`, or null: a standard `accounts.*` kind on a card with `accounts`,
+ * or `<plugin>.<kind>` on a card with `external:<plugin>`. A built-in Health kind is the Worker's own, never a report.
+ */
+export function issueKindProblem(card: Card, kind: string): string | null {
+  if (!ISSUE_KIND_PATTERN.test(kind)) return `${kind} is no issue kind`;
+  if (kind.startsWith("accounts.")) {
+    if (!ACCOUNT_ISSUE_KINDS.has(kind)) return `${kind} is no accounts issue kind`;
+    return hasCapability(card, "accounts") ? null : `card ${card.id} keeps no accounts`;
+  }
+  const dot = kind.indexOf(".");
+  if (dot < 0) return `${kind} is a Health kind of kitshn itself`;
+  const plugin = kind.slice(0, dot);
+  return hasCapability(card, externalCapability(plugin))
+    ? null
+    : `card ${card.id} holds no ${externalCapability(plugin)}`;
+}
+
+const severityRank = (issue: CardIssue) => (issue.severity === "critical" ? 0 : 1);
+
+/**
+ * The issues of a report in the form that the Worker stores: each one decodes, fits the card (`issueKindProblem`),
+ * and names a configured slot when it names one; `since` is never in the future; one per kind and slot; critical first;
+ * at most `CARD_ISSUE_MAX_PER_CARD`. Fields that carry nothing are left out, so equal issues store equal bytes.
+ */
+export function normalizeCardIssues(card: Card, raw: readonly unknown[], now: number): CardIssue[] {
+  const slots = new Set(accountsConfigOf(card)?.slots.map((slot) => slot.id) ?? []);
+  const seen = new Set<string>();
+  const issues: CardIssue[] = [];
+  for (const each of raw) {
+    const decoded = decodeIssue(each);
+    if (Option.isNone(decoded)) continue;
+    const issue = decoded.value;
+    if (issueKindProblem(card, issue.kind) !== null) continue;
+    const slotId = issue.slotId ?? null;
+    if (slotId !== null && issue.kind.startsWith("accounts.") && !slots.has(slotId)) continue;
+    const key = issueKey({ kind: issue.kind, slotId });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    issues.push({
+      kind: issue.kind,
+      severity: issue.severity,
+      ...(slotId === null ? {} : { slotId }),
+      since: Math.min(issue.since, now),
+      ...(issue.expiresAt === undefined || issue.expiresAt === null ? {} : { expiresAt: issue.expiresAt }),
+      ...(issue.detail === undefined || issue.detail === null || issue.detail === ""
+        ? {}
+        : { detail: issue.detail }),
+    });
+  }
+  issues.sort(
+    (a, b) =>
+      severityRank(a) - severityRank(b) ||
+      a.kind.localeCompare(b.kind) ||
+      (a.slotId ?? "").localeCompare(b.slotId ?? ""),
+  );
+  return issues.slice(0, CARD_ISSUE_MAX_PER_CARD);
+}
+
+/**
+ * The 15-minute debounce of transient warnings, pure: a transient warning that is new (not in `before`) and that
+ * started less than `ISSUE_DEBOUNCE_MS` ago is held back. The daemon reports it again while it lasts, and once it is
+ * old enough it shows. A critical issue, `accounts.logged_out`, a warning that already shows and a recovery (an issue
+ * that is gone) pass at once.
+ */
+export function debounceIssues(
+  before: readonly CardIssue[],
+  incoming: readonly CardIssue[],
+  now: number,
+): CardIssue[] {
+  const shown = new Set(before.map(issueKey));
+  return incoming.filter(
+    (issue) =>
+      !isTransientIssue(issue) || shown.has(issueKey(issue)) || now - issue.since >= ISSUE_DEBOUNCE_MS,
+  );
+}
+
+/** The cards of a place with an active issue, as stored. A broken row reads as none. */
+export function storedIssues(sql: SqlStorage, placeId: CardId): IssueMap {
+  const blob = store.getPluginKv(sql, CARD_ISSUE_KIND, placeId);
+  if (blob === null) return {};
+  try {
+    return Option.getOrElse(decodeIssueMap(JSON.parse(new TextDecoder().decode(blob))), () => ({}));
+  } catch {
+    return {};
+  }
+}
+
+const sameIssues = (a: readonly CardIssue[], b: readonly CardIssue[]) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/** Writes the map of a place, or deletes its row when it is empty. */
+function writeIssues(sql: SqlStorage, placeId: CardId, next: IssueMap): void {
+  if (Object.keys(next).length === 0) store.deletePluginKv(sql, CARD_ISSUE_KIND, placeId);
+  else
+    store.putPluginKv(
+      sql,
+      CARD_ISSUE_KIND,
+      placeId,
+      new TextEncoder().encode(JSON.stringify(next)).buffer as ArrayBuffer,
+    );
+}
+
+/** The card of a report, when it runs on the reporting place. */
+function reportedCard(graph: Graph, placeId: CardId, cardId: string): Card | null {
+  const card = graph.cards.get(cardId as CardId);
+  return card !== undefined && machinePlace(card) === placeId ? card : null;
+}
+
+/** The issues that show now and did not show before: these notify (`notifyCardIssues` of parity.ts). */
+const addedIssues = (before: readonly CardIssue[], next: readonly CardIssue[]) => {
+  const old = new Set(before.map(issueKey));
+  return next.filter((issue) => !old.has(issueKey(issue)));
+};
+
+export interface CardIssueChange {
+  readonly cardId: CardId;
+  /** Every issue of the card now; empty when it has none left. */
+  readonly issues: readonly CardIssue[];
+  /** The issues that show for the first time. */
+  readonly added: readonly CardIssue[];
+}
+
+/**
+ * `card-issue`: the issues of one card now (an empty list clears it), normalized and debounced. A card of another
+ * place, or no card, changes nothing. No write when the stored issues of the card stay the same.
+ */
+export function recordCardIssue(
+  sql: SqlStorage,
+  graph: Graph,
+  placeId: CardId,
+  cardId: CardId,
+  issues: readonly unknown[],
+  now: number,
+): {
+  readonly changed: boolean;
+  readonly added: readonly CardIssue[];
+  readonly issues: readonly CardIssue[];
+} {
+  const card = reportedCard(graph, placeId, cardId);
+  if (card === null) return { changed: false, added: [], issues: [] };
+  const stored = storedIssues(sql, placeId);
+  const before = Object.hasOwn(stored, cardId) ? stored[cardId]! : [];
+  const next = debounceIssues(before, normalizeCardIssues(card, issues, now), now);
+  if (sameIssues(before, next)) return { changed: false, added: [], issues: before };
+  const { [cardId]: _old, ...rest } = stored;
+  writeIssues(sql, placeId, next.length === 0 ? rest : { ...rest, [cardId]: next });
+  return { changed: true, added: addedIssues(before, next), issues: next };
+}
+
+/**
+ * `card-issue-sync`: every card of a place with an active issue, after a reconnect. A card that it leaves out has none.
+ * The same map as stored writes nothing (`changedCards` is empty); otherwise one write for the whole place.
+ */
+export function syncCardIssues(
+  sql: SqlStorage,
+  graph: Graph,
+  placeId: CardId,
+  cards: Readonly<Record<string, readonly unknown[]>>,
+  now: number,
+): { readonly changedCards: readonly CardIssueChange[] } {
+  const stored = storedIssues(sql, placeId);
+  const next: Record<string, readonly CardIssue[]> = {};
+  for (const [cardId, raw] of Object.entries(cards)) {
+    const card = reportedCard(graph, placeId, cardId);
+    if (card === null) continue;
+    const before = Object.hasOwn(stored, cardId) ? stored[cardId]! : [];
+    const issues = debounceIssues(before, normalizeCardIssues(card, raw, now), now);
+    if (issues.length > 0) next[cardId] = issues;
+  }
+  const ids = new Set([...Object.keys(stored), ...Object.keys(next)]);
+  const changedCards: CardIssueChange[] = [];
+  for (const cardId of ids) {
+    const before = Object.hasOwn(stored, cardId) ? stored[cardId]! : [];
+    const after = Object.hasOwn(next, cardId) ? next[cardId]! : [];
+    if (!sameIssues(before, after))
+      changedCards.push({ cardId: cardId as CardId, issues: after, added: addedIssues(before, after) });
+  }
+  if (changedCards.length > 0) writeIssues(sql, placeId, next);
+  return { changedCards };
+}
+
+/**
+ * The active issues of the cards that a viewer sees, for `/api/state`. A row of a card that left its place, or went,
+ * is skipped, and so is an issue that no longer fits the card: the next report of the place drops them.
+ */
+export function cardIssuesOf(
+  sql: SqlStorage,
+  graph: Graph,
+  cards: readonly Card[],
+): Readonly<Record<string, readonly CardIssue[]>> {
+  const result: Record<string, readonly CardIssue[]> = {};
+  const byPlace = new Map<CardId, IssueMap>();
+  for (const card of cards) {
+    const placeId = machinePlace(card);
+    if (placeId === null) continue;
+    let stored = byPlace.get(placeId);
+    if (stored === undefined) {
+      stored = storedIssues(sql, placeId);
+      byPlace.set(placeId, stored);
+    }
+    if (!Object.hasOwn(stored, card.id)) continue;
+    const live = graph.cards.get(card.id);
+    if (live === undefined || machinePlace(live) !== placeId) continue;
+    const issues = stored[card.id]!.filter((issue) => issueKindProblem(live, issue.kind) === null);
+    if (issues.length > 0) result[card.id] = issues;
+  }
+  return result;
 }
 
 /** Whether a viewer sees a card: a reader of the whole map, or a Member that `effectiveAudience` gives it. */

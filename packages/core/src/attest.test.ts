@@ -3,9 +3,11 @@ import {
   ATTEST_MAX_TTL_MS,
   attestTtl,
   signAttestation,
+  signCardCall,
   signPluginCall,
   subjectProblem,
   verifyAttestation,
+  verifyCardCall,
   verifyPluginCall,
 } from "./attest.ts";
 import { newMachineKey } from "./machine.ts";
@@ -71,5 +73,29 @@ describe("plugin attestations", () => {
       reason: expect.stringContaining("signature"),
     });
     expect(await verifyAttestation(call, () => key.x, 1001)).toMatchObject({ ok: false });
+  });
+
+  it("signs an optional aud claim and separates card-call tokens from attestations", async () => {
+    const key = await newMachineKey();
+    const { token } = await signAttestation(
+      key,
+      { placeId: "p1", plugin: "t3", subject: "thread-1", group: "agents", aud: "accounts:c-acc" },
+      1000,
+    );
+    expect(await verifyAttestation(token, () => key.x, 2000)).toMatchObject({
+      ok: true,
+      payload: { aud: "accounts:c-acc" },
+    });
+    await expect(
+      signAttestation(key, { placeId: "p1", plugin: "t3", subject: "thread-1", aud: "bad aud" }, 1000),
+    ).rejects.toThrow(/audience/);
+    const cardCall = await signCardCall(key, { placeId: "p1", cardId: "app1", proxyId: "px1" }, 1000);
+    expect(await verifyCardCall(cardCall, () => key.x, 1001)).toEqual({
+      ok: true,
+      payload: { v: 1, placeId: "p1", cardId: "app1", proxyId: "px1", exp: 61_000 },
+    });
+    expect(await verifyCardCall(cardCall, () => key.x, 61_000)).toMatchObject({ ok: false });
+    expect(await verifyAttestation(cardCall, () => key.x, 1001)).toMatchObject({ ok: false });
+    expect(await verifyCardCall(token, () => key.x, 1001)).toMatchObject({ ok: false });
   });
 });

@@ -47,10 +47,11 @@ import {
   runtimeCapability,
   type CapabilityKey,
   type JsonObject,
+  COMPOSE_HOST_ACCESS_MAX,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
-import type { PluginReport } from "../../../../daemon/src/v3/protocol.ts";
+import { composeEnvProblem, type PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   COMPOSE_PROXIES_MAX,
   RecipeActions,
@@ -80,8 +81,10 @@ import {
   onCard,
   type Plugin,
   type PluginCaller,
+  type Need,
 } from "../plugins/contract.ts";
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
+import { ProxyAliasesSchema } from "../plugins/machine-contracts.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph, daemonCaller } from "./graph.ts";
@@ -210,6 +213,7 @@ export function syncProxyLinks(
   caller: { readonly memberId: MemberId; readonly passkey: boolean },
   now: number,
   checkOnly = false,
+  proxyAliases?: Readonly<Record<string, string>>,
 ): ChangeId | null {
   const sql = storage.sql;
   const graph = loadGraph(sql);
@@ -224,19 +228,35 @@ export function syncProxyLinks(
       );
     return null;
   }
+  const callsProxy = (memberId: MemberId, proxyId: string) =>
+    graph.members.get(memberId)?.kind === "leaf" &&
+    graph.cards.has(proxyId as CardId) &&
+    evaluateRule(
+      graph,
+      {
+        caller: memberId,
+        passkey: false,
+        requirements: [{ ...cardTarget(proxyId as CardId), level: "use", op: PROXY_CALL_OP }],
+      },
+      now,
+    ).verdict === "run";
+  // K-1781: a link that the recipe keeps keeps the Member who granted it, while that Member still calls the proxy, so a
+  // CI or blue/green redeploy by someone else neither breaks nor takes over the grant. A new link, or one whose
+  // grantor no longer calls the proxy, takes the deployer, who must call it.
+  const kept = new Map<string, MemberId>();
+  for (const link of linksOf(card, "uses")) {
+    const grantor = link.config["grantedBy"];
+    if (
+      typeof grantor === "string" &&
+      wanted.includes(link.toCardId) &&
+      callsProxy(grantor as MemberId, link.toCardId)
+    )
+      kept.set(link.toCardId, grantor as MemberId);
+  }
+  const grantorOf = (proxyId: string) => kept.get(proxyId) ?? caller.memberId;
   for (const proxyId of wanted) {
     const proxy = graph.cards.get(proxyId as CardId);
-    const calls =
-      proxy !== undefined &&
-      evaluateRule(
-        graph,
-        {
-          caller: caller.memberId,
-          passkey: false,
-          requirements: [{ ...cardTarget(proxy.id), level: "use", op: PROXY_CALL_OP }],
-        },
-        now,
-      ).verdict === "run";
+    const calls = proxy !== undefined && (kept.has(proxyId) || callsProxy(caller.memberId, proxyId));
     // One answer for a card that does not exist and one that the caller may not call, so no id can be probed.
     if (!calls)
       throw new PluginError(
@@ -250,14 +270,22 @@ export function syncProxyLinks(
     const target = graph.cards.get(toCardId as CardId);
     return target !== undefined && hasCapability(target, "proxy");
   };
+  const aliasByCard = new Map<string, string>();
+  if (proxyAliases !== undefined) {
+    for (const [alias, targetId] of Object.entries(proxyAliases)) {
+      if (wanted.includes(targetId)) aliasByCard.set(targetId, alias);
+    }
+  }
   const linked = linksOf(card, "uses")
     .filter((link) => isProxy(link.toCardId))
     .map(
       (link) =>
-        `${link.toCardId}:${typeof link.config["grantedBy"] === "string" ? link.config["grantedBy"] : ""}`,
+        `${link.toCardId}:${typeof link.config["grantedBy"] === "string" ? link.config["grantedBy"] : ""}:${typeof link.config["alias"] === "string" ? link.config["alias"] : ""}`,
     )
     .sort();
-  const desired = wanted.map((toCardId) => `${toCardId}:${caller.memberId}`);
+  const desired = wanted.map(
+    (toCardId) => `${toCardId}:${grantorOf(toCardId)}:${aliasByCard.get(toCardId) ?? ""}`,
+  );
   if (checkOnly || JSON.stringify(linked) === JSON.stringify(desired)) return null;
   return storage.transactionSync(() => {
     const row = store.getCard(sql, cardId);
@@ -267,11 +295,17 @@ export function syncProxyLinks(
       ...row,
       links: [
         ...row.links.filter((link) => !(link.relation === "uses" && isProxy(link.toCardId))),
-        ...wanted.map((toCardId) => ({
-          relation: "uses" as const,
-          toCardId,
-          config: { grantedBy: caller.memberId },
-        })),
+        ...wanted.map((toCardId) => {
+          const alias = aliasByCard.get(toCardId);
+          return {
+            relation: "uses" as const,
+            toCardId,
+            config: {
+              grantedBy: grantorOf(toCardId),
+              ...(alias === undefined ? {} : { alias }),
+            },
+          };
+        }),
       ],
     });
     return commit(
@@ -283,6 +317,56 @@ export function syncProxyLinks(
       null,
     );
   });
+}
+
+/**
+ * K-818: the exact host-access settings of a Compose deploy (`hostAccess`, such as `devices` or `bind:/data/media`),
+ * which its daemon's guard lets through. Missing keeps what the card holds; `[]` removes them.
+ */
+export const HostAccessInput = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512), Schema.isPattern(/^[^\p{Cc}]+$/u)),
+).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX), Schema.isUnique());
+
+/** The host-access settings that a Compose card holds now. */
+export const hostAccessOf = (card: {
+  readonly capabilities: store.Card["capabilities"];
+}): readonly string[] => {
+  const value = card.capabilities.workload?.config["hostAccess"];
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+};
+
+/** The settings of `next` that the card does not hold yet: each one needs `control` on its machine. */
+export const addedHostAccess = (
+  card: { readonly capabilities: store.Card["capabilities"] },
+  next: readonly string[] | undefined,
+): readonly string[] => {
+  if (next === undefined) return [];
+  const held = new Set(hostAccessOf(card));
+  return next.filter((item) => !held.has(item));
+};
+
+/**
+ * Why a deploy may not set these host-access settings on the card, or null. A preview runs pull request code, so it
+ * never gets host access (K-830), whatever it asks.
+ */
+export function hostAccessProblem(
+  card: Pick<store.Card, "links" | "placeId" | "capabilities">,
+  next: readonly string[] | undefined,
+): string | null {
+  if (next === undefined || next.length === 0) return null;
+  if (previewOf(card) !== null)
+    return "A pull request preview gets no host access (hostAccess): remove it from the preview deploy.";
+  if (workloadDriver(card) !== "compose") return "Only a Compose app takes hostAccess.";
+  if (card.placeId === null || card.placeId === PLACE_EDGE_ID)
+    return "Only an app on a machine takes hostAccess.";
+  return null;
+}
+
+/** The workload config with `hostAccess` set to `next` (missing: as it is; `[]`: removed). */
+export function withHostAccess(config: JsonObject, next: readonly string[] | undefined): JsonObject {
+  if (next === undefined) return config;
+  const { hostAccess: _old, ...rest } = config;
+  return next.length === 0 ? rest : { ...rest, hostAccess: [...next] };
 }
 
 /** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
@@ -489,6 +573,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           suggest: Schema.optionalKey(Schema.NullOr(Suggest)),
           /** The env keys of the app, which the Ask of a first deploy lists. */
           envSummary: Schema.optionalKey(EnvSummary),
+          /** Exact Compose host-access settings that the first deploy asks for (`K-818`). */
+          hostAccess: Schema.optionalKey(HostAccessInput),
+          /** Proxy cards that a Compose recipe asks to link (`compose({ proxies })`). */
+          proxies: Schema.optionalKey(
+            Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
+          ),
           releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
         }),
         output: Schema.Struct({
@@ -602,11 +692,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const roomId = suggestion.roomId ?? defaultRoom(graph);
           const roomNeed = control(roomTarget(roomId));
           const roomName = graph.rooms.get(roomId)?.name ?? roomId;
+          const hostAccess = input.driver === "compose" ? (input.hostAccess ?? []) : [];
+          const proxies = input.driver === "compose" ? (input.proxies ?? []) : [];
           const deploy: NonNullable<AskSpec["deploy"]> = {
             roomId,
             missingRoom: suggestion.missingRoom,
             wires: suggestion.wires,
             envSummary: input.envSummary ?? [],
+            ...(hostAccess.length > 0 ? { hostAccess } : {}),
+            ...(proxies.length > 0 ? { proxies } : {}),
           };
           // The approval binds the whole suggestion, so a recipe that suggests something else asks again.
           const bind = input;
@@ -626,9 +720,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             suggestion.missingRoom === null && suggestion.wires.length === 0
               ? ""
               : `; suggests${suggestion.missingRoom === null ? "" : ` the new Room "${suggestion.missingRoom}"`}${suggestion.wires.length === 0 ? "" : ` ${suggestion.wires.length} Wire(s)`}`;
+          const containmentText = [
+            hostAccess.length > 0 ? `hostAccess: ${hostAccess.join(", ")}` : null,
+            proxies.length > 0 ? `proxies: ${proxies.join(", ")}` : null,
+          ]
+            .filter((part): part is string => part !== null)
+            .join("; ");
           const text =
             `${ENSURE_OP} ${cardId}: create ${what} "${input.key}" in Room ${roomName} (${roomId})${where}, ` +
-            `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}`;
+            `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}` +
+            (containmentText === "" ? "" : `; ${containmentText}`);
           let placeId: CardId | null = null;
           let answer: AskSpec["answer"] = null;
           let approvalId: AskId | undefined;
@@ -653,8 +754,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             placeId = PLACE_EDGE_ID;
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
+            const placeNeed = (id: CardId): Requirement =>
+              hostAccess.length > 0
+                ? { ...cardTarget(id), level: "control", op: null }
+                : control(cardTarget(id));
             const verdictOn = (place: PlaceCandidate) =>
-              runs(graph, caller, control(cardTarget(place.id)), now).verdict;
+              runs(graph, caller, placeNeed(place.id), now).verdict;
             const runnable = candidates.filter((place) => verdictOn(place) === "run");
             const direct = runnable.find((place) => place.online) ?? runnable[0] ?? null;
             const roomRuns = runs(graph, caller, roomNeed, now).verdict === "run";
@@ -668,7 +773,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   "invalid",
                   `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. Add one to those sets first.`,
                 );
-              requirements.push(control(cardTarget(askedPlace.id)));
+              requirements.push(placeNeed(askedPlace.id));
             }
             // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
@@ -713,7 +818,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // spendApproval checks the approver's exact Room, machine and grants in the transaction.
           if (!approvalId) {
             const needs = [roomNeed, ...zoneNeeds];
-            if (!onEdge) needs.push(control(cardTarget(placeId)));
+            if (!onEdge)
+              needs.push(
+                hostAccess.length > 0
+                  ? { ...cardTarget(placeId), level: "control", op: null }
+                  : control(cardTarget(placeId)),
+              );
             if (needs.some((need) => runs(current, caller, need, writeTime).verdict !== "run"))
               throw new PluginError("refused", "Deploy authority changed. Run the deploy again.");
           }
@@ -810,6 +920,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
             ...(script === null ? {} : { script }),
             ...(input.driver === "compose" ? { project: cardId } : {}),
+            ...(input.driver === "compose" && hostAccess.length > 0 ? { hostAccess } : {}),
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
@@ -1119,9 +1230,26 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           proxies: Schema.optionalKey(
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
           ),
+          /** Explicit alias -> proxyCardId map from `compose({ proxies: { alias: cardId } })`. */
+          proxyAliases: Schema.optionalKey(ProxyAliasesSchema),
+          /** K-818: the exact host-access settings that the daemon's guard lets through. Missing keeps them. */
+          hostAccess: Schema.optionalKey(HostAccessInput),
         }),
         output: Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
-        ...onCard("control"),
+        level: "control",
+        // A host-access setting that the card does not hold yet also needs `control` on its machine (K-818).
+        requires: (input) => {
+          const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
+          const card = store.getCard(sql, input.cardId);
+          if (
+            card !== null &&
+            card.placeId !== null &&
+            card.placeId !== PLACE_EDGE_ID &&
+            addedHostAccess(card, input.hostAccess).length > 0
+          )
+            needs.push({ ...cardTarget(card.placeId as CardId), level: "control", op: null });
+          return needs;
+        },
         // The bundle input names the env keys of the app, never their values: those go over the Session.
         unbound: ["key"],
         async run(context, input) {
@@ -1154,6 +1282,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             now: context.now,
             previewOf: previewOf(card) as CardId | null,
           });
+          const hostProblem = hostAccessProblem(card, input.hostAccess);
+          if (hostProblem !== null) throw new PluginError("refused", hostProblem);
+          if (isRecord(input.bundle["env"])) {
+            for (const name of Object.keys(input.bundle["env"])) {
+              const problem = composeEnvProblem(name);
+              if (problem !== null) throw new PluginError("invalid", `env.${name}: ${problem}.`);
+            }
+          }
           // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
           if (input.actions !== undefined)
             checkActions(
@@ -1166,7 +1302,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
           if (input.proxies !== undefined) {
-            syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now, true);
+            syncProxyLinks(
+              storage,
+              input.cardId,
+              input.proxies,
+              proxyCaller,
+              context.now,
+              true,
+              input.proxyAliases,
+            );
           }
           const op = "compose.deploy_bundle";
           // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
@@ -1202,17 +1346,28 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // After the Session opened (the machine is online), before the app starts: its mesh socket finds them.
           const proxiesChanged =
             input.proxies !== undefined &&
-            syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now) !== null;
+            syncProxyLinks(
+              storage,
+              input.cardId,
+              input.proxies,
+              proxyCaller,
+              context.now,
+              false,
+              input.proxyAliases,
+            ) !== null;
           // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
           // (extra zones too). The Actions of the recipe go to the `actions` capability.
           const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
-            config: {
-              ...capabilityConfig(card, "workload"),
-              address: input.hostnames[0]!,
-              hostnames: [...input.hostnames],
-              ...(driver === "compose" ? { project: input.cardId } : {}),
-              status: "online",
-            },
+            config: withHostAccess(
+              {
+                ...capabilityConfig(card, "workload"),
+                address: input.hostnames[0]!,
+                hostnames: [...input.hostnames],
+                ...(driver === "compose" ? { project: input.cardId } : {}),
+                status: "online",
+              },
+              input.hostAccess,
+            ),
             grantedBy: card.capabilities.workload?.grantedBy ?? null,
           });
           const actionsChanged =

@@ -407,6 +407,8 @@ export async function readContainers(
     const labels = entry.Config?.Labels ?? {};
     const project = labels[PROJECT_LABEL];
     if (project === undefined || !apps.has(project)) continue;
+    // Exclude kitshn's injected proxy sidecar (`kitshn-mesh`) from app health and resource totals.
+    if (labels[SERVICE_LABEL] === "kitshn-mesh") continue;
     const id = entry.Id ?? "";
     const used = [...usage].find(([short]) => short !== "" && id.startsWith(short))?.[1];
     const started = Date.parse(entry.State?.StartedAt ?? "");

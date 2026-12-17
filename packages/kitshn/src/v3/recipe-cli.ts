@@ -14,7 +14,15 @@ import type { OpClient } from "./client.ts";
 import { callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
 import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, recipeSource, repoOf } from "./evaluate.ts";
-import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, queryLevel, type Apps } from "./recipe.ts";
+import {
+  cardOf,
+  composeFileIssue,
+  normalizeComposeProxies,
+  pluginKindOf,
+  validateRecipe,
+  queryLevel,
+  type Apps,
+} from "./recipe.ts";
 import { buildRecipeDeclarations } from "./recipe-dts.macro.ts";
 
 /** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
@@ -124,6 +132,35 @@ export async function warnUntrusted(dir: string, io: CliIo, context: DeployConte
 
 // ── check ────────────────────────────────────────────────────────────────────
 
+/** The env variable of a proxy alias in a Compose container (`compose({ proxies: { alias: cardId } })`). */
+export const proxyAliasEnv = (alias: string) => `KITSHN_MESH_PROXY_${alias.toUpperCase()}`;
+
+/**
+ * What `kitshn check` says about the proxies and host access of a Compose app: each proxy card and how the container
+ * names it, and each exact host-access setting (K-818) that its deploy asks the machine owner to allow.
+ */
+export function composeAccessLines(key: string, app: Apps[string]): string[] {
+  const compose = app.compose;
+  if (compose === undefined) return [];
+  const lines = normalizeComposeProxies(compose.proxies).map((each) =>
+    each.alias === null
+      ? `${key}.proxies: ${each.cardId} (KITSHN_MESH_URL, by its slug or card id)`
+      : `${key}.proxies.${each.alias}: ${each.cardId} (${proxyAliasEnv(each.alias)})`,
+  );
+  if (lines.length > 0)
+    lines.push(
+      `${key}.proxies: the deployer and the machine each need use with proxy.call, without an approval or passkey. Previews reach no proxy.`,
+    );
+  const hostAccess = compose.hostAccess ?? [];
+  if (hostAccess.length > 0) {
+    lines.push(
+      `${key}.hostAccess: asks control on the machine to allow ${hostAccess.length === 1 ? "this exact setting" : `these ${hostAccess.length} exact settings`}. Previews never get them:`,
+    );
+    for (const each of hostAccess) lines.push(`  ${each}`);
+  }
+  return lines;
+}
+
 /** Each line of a JSON diff, `+`/`-` for lines that differ, with up to 3 lines of context. */
 export function jsonDiff(before: unknown, after: unknown): string[] {
   const a = JSON.stringify(before, null, 2).split("\n");
@@ -171,6 +208,7 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
       io.out(
         `${key}.queries.${name}: requires ${queryLevel(query)}${query.level === undefined ? " (default)" : ""}. Collection rules do not filter named SQL. Use collection.list for scoped rows.`,
       );
+    for (const line of composeAccessLines(key, app)) io.out(line);
   }
   if (client === null || context === null) return ok;
 

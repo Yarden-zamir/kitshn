@@ -78,6 +78,7 @@ import {
   isEnsuredField,
   type PluginField,
   hostnamesOf,
+  normalizeComposeProxies,
   pluginFieldOf,
   pluginKindOf,
   secretsCardsOf,
@@ -404,6 +405,24 @@ const releaseFields = (compose: NonNullable<App["compose"]>, commit: string | un
   ...(commit === undefined ? {} : { commit }),
 });
 
+/**
+ * The proxy and host-access fields of a Compose deploy. `proxies` is always sent, so a proxy that the recipe drops is
+ * unlinked too. `proxyAliases` comes only from the `{ alias: cardId }` form, for `KITSHN_MESH_PROXY_<ALIAS>`, and
+ * `hostAccess` (K-818: the exact risky settings that the deploy asks the machine owner to allow) only when declared.
+ */
+export const composeAccessFields = (compose: Pick<NonNullable<App["compose"]>, "proxies" | "hostAccess">) => {
+  const bindings = normalizeComposeProxies(compose.proxies);
+  const aliased = bindings.flatMap((each) =>
+    each.alias === null ? [] : [[each.alias, each.cardId] as const],
+  );
+  return {
+    proxies: bindings.map((each) => each.cardId),
+    ...(aliased.length === 0 ? {} : { proxyAliases: Object.fromEntries(aliased) }),
+    // Always sent, so dropping hostAccess from a recipe clears previous approvals instead of keeping stale ones.
+    hostAccess: [...(compose.hostAccess ?? [])],
+  };
+};
+
 /** Prepares an assets folder from a build artifact (when passed by the workflow) before upload. */
 function prepareArtifact(
   dir: string,
@@ -476,7 +495,7 @@ async function deployComposeBundle(
       ...releaseFields(compose, commit),
     },
     actions,
-    proxies: [...(compose.proxies ?? [])],
+    ...composeAccessFields(compose),
     ...previewLimits,
   })) as { machine?: unknown };
   await openBundleSession(target, cardId, dir, started, sessionKey, env);
@@ -657,6 +676,11 @@ async function ensureCard(
     readonly hostname?: string | readonly string[];
     readonly runsOn?: RunOnTarget;
   };
+  const composeProxies =
+    field === "compose" && app.compose?.proxies !== undefined
+      ? normalizeComposeProxies(app.compose.proxies).map((each) => each.cardId)
+      : [];
+  const composeHostAccess = field === "compose" ? (app.compose?.hostAccess ?? []) : [];
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
@@ -666,6 +690,8 @@ async function ensureCard(
     ...(config.runsOn === undefined ? {} : { runsOn: config.runsOn }),
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
+    ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
+    ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
     ...(releaseDigest === undefined ? {} : { releaseDigest }),
   });
   // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.
@@ -881,8 +907,7 @@ async function deployApp(
         port: compose.port ?? null,
         dump,
         actions,
-        // Always sent, so a proxy that the recipe drops is unlinked too.
-        proxies: [...(compose.proxies ?? [])],
+        ...composeAccessFields(compose),
         ...previewLimits,
         ...releaseFields(compose, commit),
       });

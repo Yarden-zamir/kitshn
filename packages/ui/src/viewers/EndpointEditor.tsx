@@ -1,5 +1,6 @@
 // The panel of a card with a `proxy` capability: where callers reach it (the proxy route and the loopback mesh name), then its config,
-// which `proxy.configure` saves as a whole. The panel names the card and key of the secret only: it never reads a value.
+// which `proxy.configure` saves as a whole, then the tokens that callers off the mesh use (`/join/proxy/<cardId>/*`). The
+// panel names the card and key of each secret only: it never reads a value, and shows an issued token once.
 import { proxySetupProblem, secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -12,8 +13,27 @@ import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
+import { useLoad } from "../panels/load.tsx";
+import { Segmented } from "../primitives/Segmented.tsx";
 import {
+  DEFAULT_TOKEN_LIFETIME,
   ENDPOINT_CONFIGURE_OP,
+  ISSUE_TOKEN_OP,
+  LIST_TOKENS_OP,
+  REVOKE_TOKEN_OP,
+  TOKEN_LIFETIMES,
+  joinProxyPath,
+  lifetimeDays,
+  rulesOf,
+  rulesProblem,
+  tokenCurl,
+  type IssuedToken,
+  type ProxyRouteRule,
+  type ProxyToken,
+  type ProxyTokensSource,
+  type TokenLifetime,
+  MAX_AUTH_HEADERS,
+  MAX_PROXY_RULES,
   MESH_PORT,
   PROXY_METHODS,
   PROXY_CALL_OP,
@@ -28,10 +48,13 @@ import {
   type EndpointForm,
   type EndpointsSource,
   type HeaderRow,
+  type AuthRow,
+  type RuleRow,
 } from "./endpoint.ts";
 // `Pick` draws with `.as-pick`.
 import "./active-site.css";
 import "./endpoint.css";
+import "./accounts.css";
 
 export interface EndpointEditorProps {
   readonly focusRequest?: number;
@@ -87,6 +110,14 @@ export function EndpointEditor({
   const [form, setForm] = useState<EndpointForm>(() => formOf(config));
   const [rowIds, setRowIds] = useState<readonly number[]>(() => form.headers.map((_, index) => index));
   const [nextRowId, setNextRowId] = useState(() => form.headers.length);
+  /** Stable keys of the rule and secret header rows, so removing one keeps the focus and text of the others. */
+  const [ruleKeys, setRuleKeys] = useState<readonly number[]>(() => form.rules.map((_, index) => index));
+  const [authKeys, setAuthKeys] = useState<readonly number[]>(() => form.moreAuth.map((_, index) => index));
+  const [nextKey, setNextKey] = useState(() => 1000);
+  const resetKeys = (next: EndpointForm) => {
+    setRuleKeys(next.rules.map((_, index) => index));
+    setAuthKeys(next.moreAuth.map((_, index) => index));
+  };
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
@@ -99,6 +130,7 @@ export function EndpointEditor({
       setForm(next);
       setRowIds(next.headers.map((_, index) => index));
       setNextRowId(next.headers.length);
+      resetKeys(next);
     }
   }, [card, localConfig, touched]);
 
@@ -129,6 +161,14 @@ export function EndpointEditor({
   };
   const setRow = (index: number, patch: Partial<HeaderRow>) =>
     edit({ headers: form.headers.map((row, at) => (at === index ? { ...row, ...patch } : row)) });
+  const setAuth = (index: number, patch: Partial<AuthRow>) =>
+    edit({ moreAuth: form.moreAuth.map((row, at) => (at === index ? { ...row, ...patch } : row)) });
+  const setRule = (index: number, patch: Partial<RuleRow>) =>
+    edit({ rules: form.rules.map((row, at) => (at === index ? { ...row, ...patch } : row)) });
+  const takeKey = () => {
+    setNextKey((key) => key + 1);
+    return nextKey;
+  };
 
   const save = async () => {
     if (!ready) return;
@@ -261,6 +301,66 @@ export function EndpointEditor({
                 onChange={(event) => edit({ prefix: event.currentTarget.value })}
               />
             </div>
+            {form.moreAuth.map((row, index) => (
+              <div
+                className="ep-row"
+                key={authKeys[index] ?? index}
+                role="group"
+                aria-label={`Secret header ${index + 2}`}
+              >
+                <Field
+                  label={`Key name ${index + 2}`}
+                  className="mono"
+                  value={row.key}
+                  placeholder="ORG_ID"
+                  disabled={!editable}
+                  spellCheck={false}
+                  onChange={(event) => setAuth(index, { key: event.currentTarget.value })}
+                />
+                <Field
+                  label={`Header ${index + 2}`}
+                  className="mono"
+                  value={row.header}
+                  placeholder="x-org-id"
+                  disabled={!editable}
+                  spellCheck={false}
+                  onChange={(event) => setAuth(index, { header: event.currentTarget.value })}
+                />
+                <Field
+                  label={`Prefix ${index + 2} (optional)`}
+                  className="mono"
+                  value={row.prefix}
+                  maxLength={64}
+                  disabled={!editable}
+                  spellCheck={false}
+                  onChange={(event) => setAuth(index, { prefix: event.currentTarget.value })}
+                />
+                <Button
+                  size="sm"
+                  className="ep-row-end"
+                  aria-label={`Remove secret header ${row.header || index + 2}`}
+                  disabled={!editable}
+                  onClick={() => {
+                    setAuthKeys((current) => current.filter((_, at) => at !== index));
+                    edit({ moreAuth: form.moreAuth.filter((_, at) => at !== index) });
+                  }}
+                >
+                  <Icon name="x" />
+                </Button>
+              </div>
+            ))}
+            {shown("moreAuth") !== null && <span className="field-error">{shown("moreAuth")}</span>}
+            <Button
+              size="sm"
+              className="ep-add"
+              disabled={!editable || form.moreAuth.length + 1 >= MAX_AUTH_HEADERS}
+              onClick={() => {
+                setAuthKeys((current) => [...current, takeKey()]);
+                edit({ moreAuth: [...form.moreAuth, { key: "", header: "", prefix: "" }] });
+              }}
+            >
+              <Icon name="plus" /> Add secret header
+            </Button>
             {granter !== undefined && config?.auth !== undefined && (
               <p className="muted">
                 kitshn reads the key as {granter.name}, who saved this config. It stops when they lose{" "}
@@ -271,8 +371,10 @@ export function EndpointEditor({
           </div>
         )}
 
-        <fieldset className="ep-methods" disabled={!editable}>
-          <legend className="label">Allowed methods</legend>
+        <fieldset className="ep-methods" disabled={!editable || form.rules.length > 0}>
+          <legend className="label">
+            Allowed methods{form.rules.length > 0 ? " · set by each rule" : ""}
+          </legend>
           <div className="ep-chips">
             {PROXY_METHODS.map((method) => (
               <Checkbox
@@ -291,6 +393,74 @@ export function EndpointEditor({
           </div>
           {shown("methods") !== null && <span className="field-error">{shown("methods")}</span>}
         </fieldset>
+
+        <div className="ep-headers" role="group" aria-label="Route rules">
+          <span className="label">Route rules</span>
+          <p className="muted">
+            {form.rules.length === 0
+              ? "No rules: callers may use any path with the methods above. Add a rule to allow only some routes."
+              : "Callers may use only these routes. A path ending in /* allows everything below it."}
+          </p>
+          {form.rules.map((rule, index) => (
+            <div
+              className="ep-rule"
+              key={ruleKeys[index] ?? index}
+              role="group"
+              aria-label={`Rule ${index + 1}`}
+            >
+              <Field
+                label={`Rule ${index + 1} path`}
+                className="mono"
+                value={rule.path}
+                placeholder="/v1/messages or /v1/*"
+                disabled={!editable}
+                spellCheck={false}
+                onChange={(event) => setRule(index, { path: event.currentTarget.value })}
+              />
+              <div className="ep-chips" role="group" aria-label={`Rule ${index + 1} methods`}>
+                {PROXY_METHODS.map((method) => (
+                  <Checkbox
+                    key={method}
+                    label={<span className="mono">{method}</span>}
+                    checked={rule.methods.includes(method)}
+                    disabled={!editable}
+                    onChange={(event) =>
+                      setRule(index, {
+                        methods: event.currentTarget.checked
+                          ? [...rule.methods, method]
+                          : rule.methods.filter((each) => each !== method),
+                      })
+                    }
+                  />
+                ))}
+              </div>
+              <Button
+                size="sm"
+                className="ep-add"
+                aria-label={`Remove rule ${rule.path || index + 1}`}
+                disabled={!editable}
+                onClick={() => {
+                  setRuleKeys((current) => current.filter((_, at) => at !== index));
+                  edit({ rules: form.rules.filter((_, at) => at !== index) });
+                }}
+              >
+                <Icon name="x" /> Remove rule
+              </Button>
+            </div>
+          ))}
+          {shown("rules") !== null && <span className="field-error">{shown("rules")}</span>}
+          <Button
+            size="sm"
+            className="ep-add"
+            disabled={!editable || form.rules.length >= MAX_PROXY_RULES}
+            onClick={() => {
+              setRuleKeys((current) => [...current, takeKey()]);
+              edit({ rules: [...form.rules, { methods: ["GET"], path: "" }] });
+            }}
+          >
+            <Icon name="plus" /> Add rule
+          </Button>
+        </div>
 
         <div className="ep-headers">
           <span className="label">Fixed headers (no secrets)</span>
@@ -343,6 +513,17 @@ export function EndpointEditor({
           </Button>
         </div>
 
+        <Field
+          label="Pass on these response headers (optional)"
+          className="mono"
+          value={form.exposeHeaders}
+          placeholder="x-ratelimit-remaining, retry-after"
+          disabled={!editable}
+          spellCheck={false}
+          onChange={(event) => edit({ exposeHeaders: event.currentTarget.value })}
+          error={shown("exposeHeaders")}
+        />
+
         {alert !== null && (
           <p className="matrix-alert" role="alert">
             {alert}
@@ -361,6 +542,7 @@ export function EndpointEditor({
               setForm(reset);
               setRowIds(reset.headers.map((_, index) => index));
               setNextRowId(reset.headers.length);
+              resetKeys(reset);
               setTouched(false);
               setSaved(false);
               setAlert(null);
@@ -373,6 +555,315 @@ export function EndpointEditor({
           </Button>
         </div>
       </form>
+
+      {endpoints.tokens !== undefined && config !== null && (
+        <ProxyTokens
+          card={card}
+          graph={graph}
+          viewer={viewer}
+          now={now}
+          tokens={endpoints.tokens}
+          gateOptions={gateOptions}
+          proxyRules={config.rules ?? null}
+        />
+      )}
     </section>
+  );
+}
+
+const LIFETIME_OPTIONS = TOKEN_LIFETIMES.map((value) => ({ value, label: value }));
+
+const dateOf = (at: number) => new Date(at).toLocaleDateString(undefined, { dateStyle: "medium" });
+
+const rulesLine = (rules: readonly { methods: readonly string[]; path: string }[]) =>
+  rules.map((rule) => `${rule.methods.join(",")} ${rule.path}`).join(" · ");
+
+/**
+ * The off-mesh tokens of the proxy: each is a `proxy_token` Member with an expiring `use` Wire that names `proxy.call`,
+ * so the map, History, Pause and Wire expiry all apply to it. Issuing needs control and `proxy.call` on the card, and
+ * the token shows once.
+ */
+function ProxyTokens({
+  card,
+  graph,
+  viewer,
+  now,
+  tokens,
+  gateOptions,
+  proxyRules,
+}: {
+  readonly card: Card;
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly now: number;
+  readonly tokens: ProxyTokensSource;
+  readonly gateOptions: GateOptions;
+  readonly proxyRules: readonly ProxyRouteRule[] | null;
+}) {
+  const [tick, setTick] = useState(0);
+  const listGate = cardOpGate(graph, viewer, card, "control", LIST_TOKENS_OP, now, gateOptions);
+  const issueGate = worstGate([
+    cardOpGate(graph, viewer, card, "control", ISSUE_TOKEN_OP, now, gateOptions),
+    cardOpGate(graph, viewer, card, "use", PROXY_CALL_OP, now, gateOptions),
+  ]);
+  const revokeGate = cardOpGate(graph, viewer, card, "control", REVOKE_TOKEN_OP, now, gateOptions);
+  const list = useLoad<readonly ProxyToken[]>(
+    async () => (listGate.kind === "deny" ? [] : tokens.list(card.id)),
+    `${card.id} ${listGate.kind}`,
+    tick,
+  );
+  const [name, setName] = useState("");
+  const [lifetime, setLifetime] = useState<TokenLifetime>(DEFAULT_TOKEN_LIFETIME);
+  const [narrow, setNarrow] = useState(false);
+  const [rules, setRules] = useState<readonly RuleRow[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [alert, setAlert] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<IssuedToken | null>(null);
+  const rulesWrong = narrow
+    ? rules.length === 0
+      ? "Add at least one rule."
+      : rulesProblem(rules)
+    : undefined;
+  const nameWrong = name.trim() === "" || name.trim().length > 80;
+  const canIssue = issueGate.kind !== "deny" && !busy && !nameWrong && rulesWrong === undefined;
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
+
+  const issue = async () => {
+    if (!canIssue) return;
+    setBusy(true);
+    setAlert(null);
+    try {
+      const answer = await tokens.issue(card.id, {
+        name: name.trim(),
+        expiresInDays: lifetimeDays(lifetime),
+        ...(narrow ? { rules: rulesOf(rules) } : {}),
+      });
+      setRevealed(answer);
+      setName("");
+      setRules([]);
+      setNarrow(false);
+      setTick((n) => n + 1);
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const revoke = async (token: ProxyToken) => {
+    setBusy(true);
+    setAlert(null);
+    try {
+      await tokens.revoke(card.id, token.memberId);
+      setTick((n) => n + 1);
+    } catch (error) {
+      setAlert(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="ep-group ep-tokens" role="group" aria-label="Issued proxy tokens">
+      <div className="ep-head">
+        <Icon name="token" />
+        <strong>Issued proxy tokens</strong>
+        <span className="grow" />
+        <GateTag gate={issueGate} />
+      </div>
+      <p className="muted">
+        A token calls this proxy from outside the mesh at <code>{joinProxyPath(card.id)}/&lt;path&gt;</code>.
+        Each one ends on its date and shows on the map as a Member with a Wire, so revoking or pausing works
+        as for any Wire.
+      </p>
+      {listGate.kind === "deny" ? (
+        <p className="muted">{gateSentence(listGate)} Only control on the card lists its tokens.</p>
+      ) : list.state.status === "loading" ? (
+        <p className="label">Loading tokens…</p>
+      ) : list.state.status === "failed" ? (
+        <p className="matrix-alert" role="alert">
+          Could not list the tokens: {list.state.message}{" "}
+          <Button size="sm" onClick={list.reload}>
+            Retry
+          </Button>
+        </p>
+      ) : list.state.data.length === 0 ? (
+        <p className="muted">No tokens yet.</p>
+      ) : (
+        <ul className="ep-token-list">
+          {list.state.data.map((token) => {
+            const active = token.active ?? (token.endsAt !== null && token.endsAt > now);
+            const statusLabel = active
+              ? "Active"
+              : token.endsAt === null
+                ? "Wire removed"
+                : token.endsAt <= now
+                  ? "Expired"
+                  : "Inactive";
+            return (
+              <li key={token.memberId} className={active ? "ep-token" : "ep-token expired"}>
+                <div className="ep-token-head">
+                  <strong>{token.name}</strong>
+                  <Tag tone={active ? "green" : "stone"}>{statusLabel}</Tag>
+                  {token.endsAt !== null && (
+                    <span className="muted">
+                      {active ? "ends" : "ended"} {dateOf(token.endsAt)}
+                    </span>
+                  )}
+                  <span className="grow" />
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy || revokeGate.kind === "deny"}
+                    aria-label={`Revoke ${token.name}`}
+                    onClick={() => void revoke(token)}
+                  >
+                    Revoke
+                  </Button>
+                </div>
+                <span className="muted mono">
+                  {token.rules === null
+                    ? proxyRules === null
+                      ? "Every route of the proxy"
+                      : `The proxy's rules: ${rulesLine(proxyRules)}`
+                    : rulesLine(token.rules)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {revealed !== null && (
+        <div className="ep-token-reveal" role="status" aria-label="New proxy token">
+          <div className="ep-token-head">
+            <Tag tone="coral">Shown once</Tag>
+            <strong>Copy the token now.</strong>
+          </div>
+          <p className="muted">
+            kitshn keeps only its check and never shows it again. It ends {dateOf(revealed.endsAt)}.
+          </p>
+          <span className="address">
+            <code className="mono clip">{revealed.token}</code>
+            <CopyButton text={revealed.token} label="Copy the proxy token" />
+          </span>
+          <span className="label">Example</span>
+          <span className="address">
+            <code className="mono clip">{tokenCurl(origin, card.id, revealed.token)}</code>
+            <CopyButton text={tokenCurl(origin, card.id, revealed.token)} label="Copy the example call" />
+          </span>
+          <Button size="sm" className="ep-add" onClick={() => setRevealed(null)}>
+            I copied it
+          </Button>
+        </div>
+      )}
+
+      {issueGate.kind !== "deny" && (
+        <form
+          className="ep-tokens"
+          aria-label="Issue a proxy token"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void issue();
+          }}
+        >
+          <Field
+            label="Token name"
+            value={name}
+            placeholder="CI on GitHub"
+            maxLength={80}
+            disabled={busy}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+          <div className="ep-row">
+            <span className="label">Lifetime</span>
+            <Segmented
+              label="Token lifetime"
+              options={LIFETIME_OPTIONS}
+              value={lifetime}
+              disabled={busy}
+              onChange={setLifetime}
+            />
+          </div>
+          <Switch
+            label="Allow only some routes"
+            checked={narrow}
+            disabled={busy}
+            onChange={(event) => {
+              const on = event.currentTarget.checked;
+              setNarrow(on);
+              if (on && rules.length === 0) setRules([{ methods: ["GET"], path: "" }]);
+            }}
+          />
+          {narrow &&
+            rules.map((rule, index) => (
+              <div className="ep-rule" key={index} role="group" aria-label={`Token rule ${index + 1}`}>
+                <Field
+                  label={`Token rule ${index + 1} path`}
+                  className="mono"
+                  value={rule.path}
+                  placeholder="/v1/messages"
+                  spellCheck={false}
+                  onChange={(event) => {
+                    const path = event.currentTarget.value;
+                    setRules((current) =>
+                      current.map((each, at) => (at === index ? { ...each, path } : each)),
+                    );
+                  }}
+                />
+                <div className="ep-chips" role="group" aria-label={`Token rule ${index + 1} methods`}>
+                  {PROXY_METHODS.map((method) => (
+                    <Checkbox
+                      key={method}
+                      label={<span className="mono">{method}</span>}
+                      checked={rule.methods.includes(method)}
+                      onChange={(event) => {
+                        const on = event.currentTarget.checked;
+                        setRules((current) =>
+                          current.map((each, at) =>
+                            at !== index
+                              ? each
+                              : {
+                                  ...each,
+                                  methods: on
+                                    ? [...each.methods, method]
+                                    : each.methods.filter((m) => m !== method),
+                                },
+                          ),
+                        );
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          {narrow && (
+            <Button
+              size="sm"
+              className="ep-add"
+              disabled={rules.length >= MAX_PROXY_RULES}
+              onClick={() => setRules((current) => [...current, { methods: ["GET"], path: "" }])}
+            >
+              <Icon name="plus" /> Add token rule
+            </Button>
+          )}
+          {narrow && rulesWrong !== undefined && rules.some((rule) => rule.path !== "") && (
+            <span className="field-error">{rulesWrong}</span>
+          )}
+          {narrow && (
+            <p className="muted">kitshn checks a call against both these rules and the rules of the proxy.</p>
+          )}
+          {alert !== null && (
+            <p className="matrix-alert" role="alert">
+              {alert}
+            </p>
+          )}
+          <div className="ep-actions">
+            <Button type="submit" variant="primary" disabled={!canIssue}>
+              {busy ? "Issuing…" : "Issue token"}
+            </Button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 }

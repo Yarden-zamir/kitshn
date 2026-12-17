@@ -11,7 +11,10 @@ import {
   type OpInput,
   type Member,
   effectiveAudience,
+  effectiveWires,
   isActive,
+  isRestrictedVerifier,
+  opPatternCovers,
   asTarget,
   roomTarget,
   PRIVATE_ROOM_ID,
@@ -35,7 +38,9 @@ import {
   MissingError,
   RunOnTargetSchema,
   canUsePasskey,
+  callerLeaves,
   cardTarget,
+  covers,
   evaluateAnswer,
   evaluateRule,
   leavesOf,
@@ -58,6 +63,7 @@ import { cardTitle, nameOf, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { isOAuth } from "./oauth-members.ts";
+import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
 
 /** A pending Ask expires after a day. */
@@ -179,6 +185,10 @@ const AskSpec = Schema.Struct({
           optional: Schema.Boolean,
         }),
       ),
+      /** Exact host-access settings that a Compose recipe asks for (`K-818`). */
+      hostAccess: Schema.optionalKey(Schema.Array(Schema.String)),
+      /** Proxy card IDs that a Compose recipe asks to link (`compose({ proxies })`). */
+      proxies: Schema.optionalKey(Schema.Array(Schema.String)),
       /**
        * An existing card that moves from `cf-worker` or `compose` to a site: its Room stays, no Wire is added, and the
        * approver sees the driver and place before and after, what kitshn retires, and the hostnames.
@@ -353,6 +363,8 @@ export interface AskPlaceChoice {
   readonly sets: readonly string[];
   readonly online: boolean;
   readonly canApprove: boolean;
+  /** Whether the connected daemon enforces the Compose containment guard (`K-818`, protocol 4.6). */
+  readonly composeGuard?: boolean;
 }
 
 /**
@@ -381,6 +393,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       if (!(error instanceof PluginError)) throw error;
       matches = [];
     }
+    const placeOp = (spec.deploy?.hostAccess?.length ?? 0) > 0 ? null : spec.op;
     choices = matches.map((place) => {
       const canApprove =
         options?.viewer === undefined
@@ -390,7 +403,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
               {
                 caller: options.viewer,
                 passkey: true,
-                requirements: [{ ...cardTarget(place.id), level: "control", op: spec.op }],
+                requirements: [{ ...cardTarget(place.id), level: "control", op: placeOp }],
               },
               now,
             ).verdict === "run";
@@ -401,6 +414,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         sets: [...place.sets],
         online: place.online,
         canApprove,
+        ...(place.composeGuard === undefined ? {} : { composeGuard: place.composeGuard }),
       };
     });
   }
@@ -514,6 +528,16 @@ function deployView(
       },
       now,
     ).verdict === "run";
+  const publicSpendOf = (cardId: CardId) =>
+    graph.cards.has(cardId) &&
+    effectiveWires(graph, cardTarget(cardId)).some(
+      (wire) =>
+        wire.who === EVERYONE_MEMBER_ID &&
+        isActive(wire, now) &&
+        wire.asks === null &&
+        (wire.level === "use" || wire.level === "control") &&
+        (wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, PROXY_CALL_OP))),
+    );
   return {
     roomId: deploy.roomId,
     roomName: graph.rooms.get(deploy.roomId as RoomId)?.name ?? deploy.roomId,
@@ -523,6 +547,40 @@ function deployView(
       asksName: wire.asks === null ? null : nameOf(graph, wire.asks),
     })),
     envSummary: deploy.envSummary,
+    ...(deploy.hostAccess !== undefined && deploy.hostAccess.length > 0
+      ? { hostAccess: deploy.hostAccess }
+      : {}),
+    ...(deploy.proxies !== undefined && deploy.proxies.length > 0
+      ? {
+          proxies: deploy.proxies.map((cardId) => {
+            const target = cardId as CardId;
+            const canSee = (() => {
+              if (viewer === undefined || !graph.cards.has(target)) return false;
+              const leaves = callerLeaves(graph, viewer);
+              const topNeed: Requirement = {
+                ...roomTarget(KITSHN_ROOM_ID),
+                level: "control",
+                op: "state.read",
+              };
+              if (
+                effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants.some(
+                  (grant) => leaves.has(grant.leafId) && grant.asks === null && covers(grant, topNeed, true),
+                )
+              )
+                return true;
+              return effectiveAudience(graph, cardTarget(target), now).grants.some((grant) =>
+                leaves.has(grant.leafId),
+              );
+            })();
+            const card = canSee ? graph.cards.get(target) : undefined;
+            return {
+              cardId,
+              name: card ? cardTitle(card) : cardId,
+              publicSpend: canSee ? publicSpendOf(target) : false,
+            };
+          }),
+        }
+      : {}),
     transition:
       deploy.transition === undefined
         ? null
@@ -544,7 +602,10 @@ function deployView(
       : [],
     members: approver
       ? [...graph.members.values()]
-          .filter((member) => !isOAuth(member))
+          .filter(
+            (member) =>
+              !isOAuth(member) && !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)),
+          )
           .map((member) => ({
             id: member.id,
             name: nameOf(graph, member.id),

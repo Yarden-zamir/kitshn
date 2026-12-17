@@ -361,8 +361,19 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "site.configure":
     case "proxy.configure":
+    case "accounts.configure":
     case "actions.configure":
       if (parts.length === 2) return [`Configured ${op.split(".")[0]} on `, cardPart(parts[1]!)];
+      break;
+    case "proxy.issue_token":
+    case "proxy.revoke_token":
+      if (parts.length >= 3)
+        return [
+          op === "proxy.issue_token"
+            ? `Issued proxy token ${parts.slice(2).join(" ")} on `
+            : `Revoked proxy token ${parts.slice(2).join(" ")} on `,
+          cardPart(parts[1]!),
+        ];
       break;
     case "card.set_data":
       if (parts.length >= 2) {
@@ -375,6 +386,9 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "place.set_ingress":
       if (parts.length === 3) return ["Set ingress of ", cardPart(parts[1]!), ` to ${parts[2]}`];
+      break;
+    case "place.set_mesh":
+      if (parts.length === 3) return ["Set loopback mesh of ", cardPart(parts[1]!), ` to ${parts[2]}`];
       break;
     case "organize.createRoomAndMove":
       if (parts.length === 4)

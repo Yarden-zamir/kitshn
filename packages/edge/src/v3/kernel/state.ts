@@ -2,6 +2,7 @@
 import {
   KITSHN_ROOM_ID,
   type CardHealth,
+  type CardIssue,
   type SiteReleaseState,
   callerLeaves,
   childrenOf,
@@ -11,6 +12,7 @@ import {
   fillKeyRefs,
   hasFullControl,
   isJsonObject,
+  isMachineCard,
   leavesOf,
   opPatternCovers,
   secretReadOp,
@@ -24,6 +26,7 @@ import {
   type Member,
   type MemberId,
   type PauseMode,
+  type PlaceLive,
   type Requirement,
   type Room,
   type Target,
@@ -37,7 +40,7 @@ import { pauseModeOf } from "./op.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { cardAlertsOf } from "./expiry.ts";
-import { cardHealthOf } from "./stats.ts";
+import { cardHealthOf, cardIssuesOf } from "./stats.ts";
 
 /**
  * What the map draws for one viewer: the whole graph for a reader of the whole map, else the part that the viewer reaches. It never
@@ -72,6 +75,16 @@ export interface V3State {
   readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
   /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
+  /**
+   * The cards in `cards` with an active issue that a plugin of their machine reported (`card-issue`, stats.ts), such as
+   * an account slot that needs sign-in. A missing card has none. Optional: a Worker before protocol 4.6 sends none.
+   */
+  readonly cardIssues?: Readonly<Record<string, readonly CardIssue[]>>;
+  /**
+   * The live states of the online machines in `cards`, from the connected daemon sockets (no SQLite read). Optional: a
+   * Worker before protocol 4.6 sends none.
+   */
+  readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
   /**
    * The cards in `cards` with keys that expire soon or expired, or with failing Actions (expiry.ts). Counted from the
    * card as this viewer sees it, so a key that the viewer may not name never counts. A missing card has none.
@@ -281,7 +294,13 @@ export function visibleReleases(
   return Object.fromEntries(summaries);
 }
 
-export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
+export function readState(
+  sql: SqlStorage,
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+  liveOf?: (placeId: CardId) => PlaceLive | null,
+): V3State {
   const grants = topRoomGrants(graph, viewer, READ_MAP, now);
   const admin = grants.length > 0;
   const { rooms, cards, wires, members } = admin
@@ -303,6 +322,14 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
       if (body !== null) uiLayout[scope] = body;
     }
   const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now));
+  const liveMachines: Record<string, PlaceLive> = {};
+  if (liveOf !== undefined) {
+    for (const card of shownCards) {
+      if (!isMachineCard(card)) continue;
+      const live = liveOf(card.id);
+      if (live !== null) liveMachines[card.id] = live;
+    }
+  }
   const reserved = new Set(
     sql
       .exec<{ card_id: CardId }>("SELECT card_id FROM site_heads WHERE revision=''")
@@ -334,6 +361,8 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
       grants.some((grant) => hasFullControl(grant) && !grant.needsPasskey),
     ),
     cardHealth: cardHealthOf(sql, graph, cards),
+    cardIssues: cardIssuesOf(sql, graph, cards),
+    liveMachines,
     cardAlerts: cardAlertsOf(sql, shownCards, now),
   };
 }

@@ -89,6 +89,7 @@ export default defineApps(({ repo }) => {
 - Keep secret values out of recipes. For each `env` key, kitshn checks `from`, bound stores, `<cardId>-secrets` or `<cardId>-values`, the `KITSHN_<KEY>` GitHub parameter, then the default. A secret has no default. `preview: "override"` requires a separate preview value. `preview: false` excludes the secret.
 - Name each required key in the Compose service, for example `environment: [DB_PASSWORD]`. Workers receive secrets as secret bindings.
 - Mount `${KITSHN_SOCKET_DIR}` and serve HTTP on `default.sock` there, or set `port` in the recipe. With `strategy: "blue-green"` and a port, listen on `${KITSHN_PORT}`. Both slots share named volumes. Avoid a fixed `container_name`.
+- Compose apps run contained by default: host mounts, devices, `privileged`, `network_mode: host`, `ports`, `cap_add`, and other host-escape settings are refused unless declared explicitly in `hostAccess` and approved by a Member with full `control` on the machine. Compose `env` also blocks host-execution and Docker CLI variables (`PATH`, `HOME`, `SHELL`, `SHELLOPTS`, `PS4`, `DOCKER_*`, `COMPOSE_*`, `BUILDX_*`, `BUILDKIT_*`, `LD_*`, `DYLD_*`, `XDG_*`, `SSH_*`, `GIT_*` except harmless metadata such as `GIT_SHA`/`GIT_COMMIT`/`GIT_BRANCH`/`GIT_TAG`/`GIT_REF`, `NODE_OPTIONS`, and Windows execution vars), while allowing ordinary runtime variables such as `NODE_ENV`, `PYTHONUNBUFFERED`, `GIT_SHA`, `HTTP_PROXY`, `NO_PROXY`, `TMPDIR`, and `SSL_CERT_FILE` (if an app needs another `GIT_*` key, name it without the `GIT_` prefix in the recipe and map it inside Compose `environment:`). Link API [proxy cards](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/proxies.md) with `proxies: { alias: "card-id" }` so containers receive `KITSHN_MESH_PROXY_<ALIAS>` (works on Linux, macOS, and Windows) without seeing upstream keys.
 - For a Compose backup, declare `backup: { service: "app", dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] }`. Confirm that the administrator enabled backups and verify the result with `backup.list`.
 
 ### Check before you deploy
@@ -860,10 +861,12 @@ kitshn op deliveries.replay '{"deliveryId":"<id>"}'
 
 ### Configure a proxy from the CLI
 
+`card.create` makes an empty proxy card: its `proxy` config is `{}`. Only `proxy.configure` writes the base URL and the key, because only it checks that you may read the key. A proxy card has no machine placement, so leave out `placeId`.
+
 Keep the key on the proxy card itself. After `card.create`, replace `<cardId>` with the id from the response.
 
 ```sh
-kitshn op card.create '{"name":"Anthropic API","roomId":"<roomId>","placeId":null,"capabilities":{"proxy":{"baseUrl":"https://api.anthropic.com"}}}'
+kitshn op card.create '{"name":"Anthropic API","roomId":"<roomId>","capabilities":{"proxy":{}}}'
 printf %s "$ANTHROPIC_API_KEY" | kitshn vault set '<cardId>' ANTHROPIC_API_KEY
 kitshn op proxy.configure '{
   "cardId": "<cardId>",
@@ -878,7 +881,7 @@ kitshn op proxy.configure '{
 
 To read the key from a shared vault card instead, add `"vaultId": "<vault cardId>"` next to `proxy`: kitshn links the proxy to that card with `uses`.
 
-`proxy.configure` needs `control` on the proxy card and `secrets.read.<KEY>` (or full `control`) on the card that holds the key. Leave out `auth` for an API with no key, and leave out `methods` to allow `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`.
+`proxy.configure` needs `control` on the proxy card and `secrets.read.<KEY>` (or full `control`) on the card that holds each key. Leave out `auth` for an API with no key, and leave out `methods` to allow `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE`.
 
 ### Give access
 
@@ -888,23 +891,96 @@ To read the key from a shared vault card instead, add `"vaultId": "<vault cardId
 
 ### Call it from a Compose container
 
-Each Compose container gets `$KITSHN_MESH_SOCKET` at `/run/kitshn/mesh.sock`. Name up to ten proxy card ids.
+Name up to ten proxy cards in `proxies`, as a list or as a map from an alias to a card id:
 
 ```ts
 import { compose, defineApp } from "kitshn";
 
+// Call each proxy by its slug or card id.
 export default defineApp(compose({ proxies: ["card-7f3a1b"] }));
 ```
 
-Each deploy replaces the app’s proxy links (`uses`). The deployer and machine both need `use` with `proxy.call` without an approval or passkey. Previews get no proxies. A proxy card reserves `uses` for its vault.
+With a map, each alias also gets its own variable, `KITSHN_MESH_PROXY_<ALIAS>`:
 
-Call a linked proxy by slug or card id in the path or Host header.
+```ts
+export default defineApp(compose({ proxies: { anthropic: "card-7f3a1b", openai: "card-9c2d4e" } }));
+```
+
+An alias starts with a letter and uses letters, digits and `_`. Two aliases may not differ only in case. `kitshn check` lists each proxy and its variable.
+
+Each container gets these variables:
+
+| Variable | What it is |
+| --- | --- |
+| `KITSHN_MESH_URL` | An HTTP base URL. Call a proxy at `$KITSHN_MESH_URL/<slug or card id>/<path>`. |
+| `KITSHN_MESH_PROXY_<ALIAS>` | The base URL of one proxy of a map, such as `KITSHN_MESH_PROXY_ANTHROPIC`. |
+| `KITSHN_MESH_SOCKET` | The Unix socket `/run/kitshn/mesh.sock`, for proxies and [app events](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/events.md#signals-from-a-compose-app). |
 
 ```sh
-curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/anthropic-api-7f3a1b/v1/messages \
-  -H "content-type: application/json" -d @request.json
-curl --unix-socket "$KITSHN_MESH_SOCKET" http://anthropic-api-7f3a1b.kitshn.localhost/v1/messages \
+curl "$KITSHN_MESH_PROXY_ANTHROPIC/v1/messages" \
   -H "content-type: application/json" -d @request.json
 ```
 
-Send [app events](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/events.md#signals-from-a-compose-app) without secrets via `POST /_kitshn/event` on the same socket, even without a proxy. `GET /` lists available proxies. Missing links or access give `403` on the next call. Docker Desktop on macOS or Windows can block Unix sockets.
+Each deploy replaces the app’s proxy links (`uses`). The deployer and the machine both need `use` with `proxy.call` without an approval or passkey. Previews get no proxies. A proxy card reserves `uses` for its vault.
+
+## [Managed local accounts](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/accounts.md)
+
+### Configure account slots
+
+Add the `accounts` capability to a card placed on a machine that runs its manager plugin (`external:<plugin>`), then configure its slots with `accounts.configure`:
+
+```sh
+kitshn op accounts.configure '{
+  "cardId": "<cardId>",
+  "accounts": {
+    "slots": [
+      { "id": "claude", "provider": "anthropic", "label": "Claude Max", "required": true },
+      { "id": "codex", "provider": "openai", "label": "ChatGPT Pro", "staleAfterDays": 30 }
+    ],
+    "loginOp": "claude-accounts.login",
+    "authOrigins": ["https://claude.ai", "https://auth.openai.com"]
+  }
+}'
+```
+
+- `loginOp` names the `<plugin>.<op>` Session op of the paired `external:<plugin>` capability on the same card. Leaving it out disables remote sign-in and logout.
+- `authOrigins` lists the exact `https://` origins the map may open as clickable sign-in links during guided login. When the plugin manifest declares `authOrigins`, every configured origin must be a subset of the manifest list.
+
+### Grant slot access
+
+Grant a local machine subject or group access to one slot with a `use` Wire on the accounts card naming `ops: ["accounts.use.<slotId>"]`.
+
+- `accounts.use.<slotId>` is a Wire-only op: it is never callable through `/op` or `/mcp`.
+- The daemon projects `accounts.use.<slotId>` grants into `clientGrants` for the card's leased policy so local checks cost zero Worker requests and fail closed during Pause or lease expiry.
+- Only machine-scoped place leaves (`<placeId>/<plugin>:<subject>`) and deterministic plugin group sets (`grp-*`) receive local `accounts.use.<slotId>` grants. Removing a leaf from a wired `grp-*` set puts that leaf in `excluded`, so the daemon refuses it locally without needing a Worker round trip.
+
+### Checking an attested caller (`check`)
+
+A calling plugin requests an audience-bound attestation from the daemon with `{"type":"attest","subject":"...","group":"...","aud":"accounts:<cardId>"}`. The manager plugin verifies it locally against the daemon's lease:
+
+```json
+{"type":"check","id":"c1","cardId":"<cardId>","level":"use","op":"accounts.use.<slotId>","attest":"<token>"}
+```
+
+- The daemon verifies the attestation signature, requires `aud === "accounts:<cardId>"`, checks the leased `clientGrants` (respecting `paused`, `endsAt`, and group `excluded` lists), and answers without calling the Worker.
+- Both `plugins.sock` `forward` and the Worker `/op`, `/mcp`, `/proxy/*` routes refuse any attestation carrying `aud`, so a manager plugin cannot replay a caller's attestation against kitshn.
+
+### Reporting card issues (`card-issue`)
+
+A plugin reports active issues for a card with its capability on `plugins.sock`:
+
+```json
+{
+  "type": "card-issue",
+  "id": "i1",
+  "cardId": "<cardId>",
+  "issues": [
+    {"kind": "accounts.logged_out", "severity": "warning", "slotId": "codex", "since": 1700000000000}
+  ]
+}
+```
+
+- Allowed kinds are `accounts.logged_out`, `accounts.expiring`, `accounts.stale`, `accounts.error` (when the card holds `accounts`), and `<plugin>.<kind>` entries declared in the plugin's `register` manifest (`issues`).
+- Send `"issues": []` to clear all issues reported by this plugin for the card. Closing the plugin socket clears its reported issues automatically.
+- Transient warnings (`accounts.expiring`, `accounts.error` with severity `warning`) wait 15 minutes from daemon first-seen before showing or pushing. `accounts.logged_out` and `critical` issues show and push immediately.
+- Viewers can ignore an issue kind globally (`<kind>`) or per card (`<kind>@<cardId>`) via `/api/notifications/mute`. Ignoring hides the issue from Health and push notifications without weakening enforcement.

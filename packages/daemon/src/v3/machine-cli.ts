@@ -364,6 +364,7 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
             `plugins  ${daemon.plugins.map((plugin) => `${plugin.plugin} ${plugin.version}${plugin.external ? " (external)" : ""}`).join(", ")}`,
             `cards    ${daemon.grantsCount}`,
             ...(daemon.mesh === undefined ? [] : [`mesh     ${meshLine(daemon.mesh)}`]),
+            ...statusContainmentLines(daemon),
           ]),
     ].join("\n"),
   );
@@ -372,9 +373,40 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
 
 /** The `mesh` line of `status`. */
 export function meshLine(mesh: NonNullable<LocalStatus["mesh"]>): string {
-  if (mesh.port === null) return "off (KITSHN_MESH_PORT=off, or the port was taken: see the daemon log)";
+  if (mesh.port === null) return "off (KITSHN_MESH_PORT=off, or turned off on the map)";
   const count = mesh.routes.length;
   return `http://<card>.kitshn.localhost:${mesh.port} (${count} ${count === 1 ? "card" : "cards"}; kitshn mesh lists them)`;
+}
+
+/** Lightweight zero-effect containment lines for `kitshn status` and `kitshn mesh` (matches remote.ts). */
+function statusContainmentLines(daemon: Pick<LocalStatus, "protocol" | "mesh" | "composeGuard">): string[] {
+  const [major = 0, minor = 0] = daemon.protocol.split(".").map(Number);
+  if (!(major > 4 || (major === 4 && minor >= 6)))
+    return [
+      `compose  unguarded: daemon protocol ${daemon.protocol} runs any Compose file that a deploy sends. Update the daemon.`,
+    ];
+  const lines: string[] = [];
+  const mode = daemon.mesh?.mode;
+  if (mode !== undefined)
+    lines.push(
+      `mesh map ${mode === "off" ? "off (turned off on the map or by KITSHN_MESH_PORT=off)" : "loopback"}`,
+    );
+  const uid = daemon.mesh?.uidCheck;
+  if (uid === "enforced")
+    lines.push(
+      "users    Blocks other OS users. Processes of this OS user, and containers that run as it, still reach the mesh (K-1702).",
+    );
+  else if (uid === "unsupported")
+    lines.push(
+      "users    Other OS users not checked: any local user reaches the mesh with this machine's token. Turn the mesh off on a shared machine.",
+    );
+  if (daemon.composeGuard !== undefined)
+    lines.push(
+      daemon.composeGuard
+        ? "compose  guarded: a risky Compose setting runs only when the machine owner allowed it exactly (hostAccess)"
+        : "compose  unguarded: this daemon runs any Compose file that a deploy sends",
+    );
+  return lines;
 }
 
 /** `kitshn mesh`: the URL of each peer card on the loopback mesh. Exits 1 when no daemon answers or the mesh is off. */
@@ -402,6 +434,7 @@ async function mesh(config: DaemonConfig, json: boolean, io: MachineIo): Promise
     io.out(
       `${route.url.padEnd(width)}  →  ${route.address} (${route.cardId}${route.ambiguous ? `; ${route.slug} names more than one card` : ""})`,
     );
+  for (const line of statusContainmentLines(daemon)) io.out(line);
   return 0;
 }
 

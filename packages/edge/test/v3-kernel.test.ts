@@ -3940,8 +3940,10 @@ describe("demo seed and /api/state", () => {
       [
         "cardAlerts",
         "cardHealth",
+        "cardIssues",
         "cards",
         "connections",
+        "liveMachines",
         "memberEdges",
         "members",
         "admin",
@@ -6154,6 +6156,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "release",
       "device",
       "proxy",
+      "accounts",
       "clipboard",
       "actions",
       "backup",
@@ -6161,7 +6164,12 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     expect(byName.get("proxy")).toMatchObject({
       enabled: true,
       looks: ["proxy"],
-      ops: [{ name: "proxy.configure", level: "control", mode: "call" }],
+      ops: [
+        { name: "proxy.configure", level: "control", mode: "call" },
+        { name: "proxy.issue_token", level: "control", mode: "call" },
+        { name: "proxy.revoke_token", level: "control", mode: "call" },
+        { name: "proxy.list_tokens", level: "control", mode: "call" },
+      ],
     });
     // Backups are off here, so their ops are unknown, and a call says how to turn them on (K-1815).
     expect(byName.get("backup")).toMatchObject({ enabled: false, ops: [] });

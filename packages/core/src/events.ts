@@ -203,6 +203,35 @@ export const BUILT_IN_EVENTS = {
     publishedBy: "kernel",
     namesKey: true,
   }),
+  "accounts.logged_out": defineEvent({
+    payload: Schema.Struct({ cardId: CardId, slotId: Text, provider: Text }),
+    level: "control",
+    version: 1,
+    description: "A managed account slot on the card lost its login and needs sign-in.",
+    publishedBy: "place",
+  }),
+  "accounts.stale": defineEvent({
+    payload: Schema.Struct({ cardId: CardId, slotId: Text, provider: Text }),
+    level: "control",
+    version: 1,
+    description:
+      "A managed account slot on the card passed its stale threshold without a successful refresh.",
+    publishedBy: "place",
+  }),
+  "accounts.expiring": defineEvent({
+    payload: Schema.Struct({ cardId: CardId, slotId: Text, provider: Text, expiresAt: Schema.NullOr(Time) }),
+    level: "control",
+    version: 1,
+    description: "A managed account slot's refresh session is approaching expiry.",
+    publishedBy: "place",
+  }),
+  "accounts.ready": defineEvent({
+    payload: Schema.Struct({ cardId: CardId, slotId: Text, provider: Text }),
+    level: "control",
+    version: 1,
+    description: "A managed account slot on the card signed in or recovered.",
+    publishedBy: "place",
+  }),
 };
 
 type BuiltInEvents = typeof BUILT_IN_EVENTS;

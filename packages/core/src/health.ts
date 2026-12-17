@@ -1,6 +1,8 @@
 // The health of a Compose card and the shapes of machine metrics (docs/v3/architecture.md section 4). Pure, so the
 // daemon, the Worker and the UI share one list of states and one ranking.
 
+import type { PlaceMeshMode } from "./card.ts";
+
 /** Every health of a Compose card, worst first. The daemon reports the worst state of any of its containers. */
 export const CARD_HEALTH_STATES = [
   "oom-killed",
@@ -30,6 +32,96 @@ export interface CardHealth {
   readonly exitCode: number | null;
 }
 
+/** Severity of a Health issue or a plugin-reported `card-issue`. */
+export const ISSUE_SEVERITIES = ["critical", "warning"] as const;
+export type IssueSeverity = (typeof ISSUE_SEVERITIES)[number];
+
+/** Built-in Health issue kinds, shared across core, Worker (`notify_mutes`), daemon and Health UI. */
+export const BUILT_IN_ISSUE_KINDS = [
+  "machine_offline",
+  "machine_session",
+  "machine_ssh",
+  "machine_unguarded",
+  "app_health",
+  "key_expired",
+  "key_expiring",
+  "wire_expiring",
+  "action_failing",
+  "job_failed",
+  "pr_waiting",
+  "pause_active",
+  "plugin_unregistered",
+  "mixed_host_loopback",
+  "server_mesh_unchecked",
+  "proxy_backend_bypass",
+  "public_proxy_spend",
+  "accounts.logged_out",
+  "accounts.stale",
+  "accounts.expiring",
+  "accounts.error",
+  "wire_public",
+  "cloudflare_problem",
+  "runtime_unconfigured",
+  "reconcile_off",
+  "edge_plugin_off",
+  "daemon_legacy",
+] as const;
+export type BuiltInIssueKind = (typeof BUILT_IN_ISSUE_KINDS)[number];
+
+/** Any built-in kind or a namespaced plugin kind (`<plugin>.<kind>`). */
+export const ISSUE_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,39}(?:\.[a-z][a-z0-9_-]{0,39})?$/;
+export const CARD_ISSUE_MAX_PER_CARD = 8;
+export const CARD_ISSUE_DETAIL_MAX = 200;
+
+/**
+ * One active issue reported for a card by a built-in manager or external plugin (`card-issue` / `card-issue-sync`),
+ * stored in `plugin_kv` under kind `card-issue`.
+ */
+export interface CardIssue {
+  readonly kind: string;
+  readonly severity: IssueSeverity;
+  readonly slotId?: string | null;
+  readonly since: number;
+  readonly expiresAt?: number | null;
+  readonly detail?: string | null;
+}
+
+/** Build a viewer mute key for Health ignoring: global (`<kind>`) or per-card (`<kind>@<cardId>`). */
+export const issueMuteKey = (kind: string, cardId?: string | null): string =>
+  cardId ? `${kind}@${cardId}` : kind;
+
+/** Parse a stored mute key into `{ kind, cardId }`, or null for malformed input. */
+export function parseIssueMuteKey(
+  key: string,
+): { readonly kind: string; readonly cardId: string | null } | null {
+  const at = key.indexOf("@");
+  if (at < 0) return ISSUE_KIND_PATTERN.test(key) ? { kind: key, cardId: null } : null;
+  if (key.indexOf("@", at + 1) >= 0) return null;
+  const kind = key.slice(0, at);
+  const cardId = key.slice(at + 1);
+  if (!ISSUE_KIND_PATTERN.test(kind) || cardId.length < 1 || cardId.length > 160 || /\s/.test(cardId))
+    return null;
+  return { kind, cardId };
+}
+
+/** True when a viewer mute map suppresses `(kind, cardId)` globally or for that specific card at `now`. */
+export function isIssueMuted(
+  mutes: Readonly<Record<string, number | "forever" | undefined>>,
+  kind: string,
+  cardId: string | null,
+  now: number,
+): boolean {
+  const active = (until: number | "forever" | undefined) =>
+    until === "forever" || (typeof until === "number" && until > now);
+  if (active(mutes[kind])) return true;
+  if (cardId !== null && active(mutes[issueMuteKey(kind, cardId)])) return true;
+  return false;
+}
+
+/** Whether Linux `/proc/net/tcp[6]` peer-UID checking is enforced on a machine's loopback mesh (`K-701`). */
+export const UID_CHECK_MODES = ["enforced", "unsupported", "off"] as const;
+export type UidCheckMode = (typeof UID_CHECK_MODES)[number];
+
 /** The windows of `compose.stats` and `place.stats`. */
 export const STATS_WINDOWS = { "1h": 3_600_000, "6h": 21_600_000, "24h": 86_400_000 } as const;
 export type StatsWindow = keyof typeof STATS_WINDOWS;
@@ -44,9 +136,9 @@ export const PREVIEW_LIMIT_MODES = ["systemd", "cgroupfs", "compose-divided"] as
 export type PreviewLimitMode = (typeof PREVIEW_LIMIT_MODES)[number];
 
 /**
- * The live state of a joined machine that a map tab hears through `place.status` while its daemon is connected: the
- * daemon version and OS, the plugins it runs, and whether the installed SSH CA file matches kitshn’s. `sshReady`
- * is null when the daemon tells nothing of SSH (an older daemon). Not part of `/api/state`.
+ * The live state of a joined machine that a map tab reads from `/api/state` (`liveMachines`) and hears through
+ * `place.status` while its daemon is connected: the daemon version and OS, the plugins it runs, whether the installed
+ * SSH CA file matches kitshn’s, and the effective containment states (protocol 4.6+).
  */
 export interface PlaceLive {
   readonly connection?: import("./connectivity.ts").MachineConnection;
@@ -54,4 +146,8 @@ export interface PlaceLive {
   readonly os: string;
   readonly plugins: readonly string[];
   readonly sshReady: boolean | null;
+  readonly protocol?: string;
+  readonly mesh?: PlaceMeshMode;
+  readonly uidCheck?: UidCheckMode;
+  readonly composeGuard?: boolean;
 }

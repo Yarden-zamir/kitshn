@@ -8,7 +8,15 @@
 //    and connects again.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
-import type { CardHealth, CardId, DaemonGrants, JobId } from "@kitshn/core/client";
+import type {
+  CardHealth,
+  CardId,
+  CardIssue,
+  DaemonGrants,
+  JobId,
+  PlaceMeshMode,
+  UidCheckMode,
+} from "@kitshn/core/client";
 import type { MachinePolicy } from "./policy.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -37,6 +45,7 @@ import {
   type JobCommand,
   type StateScope,
   V3_PROTOCOL,
+  speaksContainment,
   speaksDrops,
   speaksEvents,
   speaksPolicy,
@@ -260,6 +269,17 @@ export interface ConnectionDeps {
   };
   /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
   readonly drops?: { ready(): void };
+  /** Protocol 4.6: active plugin-reported card issues for `card-issue-sync` on reconnect; null skips syncing during startup grace. */
+  readonly cardIssues?: () => Readonly<Record<CardId, readonly CardIssue[]>> | null;
+  /**
+   * Protocol 4.6: the effective containment of this machine for `status`: the loopback mesh after `KITSHN_MESH_PORT`,
+   * its OS-user check (K-701), and whether Compose deploys run the guard (K-818). Missing: `status` names none.
+   */
+  readonly containment?: () => {
+    readonly mesh: PlaceMeshMode;
+    readonly uidCheck: UidCheckMode;
+    readonly composeGuard: boolean;
+  };
   /** The `docker` and `gpu` facts for `status`; null before the first probe ends, so `status` names none. */
   readonly facts?: () => { readonly docker: boolean; readonly gpu: boolean } | null;
   /** Protocol 4.3: the `events` message (subscribed types and offline triggers). Missing: the daemon ignores it. */
@@ -418,6 +438,8 @@ export class Connection {
   #retryReportsAt = 0;
   /** The Worker of this connection reads `card-health` (protocol 4.1). */
   #workerStats = false;
+  /** The Worker of this connection reads `card-issue` / `card-issue-sync` (protocol 4.6). */
+  #workerContainment = false;
   /** A keepalive ping went out and nothing came back since. */
   #awaitingPong = false;
   readonly #unsubscribe: () => void;
@@ -473,10 +495,11 @@ export class Connection {
         : { sessionProblem: this.deps.sessionProblem() }),
       ...(sshProblem === undefined ? {} : { sshProblem }),
       ...(facts === null ? {} : { facts: { docker: facts.docker, gpu: facts.gpu } }),
+      ...(this.deps.containment === undefined ? {} : this.deps.containment()),
     });
   }
 
-  /** Sends `status` again, after `sessionProblem`, `sshProblem` or a fact changed. */
+  /** Sends `status` again, after `sessionProblem`, `sshProblem`, a fact or the containment changed. */
   refreshStatus() {
     if (this.#phase === "accepted") this.#sendStatus();
   }
@@ -531,6 +554,7 @@ export class Connection {
       this.#workerPings = Number(message.protocol.split(".")[0]) >= 4;
       this.#reportsTunnel = speaksTunnel(message.protocol);
       this.#workerStats = speaksStats(message.protocol);
+      this.#workerContainment = speaksContainment(message.protocol);
       this.#leased = speaksPolicy(message.protocol);
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
       this.#retryReportsAt = this.#refreshAt;
@@ -548,6 +572,11 @@ export class Connection {
       // Healthy cards are left out, so a reconnect of a healthy machine sends an empty map and the Worker writes nothing.
       if (this.#workerStats && this.deps.metrics !== undefined)
         this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
+      // Protocol 4.6: sync active plugin-reported card issues; identical syncs cost 0 DO writes.
+      if (this.#workerContainment && this.deps.cardIssues !== undefined) {
+        const cards = this.deps.cardIssues();
+        if (cards !== null) this.#send({ type: "card-issue-sync", cards });
+      }
       // An older Worker serves no `/connect/drops`, so the daemon asks only a Worker of 4.2.
       if (speaksDrops(message.protocol)) this.deps.drops?.ready();
       // A Worker before 4.3 has no deliveries.
@@ -825,6 +854,18 @@ export class Connection {
   cardHealth(cardId: CardId, health: CardHealth | null) {
     if (this.#phase !== "accepted" || !this.#workerStats) return;
     this.#send({ type: "card-health", cardId, health });
+  }
+
+  /** Protocol 4.6: active issues of a card changed (empty clears). A Worker before 4.6 gets nothing. */
+  cardIssue(cardId: CardId, issues: readonly CardIssue[]) {
+    if (this.#phase !== "accepted" || !this.#workerContainment) return;
+    this.#send({ type: "card-issue", cardId, issues });
+  }
+
+  /** Protocol 4.6: sync every card's active issues (used after the startup grace window elapses). */
+  cardIssueSync(cards: Readonly<Record<CardId, readonly CardIssue[]>>) {
+    if (this.#phase !== "accepted" || !this.#workerContainment) return;
+    this.#send({ type: "card-issue-sync", cards });
   }
 
   cardStatus(cardId: CardId, status: "online" | "offline") {

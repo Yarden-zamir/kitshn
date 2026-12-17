@@ -69,6 +69,8 @@ export interface PlaceChoice {
   readonly online: boolean;
   /** The viewer may approve a deploy to this machine. */
   readonly canApprove: boolean;
+  /** Whether the connected daemon enforces the Compose containment guard (`K-818`, protocol 4.6). */
+  readonly composeGuard?: boolean | null;
 }
 
 /** One Wire that a first deploy suggests (`SuggestedWireView` of packages/edge/src/v3/kernel/suggest.ts). */
@@ -119,6 +121,14 @@ export interface DeployPart {
     readonly key: string;
     readonly kind: "secret" | "value" | "literal";
     readonly optional: boolean;
+  }[];
+  /** Exact Compose host-access settings that the recipe asks for (`K-818`). */
+  readonly hostAccess?: readonly string[];
+  /** Linked API proxies that the recipe calls (`compose({ proxies })`). */
+  readonly proxies?: readonly {
+    readonly cardId: string;
+    readonly name: string;
+    readonly publicSpend: boolean;
   }[];
   readonly approvedWires?: readonly ApprovedWire[] | null;
   readonly approvedRoom: ApprovedRoom | null;

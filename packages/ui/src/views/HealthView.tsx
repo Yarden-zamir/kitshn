@@ -11,9 +11,27 @@ import { Dot } from "../primitives/Dot.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { GateTag } from "../rooms/ActionGate.tsx";
 import { CardChip, type EntityNav } from "../rooms/EntityText.tsx";
+import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, type GateOptions } from "../rooms/impact.ts";
 import type { RoomsSnapshot } from "../rooms/source.ts";
-import { AREA_LABEL, HEALTH_AREAS, healthIssues, type Fix, type HealthArea, type Issue } from "./health.ts";
+import { MenuButton } from "../viewers/MenuButton.tsx";
+import {
+  AREA_LABEL,
+  HEALTH_AREAS,
+  activeRules,
+  healthIssues,
+  issueMutesFor,
+  kindLabel,
+  rulesHiding,
+  splitIssues,
+  type Fix,
+  type HealthArea,
+  type Issue,
+  type IssueMutes,
+  type MuteRule,
+  type MuteUntil,
+} from "./health.ts";
+import "./health.css";
 import { Responsible } from "./Responsible.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
 
@@ -53,16 +71,22 @@ export function HealthView(props: HealthViewProps) {
     liveTick,
   );
   const runs = useLoad<readonly WaitingRun[]>(panels.waitingRuns, key, systemTick);
+  const mutesSource = issueMutesFor(panels);
+  const mutes = useLoad<IssueMutes>(mutesSource.read, key, systemTick);
+  /** The mutes that this tab changed since the last read: null ends one. The next read agrees with them. */
+  const [muted, setMuted] = useState<Readonly<Record<string, MuteUntil | null>>>({});
+  const [showIgnored, setShowIgnored] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [allowed, setAllowed] = useState<ReadonlySet<string>>(new Set());
 
   const data = <T,>(load: Load<T>, fallback: T): T => (load.status === "ready" ? load.data : fallback);
-  const issues = healthIssues({
+  const all = healthIssues({
     graph,
     now,
     pauseMode: snapshot.pauseMode,
     cardHealth: snapshot.cardHealth,
     cardAlerts: snapshot.cardAlerts,
+    cardIssues: snapshot.cardIssues,
     connections: snapshot.connections,
     liveMachines: snapshot.liveMachines,
     machines: admin ? data(machines.state, null) : null,
@@ -70,12 +94,21 @@ export function HealthView(props: HealthViewProps) {
     failures: data(failures.state, []),
     waitingRuns: data(runs.state, []).filter((run) => !allowed.has(run.runId)),
   });
+  // A failed read of the mutes hides nothing: every issue shows, and the gap says why.
+  const viewerMutes: IssueMutes = Object.fromEntries(
+    Object.entries({ ...data(mutes.state, {}), ...muted }).filter(
+      (entry): entry is [string, MuteUntil] => entry[1] !== null,
+    ),
+  );
+  const { visible: issues, ignored } = splitIssues(all, viewerMutes, now);
+  const rules = activeRules(viewerMutes, now);
   /** The reads that failed: their areas may miss issues, and the view says which. */
   const checks = [
     ["Machines", machines],
     ["System diagnostics", diagnostics],
     ["Failed jobs", failures],
     ["Waiting runs", runs],
+    ["Ignored issues", mutes],
   ] as const;
   const gaps = checks.flatMap(([name, { state }]) =>
     state.status === "failed" ? [name + ": " + state.message] : [],
@@ -94,6 +127,41 @@ export function HealthView(props: HealthViewProps) {
     }
   };
   const critical = issues.filter((issue) => issue.severity === "critical").length;
+
+  /** Mutes or unmutes keys one by one; each lands at once, and a refusal says which. */
+  const setMutes = async (
+    changes: readonly { kind: string; cardId: string | null; until: MuteUntil | null }[],
+  ) => {
+    for (const change of changes) {
+      const key = change.cardId === null ? change.kind : `${change.kind}@${change.cardId}`;
+      try {
+        await mutesSource.mute(change.kind, change.cardId, change.until);
+        setMuted((before) => ({ ...before, [key]: change.until }));
+      } catch (error) {
+        setNotice(
+          `Could not ${change.until === null ? "un-ignore" : "ignore"} ${kindLabel(change.kind)}: ${messageOf(error)}`,
+        );
+        return;
+      }
+    }
+    setNotice(
+      changes.every((change) => change.until === null)
+        ? "Un-ignored. Matching issues show again."
+        : "Ignored for you. It still counts under ignored, and nothing about it changed.",
+    );
+  };
+  const ignore = (issue: Issue, onCard: boolean) =>
+    void setMutes([{ kind: issue.kind, cardId: onCard ? issue.cardId : null, until: "forever" }]);
+  const unignoreIssue = (issue: Issue) =>
+    void setMutes(
+      rulesHiding(issue, viewerMutes, now).map((ruleKey) => ({
+        kind: issue.kind,
+        cardId: ruleKey === issue.kind ? null : issue.cardId,
+        until: null,
+      })),
+    );
+  const unignoreRule = (rule: MuteRule) =>
+    void setMutes([{ kind: rule.kind, cardId: rule.cardId, until: null }]);
 
   const allow = async (issue: Issue, runId: string) => {
     if (issue.cardId === null) return;
@@ -122,6 +190,8 @@ export function HealthView(props: HealthViewProps) {
           ) : issues.length === 0 ? (
             gaps.length || !admin ? (
               <Tag tone="stone">Partial results</Tag>
+            ) : ignored.length > 0 ? (
+              <Tag tone="stone">Only ignored issues</Tag>
             ) : (
               <Tag tone="green">Nothing needs attention</Tag>
             )
@@ -132,6 +202,20 @@ export function HealthView(props: HealthViewProps) {
                 <Tag tone="warning">{`${issues.length - critical} warnings`}</Tag>
               )}
             </>
+          )}
+          {(ignored.length > 0 || rules.length > 0) && (
+            <Button
+              size="sm"
+              className="health-ignored-pill"
+              pressed={showIgnored}
+              aria-expanded={showIgnored}
+              aria-controls="health-ignored"
+              onClick={() => setShowIgnored((open) => !open)}
+            >
+              {ignored.length > 0
+                ? `${ignored.length} ignored`
+                : `${rules.length} ignore ${rules.length === 1 ? "rule" : "rules"}`}
+            </Button>
           )}
           {!admin && (
             <span className="muted view-note">Only owners can see all machines and system diagnostics.</span>
@@ -158,10 +242,26 @@ export function HealthView(props: HealthViewProps) {
             </Button>
           </div>
         )}
+        {showIgnored && (ignored.length > 0 || rules.length > 0) && (
+          <IgnoredPanel
+            {...props}
+            ignored={ignored}
+            rules={rules}
+            onUnignoreIssue={unignoreIssue}
+            onUnignoreRule={unignoreRule}
+          />
+        )}
         <nav className="view-areas" aria-label="Areas">
           {HEALTH_AREAS.map((area) => {
             const count = issues.filter((issue) => issue.area === area).length;
-            const empty = incomplete(area) ? (loading ? "…" : "Partial") : "OK";
+            const hidden = ignored.filter((issue) => issue.area === area).length;
+            const empty = incomplete(area)
+              ? loading
+                ? "…"
+                : "Partial"
+              : hidden > 0
+                ? `${hidden} ignored`
+                : "OK";
             return (
               <Button
                 size="sm"
@@ -174,7 +274,15 @@ export function HealthView(props: HealthViewProps) {
                 }}
               >
                 <span>{AREA_LABEL[area]}</span>
-                <Tag tone={count === 0 ? (incomplete(area) ? "stone" : "green") : worstTone(issues, area)}>
+                <Tag
+                  tone={
+                    count === 0
+                      ? incomplete(area) || hidden > 0
+                        ? "stone"
+                        : "green"
+                      : worstTone(issues, area)
+                  }
+                >
                   {count === 0 ? empty : String(count)}
                 </Tag>
               </Button>
@@ -187,7 +295,9 @@ export function HealthView(props: HealthViewProps) {
             {...props}
             area={area}
             issues={issues.filter((each) => each.area === area)}
+            hidden={ignored.filter((each) => each.area === area).length}
             onAllow={allow}
+            onIgnore={ignore}
             loading={loading}
             incomplete={incomplete(area)}
           />
@@ -208,22 +318,35 @@ const CLEAR_TEXT: Readonly<Record<HealthArea, string>> = {
   actions: "No Action, command or backup failed recently, and no run waits at the preview gate.",
 };
 
+type IssueActions = {
+  readonly onAllow: (issue: Issue, runId: string) => Promise<void>;
+  readonly onIgnore: (issue: Issue, onCard: boolean) => void;
+};
+
 function Area(
-  props: HealthViewProps & {
-    readonly area: HealthArea;
-    readonly issues: readonly Issue[];
-    readonly loading: boolean;
-    readonly incomplete: boolean;
-    readonly onAllow: (issue: Issue, runId: string) => Promise<void>;
-  },
+  props: HealthViewProps &
+    IssueActions & {
+      readonly area: HealthArea;
+      readonly issues: readonly Issue[];
+      /** The issues of the area that a mute hides: the area never reads as clear while some hide. */
+      readonly hidden: number;
+      readonly loading: boolean;
+      readonly incomplete: boolean;
+    },
 ) {
-  const { area, issues, loading } = props;
+  const { area, issues, loading, hidden } = props;
   return (
     <section id={`health-${area}`} className="view-area" tabIndex={-1} aria-label={AREA_LABEL[area]}>
       <h2 className="label">{AREA_LABEL[area]}</h2>
       {issues.length === 0 ? (
         <p className="muted view-area-clear">
-          {loading ? "Checking…" : props.incomplete ? "Some checks are unavailable." : CLEAR_TEXT[area]}
+          {loading
+            ? "Checking…"
+            : props.incomplete
+              ? "Some checks are unavailable."
+              : hidden > 0
+                ? `Nothing new. ${hidden === 1 ? "1 issue is" : `${hidden} issues are`} ignored.`
+                : CLEAR_TEXT[area]}
         </p>
       ) : (
         <ul className="view-issues">
@@ -237,10 +360,10 @@ function Area(
 }
 
 function IssueCard(
-  props: HealthViewProps & {
-    readonly issue: Issue;
-    readonly onAllow: (issue: Issue, runId: string) => Promise<void>;
-  },
+  props: HealthViewProps &
+    IssueActions & {
+      readonly issue: Issue;
+    },
 ) {
   const { issue, graph, snapshot, now, nav } = props;
   const card = issue.cardId === null ? undefined : graph.cards.get(issue.cardId);
@@ -251,6 +374,33 @@ function IssueCard(
           {issue.severity === "critical" ? "Critical" : "Warning"}
         </Tag>
         <h3>{issue.title}</h3>
+        <span className="grow" />
+        <MenuButton
+          size="sm"
+          className="health-ignore"
+          label={`Ignore: ${issue.title}`}
+          aria-label={`Ignore ${issue.title}`}
+          items={[
+            {
+              id: "kind",
+              label: "Ignore this error type",
+              hint: `Hides every “${kindLabel(issue.kind)}” issue for you, on every card.`,
+              onSelect: () => props.onIgnore(issue, false),
+            },
+            ...(issue.cardId === null
+              ? []
+              : [
+                  {
+                    id: "card",
+                    label: "Ignore on this card",
+                    hint: `Hides “${kindLabel(issue.kind)}” on ${card === undefined ? "this card" : cardFace(card).title} only.`,
+                    onSelect: () => props.onIgnore(issue, true),
+                  },
+                ]),
+          ]}
+        >
+          Ignore
+        </MenuButton>
       </div>
       <p>{issue.detail}</p>
       <Responsible
@@ -272,11 +422,11 @@ function IssueCard(
 }
 
 function FixButton(
-  props: HealthViewProps & {
-    readonly issue: Issue;
-    readonly fix: Fix;
-    readonly onAllow: (issue: Issue, runId: string) => Promise<void>;
-  },
+  props: HealthViewProps &
+    IssueActions & {
+      readonly issue: Issue;
+      readonly fix: Fix;
+    },
 ) {
   const { issue, fix, graph, snapshot, now, gateOptions, nav } = props;
   const cardId = issue.cardId;
@@ -285,6 +435,13 @@ function FixButton(
       return cardId === null ? null : (
         <Button size="sm" onClick={() => nav.onOpenCard?.(cardId)}>
           Open card
+        </Button>
+      );
+    case "sign-in":
+      // Sign in runs from the Accounts section of the card panel, which checks control and the passkey first.
+      return cardId === null ? null : (
+        <Button size="sm" variant="primary" onClick={() => nav.onOpenCard?.(cardId)}>
+          Sign in
         </Button>
       );
     case "releases":
@@ -338,4 +495,88 @@ function FixButton(
       );
     }
   }
+}
+
+/** The issues that the viewer ignores, and the rules that hide them, each with a one-click Un-ignore. */
+function IgnoredPanel(
+  props: HealthViewProps & {
+    readonly ignored: readonly Issue[];
+    readonly rules: readonly MuteRule[];
+    readonly onUnignoreIssue: (issue: Issue) => void;
+    readonly onUnignoreRule: (rule: MuteRule) => void;
+  },
+) {
+  const { ignored, rules, graph, nav } = props;
+  const ruleCard = (rule: MuteRule) =>
+    rule.cardId === null ? undefined : graph.cards.get(rule.cardId as CardId);
+  return (
+    <section id="health-ignored" className="view-area health-ignored" aria-label="Ignored issues">
+      <h2 className="label">
+        {ignored.length > 0 ? `Ignored · ${ignored.length}` : `Ignore rules · ${rules.length}`}
+      </h2>
+      <p className="muted">
+        Ignoring hides an issue from your Health list and your notifications. It changes no access, and the
+        issue stays until someone fixes it.
+      </p>
+      {rules.length > 0 && (
+        <ul className="health-rules" aria-label="Ignore rules">
+          {rules.map((rule) => {
+            const card = ruleCard(rule);
+            const hides = ignored.filter(
+              (issue) => issue.kind === rule.kind && (rule.cardId === null || issue.cardId === rule.cardId),
+            ).length;
+            return (
+              <li key={rule.key} className="health-rule">
+                <Tag tone="stone">{rule.cardId === null ? "Every card" : "One card"}</Tag>
+                <span className="health-rule-what">
+                  <strong>{kindLabel(rule.kind)}</strong>
+                  {rule.cardId !== null && (
+                    <>
+                      {" on "}
+                      {card === undefined ? (
+                        <code className="mono">{rule.cardId}</code>
+                      ) : (
+                        <CardChip card={card} nav={nav} />
+                      )}
+                    </>
+                  )}
+                  <span className="muted">
+                    {" · "}
+                    {hides === 1 ? "hides 1 issue" : `hides ${hides} issues`}
+                    {rule.until === "forever" ? "" : ` · until ${new Date(rule.until).toLocaleString()}`}
+                  </span>
+                </span>
+                <Button
+                  size="sm"
+                  aria-label={`Un-ignore ${kindLabel(rule.kind)}${card === undefined ? "" : ` on ${cardFace(card).title}`}`}
+                  onClick={() => props.onUnignoreRule(rule)}
+                >
+                  Un-ignore
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {ignored.length > 0 && (
+        <ul className="health-rules" aria-label="Ignored issues">
+          {ignored.map((issue) => (
+            <li key={issue.id} className={cx("health-rule", "health-ignored-issue", issue.severity)}>
+              <Tag tone={issue.severity === "critical" ? "coral" : "warning"}>
+                {issue.severity === "critical" ? "Critical" : "Warning"}
+              </Tag>
+              <span className="health-rule-what">{issue.title}</span>
+              <Button
+                size="sm"
+                aria-label={`Un-ignore ${issue.title}`}
+                onClick={() => props.onUnignoreIssue(issue)}
+              >
+                Un-ignore
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }
