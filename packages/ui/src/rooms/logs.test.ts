@@ -3,13 +3,15 @@
 // (`compose.logs_live` answers a Pass for a Session, `cf-app.logs_live` gives a Cloudflare tail address).
 import { capabilityCard } from "./capability-card.ts";
 import type { Card, JsonObject } from "@kitshn/core/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { resetPasskeySession, subscribeLoginPrompt } from "../lib/op.ts";
 import type { SessionHandlers } from "../lib/session.ts";
 import type { SessionTransport, StreamEnd, StreamLine, StreamSource } from "../lib/stream.ts";
 import { COMPOSE_TAIL, RECENT_WORKER_MS, cardLogs, httpTransport, type LogsTransport } from "./logs.ts";
 import { httpRoomsSource } from "./source.ts";
 
 afterEach(() => {
+  resetPasskeySession();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -132,6 +134,110 @@ describe("httpRoomsSource.logs", () => {
     opened[1]!.handlers.onEnd({ kind: "closed", why: "revoked", text: "Access went away." });
     expect(onEnd).toHaveBeenCalledWith({ kind: "closed", why: "revoked", text: "Access went away." });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  const redirect = () => ({ type: "opaqueredirect", status: 0 }) as Response;
+  function observeLogin() {
+    const prompts = vi.fn();
+    onTestFinished(subscribeLoginPrompt(prompts));
+    prompts.mockClear();
+    return prompts;
+  }
+
+  it.each([true, false])(
+    "checks a redirected log read against the current login and retries once (recovered %s)",
+    async (recovered) => {
+      const prompts = observeLogin();
+      const fetch = opFetch({
+        "/api/auth/start?popup=1": () => new Response("Signed in"),
+        "/op/service.logs": recovered
+          ? () => Response.json({ ok: true, data: { lines: ["ready"] } })
+          : redirect,
+      });
+      fetch.mockResolvedValueOnce(redirect());
+      const onLine = vi.fn();
+      const onEnd = vi.fn();
+      httpRoomsSource.logs(card("web", { driver: "service" }))!({ onLive: vi.fn(), onLine, onEnd });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalled());
+      if (recovered) expect(onLine).toHaveBeenCalledWith(expect.objectContaining({ text: "ready" }));
+      else
+        expect(onEnd).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "failed", text: expect.stringMatching(/redirect/i) }),
+        );
+      expect(prompts).not.toHaveBeenCalled();
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        "/op/service.logs",
+        "/api/auth/start?popup=1",
+        "/op/service.logs",
+      ]);
+    },
+  );
+
+  it("does not replay a log read or ask for login when the login check is forbidden", async () => {
+    const prompts = observeLogin();
+    const fetch = opFetch({
+      "/op/service.logs": redirect,
+      "/api/auth/start?popup=1": () => new Response(null, { status: 403 }),
+    });
+    const { end } = await collect(httpRoomsSource.logs(card("web", { driver: "service" }))!);
+    expect(end.kind).toBe("failed");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(prompts).not.toHaveBeenCalled();
+  });
+
+  it("keeps an initial passkey challenge separate from the plain login check", async () => {
+    vi.stubGlobal("window", { open: () => null });
+    const prompts = observeLogin();
+    const fetch = opFetch({ "/op/passkey/compose.logs_live": redirect });
+    const stop = composeLogs(
+      fakeSessions().sessions,
+      true,
+    )({ onLive: vi.fn(), onLine: vi.fn(), onEnd: vi.fn() });
+    await vi.waitFor(() =>
+      expect(prompts).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "passkey" })),
+    );
+    stop();
+    expect(prompts).toHaveBeenLastCalledWith(null);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers login on real expiry only while a log viewer still needs it", async () => {
+    const prompts = observeLogin();
+    const fetch = opFetch({ "/op/compose.logs_live": redirect, "/api/auth/start?popup=1": redirect });
+    const { sessions, opened } = fakeSessions();
+    const stream = composeLogs(sessions);
+    const handlers = { onLive: vi.fn(), onLine: vi.fn(), onEnd: vi.fn() };
+    const stop = stream(handlers);
+    const stopOther = stream(handlers);
+    await vi.waitFor(() =>
+      expect(prompts).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "session" })),
+    );
+    stop();
+    expect(prompts).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "session" }));
+    stopOther();
+    expect(prompts).toHaveBeenLastCalledWith(null);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(opened).toHaveLength(0);
+    expect(handlers.onEnd).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("ends an automatic reconnect locally on expiry (passkey %s)", async (passkey) => {
+    vi.useFakeTimers();
+    const prompts = observeLogin();
+    const path = passkey ? "/op/passkey/compose.logs_live" : "/op/compose.logs_live";
+    const fetch = opFetch({ [path]: redirect, "/api/auth/start?popup=1": redirect });
+    fetch.mockResolvedValueOnce(granted());
+    const { sessions, opened } = fakeSessions();
+    const onEnd = vi.fn();
+    composeLogs(sessions, passkey)({ onLive: vi.fn(), onLine: vi.fn(), onEnd });
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    opened[0]!.handlers.onEnd({ kind: "closed", why: "network", text: "Dropped." });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(prompts).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalledWith(expect.objectContaining({ kind: "failed" }));
+    expect(opened).toHaveLength(1);
+    expect(fetch.mock.calls.slice(0, 2).map(([url]) => url)).toEqual([path, path]);
+    if (passkey) expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("ends with the Ask that live logs wait on, and reads no fallback", async () => {

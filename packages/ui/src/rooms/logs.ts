@@ -94,7 +94,11 @@ export const COMPOSE_TAIL = 200;
 
 /** The ops that the logs of each card kind call, and where their Sessions open, for tests and for the demo. */
 export interface LogsTransport {
-  readonly call: (name: PluginOpName, input: unknown, opts?: PasskeyOption) => Promise<PluginOpResult>;
+  readonly call: (
+    name: PluginOpName,
+    input: unknown,
+    opts?: PasskeyOption & Pick<CallOpOptions, "signal" | "silent">,
+  ) => Promise<PluginOpResult>;
   readonly sessions: SessionTransport;
   readonly socket: (url: string) => WebSocket;
 }
@@ -106,7 +110,8 @@ export interface LogsTransport {
 export type PasskeyOption = Pick<CallOpOptions, "passkey" | "intent">;
 
 export const httpTransport: LogsTransport = {
-  call: (name, input, opts) => callPluginOp(name, input, null, { ...opts, interactive: true }),
+  call: (name, input, opts) =>
+    callPluginOp(name, input, null, { ...opts, interactive: true, checkSession: true }),
   sessions: httpSessions,
   socket: (url) => new WebSocket(url, "trace-v1"),
 };
@@ -137,23 +142,31 @@ function composeLogs(
   opts: PasskeyOption = {},
 ): StreamSource {
   return (handlers) => {
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     /** The refusal of `compose.logs_live` on this run; the fallback reads it. */
     let refused: Exclude<PluginOpResult, { readonly ok: true }> | null = null;
+    let reconnect = false;
     const live = sessionStream({
       what: "Live logs",
       notFound: APP_NOT_FOUND,
       transport: transport.sessions,
       start: async (key) => {
-        const result = await transport.call(liveOp, { cardId, key }, opts);
+        signal.throwIfAborted();
+        const result = await transport.call(liveOp, { cardId, key }, { ...opts, signal, silent: reconnect });
+        if (result.ok) reconnect = true;
         refused = result.ok ? null : result;
         return result;
       },
     });
     const fallback = async (text: string) => {
       try {
-        const recent = await transport.call(fallbackOp, { cardId, tail: COMPOSE_TAIL }, opts);
-        if (stopped) return;
+        const recent = await transport.call(
+          fallbackOp,
+          { cardId, tail: COMPOSE_TAIL },
+          { ...opts, signal, silent: reconnect },
+        );
+        if (signal.aborted) return;
         if (!recent.ok) return handlers.onEnd({ kind: "failed", text });
         const lines = lineSplitter((line) =>
           handlers.onLine({ at: Date.now(), channel: "stdout", text: line }),
@@ -162,7 +175,7 @@ function composeLogs(
         lines.flush();
         handlers.onEnd({ kind: "done", text: `${text} These are the last ${COMPOSE_TAIL} lines.` });
       } catch (error) {
-        if (!stopped) handlers.onEnd({ kind: "failed", text: `The logs broke: ${message(error)}` });
+        if (!signal.aborted) handlers.onEnd({ kind: "failed", text: `The logs broke: ${message(error)}` });
       }
     };
     const stop = live({
@@ -175,7 +188,7 @@ function composeLogs(
       },
     });
     return () => {
-      stopped = true;
+      controller.abort();
       stop();
     };
   };
@@ -193,7 +206,8 @@ function workerLogs(
   opts: PasskeyOption = {},
 ): StreamSource {
   return ({ onLive, onLine, onEnd }) => {
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let socket: WebSocket | null = null;
     const warn = (text: string) => onLine({ at: now(), text, channel: "note" });
     void (async () => {
@@ -202,9 +216,9 @@ function workerLogs(
         const recent = await transport.call(
           recentOp,
           { cardId, text: "", from: to - RECENT_WORKER_MS, to },
-          opts,
+          { ...opts, signal },
         );
-        if (stopped) return;
+        if (signal.aborted) return;
         if (!recent.ok) return onEnd(refusalEnd(recent, "Logs", APP_NOT_FOUND));
         onLive();
         const answer = recent.data;
@@ -214,8 +228,8 @@ function workerLogs(
         else if (answer.state === "error") warn(`Recent logs failed: ${answer.error}`);
         else for (const line of [...answer.lines].sort((a, b) => a.at - b.at)) onLine(streamLine(line));
 
-        const tail = await transport.call(tailOp, { cardId }, opts);
-        if (stopped) return;
+        const tail = await transport.call(tailOp, { cardId }, { ...opts, signal });
+        if (signal.aborted) return;
         if (!tail.ok) return onEnd(refusalEnd(tail, "Live logs", APP_NOT_FOUND));
         const url = isRecord(tail.data) ? tail.data.url : undefined;
         if (typeof url !== "string") return onEnd({ kind: "failed", text: "kitshn sent no tail address." });
@@ -230,14 +244,15 @@ function workerLogs(
         };
         socket.onclose = () => {
           // Cloudflare ends a tail after a few hours (K-1807).
-          if (!stopped) onEnd({ kind: "done", text: "The Cloudflare tail closed. Restart for a new one." });
+          if (!signal.aborted)
+            onEnd({ kind: "done", text: "The Cloudflare tail closed. Restart for a new one." });
         };
       } catch (error) {
-        if (!stopped) onEnd({ kind: "failed", text: `The logs broke: ${message(error)}` });
+        if (!signal.aborted) onEnd({ kind: "failed", text: `The logs broke: ${message(error)}` });
       }
     })();
     return () => {
-      stopped = true;
+      controller.abort();
       socket?.close();
     };
   };
@@ -254,11 +269,12 @@ export function cardLogs(
   if (logs.transport === "session") return composeLogs(logs.ops, card.id, transport, opts);
   if (logs.transport === "tail") return workerLogs(logs.ops, card.id, transport, Date.now, opts);
   return ({ onLine, onEnd }) => {
-    let stopped = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     void transport
-      .call(logs.ops[0], { cardId: card.id }, opts)
+      .call(logs.ops[0], { cardId: card.id }, { ...opts, signal })
       .then((result) => {
-        if (stopped) return;
+        if (signal.aborted) return;
         if (!result.ok) return onEnd(refusalEnd(result, "Logs", APP_NOT_FOUND));
         const lines = isRecord(result.data) ? result.data.lines : null;
         if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string"))
@@ -267,10 +283,10 @@ export function cardLogs(
         onEnd({ kind: "done", text: "Recent service logs." });
       })
       .catch((error) => {
-        if (!stopped) onEnd({ kind: "failed", text: message(error) });
+        if (!signal.aborted) onEnd({ kind: "failed", text: message(error) });
       });
     return () => {
-      stopped = true;
+      controller.abort();
     };
   };
 }
