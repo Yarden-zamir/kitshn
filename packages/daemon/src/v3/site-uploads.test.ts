@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ActiveConfig } from "@kitshn/core/active-site";
 import { routeActiveSite, type UploadBucket } from "../../../edge/src/v3/shared/site-router.ts";
 import { MachineSiteBackend, machineRuntime } from "./plugins/site-active.ts";
@@ -23,7 +23,8 @@ function site(
 ) {
   const backend = new MachineSiteBackend(tempFolder(), C("board"));
   const runtime = edit(machineRuntime(backend));
-  const visit = {
+  let principal = "ana";
+  const visit = () => ({
     kind: "site",
     config,
     cardId: C("board"),
@@ -31,15 +32,15 @@ function site(
     everyoneLevel: null,
     everyoneUses: false,
     logins: { plain: true, passkey: false },
-    caller,
-  } as const;
+    caller: { ...caller, principalId: principal, leafId: principal },
+  });
   const send = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
     routeActiveSite(
       new Request(origin + "/_kitshn/" + path, {
         ...init,
         headers: { origin, "x-kitshn-requested": "1", ...init.headers },
       }),
-      visit as never,
+      visit() as never,
       runtime,
     );
   // A body that ends after `sent` bytes, although it declares `declared`.
@@ -66,7 +67,10 @@ function site(
   };
   const pending = () =>
     backend.data.sql.all<{ object: string; started: number }>("SELECT * FROM site_receipts_uploads");
-  return { backend, runtime, send, upload, prepare, pending };
+  const as = (name: string) => {
+    principal = name;
+  };
+  return { backend, runtime, send, upload, prepare, pending, as };
 }
 
 describe("recoverable upload attempts", () => {
@@ -75,8 +79,13 @@ describe("recoverable upload attempts", () => {
     try {
       const unrelated = (await (await upload("uploads", 2)).json()) as { id: string };
       const handle = await prepare();
-      for (let n = 0; n < 33; n++)
+      // Stay within the commit rate limit of 30 attempts a minute.
+      const now = vi.spyOn(Date, "now");
+      for (let n = 0; n < 33; n++) {
+        now.mockReturnValue(Date.UTC(2026, 0, 1) + n * 3000);
         expect((await upload("recovery/upload", 9, 5, { "x-kitshn-request-id": handle })).status).toBe(400);
+      }
+      now.mockRestore();
       expect(pending()).toEqual([]);
       expect((await upload("recovery/upload", 9, 9, { "x-kitshn-request-id": handle })).status).toBe(201);
       expect((await send("uploads/" + unrelated.id, { method: "DELETE" })).status).toBe(204);
@@ -165,6 +174,33 @@ describe("recoverable upload attempts", () => {
     });
     try {
       expect((await upload("uploads", 3)).status).toBe(201);
+    } finally {
+      backend.close();
+    }
+  });
+
+  it("refuses only the actor that holds its share of receipts, and limits each visitor's commits", async () => {
+    const { backend, upload, prepare, as } = site();
+    const recoverable = async () =>
+      upload("recovery/upload", 1, 1, { "x-kitshn-request-id": await prepare() });
+    try {
+      expect((await recoverable()).status).toBe(201);
+      backend.data.sql.all("UPDATE site_receipts_actors SET items=1000");
+      const refused = await recoverable();
+      expect([refused.status, await refused.json()]).toMatchObject([
+        429,
+        { error: { code: "recovery-limit" } },
+      ]);
+      expect((await upload("uploads", 1)).status).toBe(201);
+      as("bob");
+      expect((await recoverable()).status).toBe(201);
+      const handle = await prepare();
+      const statuses = [];
+      // Bob has spent one of his 30 commits this minute.
+      for (let n = 0; n < 29; n++)
+        statuses.push((await upload("recovery/upload", 2, 1, { "x-kitshn-request-id": handle })).status);
+      expect(new Set(statuses)).toEqual(new Set([400]));
+      expect((await upload("recovery/upload", 1, 1, { "x-kitshn-request-id": handle })).status).toBe(429);
     } finally {
       backend.close();
     }

@@ -1630,6 +1630,8 @@ export type SiteReceipt =
 export interface SiteRequest {
   scope: ReceiptScope;
   id: string;
+  /** The rate-limit visitor whose share of receipts a commit spends: a principal, or a guest address. */
+  quota?: string;
 }
 export interface ReceiptScope {
   collection: string;
@@ -1639,9 +1641,7 @@ export interface ReceiptScope {
 }
 export interface RowWrite {
   readonly shape?: RowShape;
-  readonly request?: {
-    scope: ReceiptScope;
-    id: string;
+  readonly request?: SiteRequest & {
     limit?: { buckets: readonly { key: string; max: number }[]; windowSec: number };
   };
   readonly collection: string;
@@ -1656,7 +1656,11 @@ export type RowWriteResult =
   | { readonly ok: true; readonly row: SiteRow | null; readonly replayId?: string }
   | { readonly ok: false; readonly reason: "conflict"; readonly current: SiteRow | null }
   | { readonly ok: false; readonly reason: "refused" | "missing" | "exists" }
-  | { readonly ok: false; readonly reason: "too-large" | "invalid" | "full"; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly reason: "too-large" | "invalid" | "full" | "recovery-limit";
+      readonly message: string;
+    };
 
 /** The JSON object of a row, or a problem: a row is a JSON object of at most `MAX_VALUE_BYTES`. */
 export function rowData(
@@ -1693,7 +1697,7 @@ export interface SiteUpload {
 }
 
 export type UploadCommit = SiteUpload | "count" | "quota" | "invalid" | "removed";
-export type UploadStage = "full" | "invalid" | "ready" | "replay";
+export type UploadStage = "full" | "invalid" | "ready" | "replay" | "recovery-limit";
 export type UploadDeleteResult =
   | { readonly ok: true; readonly upload: SiteUpload }
   | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" | "full" };
@@ -1951,7 +1955,7 @@ export interface ActiveSiteBackend {
    */
   abandonUpload(object: string, absent: boolean): Promise<void>;
   attachment(id: string): Promise<"attached" | "unattached" | "removed">;
-  bindOp(request: SiteRequest, intent: string): Promise<boolean>;
+  bindOp(request: SiteRequest, intent: string): Promise<boolean | "recovery-limit">;
   issueRequest(scope: ReceiptScope): Promise<{ id: string; expires: number }>;
   createdRow(scope: ReceiptScope, id: string, collection: string): Promise<string | null>;
   read(scope: string, key: string): Promise<KvEntry | null>;
@@ -1968,7 +1972,7 @@ export interface ActiveSiteBackend {
     windowSec: number,
   ): Promise<boolean>;
   /** Stores a queued call and tries it at once; null when the queue is full. */
-  enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | null>;
+  enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | "recovery-limit" | null>;
   delivery(id: string): Promise<HookDelivery | null>;
   /** The newest queued calls first. */
   deliveries(filter: {

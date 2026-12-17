@@ -462,6 +462,10 @@ async function hook(
   if (handle && !queued) return fail(409, "invalid", "This hook no longer queues calls.");
   const backend = limit !== null || queued ? runtime.backend() : null;
   if ((limit !== null || queued) && backend === null) return noBackend();
+  if (handle) {
+    const refused = await commitLimited(backend!, request, site, "hook", name);
+    if (refused) return refused;
+  }
   const ip = request.headers.get("cf-connecting-ip");
   if (limit !== null) {
     const refused = await limited(backend!, name, visitorOf(request, site), limit);
@@ -518,6 +522,7 @@ async function hook(
       createdBy: caller.principalId,
     });
     if (delivery === "invalid") return fail(409, "invalid", "Check the saved action before retrying.");
+    if (delivery === "recovery-limit") return recoveryLimit();
     if (delivery === null) return fail(429, "queue-full", "This site has too many calls waiting; try later.");
     return json(
       { ...(handle ? { saved: true } : {}), deliveryId: delivery.id, status: delivery.status },
@@ -593,8 +598,22 @@ function recoverable(
   const id = request.headers.get(REQUEST_HEADER);
   if (!scope || !id || !REQUEST_ID.test(id) || (!site.caller.signedIn && url.protocol !== "https:"))
     return fail(400, "invalid", "Prepare this action first.");
-  return { scope, id };
+  return { scope, id, quota: visitorOf(request, site) };
 }
+/** A commit spends the visitor's rate limit as `prepare` does, so one visitor cannot fill the receipts quickly. */
+const commitLimited = (
+  backend: ActiveSiteBackend,
+  request: Request,
+  site: Site,
+  action: string,
+  name: string,
+) => limited(backend, `!recovery:${action}:${name}`, visitorOf(request, site), DEFAULT_PUBLIC_RATE_LIMIT);
+const recoveryLimit = () =>
+  fail(
+    429,
+    "recovery-limit",
+    "You saved too many recoverable actions in the last 7 days. Submit without recovery, or try again later.",
+  );
 function progress({ id, hook, status, attempts, lastStatus, updatedAt }: HookDelivery) {
   return { id, hook, status, attempts, lastStatus, updatedAt };
 }
@@ -863,6 +882,8 @@ async function data(
     if (denied) return denied;
     const handle = recoverable(request, site, url, change.kind, name);
     if (handle instanceof Response) return handle;
+    const refused = await commitLimited(backend, request, site, change.kind, name);
+    if (refused) return refused;
     scope = handle.scope;
     if (ifMatch?.kind !== "revision") return fail(400, "invalid", "Use the original row revision.");
   }
@@ -877,7 +898,7 @@ async function data(
   const result: RowWriteResult = await backend.writeRow({
     ...(collection.shape ? { shape: collection.shape } : {}),
     ...(scope && requestId !== null
-      ? { request: { scope, id: requestId, ...(limit ? { limit } : {}) } }
+      ? { request: { scope, id: requestId, quota: visitorOf(request, site), ...(limit ? { limit } : {}) } }
       : {}),
     collection: name,
     change,
@@ -909,6 +930,8 @@ async function data(
       });
     case "full":
       return fail(409, "full", result.message);
+    case "recovery-limit":
+      return recoveryLimit();
     case "too-large":
       return fail(413, "too-large", result.message);
     case "invalid":
@@ -1030,6 +1053,10 @@ async function upload(
   const handle =
     url.pathname === ACTIVE_PREFIX + "recovery/upload" ? recoverable(request, site, url, "upload", "") : null;
   if (handle instanceof Response) return handle;
+  if (handle) {
+    const refused = await commitLimited(backend, request, site, "upload", "");
+    if (refused) return refused;
+  }
   const hash = handle ? createHash("sha256") : null;
   let replay = false;
   await sweepUploads(backend, bucket);
@@ -1042,6 +1069,7 @@ async function upload(
     }
     if (stage === "invalid") return fail(400, "invalid", "Unknown upload handle.");
     if (stage === "full") return fail(409, "full", "No space to stage this upload.");
+    if (stage === "recovery-limit") return recoveryLimit();
     replay = stage === "replay";
   }
   let seen = 0;
@@ -1275,8 +1303,11 @@ async function opButton(
     if (handle instanceof Response) return handle;
     const backend = runtime.backend();
     if (!backend) return noBackend();
-    if (!(await backend.bindOp(handle, canonicalJson([config, body.value]))))
-      return fail(409, "invalid", "Check the original button action.");
+    const refused = await commitLimited(backend, request, site, "op", name);
+    if (refused) return refused;
+    const bound = await backend.bindOp(handle, canonicalJson([config, body.value]));
+    if (bound === "recovery-limit") return recoveryLimit();
+    if (!bound) return fail(409, "invalid", "Check the original button action.");
     action = { id: handle.id, config: canonicalJson(config) };
   }
   const answer = await runtime.runOp(name, body.value, action);

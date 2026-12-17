@@ -465,6 +465,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             case "rate-limited":
               throw new PluginError("invalid", "Collection create limit reached.");
             case "full":
+            case "recovery-limit":
             case "too-large":
             case "invalid":
               throw new PluginError("invalid", result.message);

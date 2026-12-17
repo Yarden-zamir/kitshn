@@ -625,11 +625,14 @@ export class SiteData {
     return issueRequest(this.sql, scope, Date.now());
   }
   bindOp(request: SiteRequest, intent: string) {
-    let accepted = false;
+    let accepted: boolean | "recovery-limit" = false;
     this.sql.transaction(() => {
-      const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), { intent });
+      const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), { intent }, request.quota);
       if (proof.status === "new") commitRequest(this.sql, request.id, proof, { kind: "op" });
-      accepted = proof.status === "new" || (proof.status === "committed" && proof.result.kind === "op");
+      accepted =
+        proof.status === "limit"
+          ? "recovery-limit"
+          : proof.status === "new" || (proof.status === "committed" && proof.result.kind === "op");
     });
     return accepted;
   }
@@ -678,7 +681,8 @@ export class SiteData {
       return { ok: false, reason: "refused" };
     const request = write.request;
     const receipt =
-      request && checkRequest(this.sql, request.scope, request.id, now, { collection, change, ifMatch });
+      request &&
+      checkRequest(this.sql, request.scope, request.id, now, { collection, change, ifMatch }, request.quota);
     if (receipt?.status === "committed") {
       if (receipt.result.kind !== "row")
         return { ok: false, reason: "invalid", message: "Unexpected receipt." };
@@ -686,6 +690,8 @@ export class SiteData {
     }
     if (receipt?.status === "full")
       return { ok: false, reason: "full", message: "No room for another recoverable action." };
+    if (receipt?.status === "limit")
+      return { ok: false, reason: "recovery-limit", message: "This actor holds its share of receipts." };
     if (receipt?.status === "unknown" || receipt?.status === "changed")
       return {
         ok: false,
@@ -879,7 +885,8 @@ export class SiteData {
   #reserveUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): UploadStage {
     // Only finishUpload knows the digest. A replay still drains and hashes the incoming bytes.
     if (this.receipt(request.scope, request.id)?.kind === "upload") return "replay";
-    const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {});
+    const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {}, request.quota);
+    if (proof.status === "limit") return "recovery-limit";
     if (proof.status !== "new") return proof.status === "full" ? "full" : "invalid";
     const [pending] = this.sql.all<{ n: number; bytes: number }>(
       "SELECT COUNT(*) n, coalesce(sum(bytes),0) bytes FROM site_receipts_uploads",
@@ -927,12 +934,14 @@ export class SiteData {
     let result: UploadCommit = "invalid";
     this.sql.transaction(() => {
       const { filename, contentType, sizeBytes } = upload;
-      const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {
-        filename,
-        contentType,
-        sizeBytes,
-        digest,
-      });
+      const proof = checkRequest(
+        this.sql,
+        request.scope,
+        request.id,
+        Date.now(),
+        { filename, contentType, sizeBytes, digest },
+        request.quota,
+      );
       if (proof.status === "committed" && proof.result.kind === "upload")
         result = this.getUpload(proof.result.id) ?? "removed";
       const pending = this.sql.all(

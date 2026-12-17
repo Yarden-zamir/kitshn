@@ -283,7 +283,7 @@ export class SiteDO extends DurableObject {
   async attachment(id: string): Promise<"attached" | "unattached" | "removed"> {
     return this.data.attachment(id);
   }
-  async bindOp(request: SiteRequest, intent: string): Promise<boolean> {
+  async bindOp(request: SiteRequest, intent: string): Promise<boolean | "recovery-limit"> {
     return this.data.bindOp(request, intent);
   }
   async issueRequest(scope: ReceiptScope) {
@@ -443,19 +443,24 @@ export class SiteDO extends DurableObject {
   }
 
   /** RPC: stores a queued call, due now, so the alarm tries it at once. Null when the queue is full. */
-  async enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | null> {
+  async enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | "recovery-limit" | null> {
     const sql = this.ctx.storage.sql;
     const id = crypto.randomUUID();
     const row = await this.ctx.storage.transaction(async () => {
       const now = Date.now();
       const request = call.request;
       if (request) {
-        const proof = checkRequest(this.data.sql, request.scope, request.id, now, {
-          hook: call.hook,
-          payload: request.payload,
-        });
+        const proof = checkRequest(
+          this.data.sql,
+          request.scope,
+          request.id,
+          now,
+          { hook: call.hook, payload: request.payload },
+          request.quota,
+        );
         if (proof.status === "committed" && proof.result.kind === "queued")
           return this.row(proof.result.deliveryId) ?? proof.result.final ?? ("invalid" as const);
+        if (proof.status === "limit") return "recovery-limit" as const;
         if (proof.status !== "new") return "invalid" as const;
         if (this.queueFull()) return null;
         commitRequest(this.data.sql, request.id, proof, { kind: "queued", hook: call.hook, deliveryId: id });
@@ -485,7 +490,7 @@ export class SiteDO extends DurableObject {
       if (alarm === null || alarm > now) await this.ctx.storage.setAlarm(now);
       return this.row(id);
     });
-    if (!row || row === "invalid" || !("site_id" in row)) return row;
+    if (!row || typeof row === "string" || !("site_id" in row)) return row;
     if (row.id === id) this.broadcastHook(row);
     return deliveryOf(row);
   }
