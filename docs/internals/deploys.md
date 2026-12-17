@@ -49,7 +49,7 @@ The [recipe](../../packages/kitshn/src/index.ts) describes the app. The [workflo
 
 ## Site moves and recovery
 
-- **deployment/protect-placement** A place change redirects traffic without transferring a release. Check deployment evidence on direct changes, Undo and preview refresh. Allow recovery to the recorded destination independently of the configured place. [Placement tests](../../packages/edge/test/v3-kernel.test.ts)
+- **deployment/protect-placement** A place change redirects traffic without transferring a release. Check deployment evidence on direct changes, Undo and preview refresh. Allow recovery to the recorded destination independently of the configured place. A supervised service, with or without a tunnel, records its machine only after a successful `service.apply` or `service.publish`. Its pending Jobs hold the place. Only a successful `service.remove` on that machine clears the record. [Placement tests](../../packages/edge/test/v3-kernel.test.ts)
 - **deployment/activate-before-retire** A successful upload proves neither activation nor routing. Keep the previous app until the replacement has fresh route and Access evidence. Bind cleanup to the exact predecessor so a late retry cannot delete a different deployment. The [move tests](../../packages/edge/test/v3-driver-move.test.ts) interrupt staging, activation and cleanup and replace a namespace before retry.
 
 For a recipe that changes a Worker or Compose app to a Site, omit `card`. The [discovery step](../../packages/edge/src/v3/kernel/deploy.ts) leaves the app intact. A preview gets `pendingMove` and skips the move.

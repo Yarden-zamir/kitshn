@@ -7,7 +7,12 @@
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
-import { teardownProblem } from "./workload-placement.ts";
+import {
+  SERVICE_APPLY_OP,
+  SERVICE_PUBLISH_OP,
+  serviceProblem,
+  teardownProblem,
+} from "./workload-placement.ts";
 import {
   LEASE_MS,
   machinePolicy,
@@ -1219,7 +1224,12 @@ export class ConnectBridge {
             Date.now(),
           );
     if (next !== null) this.publish([jobEvent(next)]);
-    if (next !== null && event.kind !== "start" && next.kind === "deploy") this.jobDone(next);
+    if (
+      next !== null &&
+      event.kind !== "start" &&
+      (next.kind === "deploy" || (next.kind === "session" && next.summary === SERVICE_PUBLISH_OP))
+    )
+      this.jobDone(next);
   }
 
   /**
@@ -1779,7 +1789,8 @@ export class ConnectBridge {
         input: rawInput,
       };
     };
-    const job = jobOf(short);
+    // A service apply is a deploy Job, so the card stays busy until its outcome is known.
+    const job = name === SERVICE_APPLY_OP ? "deploy" : jobOf(short);
     const base = {
       input: MachineTarget,
       level: spec.level,
@@ -1824,6 +1835,11 @@ export class ConnectBridge {
             run: async (context) => {
               if (name === "compose.remove") {
                 const problem = teardownProblem(this.ctx.storage.sql, cardId, placeId);
+                if (problem) throw new PluginError("refused", problem);
+              }
+              // The running Job already holds the card, so a check in this turn fences a move that came first.
+              if (name === SERVICE_APPLY_OP || name === "service.remove") {
+                const problem = serviceProblem(this.ctx.storage.sql, cardId, placeId);
                 if (problem) throw new PluginError("refused", problem);
               }
               if (RELEASE_CALLS.has(name))
@@ -1956,6 +1972,8 @@ export class ConnectBridge {
       // Preparing the Pass yielded. A first placement could have changed before the Job pinned it.
       if (name === "compose.deploy_bundle" && store.getCard(sql, cardId)?.placeId !== placeId)
         throw new PluginError("refused", "The configured place changed. Retry the deploy.");
+      const serviceRefusal = name === SERVICE_PUBLISH_OP ? serviceProblem(sql, cardId, placeId) : null;
+      if (serviceRefusal) throw new PluginError("refused", serviceRefusal);
       store.putJob(sql, job);
       if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(

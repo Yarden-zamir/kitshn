@@ -13,6 +13,40 @@ import { readFingerprint } from "./drift.ts";
 
 // Jobs expire after 30 days. Keep the successful machine separately from editable workload config.
 const DEPLOY_PLACE = "deploy-place";
+// A supervised service keeps its own record, so a driver change never mixes it with a Compose release.
+const SERVICE_PLACE = "service-place";
+/** The Session op that uploads and starts a service. Its Job keeps kind `session`, so a daemon restart ends it. */
+export const SERVICE_PUBLISH_OP = "service.publish";
+/** The call that replaces a service in place. It records a `deploy` Job. */
+export const SERVICE_APPLY_OP = "service.apply";
+
+/** The placement record of a driver that keeps one. */
+const recordKind = (card: Pick<store.Card, "capabilities">) => {
+  const driver = workloadDriver(card);
+  return driver === "compose" ? DEPLOY_PLACE : driver === "service" ? SERVICE_PLACE : null;
+};
+
+/** What a finished Job did to a service: a verified apply or publish, a removal, or nothing. */
+function serviceOutcome(job: Pick<store.Job, "kind" | "summary">) {
+  if (job.kind === "deploy" || (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP))
+    return "deploy";
+  return job.kind === "teardown" ? "teardown" : null;
+}
+
+/**
+ * A service op runs on the machine that its Job pinned. Refuse it when the configured place changed after the caller's
+ * graph was read, or when a verified deployment sits on another machine: a deploy there would hide the original and a
+ * removal there proves nothing about it.
+ */
+export function serviceProblem(sql: SqlStorage, id: string, place: string): string | null {
+  const card = store.getCard(sql, id);
+  if (!card || workloadDriver(card) !== "service") return null;
+  if (card.placeId !== place) return "The configured place changed. Retry on the configured machine.";
+  const evidence = placements(sql, [card]).get(id);
+  if (evidence?.deployed && evidence.lastDeploy !== place)
+    return "Cannot verify the service on this machine. Restore the recorded place before deploying or removing it.";
+  return null;
+}
 
 /** A successful remove on a different machine says nothing about the deployed release. */
 export function teardownProblem(
@@ -23,7 +57,7 @@ export function teardownProblem(
   removedRelease?: unknown,
 ) {
   const card = store.getCard(sql, id);
-  if (!card || workloadDriver(card) !== "compose") return null;
+  if (!card || recordKind(card) === null) return null;
   const evidence = placements(sql, [card], completing).get(id);
   // Older deployments can predate the durable record and outlive Job retention. Allow an
   // authorized removal at the configured place, but a no-op there cannot erase unknown evidence.
@@ -43,25 +77,33 @@ export function teardownProblem(
     return "Cleanup ran on the configured machine, but Kitshn could not match the release. The deployment record remains. Verify the original machine before redeploying and removing the app again.";
   }
   if (evidence?.deployed && (!place || evidence.lastDeploy !== place))
-    return "Cannot verify a Compose deployment on this machine. Restore the recorded place before removing it.";
+    return `Cannot verify a ${workloadDriver(card) === "service" ? "service" : "Compose deployment"} on this machine. Restore the recorded place before removing it.`;
   return null;
 }
 
 export function recordDeployment(sql: SqlStorage, job: store.Job) {
   if (!job.cardId || job.state !== "succeeded" || job.summary === "site.deploy_bundle") return;
-  if (job.kind !== "deploy" && job.kind !== "rollback" && job.kind !== "teardown") return;
   const card = store.getCard(sql, job.cardId);
-  if (!card || workloadDriver(card) !== "compose") return;
-  if (job.kind === "teardown") {
+  const kind = card && recordKind(card);
+  if (!kind) return;
+  const outcome =
+    kind === SERVICE_PLACE
+      ? serviceOutcome(job)
+      : job.kind === "deploy" || job.kind === "rollback"
+        ? "deploy"
+        : job.kind === "teardown"
+          ? "teardown"
+          : null;
+  if (outcome === "teardown") {
     const progress = job.progress;
     const removed =
       progress && typeof progress === "object" && "removedRelease" in progress
         ? progress.removedRelease
         : null;
     if (teardownProblem(sql, job.cardId, job.placeId, job.id, removed)) return false;
-    store.deletePluginKv(sql, DEPLOY_PLACE, job.cardId);
-  } else if (job.placeId)
-    store.putPluginKv(sql, DEPLOY_PLACE, job.cardId, new TextEncoder().encode(job.placeId).buffer);
+    store.deletePluginKv(sql, kind, job.cardId);
+  } else if (outcome === "deploy" && job.placeId)
+    store.putPluginKv(sql, kind, job.cardId, new TextEncoder().encode(job.placeId).buffer);
 }
 
 type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;
@@ -75,7 +117,9 @@ export function placements(
   const results = new Map<string, Placement>();
   const busy = new Set<string>();
   const latest = new Map<string, string | null>();
-  if (cards.some((card) => workloadDriver(card) === "compose")) {
+  const services = new Set(cards.filter((card) => recordKind(card) === SERVICE_PLACE).map((card) => card.id));
+  if (cards.some((card) => recordKind(card) !== null)) {
+    // Service publish Sessions predate the durable record, so recent ones count as evidence too.
     for (const job of sql.exec<{
       id: string;
       card_id: string;
@@ -83,11 +127,12 @@ export function placements(
       kind: string;
       state: string;
     }>(
-      `SELECT id,card_id,place_id,kind,state FROM jobs WHERE kind IN ('deploy','rollback','teardown')
-       AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL
+      `SELECT id,card_id,place_id,kind,state FROM jobs WHERE (kind IN ('deploy','rollback','teardown')
+       OR (kind='session' AND summary=?)) AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL
        AND state IN ('running','queued','succeeded') ORDER BY COALESCE(ended_at,created_at) ASC,rowid ASC`,
+      SERVICE_PUBLISH_OP,
     )) {
-      if (job.id === excludeJob) continue;
+      if (job.id === excludeJob || (job.kind === "session" && !services.has(job.card_id))) continue;
       if (job.state !== "succeeded") busy.add(job.card_id);
       else if (job.kind !== "teardown") latest.set(job.card_id, job.place_id);
       else if (job.place_id && latest.get(job.card_id) === job.place_id) latest.delete(job.card_id);
@@ -96,15 +141,17 @@ export function placements(
   for (const card of cards) {
     const driver = workloadDriver(card);
     const id = card.id;
-    if (driver === "compose") {
-      const saved = store.getPluginKv(sql, DEPLOY_PLACE, id);
+    const kind = recordKind(card);
+    if (kind !== null) {
+      const saved = store.getPluginKv(sql, kind, id);
       const lastDeploy = saved ? new TextDecoder().decode(saved) : (latest.get(id) ?? null);
       const config = card.capabilities.workload?.config;
       const deployed =
         lastDeploy !== null ||
-        config?.["deploy"] != null ||
-        config?.["configDrift"] != null ||
-        readFingerprint(sql, id as CardId) !== null;
+        (driver === "compose" &&
+          (config?.["deploy"] != null ||
+            config?.["configDrift"] != null ||
+            readFingerprint(sql, id as CardId) !== null));
       if (deployed || busy.has(id)) results.set(id, { lastDeploy, deployed, busy: busy.has(id) });
     } else if (driver === "site") {
       const rows = sql

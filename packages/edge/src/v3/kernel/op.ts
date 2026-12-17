@@ -1607,6 +1607,11 @@ async function withJob(
       if (problem) throw new PluginError("refused", problem);
       output = null;
     }
+    // A removal succeeds only when it clears the recorded service, never as a no-op on another machine.
+    if (call.name === "service.remove" && cardId !== null) {
+      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id);
+      if (problem) throw new PluginError("refused", problem);
+    }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
     const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";

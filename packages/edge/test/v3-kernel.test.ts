@@ -1,5 +1,5 @@
 import { gatewayRoutes, readRoutes } from "../src/v3/kernel/gateway-routes.ts";
-import { recordDeployment, teardownProblem } from "../src/v3/kernel/workload-placement.ts";
+import { placements, recordDeployment, teardownProblem } from "../src/v3/kernel/workload-placement.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { editRegistry, structuredEdit } from "./structured-edit.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
@@ -2238,6 +2238,147 @@ describe("card.set_place", () => {
       }),
     );
     expect((await move("third")).body.ok).toBe(true);
+  });
+
+  it("protects a background service without a tunnel and permits recovery and placement after removal", async () => {
+    const object = await seed();
+    const cardId = "worker-bot";
+    const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
+    const read = () => inDb(object, (sql) => getCard(sql, cardId));
+    const placements = async () =>
+      ((await (await request(object, "ana", "/api/state")).json()) as V3State).placements[cardId];
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second", "third"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      // No port and no hostnames: the machine reports no tunnel for it.
+      putCard(sql, {
+        ...legacyCard({ id: cardId, kind: "site", placeId: "first", roomId: "team", body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+      });
+    });
+    // Initial placement: nothing was deployed yet.
+    const initial = await move("second");
+    expect(initial.body.ok).toBe(true);
+    const publish: Job = {
+      id: "publish",
+      placeId: "second",
+      cardId,
+      kind: "session",
+      caller: "ana",
+      state: "queued",
+      progress: null,
+      summary: "service.publish",
+      createdAt: Date.now(),
+    };
+    // A queued Session (its Pass is not redeemed yet) and a running apply both hold the place.
+    await inDb(object, (sql) => putJob(sql, publish));
+    expect((await move("third")).body.error?.message).toContain("Wait");
+    // An unverified outcome records nothing.
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const lost = { ...publish, state: "lost" as const, endedAt: Date.now() };
+      putJob(state.storage.sql, lost);
+      await instance.finishJob(lost);
+      expect(getPluginKv(state.storage.sql, "service-place", cardId)).toBeNull();
+    });
+    expect(await placements()).toBeUndefined();
+    const apply: Job = { ...publish, id: "apply", kind: "deploy", summary: null, state: "running" };
+    await inDb(object, (sql) => putJob(sql, apply));
+    expect((await move("third")).body.error?.message).toContain("Wait");
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const done = { ...apply, state: "succeeded" as const, endedAt: Date.now() };
+      putJob(state.storage.sql, done);
+      await instance.finishJob(done);
+      // The Job table expires, so only the durable record carries the evidence.
+      state.storage.sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
+      // Service drift stays out of the Compose fingerprint.
+      expect(getPluginKv(state.storage.sql, "deploy-env-fp", cardId)).toBeNull();
+    });
+    expect(await placements()).toEqual({ deployed: true, busy: false, lastDeploy: "second" });
+    const before = await read();
+    expect((await move("third")).body.error?.message).toContain("cannot transfer");
+    expect((await op(object, "ana", "change.undo", { changeId: initial.body.data?.changeId })).body.ok).toBe(
+      false,
+    );
+    expect(await read()).toEqual(before);
+
+    // A failed replacement keeps the record of the running service.
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const failed = { ...apply, id: "replace", state: "failed" as const, endedAt: Date.now() };
+      putJob(state.storage.sql, failed);
+      await instance.finishJob(failed);
+    });
+    expect((await placements())?.lastDeploy).toBe("second");
+
+    // A configured place that drifted from the record can be restored, but not moved further.
+    await inDb(object, (sql) => putCard(sql, { ...before!, placeId: "first" }));
+    expect((await move("third")).body.ok).toBe(false);
+    // A removal on another machine proves nothing and keeps the record.
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      expect(teardownProblem(sql, cardId, "first")).toContain("Restore the recorded place");
+      const elsewhere: Job = {
+        ...apply,
+        id: "remove-first",
+        kind: "teardown",
+        placeId: "first",
+        state: "succeeded",
+      };
+      putJob(sql, elsewhere);
+      expect(recordDeployment(sql, elsewhere)).toBe(false);
+      await instance.finishJob(elsewhere);
+      sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
+    });
+    expect((await placements())?.lastDeploy).toBe("second");
+    expect((await move("second")).body.ok).toBe(true);
+    expect((await read())?.placeId).toBe("second");
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      expect(teardownProblem(sql, cardId, "second")).toBeNull();
+      const removed: Job = { ...apply, id: "remove", kind: "teardown", state: "succeeded" };
+      putJob(sql, removed);
+      await instance.finishJob(removed);
+      expect(getPluginKv(sql, "service-place", cardId)).toBeNull();
+    });
+    expect((await move("third")).body.ok).toBe(true);
+  });
+
+  it("records a verified service publish Session and keeps other drivers' Sessions out", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, {
+        ...legacyCard({ id: "svc", kind: "site", placeId: "box", roomId: "team", body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+      });
+      putCard(sql, legacyCard({ id: "app", kind: "compose-app", placeId: "box", roomId: "team", body: {} }));
+      const base: Job = {
+        id: "svc-publish",
+        placeId: "box",
+        cardId: "svc",
+        kind: "session",
+        caller: "ana",
+        state: "succeeded",
+        progress: null,
+        summary: "service.publish",
+        createdAt: Date.now(),
+      };
+      // Another Session of a service card, such as a shell, is no deployment.
+      const other = { ...base, id: "svc-other", summary: "exec.ssh" };
+      putJob(sql, other);
+      await instance.finishJob(other);
+      expect(getPluginKv(sql, "service-place", "svc")).toBeNull();
+      // A Compose card never reads the service record or a service Session.
+      const compose = { ...base, id: "app-publish", cardId: "app" };
+      putJob(sql, compose);
+      await instance.finishJob(compose);
+      expect(getPluginKv(sql, "deploy-place", "app")).toBeNull();
+      expect(getPluginKv(sql, "service-place", "app")).toBeNull();
+      expect(placements(sql, [getCard(sql, "app")!]).get("app")).toBeUndefined();
+      putJob(sql, base);
+      await instance.finishJob(base);
+      expect(new TextDecoder().decode(getPluginKv(sql, "service-place", "svc")!)).toBe("box");
+    });
   });
   it("moves a site between place-edge and a machine, never a Worker to a machine, and never a site that holds data", async () => {
     const object = await seed();
