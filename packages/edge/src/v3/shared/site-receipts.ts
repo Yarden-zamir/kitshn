@@ -12,10 +12,7 @@ export const RECEIPT_SCHEMAS = [
   "CREATE INDEX IF NOT EXISTS site_receipt_expiry ON site_receipts(expires)",
 ] as const;
 
-export type ReceiptResult =
-  | { kind: "row"; collection: string; action: "create" | "patch" | "delete"; id: string }
-  | { kind: "key"; key: string; personal: boolean }
-  | { kind: "queued"; hook: string; deliveryId: string };
+type ReceiptResult = import("@kitshn/core/active-site").SiteReceipt;
 export type ReceiptCheck =
   | { status: "unknown" | "changed" | "full" }
   | { status: "committed"; result: ReceiptResult }

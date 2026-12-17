@@ -1584,6 +1584,47 @@ describe("an Active Site collection", () => {
     expect(restore.error?.message).toContain("data.title");
     expect((await json(await visit(host, path + "/old", emails.ana))).body).toEqual(row);
   });
+  it("recovers edits across newer writes, deletion and recreation without exposing them to a peer", async () => {
+    const { host, emails } = await board("edit-recovery", { collections: { tasks: {} } });
+    const path = "/_kitshn/data/tasks";
+    const add = async () =>
+      (await (await write(host, path + "?id=a", emails.ana, "POST", { n: 0 })).json()) as {
+        revision: string;
+      };
+    const current = async () =>
+      (await (await visit(host, path + "/a", emails.ana)).json()) as { revision: string; version: number };
+    await add();
+    for (const action of ["patch", "delete"] as const) {
+      const handle = (await (
+        await write(host, "/_kitshn/recovery/prepare", emails.ana, "POST", { action, name: "tasks" })
+      ).json()) as { id: string };
+      const status = async (who: Who) =>
+        (await write(host, "/_kitshn/recovery/check", who, "POST", handle)).json();
+      const { revision } = await current();
+      const submit = (rev: string | null) =>
+        write(
+          host,
+          "/_kitshn/recovery/edit/tasks/a",
+          emails.ana,
+          action === "patch" ? "PATCH" : "DELETE",
+          action === "patch" ? { n: 1 } : undefined,
+          { "x-kitshn-request-id": handle.id, ...(rev ? { "if-match": rev } : {}) },
+        );
+      expect((await submit(null)).status).toBe(400);
+      expect((await submit("r" + "0".repeat(32))).status).toBe(409);
+      expect(await status(emails.ana)).toEqual({ status: "unknown" });
+      expect((await submit(revision)).ok).toBe(true);
+      if (action === "delete") await add();
+      else expect((await write(host, path + "/a", emails.ana, "PATCH", { n: 2 })).ok).toBe(true);
+      const next = await current();
+      const proof = { status: "committed", id: "a" };
+      expect(await status(emails.ana)).toEqual(proof);
+      expect(await status(emails.bob)).toEqual({ status: "unknown" });
+      expect(await (await submit(revision)).json()).toEqual(proof);
+      expect((await submit(next.revision)).status).toBe(400);
+      expect(await current()).toEqual(next);
+    }
+  });
   it("recovers a lost create reply for the issuing leaf after deletion and refuses changed intent", async () => {
     const { host, emails } = await board("recover-row", {
       collections: { tasks: { createRateLimit: { max: 1, windowSec: 60 } }, other: {} },
@@ -1649,7 +1690,7 @@ describe("an Active Site collection", () => {
       write(host, "/_kitshn/" + path, null, "POST", body, headers);
     const collection = "inbox";
     expect(await (await visit(host, "/_kitshn/me", null)).json()).toMatchObject({
-      recovery: { actions: ["row.create"] },
+      recovery: { actions: ["row.create", "patch", "delete"] },
     });
     expect((await send("recovery/init", { collection: "missing" })).status).toBe(404);
     expect((await send("recovery/status", { collection })).status).toBe(400);

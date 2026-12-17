@@ -595,6 +595,10 @@ export class SiteData {
   issueRequest(scope: ReceiptScope) {
     return issueRequest(this.sql, scope, Date.now());
   }
+  receipt(scope: ReceiptScope, id: string) {
+    const proof = checkRequest(this.sql, scope, id, Date.now());
+    return proof.status === "committed" ? proof.result : null;
+  }
   createdRow(scope: ReceiptScope, id: string, collection: string) {
     const check = checkRequest(this.sql, scope, id, Date.now());
     return check.status === "committed" &&
@@ -610,31 +614,50 @@ export class SiteData {
     write: RowWrite,
     onCreate: (row: SiteRow) => void = (row) => this.rowCreated(row, write.guard.read),
   ): RowWriteResult {
+    if (!write.request || write.change.kind === "create") return this.#applyRow(write, onCreate);
+    // Publish only after both the change and the receipt are durable.
+    let result!: RowWriteResult;
+    let notify: (() => void) | undefined;
+    this.sql.transaction(() => {
+      result = this.#applyRow(write, onCreate, (event) => {
+        notify = event;
+      });
+    });
+    notify?.();
+    return result;
+  }
+
+  #applyRow(
+    write: RowWrite,
+    onCreate: (row: SiteRow) => void,
+    publish: (event: () => void) => void = (event) => event(),
+  ): RowWriteResult {
     const { collection, change, ifMatch, guard } = write;
     this.#ensureIndexes(write.indexes);
     const now = Date.now();
     const by = guard.caller.principalId;
+    if (change.kind === "create" && !ruleAllows(guard.allow, guard.caller, undefined))
+      return { ok: false, reason: "refused" };
+    const request = write.request;
+    const receipt =
+      request && checkRequest(this.sql, request.scope, request.id, now, { collection, change, ifMatch });
+    if (receipt?.status === "committed") {
+      if (receipt.result.kind !== "row")
+        return { ok: false, reason: "invalid", message: "Unexpected receipt." };
+      return { ok: true, row: null, replayId: receipt.result.id };
+    }
+    if (receipt?.status === "full")
+      return { ok: false, reason: "full", message: "No room for another recoverable action." };
+    if (receipt?.status === "unknown" || receipt?.status === "changed")
+      return {
+        ok: false,
+        reason: "invalid",
+        message:
+          receipt.status === "unknown"
+            ? "This action cannot be verified."
+            : "This action ID was used for different input.",
+      };
     if (change.kind === "create") {
-      if (!ruleAllows(guard.allow, guard.caller, undefined)) return { ok: false, reason: "refused" };
-      const request = write.request;
-      const receipt =
-        request && checkRequest(this.sql, request.scope, request.id, now, { collection, change, ifMatch });
-      if (receipt?.status === "committed") {
-        if (receipt.result.kind !== "row")
-          return { ok: false, reason: "invalid", message: "Unexpected receipt." };
-        return { ok: true, row: null, replayId: receipt.result.id };
-      }
-      if (receipt?.status === "full")
-        return { ok: false, reason: "full", message: "No room for another recoverable action." };
-      if (receipt?.status === "unknown" || receipt?.status === "changed")
-        return {
-          ok: false,
-          reason: "invalid",
-          message:
-            receipt.status === "unknown"
-              ? "This action cannot be verified."
-              : "This action ID was used for different input.",
-        };
       if (request?.limit && !this.rateLimit(request.limit.buckets, request.limit.windowSec))
         return { ok: false, reason: "rate-limited", windowSec: request.limit.windowSec };
       const id = change.id ?? crypto.randomUUID();
@@ -675,6 +698,17 @@ export class SiteData {
       onCreate(row);
       return { ok: true, row };
     }
+    if (request && ifMatch?.kind !== "revision")
+      return { ok: false, reason: "invalid", message: "Recoverable edits require the original revision." };
+    const acknowledge = () => {
+      if (request && receipt?.status === "new")
+        commitRequest(this.sql, request.id, receipt, {
+          kind: "row",
+          collection,
+          id: change.id,
+          action: change.kind,
+        });
+    };
     const current = this.getRow(collection, change.id);
     // A caller who could not change a row of no author (an `author` rule) is refused whether the row exists or not,
     // so the answer never tells it which ids other Members hold.
@@ -690,10 +724,13 @@ export class SiteData {
       };
     if (change.kind === "delete") {
       this.sql.all("DELETE FROM rows WHERE collection = ? AND id = ?", collection, change.id);
-      this.#broadcastRow(
-        { type: "row", collection, id: change.id, action: "delete", row: null },
-        guard.read,
-        current.createdBy,
+      acknowledge();
+      publish(() =>
+        this.#broadcastRow(
+          { type: "row", collection, id: change.id, action: "delete", row: null },
+          guard.read,
+          current.createdBy,
+        ),
       );
       return { ok: true, row: null };
     }
@@ -718,10 +755,13 @@ export class SiteData {
       change.id,
     );
     const row = this.getRow(collection, change.id) as SiteRow;
-    this.#broadcastRow(
-      { type: "row", collection, id: change.id, action: "update", row },
-      guard.read,
-      row.createdBy,
+    acknowledge();
+    publish(() =>
+      this.#broadcastRow(
+        { type: "row", collection, id: change.id, action: "update", row },
+        guard.read,
+        row.createdBy,
+      ),
     );
     return { ok: true, row };
   }
@@ -1098,6 +1138,7 @@ export class SiteData {
 
 /** Node and Bun both serve local SQLite. Each transport finishes its own WebSocket upgrade. */
 export abstract class DiskSiteBackend implements ActiveSiteBackend {
+  receipt: ActiveSiteBackend["receipt"] = async (scope, id) => this.data.receipt(scope, id);
   issueRequest: ActiveSiteBackend["issueRequest"] = async (scope) => this.data.issueRequest(scope);
   createdRow: ActiveSiteBackend["createdRow"] = async (scope, id, collection) =>
     this.data.createdRow(scope, id, collection);

@@ -305,6 +305,13 @@ export function kv(key, opts) {
   return entry((mine ? "kv/me/" : "kv/") + enc(key), key, mine, opts && opts.debounceMs);
 }
 
+export const prepare = (action, name = "") => call("POST","recovery/prepare",{action,name});
+export const status = handle => call("POST","recovery/check",handle);
+function proof(handle, action, name, opts) {
+  if (!handle?.id || handle.action !== action || handle.name !== name) throw new Error("Prepare this action first.");
+  return {...opts,headers:{...opts?.headers,"x-kitshn-request-id":handle.id}};
+}
+
 export function collection(name) {
   const path = "data/" + enc(name);
   const row = (id) => path + "/" + enc(id);
@@ -328,6 +335,8 @@ export function collection(name) {
       if (!action || typeof action.id !== "string") throw new Error("Prepare this submission first.");
       return call("POST","recovery/create/"+enc(name)+(opts?.id ? "?id="+enc(opts.id) : ""),data,{...opts,headers:{...opts?.headers,"x-kitshn-request-id":action.id}});
     },
+    submitPatch: (id, patch, handle, opts) => call("PATCH","recovery/edit/"+enc(name)+"/"+enc(id),patch,proof(handle,"patch",name,opts)),
+    submitDelete: (id, handle, opts) => call("DELETE","recovery/edit/"+enc(name)+"/"+enc(id),undefined,proof(handle,"delete",name,opts)),
     add: (data, opts) => call("POST", path + (opts && opts.id ? "?id=" + enc(opts.id) : ""), data, opts),
     patch: (id, patch, opts) => call("PATCH", row(id), patch, opts),
     delete: (id, opts) => call("DELETE", row(id), undefined, opts),
@@ -376,7 +385,7 @@ export async function op(name, input) {
 export const notify = (message) => call("POST", "notify", message);
 
 const kitshn = {
-  me, login, logout, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
+  prepare, status, me, login, logout, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
   KitshnError,
 };
 export default kitshn;

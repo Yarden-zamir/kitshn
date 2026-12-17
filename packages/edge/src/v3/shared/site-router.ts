@@ -79,6 +79,7 @@ import {
   type RowWriteResult,
   type RuleCaller,
   type SiteOpAnswer,
+  type SiteRequest,
   type SiteRow,
   type SiteUpload,
   type SqlParam,
@@ -209,11 +210,16 @@ function saveScope(site: Site) {
     .digest("base64url");
 }
 function me(site: Site, url: URL): Response {
-  const { caller } = site;
+  const { caller, config } = site;
+  const actions = [
+    ...(Object.keys(config.collections ?? {}).length ? ["row.create", "patch", "delete"] : []),
+    ...(config.uploads?.enabled ? ["upload"] : []),
+    ...(Object.values(config.hooks ?? {}).some((h) => h.delivery === "queue") ? ["hook"] : []),
+    ...(caller.signedIn && Object.keys(config.ops ?? {}).length ? ["op"] : []),
+  ];
   return json({
-    ...(Object.keys(site.config.collections ?? {}).length &&
-    (site.caller.signedIn || url.protocol === "https:")
-      ? { recovery: { version: 1, actions: ["row.create"], serverTime: Date.now() } }
+    ...((site.caller.signedIn || url.protocol === "https:") && actions.length
+      ? { recovery: { version: 1, actions, serverTime: Date.now() } }
       : {}),
     ...(site.config.state || site.config.kv ? { saveScope: saveScope(site) } : {}),
     signedIn: caller.signedIn,
@@ -555,13 +561,52 @@ function recoveryScope(site: Site, url: URL, collection: string, context?: strin
       : null;
   return actor ? { site: site.cardId, origin: url.origin, actor, collection } : null;
 }
+// A colon cannot appear in a collection slug. Keep legacy create handles in their original scope.
+function actionScope(action: string, name: string) {
+  return action === "create" ? name : action + ":" + name;
+}
+function recoverable(
+  request: Request,
+  site: Site,
+  url: URL,
+  action: string,
+  name: string,
+): SiteRequest | Response {
+  const scope = recoveryScope(site, url, actionScope(action, name), browserContext(request));
+  const id = request.headers.get(REQUEST_HEADER);
+  if (!scope || !id || !REQUEST_ID.test(id) || (!site.caller.signedIn && url.protocol !== "https:"))
+    return fail(400, "invalid", "Prepare this action first.");
+  return { scope, id };
+}
+function actionAccess(site: Site, action: string, name: string): Response | null {
+  if (action === "upload" && name === "" && site.config.uploads?.enabled) {
+    const need = uploadRulesOf(site.config.uploads).create;
+    return can(site.caller.level, need) ? null : refuse(site, need);
+  }
+  if (action === "op" || action === "hook") {
+    const config = action === "op" ? own(site.config.ops, name) : own(site.config.hooks, name);
+    if (!config || (action === "hook" && own(site.config.hooks, name)?.delivery !== "queue"))
+      return fail(404, "not-found", "No such recoverable action.");
+    if (action === "op" && !site.caller.signedIn) return signIn(site, "Sign in to use this button.");
+    const need = config.level ?? "use";
+    return can(site.caller.level, need) ? null : refuse(site, need);
+  }
+  const collection = own(site.config.collections, name);
+  if (!collection || !["create", "patch", "delete"].includes(action))
+    return fail(404, "not-found", "Unknown collection or action.");
+  const rules = rulesOf(collection);
+  const rule = action === "create" ? rules.create : action === "patch" ? rules.update : rules.delete;
+  return readScope(rule, ruleCaller(site)) === "none" ? refuseRule(site, "change this collection") : null;
+}
 async function recovery(
   request: Request,
   url: URL,
   site: Site,
-  backend: ActiveSiteBackend | null,
+  runtime: SiteRuntime,
   init: boolean,
+  legacy: boolean,
 ) {
+  const backend = runtime.backend();
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   if (!sameSiteWrite(request, url)) return fail(403, "csrf", "Use a same-origin Site request.");
   if (init && site.paused) return fail(503, "paused", "The Site is paused.");
@@ -569,13 +614,12 @@ async function recovery(
   if (!backend) return noBackend();
   const body = await readBody(request, 1024);
   if (body instanceof Response) return body;
-  if (!isJsonObject(body.value) || typeof body.value["collection"] !== "string")
-    return fail(400, "invalid", "Name the collection.");
-  const name = body.value["collection"];
-  const collection = own(site.config.collections, name);
-  if (!collection) return fail(404, "not-found", "Unknown collection.");
-  if (!ruleAllows(rulesOf(collection).create, ruleCaller(site), undefined))
-    return refuseRule(site, "submit to this collection");
+  if (!isJsonObject(body.value)) return fail(400, "invalid", "Name the action.");
+  const action = legacy ? "create" : body.value["action"];
+  const name = body.value[legacy ? "collection" : "name"];
+  if (typeof action !== "string" || typeof name !== "string") return fail(400, "invalid", "Name the action.");
+  const denied = actionAccess(site, action, name);
+  if (denied) return denied;
   if (!site.caller.signedIn && url.protocol !== "https:")
     return unsupported("Anonymous recovery requires HTTPS. Use an HTTPS Site or submit without recovery.");
   const idInput = body.value["id"];
@@ -591,17 +635,20 @@ async function recovery(
   const context =
     browserContext(request) ??
     (init && !site.caller.signedIn ? crypto.randomUUID().replaceAll("-", "") : undefined);
-  const scope = recoveryScope(site, url, name, context);
+  const scope = recoveryScope(site, url, actionScope(action, name), context);
   if (!scope) return json({ status: "unknown" });
   if (init) {
     const headers: Record<string, string> = {};
     if (!site.caller.signedIn)
       headers["set-cookie"] =
         `${RECOVERY_COOKIE}=${context}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${RECEIPT_TTL / 1000}`;
-    return json(await backend.issueRequest(scope), 200, headers);
+    const handle = await backend.issueRequest(scope);
+    return json(legacy ? handle : { ...handle, action, name }, 200, headers);
   }
-  const id = await backend.createdRow(scope, idInput as string, name);
-  return json(id === null ? { status: "unknown" } : { status: "committed", id });
+  const proof = await backend.receipt(scope, idInput as string);
+  if (proof?.kind === "row" && proof.action === action && proof.collection === name)
+    return json({ status: "committed", id: proof.id });
+  return json({ status: "unknown" });
 }
 
 const isScalar = (value: Json): value is SqlParam => value === null || typeof value !== "object";
@@ -707,10 +754,10 @@ async function data(
   const ifMatch = parseIfMatch(request.headers.get("if-match"));
   if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes a revision, "v<version>" or *.');
   let change: RowChange;
-  const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/create/")
+  const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/")
     ? (request.headers.get(REQUEST_HEADER) ?? "")
     : null;
-  let scope: ReturnType<typeof recoveryScope> = null;
+  let scope: SiteRequest["scope"] | null = null;
   let action: string;
   let allow: RowRule;
   if (method === "DELETE") {
@@ -760,7 +807,15 @@ async function data(
     if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
     change = { kind: "create", id: chosen, data: body.value };
   }
-  const rate = collection.createRateLimit;
+  if (requestId !== null && change.kind !== "create") {
+    const denied = actionAccess(site, change.kind, name);
+    if (denied) return denied;
+    const handle = recoverable(request, site, url, change.kind, name);
+    if (handle instanceof Response) return handle;
+    scope = handle.scope;
+    if (ifMatch?.kind !== "revision") return fail(400, "invalid", "Use the original row revision.");
+  }
+  const rate = change.kind === "create" && collection.createRateLimit;
   const limit =
     rate && requestId !== null
       ? {
@@ -780,7 +835,10 @@ async function data(
     indexes,
   });
   if (result.ok && requestId !== null)
-    return json({ status: "committed", id: result.replayId ?? result.row!.id }, result.replayId ? 200 : 201);
+    return json(
+      { status: "committed", id: result.replayId ?? id ?? result.row!.id },
+      result.replayId || id ? 200 : 201,
+    );
   if (result.ok)
     return result.row === null
       ? new Response(null, { status: 204, headers: HEADERS })
@@ -1329,7 +1387,11 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   if (path === "me") return request.method === "GET" ? me(site, url) : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
   if (path === "recovery/init" || path === "recovery/status")
-    return recovery(request, url, site, backend(), path === "recovery/init");
+    return recovery(request, url, site, runtime, path === "recovery/init", true);
+  if (path === "recovery/prepare" || path === "recovery/check")
+    return recovery(request, url, site, runtime, path === "recovery/prepare", false);
+  if (path.startsWith("recovery/edit/") && (request.method === "PATCH" || request.method === "DELETE"))
+    return data(request, url, site, path.slice("recovery/edit/".length), backend());
   // A rollback to a server without recovery must never turn a retry into an ordinary create.
   if (path.startsWith("recovery/create/")) {
     const name = path.slice("recovery/create/".length);

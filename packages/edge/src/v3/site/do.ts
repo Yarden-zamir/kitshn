@@ -28,6 +28,7 @@ import {
   type RowShape,
   type ShapeChange,
   type ReceiptScope,
+  type SiteReceipt,
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
@@ -251,6 +252,9 @@ export class SiteDO extends DurableObject {
     return this.data.listRows(query);
   }
 
+  async receipt(scope: ReceiptScope, id: string): Promise<SiteReceipt | null> {
+    return this.data.receipt(scope, id);
+  }
   async issueRequest(scope: ReceiptScope) {
     return this.data.issueRequest(scope);
   }
@@ -824,6 +828,7 @@ export function cloudflareSiteBackend(
     | "getRow"
     | "listRows"
     | "writeRow"
+    | "receipt"
     | "issueRequest"
     | "createdRow"
     | "runQuery"
@@ -844,6 +849,7 @@ export function cloudflareSiteBackend(
     getRow: (collection, id) => stub.getRow(collection, id),
     listRows: (query) => stub.listRows(query),
     writeRow: (write, cause = null) => stub.writeRow(write, cardId, cause),
+    receipt: (scope, id) => stub.receipt(scope, id),
     issueRequest: (scope) => stub.issueRequest(scope),
     createdRow: (scope, id, collection) => stub.createdRow(scope, id, collection),
     runQuery: (sql, params) => stub.runQuery(sql, params),

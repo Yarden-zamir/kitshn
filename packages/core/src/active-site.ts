@@ -1568,6 +1568,16 @@ export type RowChange =
   | { readonly kind: "patch"; readonly id: string; readonly patch: Json }
   | { readonly kind: "delete"; readonly id: string };
 
+export type SiteReceipt =
+  | { kind: "row"; collection: string; action: "create" | "patch" | "delete"; id: string }
+  | { kind: "key"; key: string; personal: boolean }
+  | { kind: "queued"; hook: string; deliveryId: string }
+  | { kind: "upload"; id: string }
+  | { kind: "op" };
+export interface SiteRequest {
+  scope: ReceiptScope;
+  id: string;
+}
 export interface ReceiptScope {
   collection: string;
   site: string;
@@ -1871,6 +1881,7 @@ export const receives = (viewer: Omit<LiveViewer, "level">, scope: string) =>
  * implements the same calls. The caller has checked access already: a backend trusts every call it gets.
  */
 export interface ActiveSiteBackend {
+  receipt(scope: ReceiptScope, id: string): Promise<SiteReceipt | null>;
   issueRequest(scope: ReceiptScope): Promise<{ id: string; expires: number }>;
   createdRow(scope: ReceiptScope, id: string, collection: string): Promise<string | null>;
   read(scope: string, key: string): Promise<KvEntry | null>;
