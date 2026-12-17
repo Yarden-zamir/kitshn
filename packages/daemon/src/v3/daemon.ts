@@ -549,7 +549,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // One startup sweep of leftover `.part` files: beams and offline drops wait for it before they write their own.
   const swept = sweepStaleParts(inbox).catch(() => 0);
   const drops = dropDrainer({ identity, inbox, swept, notify, log });
-  const service = servicePlugin({ data, access, log });
+  const service = servicePlugin({ data, access, log, onPublished: () => host.refreshExposures() });
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const host = new PluginHost([
     composePlugin({

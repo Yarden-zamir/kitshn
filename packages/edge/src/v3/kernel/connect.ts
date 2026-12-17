@@ -58,6 +58,7 @@ import {
   speaksEvents,
   speaksPolicy,
   speaksContainment,
+  speaksServiceActions,
   type PolicyView,
   speaksStats,
   decodeDaemonMessage,
@@ -121,6 +122,7 @@ import {
 } from "./stats.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
+  SERVICE_ACTION_UPDATE,
   dropRevokedGates,
   preparePass,
   revokedJobs,
@@ -555,6 +557,7 @@ export interface SessionHooks {
   readonly redeem: (
     placeId: CardId,
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
+    serviceActions: boolean,
   ) => Promise<RedeemResult>;
   /** The OpenSSH public key line of the SSH CA, made once; null when kitshn keeps no secret. */
   readonly sshCaPublicKey: () => Promise<string | null>;
@@ -1126,7 +1129,11 @@ export class ConnectBridge {
   ) {
     let result: RedeemResult;
     try {
-      result = await this.sessions.redeem(placeId, message);
+      result = await this.sessions.redeem(
+        placeId,
+        message,
+        speaksServiceActions(attachmentOf(socket)?.protocol ?? ""),
+      );
     } catch (redeemError) {
       console.error(`v3 redeem of a Pass on ${placeId} failed`, redeemError);
       result = { ok: false, error: "kitshn could not check the Pass." };
@@ -2096,6 +2103,10 @@ export class ConnectBridge {
     return result;
   }
 
+  serviceActions(placeId: CardId): boolean {
+    return speaksServiceActions(this.socketOf(placeId)?.attachment.protocol ?? "");
+  }
+
   /** `job-start`: starts a Job with no Session. Resolves with the `result` data: `{}`, or `WaitResult` with `wait`. */
   startJob(
     placeId: CardId,
@@ -2104,6 +2115,8 @@ export class ConnectBridge {
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
     startTimeoutMs?: number,
   ): Promise<unknown> {
+    if (spec.kind === "action" && spec.supervised && !this.serviceActions(placeId))
+      throw new PluginError("invalid", SERVICE_ACTION_UPDATE);
     // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
     const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
     return this.request(

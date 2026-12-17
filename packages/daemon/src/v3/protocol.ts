@@ -65,7 +65,10 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.6.0";
+export const V3_PROTOCOL = "4.7.0";
+
+// Older decoders discard supervised and run the command in the daemon home.
+export const speaksServiceActions = (protocol: string) => atLeast(protocol, 4, 7);
 /** A compact sample, independent of the plugin catalog and policy lease. */
 export const speaksTunnel = (protocol: string) => atLeast(protocol, 4, 5);
 

@@ -73,6 +73,7 @@ import {
   withoutFields,
 } from "./op.ts";
 import {
+  SERVICE_ACTION_UPDATE,
   preparePass,
   processEnv,
   sessionUrls,
@@ -99,6 +100,7 @@ export const JOBS_LIST_MAX = 50;
 
 /** What the exec ops need from the Durable Object: the daemons, the stores and the SSH CA. */
 export interface ExecRuntime extends SessionHosts, RedeemDeps {
+  readonly serviceActions?: (placeId: CardId) => boolean;
   /** Whether a daemon of protocol 4 of the place is connected now. */
   readonly connected: (placeId: CardId) => boolean;
   /** `job-start`: resolves with the `result` data of the daemon (`WaitResult` with `wait`). */
@@ -843,10 +845,12 @@ function actionPlan(
   if (!isCommandAction(action)) throw invalid(`The Action ${actionName} of ${card.id} has no run.`);
   const built = buildActionArgv(action, requested.params);
   if (!built.ok) throw invalid(built.error);
+  if (workloadDriver(card) === "service" && requested.cwd !== null && requested.cwd !== action.cwd)
+    throw invalid("Set cwd in the service Action definition or omit it to use the service directory.");
   // The caller needs `use` on the Action's own stores too: an interactive run never borrows `grantedBy`.
   const input = {
     ...requested,
-    cwd: action.cwd ?? (workloadDriver(card) === "service" ? null : requested.cwd),
+    cwd: action.cwd ?? requested.cwd,
     secrets: [...new Set([...(action.secrets ?? []), ...requested.secrets])],
   };
   const requirements = [need(card.id, action.level, op), ...storeRequirements(graph, input.secrets)];
@@ -1228,14 +1232,20 @@ interface LaunchInput {
 }
 
 /** A manual Job does not update the schedule cursor. Count it from reservation through observed exit. */
-export function activeServiceAction(sql: SqlStorage, card: Card, name: string) {
+export function activeServiceAction(sql: SqlStorage, card: Card, name: string, now: number) {
   return (
     workloadDriver(card) === "service" &&
     sql
       .exec(
-        "SELECT 1 FROM jobs WHERE card_id = ? AND kind = 'action' AND state IN ('queued','running') AND json_extract(progress, '$.action') = ? LIMIT 1",
+        `SELECT 1 FROM jobs WHERE card_id = ? AND kind = 'action' AND state IN ('queued','running')
+          AND json_extract(progress, '$.action') = ?
+          AND (state = 'running' OR NOT EXISTS (
+            SELECT 1 FROM passes WHERE job_id = jobs.id AND op = ? AND used_nonce IS NULL AND expires_at <= ?
+          )) LIMIT 1`,
         card.id,
         name,
+        actionOp(name),
+        now,
       )
       .toArray().length > 0
   );
@@ -1249,7 +1259,9 @@ function launchPlan(input: LaunchInput): Plan {
     throw invalid("A call with wait sends no stdin: open a Session instead.");
   if (options.timeoutMs !== undefined && options.wait !== true) throw invalid("timeoutMs goes with wait.");
   const checkOverlap = () => {
-    if (input.actionName && activeServiceAction(sql, input.card, input.actionName))
+    if (spec.kind === "action" && spec.supervised && !runtime.serviceActions?.(placeId))
+      throw invalid(SERVICE_ACTION_UPDATE);
+    if (input.actionName && activeServiceAction(sql, input.card, input.actionName, now))
       throw invalid("This service Action is already running.");
   };
   const spec = input.spec as JobSpec;

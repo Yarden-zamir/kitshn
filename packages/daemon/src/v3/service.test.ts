@@ -17,10 +17,12 @@ function serviceHost(data = tempFolder(), backoffMs = 20) {
     data,
     log: (text) => messages.push(text),
     backoff: () => backoffMs,
+    onPublished: () => host.refreshExposures(),
     baseEnv: { PATH: process.env["PATH"] },
   });
   onTestFinished(() => plugin.stopAll());
-  return { host: new PluginHost([plugin]), data, plugin, messages };
+  const host = new PluginHost([plugin]);
+  return { host, data, plugin, messages };
 }
 
 const statusOf = async (host: PluginHost, cardId: string) =>
@@ -32,6 +34,10 @@ const logsOf = async (host: PluginHost, cardId: string) =>
 describe("the service driver", () => {
   it("stages source, runs a host Action beside the service, and preserves the running generation on bad uploads", async () => {
     const { host, data } = serviceHost();
+    const changes: string[] = [];
+    host.onChange((change) => {
+      changes.push(change);
+    });
     const cardId = C("web");
     const source = tempFolder();
     writeFileSync(
@@ -42,14 +48,16 @@ describe("the service driver", () => {
     const archive = execFileSync("tar", ["-czf", "-", "-C", source, "web.sh", "sync.sh"]);
     const route = host.session("service.publish");
     if (route.kind !== "builtIn") throw new Error("Expected service plugin");
+    const errors: string[] = [];
     const token = "test-only-service-token";
     const publish = (bytes: Buffer, signal = new AbortController().signal, command = ["sh", "web.sh"]) =>
       route.open(
-        { cardId, caller: owner, input: { command } },
+        { cardId, caller: owner, input: { command, port: 4567, hostnames: ["web.example.com"] } },
         {
           signal,
           write: async (bytes) => {
-            expect(new TextDecoder().decode(bytes)).not.toContain(token);
+            errors.push(new TextDecoder().decode(bytes));
+            expect(errors.at(-1)).not.toContain(token);
           },
           stdin: (async function* () {
             yield Buffer.from(JSON.stringify({ env: { TOKEN: token }, secretKeys: ["TOKEN"] }) + "\n");
@@ -58,6 +66,8 @@ describe("the service driver", () => {
         },
       );
     expect((await publish(archive)).code).toBe(0);
+    expect(changes).toEqual(["exposures"]);
+    expect(host.localService(cardId)).toEqual({ kind: "port", port: 4567 });
     const folder = join(data, "apps", "web");
     await until(() => existsSync(join(folder, "data", "state")));
     const action = {
@@ -80,8 +90,11 @@ describe("the service driver", () => {
     expect(readFileSync(join(folder, "service.json"), "utf8")).not.toContain(token);
     const pid = (await statusOf(host, cardId)).pid;
     expect((await publish(Buffer.from("bad"))).code).toBe(1);
+    expect(errors.at(-1)).toContain("Invalid service archive");
     expect((await publish(archive, AbortSignal.abort())).code).toBe(1);
+    expect(errors.at(-1)).toContain("interrupted");
     expect((await statusOf(host, cardId)).pid).toBe(pid);
+    expect(changes).toEqual(["exposures"]);
     await call(host, "service.stop", cardId);
     expect(await logsOf(host, cardId)).toEqual(["[secret]"]);
     await call(host, "service.start", cardId);
@@ -90,6 +103,7 @@ describe("the service driver", () => {
     const replaced = serviceActionContext(data, cardId)?.cwd;
     expect(replaced).not.toBe(job.cwd);
     expect((await publish(archive, undefined, ["/does-not-exist-kitshn"])).code).toBe(1);
+    expect(errors.at(-1)).toContain("activation failed");
     expect(serviceActionContext(data, cardId)?.cwd).toBe(replaced);
     expect((await statusOf(host, cardId)).state).toBe("running");
     expect(serviceActionContext(data, cardId)?.env.KITSHN_DATA_DIR).toBe(job.env["KITSHN_DATA_DIR"]);

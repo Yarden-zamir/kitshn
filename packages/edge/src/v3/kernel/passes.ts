@@ -218,6 +218,9 @@ export function storePass(
   return { grant, ended };
 }
 
+export const SERVICE_ACTION_UPDATE =
+  "Update the machine daemon to protocol 4.7 or later to run supervised service Actions.";
+
 /** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */
 export interface RedeemDeps {
   readonly inject: (
@@ -245,6 +248,7 @@ export async function redeemPass(
   },
   now: number,
   deps: RedeemDeps,
+  serviceActions = false,
 ): Promise<RedeemResult> {
   const refuse = (error: string): RedeemResult => ({ ok: false, error });
   const sql = storage.sql;
@@ -260,6 +264,7 @@ export async function redeemPass(
   if ((await jobSpecHash(pass.spec)) !== pass.specHash) return refuse("The job spec of the Pass changed.");
   const context = Schema.decodeUnknownSync(PassContext)(pass.context);
   const spec = pass.spec as JobSpec;
+  if (spec.kind === "action" && spec.supervised && !serviceActions) return refuse(SERVICE_ACTION_UPDATE);
   /** The Job of the Pass while the Pause, the rule and the state of the Job let the Session open, else why not. */
   const check = (graph: Graph): store.Job | string => {
     if (pauseModeOf(sql) !== "off") return "kitshn is paused, so it opens no Session.";
@@ -289,6 +294,7 @@ export async function redeemPass(
   // No await from here to the write, so the rule and the use of the Pass see one graph.
   const job = check(loadGraph(sql));
   if (typeof job === "string") return refuse(job);
+  if (pass.expiresAt <= Date.now()) return refuse("The Pass expired.");
   const used = storage.transactionSync(() => {
     if (pass.usedNonce === null && !store.usePass(sql, hash, message.nonce)) return false;
     const gate: SessionGate = {

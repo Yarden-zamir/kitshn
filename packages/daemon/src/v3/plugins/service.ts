@@ -118,6 +118,7 @@ function trimSpool(file: string) {
 }
 
 export interface ServicePluginOptions {
+  readonly onPublished?: () => void;
   readonly data: string;
   readonly access?: AccessTable;
   readonly log?: (text: string) => void;
@@ -448,24 +449,38 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
             const { folder } = prepareAppFolders(data, cardId);
             const stage = mkdtempSync(join(folder, "source-"));
             const archive = join(folder, basename(stage) + ".tar.gz");
+            let failure = "Service upload failed. Check the connection and the bundle header.";
             try {
               const { env, secretKeys } = await receiveBundle(io.stdin, archive, { requireSecretKeys: true });
+              failure = "Invalid service settings. Check the command and keep secret values in env.";
               const candidate = serviceOf(cardId, { ...settings, env, secretKeys, cwd: basename(stage) });
+              failure = "Invalid service archive. Check the committed source and remove symbolic links.";
               validateTarGz(readFileSync(archive), { symlinks: false });
+              failure =
+                "Cannot unpack the service archive. Check tar and available disk space on the machine.";
               const tar = Bun.spawn(
-                ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", stage],
+                process.platform === "linux"
+                  ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", stage]
+                  : ["tar", "-xzf", archive, "-C", stage],
                 { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
               );
               if ((await tar.exited) !== 0 || io.signal.aborted)
                 throw new Error("Source upload interrupted.");
+              failure =
+                "Service activation failed. Check the command, executable permissions and service.status.";
               await activate(candidate, io.signal);
+              failure =
+                "Service activated. Check service.status and the tunnel configuration before retrying.";
+              options.onPublished?.();
               return { code: 0, signal: null };
             } catch {
               // Header errors can contain secrets. A committed generation may still be needed for restart.
               if (record(cardId)?.cwd !== basename(stage)) rmSync(stage, { recursive: true, force: true });
               await io.write(
                 new TextEncoder().encode(
-                  "Service deploy failed. Check the source archive, command and service.status.\n",
+                  (io.signal.aborted
+                    ? "Service upload interrupted. Check service.status before retrying."
+                    : failure) + "\n",
                 ),
                 "stderr",
               );

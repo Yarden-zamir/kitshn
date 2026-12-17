@@ -756,6 +756,8 @@ Test Access login and logout, outgoing hooks, Turnstile, op buttons, Asks and We
 
 Both `compose` and `service` apps take `actions`. A supervised service runs host commands in its working directory by default. Each command shares `KITSHN_DATA_DIR` and `KITSHN_LOG_DIR`. Declare the Action’s own `secrets` to read stores. The service environment stays private to its process.
 
+Supervised Actions require daemon protocol 4.7 or later. Update the daemon if a tick reports `skipped:update-daemon`. To use another directory, set `cwd` in the Action definition. Callers cannot override the directory.
+
 A queued or running command on a supervised service blocks a second manual run of the same Action. A tick skips an active manual run. With `replace`, a tick can stop an earlier scheduled run and wait for its exit.
 
 For a card that the recipe does not deploy, such as a machine, use `cardActions`:

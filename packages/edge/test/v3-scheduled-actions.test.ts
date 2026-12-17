@@ -1,6 +1,12 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import {
+  PRIVATE_ROOM_ID,
+  newSessionKey,
+  proveSession,
+  jwkThumbprint,
+  exportSessionJwk,
+} from "@kitshn/core/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getCard, getJob, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
@@ -152,6 +158,7 @@ async function dial(
   key: Awaited<ReturnType<typeof newMachineKey>>,
   bootId?: string,
   ack: Ack = atOnce,
+  protocol: string = V3_PROTOCOL,
 ) {
   const messages: Message[] = [];
   const headers = new Headers({ upgrade: "websocket" });
@@ -188,7 +195,7 @@ async function dial(
   };
   const challenge = await next("challenge");
   const signature = await signText(key, connectText(HOST, id, String(challenge?.["challenge"])));
-  socket.send(JSON.stringify({ type: "answer", signature, protocol: V3_PROTOCOL }));
+  socket.send(JSON.stringify({ type: "answer", signature, protocol }));
   expect(await next("accepted")).toBeDefined();
   socket.send(
     JSON.stringify({
@@ -326,8 +333,9 @@ describe("actions.configure", () => {
 });
 
 describe("scheduled Actions", () => {
-  it("reserves a service Action across manual and scheduled runs until exit", async () => {
-    const box = await machine("service-job");
+  async function serviceMachine(id: string, protocol: string = V3_PROTOCOL) {
+    const box = await machine(id, false);
+    const daemon = await dial(id, box.key, undefined, atOnce, protocol);
     await inDb((sql) =>
       putCard(sql, {
         ...getCard(sql, box.app)!,
@@ -336,6 +344,95 @@ describe("scheduled Actions", () => {
     );
     const cardId = box.app;
     expect((await op("actions.configure", { cardId, actions: { backup } })).ok).toBe(true);
+    return { ...box, ...daemon };
+  }
+
+  it("refuses supervised Actions on older daemons before issuing a Pass or sending a Job", async () => {
+    const box = await serviceMachine("old-service", "4.6.0");
+    const input = { cardId: box.app, action: "backup" };
+    for (const options of [{ key: "a".repeat(43) }, { detach: true }, { wait: true }])
+      expect((await op("action.run", { ...input, ...options })).error?.message).toContain(
+        "Update the machine daemon",
+      );
+    await runSchedules(Date.now() + 3 * MINUTE);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:update-daemon" });
+    expect(jobStarts(box.messages)).toHaveLength(0);
+    expect((await op("actions.configure", { cardId: box.id, actions: { backup } })).ok).toBe(true);
+    expect((await op("action.run", { ...input, cardId: box.id, detach: true })).ok).toBe(true);
+  });
+
+  it("rechecks the redeeming daemon and keeps a used Pass reserved until its exit", async () => {
+    const box = await serviceMachine("downgrade");
+    const pair = await newSessionKey();
+    const input = { cardId: box.app, action: "backup" };
+    const grant = await op("action.run", {
+      ...input,
+      key: await jwkThumbprint(await exportSessionJwk(pair.publicKey)),
+    });
+    const passId = String(grant.data?.["pass"]);
+    const jobId = String(grant.data?.["jobId"]);
+    const nonce = "redeem";
+    const proof = await proveSession(pair, { passId, jobId, placeId: box.id, nonce });
+    async function redeem(protocol: string) {
+      const daemon = await dial(box.id, box.key, undefined, atOnce, protocol);
+      daemon.socket.send(
+        JSON.stringify({ type: "session-redeem", requestId: crypto.randomUUID(), passId, nonce, proof }),
+      );
+      return vi.waitFor(() => {
+        const reply = daemon.messages.find((message) => message.type === "session-redeemed");
+        expect(reply).toBeDefined();
+        return { reply, daemon };
+      });
+    }
+    box.socket.close();
+    const old = await redeem("4.6.0");
+    expect(old.reply).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Update the machine daemon"),
+    });
+    old.daemon.socket.close();
+    const current = await redeem(V3_PROTOCOL);
+    expect(current.reply).toMatchObject({ ok: true, job: { spec: { supervised: true } } });
+    await inDb((sql) => {
+      sql.exec("UPDATE passes SET expires_at = ? WHERE job_id = ?", Date.now() - 1, jobId);
+    });
+    const run = () => op("action.run", { ...input, detach: true });
+    expect((await run()).error?.message).toContain("already running");
+    current.daemon.socket.send(
+      JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code: null, signal: null } }),
+    );
+    await vi.waitFor(async () => expect((await inDb((sql) => getJob(sql, jobId)))?.state).toBe("failed"));
+    expect((await run()).ok).toBe(true);
+  });
+
+  it.each(["manual", "scheduled"])(
+    "lets a %s run past an expired unredeemed Pass before the alarm",
+    async (mode) => {
+      const box = await serviceMachine("expired-" + mode);
+      const input = { cardId: box.app, action: "backup" };
+      const pass = await op("action.run", { ...input, key: "a".repeat(43) });
+      expect(pass.ok, JSON.stringify(pass.error)).toBe(true);
+      const manual = () => op("action.run", { ...input, detach: true });
+      expect((await manual()).error?.message).toContain("already running");
+      await inDb((sql) => {
+        sql.exec(
+          "UPDATE passes SET expires_at = ? WHERE job_id = ?",
+          Date.now() - 1,
+          String(pass.data?.["jobId"]),
+        );
+      });
+      if (mode === "manual") expect((await manual()).ok).toBe(true);
+      else await runSchedules(Date.now() + 3 * MINUTE);
+      expect(jobStarts(box.messages)).toHaveLength(1);
+    },
+  );
+
+  it("reserves a service Action across manual and scheduled runs until exit", async () => {
+    const box = await serviceMachine("service-job");
+    const cardId = box.app;
+    expect(
+      (await op("action.run", { cardId, action: "backup", cwd: "/tmp", detach: true })).error?.message,
+    ).toContain("Set cwd");
     const run = () => op("action.run", { cardId, action: "backup", detach: true });
     const first = await run();
     expect(first.ok).toBe(true);

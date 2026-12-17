@@ -243,9 +243,15 @@ class Session {
     } catch (error) {
       return this.close(SESSION_CLOSE.pass, errorText(error));
     }
-    if (this.#phase === "closed") return;
-    if (this.deps.authorized?.(redeemed.jobId) === false)
+    const failBeforeStart = () => {
+      if (redeemed.spec.kind === "action" || redeemed.spec.kind === "run")
+        this.deps.jobs.failBeforeStart(redeemed.jobId);
+    };
+    if (this.#phase === "closed") return failBeforeStart();
+    if (this.deps.authorized?.(redeemed.jobId) === false) {
+      failBeforeStart();
       return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
+    }
     this.jobId = redeemed.jobId;
     this.#phase = "open";
     this.ws.sendText(JSON.stringify({ type: "ready" }));
@@ -253,6 +259,7 @@ class Session {
     try {
       this.#kind = this.#start(redeemed.jobId, redeemed.spec);
     } catch (error) {
+      failBeforeStart();
       if (this.ownStatus !== null) this.ownStatus = { code: null, signal: null };
       this.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
       this.close(SESSION_CLOSE.ended, "the Session could not start");
@@ -265,7 +272,18 @@ class Session {
       case "run":
       case "action": {
         const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
-        return processSession(this, (sink) => deps.jobs.start(jobId, process, sink), true);
+        return processSession(
+          this,
+          async (sink) => {
+            try {
+              return await deps.jobs.start(jobId, process, sink);
+            } catch (error) {
+              deps.jobs.failBeforeStart(jobId);
+              throw error;
+            }
+          },
+          true,
+        );
       }
       case "attach": {
         this.target = spec.jobId;

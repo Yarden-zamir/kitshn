@@ -345,6 +345,16 @@ export class Jobs {
    */
   async start(jobId: JobId, process: JobProcess, sink?: JobSink): Promise<JobHandle> {
     const folder = this.#newFolder(jobId);
+    try {
+      return await this.#startShim(jobId, process, folder, sink);
+    } catch (error) {
+      // Command resolution or spawn can fail before the shim writes anything.
+      if (!existsSync(join(folder, JOB_FILES.info))) this.closeSession(jobId, { code: null, signal: null });
+      throw error;
+    }
+  }
+
+  async #startShim(jobId: JobId, process: JobProcess, folder: string, sink?: JobSink): Promise<JobHandle> {
     const spec: ShimSpec = { jobId, ...process };
     const shim = Bun.spawn([...(await this.options.shimCommand()), "job-shim", folder], {
       stdin: "pipe",
@@ -453,6 +463,13 @@ export class Jobs {
     } catch {
       this.options.log("Cannot save a Job receipt. The daemon will send the exit again.");
     }
+  }
+
+  /** A redeemed process never started. A duplicate redemption must leave the original Job alone. */
+  failBeforeStart(jobId: JobId) {
+    if (existsSync(this.folder(jobId))) return;
+    this.#newFolder(jobId);
+    this.closeSession(jobId, { code: null, signal: null });
   }
 
   /** A Session with no process opened: its folder marks it, so a restart reports it `lost`. */
