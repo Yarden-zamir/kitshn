@@ -926,6 +926,35 @@ function resolveSiteHooks(app: App, deployed: ReadonlyMap<string, string>, previ
   return { ...app, site: { ...site, active: { ...active, hooks } } };
 }
 
+/**
+ * The cards that a sibling hook may bind to: the apps deployed earlier in this run, and for a production `--app` run,
+ * the production cards that the stored recipe of the last full production deploy names (`deploy.recipe_read`). A pull
+ * request run binds only to what it deployed itself, never to a production card. With no stored recipe, a single-app
+ * run binds nothing, so its hook fails and asks for a full deploy.
+ */
+async function siblingCards(
+  client: OpClient,
+  repo: string,
+  apps: Readonly<Record<string, App>>,
+  deployed: ReadonlyMap<string, string>,
+  only: string | null,
+  preview: boolean,
+): Promise<ReadonlyMap<string, string>> {
+  const app = only === null ? undefined : apps[only];
+  const hooksSibling = Object.values(app?.site?.active?.hooks ?? {}).some(
+    (hook) => hook.target.kind === "app",
+  );
+  if (only === null || preview || !hooksSibling) return deployed;
+  const answer = await client.call("deploy.recipe_read", { cardId: cardOf(only, app!) });
+  const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
+  // Only the recipe of this repository names its siblings.
+  if (Option.isNone(stored) || stored.value.repo !== repo) return deployed;
+  const cards = new Map(deployed);
+  for (const [key, cardId] of Object.entries(stored.value.current.cards))
+    if (key !== only && !cards.has(key)) cards.set(key, cardId);
+  return cards;
+}
+
 /** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
 async function deployApp(
   target: remote.Remote,
@@ -1406,7 +1435,14 @@ async function deploy(
         deployParams,
         artifacts.get(key) ?? null,
         approvalMs,
-        deployedCards,
+        await siblingCards(
+          client,
+          `${loaded.inputs.repo.owner}/${loaded.inputs.repo.name}`,
+          apps,
+          deployedCards,
+          only,
+          gh.eventName === "pull_request" || closing,
+        ),
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;

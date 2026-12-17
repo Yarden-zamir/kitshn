@@ -1103,6 +1103,33 @@ export default defineApps({
     expect(op("deploy.ensure_card")).toBeUndefined();
     expect(op("release.deploy")).toBeUndefined();
   });
+  it("binds a single-app Site to the sibling card that this repo's stored recipe names", async () => {
+    sibling();
+    const stored = (repo: string) => ({
+      repoId: "1",
+      repo,
+      current: {
+        source: { commit: null, sha256: "a".repeat(64) },
+        inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "o", name: "r", slug: "r" } },
+        apps: {},
+        cards: { board: "board-prod", api: "real-api-prod" },
+        at: 1,
+      },
+      previous: null,
+    });
+    const answer = (repo: string) => (call: Recorded) =>
+      call.path === "/op/deploy.recipe_read" ? run(stored(repo)) : deploySibling(call);
+    expect(await cli(["deploy", "--app", "board"], answer("o/kitshn-v3")), err.join("\n")).toBe(EXIT.ok);
+    expect(op("deploy.recipe_read")?.input).toEqual({ cardId: "board-prod" });
+    expect((op("release.deploy")!.input as { manifest: { active: object } }).manifest.active).toMatchObject({
+      hooks: { calculate: { target: { kind: "card", cardId: "real-api-prod" } } },
+    });
+    // Never the card map of another repository.
+    server.calls.length = 0;
+    expect(await cli(["deploy", "--app", "board"], answer("someone/else"))).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("Deploy the full recipe");
+    expect(op("release.deploy")).toBeUndefined();
+  });
   it("stops before activation when a Site upload fails", async () => {
     files({
       "kitshn.recipe.ts": recipe('{ docs: site({ card: "docs", output: "dist" }) }'),
