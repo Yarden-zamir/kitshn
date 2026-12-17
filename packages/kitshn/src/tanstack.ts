@@ -8,20 +8,44 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
   // A persisted snapshot can hydrate even after connect(). Never look up another session's keys.
   const root = ["kitshn", "site"] as const;
   const prefix = [...root, crypto.getRandomValues(new Uint32Array(4)).join("-")] as const;
-  const pending = new Set<{ key: readonly unknown[]; dirty: boolean }>();
+  const pending = new Set<{ key: readonly unknown[]; refresh: () => void }>();
   function options<T>(read: Read<T>) {
     return queryOptions({
       queryKey: [...prefix, ...read.key] as const,
-      queryFn: async ({ signal }) => {
-        // A router loader has no observer to restart a cancelled request. Re-read in the same promise.
-        const request = { key: read.key, dirty: false };
+      queryFn: async ({ signal, client, queryKey }) => {
+        // An observer and a loader can share the same promise. Cancel only the inner HTTP read.
+        const query = client.getQueryCache().find({ queryKey });
+        let dirty = false;
+        let attempt: AbortController | undefined;
+        const request = {
+          key: read.key,
+          refresh() {
+            dirty = true;
+            if (query?.isActive()) attempt?.abort();
+          },
+        };
         pending.add(request);
         try {
-          for (;;) {
-            request.dirty = false;
-            const answer = await read.fetch(signal);
-            if (!request.dirty || signal.aborted) return answer;
+          for (let n = 0; n < 2; n++) {
+            dirty = false;
+            attempt = new AbortController();
+            try {
+              const value = await read.fetch(AbortSignal.any([signal, attempt.signal]));
+              if (!dirty) return value;
+            } catch (error) {
+              if (!attempt.signal.aborted || signal.aborted) throw error;
+            }
           }
+          // Continuous edits must still let a loader settle. Catch up mounted readers after it settles.
+          attempt = undefined;
+          dirty = false;
+          const value = await read.fetch(signal);
+          if (dirty && query?.isActive())
+            setTimeout(() => {
+              if (!signal.aborted && query.isActive())
+                void client.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+            }, 0);
+          return value;
         } finally {
           pending.delete(request);
         }
@@ -57,9 +81,8 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
           affected(queryKey.slice(prefix.length), event),
       };
       // Invalidation alone reuses a first fetch with no cached value. A late first page could hide the event.
-      for (const request of pending) if (affected(request.key, event)) request.dirty = true;
-      void client.cancelQueries({ ...filters, type: "active" });
-      void client.invalidateQueries(filters);
+      for (const request of pending) if (affected(request.key, event)) request.refresh();
+      void client.invalidateQueries(filters, { cancelRefetch: false });
     });
     return () => {
       stop();

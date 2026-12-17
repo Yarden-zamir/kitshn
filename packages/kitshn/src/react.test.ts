@@ -35,6 +35,7 @@ function fixture(autoOpen = true) {
     vi.fn(async (path: string, init: RequestInit) => {
       if (path === "/_kitshn/me") return visitor(init.signal!);
       const pending = Promise.withResolvers<Response>();
+      init.signal?.addEventListener("abort", () => pending.reject(init.signal!.reason), { once: true });
       requests.push({
         path,
         signal: init.signal!,
@@ -500,4 +501,46 @@ it("times out a stalled visitor check and allows a fresh check", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([true, false])("settles fetchQuery under continuous events with observer=%s", async (observed) => {
+  const { site, requests, emit } = fixture();
+  const api = createQueries(site);
+  const client = new QueryClient();
+  const stop = api.connect(client);
+  const list = api.collection("notes");
+  const off = observed ? new QueryObserver(client, list).subscribe(() => {}) : undefined;
+  try {
+    const result = vi.fn();
+    const loader = client.fetchQuery(list).then(result, result);
+    for (let n = 0; n < 3 && !result.mock.calls.length; n++) {
+      await waitFor(() => expect(requests[n]).toBeDefined());
+      await act(async () => {
+        emit({ type: "row", collection: "notes" });
+        requests[n]!.answer({ cursor: String(n) });
+      });
+    }
+    expect(result).toHaveBeenCalledWith({ cursor: "2" });
+    await loader;
+  } finally {
+    off?.();
+    stop();
+    client.clear();
+  }
+});
+
+it("shows progress during continuous live edits and catches up after the burst", async () => {
+  const { hooks, requests, emit } = fixture();
+  const view = renderHook(() => hooks.useCollection("notes"));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  for (let n = 0; n < 3; n++) {
+    await act(async () => {
+      emit({ type: "row", collection: "notes" });
+      requests[n]!.answer({ cursor: String(n) });
+    });
+  }
+  expect(view.result.current.data?.cursor).toBe("2");
+  await waitFor(() => expect(requests[3]).toBeDefined());
+  await act(async () => requests[3]!.answer({ cursor: "latest" }));
+  expect(view.result.current.data?.cursor).toBe("latest");
 });

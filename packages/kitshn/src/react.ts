@@ -63,6 +63,8 @@ export function createHooks<C extends SiteContract>(site: Site<C>) {
             store.snapshot = snapshot;
             for (const current of store.listeners) current();
           };
+          let restarts = 0;
+          let catchUp = false;
           const store: Store = {
             listeners: new Set(),
             snapshot: empty,
@@ -75,20 +77,34 @@ export function createHooks<C extends SiteContract>(site: Site<C>) {
                 return;
               }
               if (!affected(read.key, event)) return;
+              // Let a busy collection publish a page after two superseded requests.
+              if (!store.request || event.type === "reset" || event.type === "connected") restarts = 0;
+              else if (restarts++ >= 2) {
+                catchUp = true;
+                return;
+              }
+              catchUp = false;
               store.request?.abort();
               const request = (store.request = new AbortController());
               notify(event.type === "reset" ? empty : { ...store.snapshot, error: null, loading: true });
-              void read.fetch(request.signal).then(
-                (data) => {
-                  if (!request.signal.aborted) notify({ data, error: null, loading: false });
-                },
-                (error) => {
+              void read
+                .fetch(request.signal)
+                .then(
+                  (data) => {
+                    if (!request.signal.aborted) notify({ data, error: null, loading: false });
+                  },
+                  (error) => {
+                    if (request.signal.aborted) return;
+                    // A failed refresh can be retried without throwing away a form or an existing snapshot.
+                    const keep = !(error instanceof SiteError) || error.status >= 500;
+                    notify({ ...failed(error), data: keep ? store.snapshot.data : undefined });
+                  },
+                )
+                .finally(() => {
                   if (request.signal.aborted) return;
-                  // A failed refresh can be retried without throwing away a form or an existing snapshot.
-                  const keep = !(error instanceof SiteError) || error.status >= 500;
-                  notify({ ...failed(error), data: keep ? store.snapshot.data : undefined });
-                },
-              );
+                  delete store.request;
+                  if (catchUp) store.update({ type: "connected" });
+                });
             },
           };
           stores.set(key, store);
