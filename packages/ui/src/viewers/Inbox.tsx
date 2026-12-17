@@ -4,6 +4,7 @@ import type { Graph, GraphInput } from "@kitshn/core/client";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
+import { RequestInbox } from "../ask/RequestInbox.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
 import { targetName, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
@@ -28,6 +29,7 @@ export function InboxPanel({ asks, source, onClose }: InboxPanelProps) {
 
   return (
     <OverlayPanel heading="Inbox" onClose={onClose}>
+      {source.requests && <RequestInbox source={source.requests} />}
       {first ? (
         <div className="inbox">
           <AskApp
@@ -38,7 +40,7 @@ export function InboxPanel({ asks, source, onClose }: InboxPanelProps) {
             deployOf={(props) => <DeployAsk {...props} />}
           />
         </div>
-      ) : (
+      ) : source.requests ? null : (
         <p className="muted">No asks wait for you.</p>
       )}
     </OverlayPanel>

@@ -16,6 +16,9 @@ const demo = new URLSearchParams(window.location.search).get("demo") === "1";
 const fromPath = window.location.pathname.split("/")[2];
 
 const DeployAsk = lazy(() => import("./ask/DeployAsk.tsx"));
+const RequestInbox = lazy(() =>
+  import("./ask/RequestInbox.tsx").then(({ RequestInbox }) => ({ default: RequestInbox })),
+);
 
 const start = async () => {
   if (fromPath?.startsWith("client-")) {
@@ -36,6 +39,16 @@ const start = async () => {
     <StrictMode>
       {askId === null ? (
         <p className="ask-note">This link has no ask.</p>
+      ) : new URLSearchParams(location.search).get("request") === "1" ? (
+        <main className="ask">
+          <Suspense fallback={<p className="ask-note">Loading request…</p>}>
+            {source.requests ? (
+              <RequestInbox source={source.requests} opened={askId} />
+            ) : (
+              <p className="ask-note">Request review is unavailable on this installation.</p>
+            )}
+          </Suspense>
+        </main>
       ) : (
         <AskApp
           askId={askId}

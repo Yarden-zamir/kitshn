@@ -1,0 +1,257 @@
+import type { RequestView } from "@kitshn/core/client";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
+import { RequestPrompt } from "./RequestPrompt.tsx";
+
+const account = { origin: "https://home.example", member: "sam@example.org", installation: "home" };
+const approval = {
+  id: "review",
+  kind: "approval",
+  label: "One maintainer",
+  nonce: "private",
+  actions: ["approve", "deny"],
+  answered: false,
+  validUntil: null,
+} as const;
+const request: RequestView = {
+  id: "one",
+  installation: "home",
+  caller: "builder",
+  originDevice: "Laptop",
+  op: "deploy",
+  target: "Blog",
+  text: "<img src=x>\u202eadmin",
+  effects: ["Replace the current site"],
+  expiresAt: Date.now() + 60_000,
+  state: "pending",
+  rows: [approval],
+};
+const response = { requestId: "one", rowId: "review", nonce: "private", action: "approve" };
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const approve = () => screen.queryByRole("button", { name: "Approve once" });
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function fixture() {
+  let invalidate = () => {};
+  const load = vi.fn<RequestSource["load"]>(async () => ({ ...account, requests: [request] }));
+  const source = {
+    ...account,
+    load,
+    respond: vi.fn(async () => {}),
+    verify: vi.fn(async () => {}),
+    reconnect: vi.fn(async () => {}),
+    subscribe: (fn: () => void) => {
+      invalidate = fn;
+      return () => {};
+    },
+  };
+  return { source, refresh: () => act(async () => invalidate()) };
+}
+
+it("isolates caller text, hides the nonce and locks every row until reconciliation", async () => {
+  const result = Promise.withResolvers<void>();
+  const onRespond = vi.fn(() => result.promise);
+  const onClose = vi.fn();
+  const { container } = render(<RequestPrompt request={request} onRespond={onRespond} onClose={onClose} />);
+  expect(container.querySelector("img")).toBeNull();
+  expect(screen.getByText("<img src=x>�admin")).toBeTruthy();
+  expect(container.textContent).not.toContain("private");
+  click("Approve once");
+  click("Deny request");
+  expect(onRespond).toHaveBeenCalledExactlyOnceWith(response);
+  await act(async () => result.resolve());
+  expect(approve()).toBeNull();
+  click("Close");
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("rechecks the deadline at click even while a background timer is suspended", () => {
+  vi.useFakeTimers();
+  const onRespond = vi.fn();
+  render(<RequestPrompt request={request} onRespond={onRespond} onClose={vi.fn()} />);
+  vi.setSystemTime(request.expiresAt);
+  click("Approve once");
+  expect(onRespond).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(1000));
+  expect(approve()).toBeNull();
+  expect(screen.getByText("Request expired.")).toBeTruthy();
+});
+
+it.each(["ready", "consumed", "denied", "cancelled", "stale", "expired"] as const)(
+  "never answers %s",
+  (state) => {
+    render(<RequestPrompt request={{ ...request, state }} onRespond={vi.fn()} onClose={vi.fn()} />);
+    expect(approve()).toBeNull();
+  },
+);
+
+it("skips answered, ineligible and incomplete rows", () => {
+  render(
+    <RequestPrompt
+      request={{
+        ...request,
+        rows: [
+          { ...approval, answered: true },
+          { ...approval, id: "2", nonce: null },
+          { ...approval, id: "3", actions: [] },
+        ],
+      }}
+      onRespond={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(approve()).toBeNull();
+});
+
+it("discards changed effects or proof attempts before sending", async () => {
+  const { source } = fixture();
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Approve once");
+  for (const changed of [
+    { ...request, effects: ["Delete the site"] },
+    { ...request, rows: [{ ...approval, nonce: "next" }] },
+  ]) {
+    source.load.mockResolvedValueOnce({ ...account, requests: [changed] });
+    await act(async () => {
+      click("Approve once");
+    });
+    expect(screen.getByText(/request changed/i)).toBeTruthy();
+  }
+  expect(source.respond).not.toHaveBeenCalled();
+});
+
+it("rejects wrong accounts and origins, then reconnects to the pinned account", async () => {
+  const { source, refresh } = fixture();
+  source.load.mockResolvedValueOnce({ ...account, member: "other", requests: [request] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Reconnect");
+  expect(screen.queryByText("Blog")).toBeNull();
+  source.load.mockResolvedValueOnce({ ...account, origin: "https://other.example", requests: [request] });
+  await refresh();
+  expect(approve()).toBeNull();
+  click("Reconnect");
+  await screen.findByText("Approve once");
+  expect(source.reconnect).toHaveBeenCalledOnce();
+  expect(screen.getByText(account.member)).toBeTruthy();
+  expect(screen.getByText(account.origin)).toBeTruthy();
+});
+
+it("refuses an untrusted connection before loading", () => {
+  const { source } = fixture();
+  render(<RequestInbox source={{ ...source, origin: "http://home.example" }} />);
+  expect(source.load).not.toHaveBeenCalled();
+});
+
+it("drops a delayed preflight after dismissal on another device", async () => {
+  const { source, refresh } = fixture();
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Approve once");
+  const pending = Promise.withResolvers<Awaited<ReturnType<RequestSource["load"]>>>();
+  source.load.mockReturnValueOnce(pending.promise).mockResolvedValue({ ...account, requests: [] });
+  click("Approve once");
+  await refresh();
+  await act(async () => pending.resolve({ ...account, requests: [request] }));
+  expect(source.respond).not.toHaveBeenCalled();
+  expect(approve()).toBeNull();
+  expect(screen.getByText(/no longer pending/)).toBeTruthy();
+});
+
+it("reconciles a lost reply without replaying a denial or leaking transport errors", async () => {
+  const { source } = fixture();
+  source.respond.mockImplementationOnce(async () => {
+    source.load.mockResolvedValue({ ...account, requests: [] });
+    throw new Error("private diagnostic");
+  });
+  render(<RequestInbox source={source} />);
+  click((await screen.findByRole("button", { name: /Review/ })).textContent!);
+  await screen.findByText("Approve once");
+  click("Deny request");
+  await screen.findByText(/no longer pending/);
+  expect(source.respond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "deny" });
+  expect(screen.queryByText(/private/)).toBeNull();
+});
+
+it("requires the verification callback and a new gesture after a code mismatch", async () => {
+  const { source } = fixture();
+  source.load.mockResolvedValue({
+    ...account,
+    requests: [{ ...request, rows: [{ ...approval, kind: "verification", actions: ["verify"] }] }],
+  });
+  source.verify.mockRejectedValueOnce(new Error("wrong code"));
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Verify");
+  click("Verify");
+  await screen.findByText(/Response unconfirmed/);
+  expect(source.verify).toHaveBeenCalledExactlyOnceWith({ ...response, action: "verify" });
+  expect(source.respond).not.toHaveBeenCalled();
+  await screen.findByText("Verify");
+  click("Close");
+  expect(approve()).toBeNull();
+  expect(source.verify).toHaveBeenCalledOnce();
+});
+
+it("refreshes on focus and retries reads without submitting", async () => {
+  const { source } = fixture();
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Approve once");
+  source.load.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(approve()).toBeNull();
+  click("Retry");
+  await screen.findByText("Approve once");
+  expect(source.respond).not.toHaveBeenCalled();
+});
+
+it("rereads after focus returns before the verification callback settles", async () => {
+  const { source } = fixture();
+  const result = Promise.withResolvers<void>();
+  source.load.mockResolvedValue({
+    ...account,
+    requests: [{ ...request, rows: [{ ...approval, kind: "verification", actions: ["verify"] }] }],
+  });
+  source.verify.mockReturnValueOnce(result.promise);
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Verify");
+  await act(async () => {
+    click("Verify");
+  });
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  source.load.mockResolvedValue({ ...account, requests: [] });
+  await act(async () => result.resolve());
+  expect(screen.queryByText("Verify")).toBeNull();
+  expect(screen.getByText(/no longer pending/)).toBeTruthy();
+  expect(source.verify).toHaveBeenCalledOnce();
+});
+
+it("blocks a response after a proof lapses and refreshes without submitting", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  const { source } = fixture();
+  source.load
+    .mockResolvedValueOnce({
+      ...account,
+      requests: [
+        {
+          ...request,
+          rows: [
+            approval,
+            { ...approval, id: "proof", kind: "verification", answered: true, validUntil: Date.now() + 500 },
+          ],
+        },
+      ],
+    })
+    .mockResolvedValue({ ...account, requests: [] });
+  render(<RequestInbox source={source} opened="one" />);
+  await act(async () => {});
+  expect(approve()).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(approve()).toBeNull();
+  expect(source.respond).not.toHaveBeenCalled();
+  expect(source.load).toHaveBeenCalledTimes(2);
+});
