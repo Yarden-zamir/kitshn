@@ -321,6 +321,16 @@ export function rowShapeProblem(shape: RowShape, data: JsonObject): string | nul
   return null;
 }
 
+export const MAX_COMPOUND_INDEXES = 4;
+const CompoundIndexSchema = Schema.Struct({
+  where: Schema.Array(Field).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(3),
+    Schema.makeFilter((fields) => new Set(fields).size === fields.length || "Use distinct filter fields."),
+  ),
+  sort: Schema.Literals(["createdAt", "updatedAt"]),
+});
+export type SiteIndex = typeof CompoundIndexSchema.Type & { collection: string };
 export const CollectionConfigSchema = Schema.Struct({
   shape: Schema.optionalKey(RowShapeSchema),
   rules: Schema.optionalKey(
@@ -332,6 +342,9 @@ export const CollectionConfigSchema = Schema.Struct({
     }),
   ),
   /** JSON fields that get a SQLite expression index, for `where` filters and `data.<field>` sorts. */
+  compoundIndexes: Schema.optionalKey(
+    Schema.Array(CompoundIndexSchema).check(Schema.isMaxLength(MAX_COMPOUND_INDEXES)),
+  ),
   indexes: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(MAX_INDEXES))),
   /** Only direct POSTs to this collection count. No rate limit applies by default. */
   createRateLimit: Schema.optionalKey(RateLimitSchema),
@@ -583,6 +596,11 @@ export const INBOUND_ROUTE = "in/";
 export const ASK_ROUTE = "ask/";
 export const NOTIFY_PATH = "notify";
 export const SDK_PATH = "sdk.js";
+/** Expose the navigation's own release even if a deploy wins before the first SDK fetch. */
+export function releaseHeaders(headers: Headers, revision: string) {
+  headers.set("x-kitshn-release", revision);
+  if (/^[a-zA-Z0-9_-]+$/.test(revision)) headers.append("server-timing", `kitshn;desc="${revision}"`);
+}
 export const MAX_OP_BUTTONS = 32;
 export const MAX_INBOUND = 16;
 export const MAX_CRONS = 16;
@@ -1003,6 +1021,11 @@ export const ActiveConfigSchema = Schema.Struct({
   collections: Schema.optionalKey(
     Schema.Record(Schema.String, CollectionConfigSchema).check(
       SlugNames("collection"),
+      Schema.makeFilter(
+        (collections: Readonly<Record<string, CollectionConfig>>) =>
+          Object.values(collections).reduce((n, c) => n + (c.compoundIndexes?.length ?? 0), 0) <=
+            MAX_COMPOUND_INDEXES || "Use at most four compound indexes per Site.",
+      ),
       Schema.isMaxProperties(MAX_COLLECTIONS),
     ),
   ),
@@ -1040,6 +1063,11 @@ export const ActiveConfigSchema = Schema.Struct({
   ),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
+export function siteIndexes(active: ActiveConfig): SiteIndex[] {
+  return Object.entries(active.collections ?? {}).flatMap(([collection, config]) =>
+    (config.compoundIndexes ?? []).map((index) => ({ ...index, collection })),
+  );
+}
 
 /** Only send declared shapes across a storage boundary. A Site config can contain unrelated secrets. */
 export function rowShapes(active: ActiveConfig): Record<string, RowShape> {
@@ -1557,6 +1585,7 @@ export interface RowListQuery {
   /** `readScope`: `own` lists only the rows of `caller.principalId`. */
   readonly scope: "all" | "own";
   readonly principalId: string | null;
+  readonly compoundIndexes?: CollectionConfig["compoundIndexes"];
   /** The fields with a declared index, which the backend makes before it reads. */
   readonly indexes: readonly string[];
 }

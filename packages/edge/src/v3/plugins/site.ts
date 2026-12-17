@@ -193,7 +193,12 @@ export function sitePlugin(config: SiteConfig): Plugin {
     if (collections === undefined || !Object.hasOwn(collections, name))
       throw new PluginError("not-found", `The site ${cardId} has no collection ${name} (site.configure).`);
     const collection = collections[name]!;
-    return { rules: rulesOf(collection), indexes: collection.indexes ?? [], shape: collection.shape };
+    return {
+      rules: rulesOf(collection),
+      compoundIndexes: collection.compoundIndexes,
+      indexes: collection.indexes ?? [],
+      shape: collection.shape,
+    };
   }
 
   /**
@@ -361,7 +366,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("view"),
         read: "rule",
         async run(context, input) {
-          const { rules, indexes } = collectionOf(input.cardId, input.collection);
+          const { rules, indexes, compoundIndexes } = collectionOf(input.cardId, input.collection);
           const caller = ruleCaller(context, input.cardId, "view");
           const scope = readScope(rules.read, caller);
           if (scope === "none")
@@ -381,6 +386,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             scope,
             principalId: caller.principalId,
             indexes,
+            compoundIndexes,
           });
           if ("problem" in page) throw new PluginError("invalid", page.problem);
           return { ...page, rows: [...page.rows] as SiteRow[] };

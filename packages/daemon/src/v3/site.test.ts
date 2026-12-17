@@ -300,6 +300,7 @@ describe("the site plugin (a site on a machine)", () => {
     const restored = await get(data, "docs", "/some/route");
     expect(restored.text).toBe("<h1>one</h1>");
     expect(restored.headers.get("x-kitshn-release")).toBe(one);
+    expect(restored.headers.get("server-timing")).toContain(`kitshn;desc="${one}"`);
   });
 
   it("lists a folder with autoindex, and refuses a bad bundle or a header that touches cookies, keeping the release", async () => {

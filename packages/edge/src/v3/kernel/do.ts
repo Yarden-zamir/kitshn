@@ -178,6 +178,8 @@ import {
   secretsEqual,
   type ActiveConfig,
   rowShapes,
+  siteIndexes,
+  type SiteIndex,
   machineDataProblem,
   type RowShape,
   type ShapeChange,
@@ -2170,6 +2172,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bucket: this.releaseBucket(),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
+        await this.installSiteIndexes(cardId);
         if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
         await this.syncSiteCrons(
           cardId,
@@ -2726,6 +2729,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Subclasses with a `SITE_DO` binding override this to hand the crons of a site to its `SiteDO`. */
+  protected async syncEdgeIndexes(_cardId: CardId, _indexes: readonly SiteIndex[]) {
+    return false;
+  }
+
+  private async installSiteIndexes(cardId: CardId) {
+    const card = store.getCard(this.ctx.storage.sql, cardId);
+    if (card?.placeId !== PLACE_EDGE_ID) return;
+    const indexes = siteIndexes(activeConfigOf(card) ?? {});
+    if (!(await this.syncEdgeIndexes(cardId, indexes).catch(() => false)))
+      console.warn("Site compound indexes unavailable", cardId);
+  }
+
   protected syncSiteCrons(_cardId: CardId, _crons: readonly CronSchedule[]): Promise<void> {
     return Promise.resolve();
   }
@@ -2756,6 +2771,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const now = Date.now();
     let hadCrons = false;
+    let hadIndexes = false;
     let applied: ReturnType<typeof commit> | null = null;
     const changeId = this.ctx.storage.transactionSync(() =>
       authorize(() => {
@@ -2766,6 +2782,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("refused", "The Site changed during validation. Review it again.");
         if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
         const before = activeConfigOf(card);
+        hadIndexes = siteIndexes(before ?? {}).length > 0;
         hadCrons = Object.keys(before?.crons ?? {}).length > 0;
         const writer = new Writer(sql);
         // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
@@ -2782,6 +2799,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       name,
       schedule: cron.schedule,
     }));
+    if (hadIndexes || siteIndexes(active).length) await this.installSiteIndexes(cardId);
     if (hadCrons || crons.length > 0)
       await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);

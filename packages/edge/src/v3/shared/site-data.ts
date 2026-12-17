@@ -40,6 +40,7 @@ import {
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
+  type SiteIndex,
   type SiteRequest,
   type UploadCommit,
   type UploadStage,
@@ -47,6 +48,7 @@ import {
   type SqlParam,
   type UploadDeleteResult,
 } from "@kitshn/core/active-site";
+import { compoundFilter, syncIndexes } from "./site-indexes.ts";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@kitshn/core/client";
@@ -433,6 +435,16 @@ export class SiteData {
     }
   }
 
+  syncIndexes(indexes: readonly SiteIndex[]) {
+    try {
+      syncIndexes(this.sql, indexes);
+      return true;
+    } catch {
+      // The committed policy is authoritative even on a storage-limited target.
+      return false;
+    }
+  }
+
   /** Pin both policies until the authority confirms which one survived the switch. */
   prepareShapes(change: ShapeChange): string | null {
     // The deadline and the start of the next validation share the kernel clock.
@@ -535,8 +547,9 @@ export class SiteData {
         ? by.field
         : undefined;
     this.#ensureIndexes(query.indexes, required);
-    const where = ["collection = ?"];
-    const bindings: (string | number | null)[] = [query.collection];
+    const compound = compoundFilter(this.sql, query);
+    const where = compound?.conditions ?? ["collection = ?"];
+    const bindings: (string | number | null)[] = compound?.bindings ?? [query.collection];
     if (query.scope === "own") {
       where.push("created_by = ?");
       bindings.push(query.principalId);
@@ -565,7 +578,11 @@ export class SiteData {
     let more = false;
     // On older two-column expression indexes SQLite prefers an ID scan to sorting
     // the few equal keys. A second filter index can cause the same full-page rescan.
-    const source = required === undefined ? "rows" : `rows INDEXED BY ${fieldIndex(required)}`;
+    const source = compound
+      ? "rows INDEXED BY " + compound.name
+      : required === undefined
+        ? "rows"
+        : `rows INDEXED BY ${fieldIndex(required)}`;
     ranges: for (const range of page.ranges) {
       const conditions = range.after ? [...where, range.after] : where;
       const records = this.sql.iterate(

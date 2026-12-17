@@ -179,8 +179,9 @@ function patched(value, patch) {
   }
   return out;
 }
-const drafts = new Set();
-const discard = () => drafts.forEach(cancel => cancel());
+const drafts = new Map();
+let edits = 0, failedSave = false;
+const discard = () => drafts.forEach((_,cancel) => cancel());
 globalThis.addEventListener?.("pagehide", discard);
 
 function autosave(path, delay, empty) {
@@ -190,7 +191,7 @@ function autosave(path, delay, empty) {
   const cancel = () => {
     clearTimeout(timer);
     epoch++;
-    drafts.delete(cancel);
+    if (!running) drafts.delete(cancel);
     const work = queue.splice(0);
     for (const job of work) job.reject(failure || new DOMException("Save canceled", "AbortError"));
     return work.length;
@@ -235,6 +236,7 @@ function autosave(path, delay, empty) {
         last = previous = await call(job.method, "autosave/" + path, job.value, opts);
         job.resolve(last);
       } catch (e) {
+        failedSave = true;
         failure = e || new Error("Save outcome unknown.");
         job.reject(e);
         cancel();
@@ -289,13 +291,44 @@ function autosave(path, delay, empty) {
       job.promise = new Promise((resolve, reject) => Object.assign(job, {resolve, reject}));
       queue.push(job);
     }
-    drafts.add(cancel);
+    edits++;
+    drafts.set(cancel,flush);
     clearTimeout(timer);
     if (method === "DELETE") flush().catch(() => {});
     else timer = setTimeout(() => flush().catch(() => {}), delay);
     return job.promise;
   };
   return { get, flush, cancel, set: (v,o) => write("PUT",v,o), patch: (v,o) => write("PATCH",v,o), delete: o => write("DELETE",undefined,o) };
+}
+
+// The app owns the update prompt and must confirm that any work outside autosave is safe.
+export function watchRelease(offer, preserve) {
+  let from = performance.getEntriesByType("navigation")[0]?.serverTiming?.find(t=>t.name==="kitshn")?.description;
+  let offered, stopped, pending;
+  const update = async () => {
+    const before = edits;
+    await Promise.all([...drafts.values()].map(flush=>flush()));
+    if (failedSave || stopped || await preserve?.() !== true || failedSave || stopped || before !== edits || drafts.size)
+      throw new Error("Keep this tab open until your work is saved.");
+    location.reload();
+  };
+  async function probe() {
+    let res;
+    try { res = await fetch(location.href,{method:"HEAD",cache:"no-store",redirect:"error"}); }
+    catch { return; }
+    const to = res.headers.get("x-kitshn-release");
+    if (stopped || !to || (!res.ok && res.status !== 404)) return;
+    from ||= to;
+    if (to !== from && to !== offered) {
+      offered = to;
+      offer({from,to,update});
+    }
+  }
+  const check = () => pending ||= probe().finally(()=>{ pending = null; });
+  const events = ["pageshow","focus","error","unhandledrejection","vite:preloadError"];
+  events.forEach(name=>addEventListener(name,check,true));
+  check();
+  return {check,stop(){stopped=true; events.forEach(name=>removeEventListener(name,check,true));}};
 }
 
 export const state = (opts) => entry("state", "state", false, opts && opts.debounceMs);
@@ -392,7 +425,7 @@ export async function op(name, input) {
 export const notify = (message) => call("POST", "notify", message);
 
 const kitshn = {
-  submitOp, submitHook, deliveryStatus, submitUpload, cleanupUpload, prepare, status, me, login, logout, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
+  watchRelease, submitOp, submitHook, deliveryStatus, submitUpload, cleanupUpload, prepare, status, me, login, logout, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
   KitshnError,
 };
 export default kitshn;

@@ -778,6 +778,7 @@ async function data(
     if (query instanceof Response) return query;
     const page = await backend.listRows({
       ...query,
+      compoundIndexes: collection.compoundIndexes,
       collection: name,
       scope,
       principalId: caller.principalId,

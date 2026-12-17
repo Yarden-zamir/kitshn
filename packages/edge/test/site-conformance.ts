@@ -81,13 +81,46 @@ export async function checkDiskQuotas(
     expect(data.getRow("items", "third")).toBeNull();
     expect(count()).toBe(2);
     expect(broadcast).not.toHaveBeenCalled();
+    const original = data.getRow("items", "second")!;
+    const patchScope = { ...scope, collection: "patch:items" };
+    const patchRequest = { scope: patchScope, id: data.issueRequest(patchScope).id };
+    const patch = {
+      ...base,
+      request: patchRequest,
+      change: { kind: "patch", id: "second", patch: { title: "one" } },
+      ifMatch: { kind: "revision", revision: original.revision! },
+    } as const;
+    await expect(db.writeRow(patch)).rejects.toThrow("receipt failed");
+    expect(data.getRow("items", "second")).toEqual(original);
     data.sql.all("DROP TRIGGER fail_receipt");
+    expect(await db.writeRow(patch)).toMatchObject({ ok: true, row: { version: 2 } });
+    expect(await db.writeRow(patch)).toMatchObject({ ok: true, replayId: "second" });
+    const second = data.getRow("items", "second")!;
+    const deleteScope = { ...scope, collection: "delete:items" };
+    const remove = {
+      ...base,
+      request: { scope: deleteScope, id: data.issueRequest(deleteScope).id },
+      change: { kind: "delete", id: "second" },
+      ifMatch: { kind: "revision", revision: second.revision! },
+    } as const;
+    expect(data.syncIndexes([{ collection: "items", where: ["title"], sort: "createdAt" }])).toBe(true);
+    expect(
+      data.listRows({
+        ...view,
+        cursor: null,
+        sort: { by: "createdAt", dir: "desc" },
+        where: [{ field: "title", value: "one" }],
+        compoundIndexes: [{ where: ["title"], sort: "createdAt" }],
+      }),
+    ).toMatchObject({ rows: [second] });
     expect(await db.writeRow(write)).toMatchObject({ ok: true, row: { id: "third" } });
     expect(await db.writeRow(write)).toMatchObject({ ok: true, replayId: "third" });
     expect(broadcast).toHaveBeenCalledTimes(1);
     broadcast.mockRestore();
     expect(data.writeRow({ ...base, change: { kind: "delete", id: "third" } }).ok).toBe(true);
-    expect(data.writeRow({ ...base, change: { kind: "delete", id: "second" } }).ok).toBe(true);
+    expect((await db.writeRow(remove)).ok).toBe(true);
+    expect(await db.writeRow(remove)).toMatchObject({ ok: true, replayId: "second" });
+    expect(data.receipt(deleteScope, remove.request.id)).toMatchObject({ action: "delete", id: "second" });
     expect(count()).toBe(1);
     expect(data.recordUpload({ ...data.getUpload("file")!, id: "second" }, 9)).toBe("quota");
     expect(data.deleteUpload("file", "author", caller).ok).toBe(true);

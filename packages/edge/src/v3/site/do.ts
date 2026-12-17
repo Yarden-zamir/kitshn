@@ -32,6 +32,7 @@ import {
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
+  type SiteIndex,
   type SiteRequest,
   type UploadCommit,
   type UploadStage,
@@ -331,6 +332,10 @@ export class SiteDO extends DurableObject {
 
   async exportSite(): Promise<SiteSnapshot | null> {
     return this.data.exportSite();
+  }
+
+  async syncIndexes(indexes: readonly SiteIndex[]) {
+    return this.data.syncIndexes(indexes);
   }
 
   async checkShapes(change: ShapeChange): Promise<string | null> {

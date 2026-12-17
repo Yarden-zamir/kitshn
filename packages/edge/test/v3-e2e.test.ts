@@ -2546,6 +2546,7 @@ describe("hosts of the production Worker", () => {
     const shell = await get("/tasks/1.2?a=b");
     expect(await shell.text()).toBe("shell.html");
     expect(shell.headers.get("x-kitshn-release")).toBe("rev1");
+    expect(shell.headers.get("server-timing")).toContain('kitshn;desc="rev1"');
     const tag = shell.headers.get("etag")!;
     for (const method of ["GET", "HEAD"]) {
       const warm = await get("/tasks/1.2", { "if-none-match": tag }, method);

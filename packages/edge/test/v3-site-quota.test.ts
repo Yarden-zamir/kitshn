@@ -322,3 +322,65 @@ it.each(["legacy", "fresh", "filtered"])(
     });
   },
 );
+
+it("bounds compound index maintenance and uses the installed plan without changing results", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("compound-cost"), (_, { storage }) => {
+    const { data, cost, clear } = measured(storage);
+    const sql = storage.sql;
+    sql.exec(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<1000)
+      INSERT INTO rows(collection,id,data_json,version,created_by,created_at,updated_at)
+      SELECT 'tasks',printf('%05d',i),json_object('status','open','priority',i%10),1,'writer',i,i FROM c`);
+    const index = { collection: "tasks", where: ["status", "priority"], sort: "createdAt" } as const;
+    const query = {
+      collection: "tasks",
+      where: [
+        { field: "priority", value: 3 },
+        { field: "status", value: "open" },
+      ],
+      sort: { by: "createdAt", dir: "desc" },
+      limit: 10,
+      cursor: null,
+      scope: "all",
+      principalId: "writer",
+      indexes: [],
+      compoundIndexes: [index],
+    } as const;
+    const plans: string[] = [];
+    const iterate = data.sql.iterate.bind(data.sql);
+    data.sql.iterate = (text, ...params) => {
+      plans.push(
+        sql
+          .exec<{ detail: string }>("EXPLAIN QUERY PLAN " + text, ...params)
+          .toArray()
+          .map((row) => row.detail)
+          .join(" "),
+      );
+      return iterate(text, ...params);
+    };
+    const before = data.listRows(query);
+    clear();
+    expect(data.syncIndexes([index])).toBe(true);
+    const build = cost();
+    clear();
+    expect(data.listRows(query)).toEqual(before);
+    const page = cost();
+    clear();
+    expect(data.syncIndexes([index])).toBe(true);
+    expect(cost().writes).toBe(0);
+    data.uploadStats();
+    data.listRows({ ...query, where: [], includeTotal: true });
+    clear();
+    expect(data.writeRow(create("new")).ok).toBe(true);
+    const insert = cost();
+    expect(build.reads).toBeLessThan(2200);
+    expect(plans[0]).not.toContain("site_compound_");
+    expect(plans[1]).toContain("site_compound_");
+    expect(plans[1]).not.toContain("TEMP B-TREE");
+    expect(build.writes).toBeLessThanOrEqual(1002);
+    expect(page.reads).toBeLessThan(100);
+    expect(insert.writes).toBe(5);
+    expect(data.syncIndexes([])).toBe(true);
+    expect(data.listRows(query)).toEqual(before);
+    expect(plans.at(-1)).not.toContain("site_compound_");
+  });
+});

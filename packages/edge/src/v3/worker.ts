@@ -57,11 +57,13 @@ import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
   ACTIVE_PREFIX,
+  releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
   uploadsPrefix,
   type CronSchedule,
   type ShapeChange,
+  type SiteIndex,
 } from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
@@ -502,6 +504,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return sites.getByName(cardId).checkShapes(shapes);
   }
 
+  protected override async syncEdgeIndexes(cardId: CardId, indexes: readonly SiteIndex[]) {
+    const sites = this.env.SITE_DO;
+    return sites ? sites.getByName(cardId).syncIndexes(indexes) : false;
+  }
   protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {
     const sites = this.env.SITE_DO;
     if (sites !== undefined) await sites.getByName(cardId).syncCrons(cardId, crons);
@@ -666,7 +672,7 @@ async function fromBucket(
   const tags = condition?.split(",").map((value) => value.trim().replace(/^W\//, "")) ?? [];
   const single = tags.length === 1 && /^"[a-f0-9-]+"$/.test(tags[0]!) ? tags[0]!.slice(1, -1) : null;
   const revisionHeaders = (headers: Headers) => {
-    if (answer.revision) headers.set("x-kitshn-release", answer.revision);
+    if (answer.revision) releaseHeaders(headers, answer.revision);
     if (answer.fallbackKey) headers.set("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
   };
   for (const key of keys) {

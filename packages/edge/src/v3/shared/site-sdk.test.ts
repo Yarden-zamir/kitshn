@@ -144,8 +144,8 @@ describe("the Active Site client module", () => {
     expect(calls[1]!.url).toBe("/_kitshn/data/tasks?cursor=next&includeTotal=true");
   });
 
-  it("stays small: at most 4500 bytes gzipped", () => {
-    expect(gzipSync(SDK_SOURCE).byteLength).toBeLessThanOrEqual(4500);
+  it("stays small: at most 5200 bytes gzipped", () => {
+    expect(gzipSync(SDK_SOURCE).byteLength).toBeLessThanOrEqual(5200);
   });
 
   it("exports every helper on its default object", () => {

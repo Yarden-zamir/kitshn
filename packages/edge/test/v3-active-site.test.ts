@@ -1647,6 +1647,31 @@ describe("an Active Site collection", () => {
     expect(restore.error?.message).toContain("data.title");
     expect((await json(await visit(host, path + "/old", emails.ana))).body).toEqual(row);
   });
+  it("installs and removes indexes when the approved configuration changes", async () => {
+    const { cardId, host, emails } = await board("index-config", { collections: { tasks: {} } });
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    const installed = () =>
+      runInDurableObject(
+        site,
+        (_, state) =>
+          state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name GLOB 'site_compound_*'").toArray()
+            .length,
+      );
+    const configure = (compoundIndexes: unknown[]) =>
+      op("site.configure", { cardId, active: { collections: { tasks: { compoundIndexes } } } });
+    expect(await installed()).toBe(0);
+    const index = { where: ["status", "priority"], sort: "createdAt" };
+    expect((await configure([index])).ok).toBe(true);
+    expect(await installed()).toBe(1);
+    expect((await configure([{ ...index, where: ["bad.field"] }])).ok).toBe(false);
+    expect(await installed()).toBe(1);
+    const data = { status: "ready", priority: 1 };
+    expect((await write(host, "/_kitshn/data/tasks", emails.ana, "POST", data)).ok).toBe(true);
+    const path = "/_kitshn/data/tasks?where=" + encodeURIComponent(JSON.stringify(data));
+    expect(await (await visit(host, path, emails.ana)).json()).toMatchObject({ rows: [{ data }] });
+    expect((await configure([])).ok).toBe(true);
+    expect(await installed()).toBe(0);
+  });
   it("recovers edits across newer writes, deletion and recreation without exposing them to a peer", async () => {
     const { host, emails } = await board("edit-recovery", { collections: { tasks: {} } });
     const path = "/_kitshn/data/tasks";

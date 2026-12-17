@@ -28,6 +28,8 @@ import {
   SLUG_PATTERN,
   MAX_COLLECTIONS,
   rowShapes,
+  releaseHeaders,
+  siteIndexes,
   type ShapeChange,
 } from "@kitshn/core/active-site";
 import { siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
@@ -289,8 +291,9 @@ export function sitePlugin({
   const pendingEmpty = (cardId: CardId) => readJson<ShapeChange | null>(pendingFile(cardId), null);
   function settle(cardId: CardId, backend: MachineSiteBackend) {
     const pending = backend.data.pendingShapes;
-    if (!pending) return;
     const latest = activeConfigOfGrants(grants, cardId);
+    if (latest && !backend.data.syncIndexes(siteIndexes(latest))) log("Site compound indexes unavailable");
+    if (!pending) return;
     if (latest && pending.policyRevision !== undefined && grants.policyRevision > pending.policyRevision)
       backend.data.settleShapes(pending, rowShapes(latest), grants.policyIssuedAt);
   }
@@ -394,7 +397,7 @@ export function sitePlugin({
           if (current === null || revision === null)
             return new Response("This site has no release yet.", { status: 503 });
           const response = serveSite(current, join(releasesOf(data, cardId), revision), request);
-          response.headers.set("x-kitshn-release", revision);
+          releaseHeaders(response.headers, revision);
           if (current.spa) response.headers.append("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
           return response;
         },
