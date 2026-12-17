@@ -18,7 +18,7 @@ import {
   type LinkRelation,
   type ManagedBy,
 } from "@kitshn/core/client";
-import { PRIVATE_IDENTITY_TABLES, IDENTITY_TABLES } from "./identity-migration.ts";
+import { PRIVATE_IDENTITY_TABLES, IDENTITY_TABLES, PROJECTION_DRAIN_KEY } from "./identity-migration.ts";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
@@ -1364,6 +1364,7 @@ const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 // An ordinary restore must not recreate a delegated identity (OAuth or proxy token) or its grants, even after
 // its connection disappears. Keep unrelated sets (NULL verifier) and ordinary Wires.
 const exportFilter: Partial<Record<ExportedTable, string>> = {
+  meta: `WHERE key <> '${PROJECTION_DRAIN_KEY}'`,
   members: "WHERE verifier IS NULL OR verifier NOT IN ('oauth', 'proxy_token')",
   wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token'))
     AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token')))`,

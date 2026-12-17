@@ -11,8 +11,8 @@ import {
   type WireRequirement,
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
-import { PRIVATE_IDENTITY_TABLES } from "./identity-migration.ts";
-import { identityEnabled, policyGraphRows, type StoredPolicyWire } from "./store.ts";
+import { PRIVATE_IDENTITY_TABLES, PROJECTION_DRAIN_KEY } from "./identity-migration.ts";
+import { deleteMeta, identityEnabled, policyGraphRows, type StoredPolicyWire } from "./store.ts";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Provider = Omit<CheckTrust, "revision">;
@@ -172,6 +172,7 @@ export function prepareIdentityRestore(
   return storage.transactionSync(() => {
     if (!identityEnabled(sql)) throw new Error("Identity schema required");
     for (const table of PRIVATE_IDENTITY_TABLES) sql.exec("DELETE FROM " + table);
+    deleteMeta(sql, PROJECTION_DRAIN_KEY);
     sql.exec("DELETE FROM asks");
     sql.exec("DELETE FROM command_receipts WHERE scope GLOB 'ask:*'");
     sql.exec("UPDATE trust_settings SET revision=hex(randomblob(16)) WHERE id=1");

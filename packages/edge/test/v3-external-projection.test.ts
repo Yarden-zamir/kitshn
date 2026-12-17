@@ -3,9 +3,9 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { CONTENT_MFA_MS, LEASE_MS, type CardId } from "@kitshn/core/client";
 import type { V3Env } from "../src/v3/worker.ts";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity, identitySnapshot, prepareIdentityRestore } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember } from "../src/v3/db/store.ts";
+import { putCard, putMember, stateRows } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import {
   beginProjectionDrain,
@@ -40,6 +40,10 @@ it("fences every send through interrupted drain, retry and activation", async ()
     for (const version of ["", "4.3.0", "4.6.99", "4.7", "4.7.bad", "5.0.0"])
       expect(machineProjectionMode(sql, version, deadline)).toBe("withhold");
     expect(machineProjectionMode(sql, "4.7.0", deadline)).toBe("identity");
+    expect(stateRows(sql).meta.some((row) => row.key === "identity-projection-drain")).toBe(false);
+    prepareIdentityRestore(storage, { confirmTrust: () => true, ownerViable: () => true });
+    expect(projectionReady(sql, deadline)).toBe(false);
+    expect(machineProjectionMode(sql, "4.7.0", deadline)).toBe("withhold");
   });
 });
 it("projects the live SQLite default and discards an interrupted review", async () => {
