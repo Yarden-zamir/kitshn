@@ -1,6 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
+import { identityClient } from "./identity.ts";
 import { siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
@@ -32,6 +33,7 @@ import {
   askLink,
   credentials,
   hasOidc,
+  serviceToken,
   opClient,
   stripAmbientCredentials,
   UnconfirmedCommandError,
@@ -1665,13 +1667,20 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) 
   const fetcher = io.fetch ?? fetch;
   const store = io.login ?? systemStore(io.env);
   const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
+  const identity =
+    io.credentials || serviceToken(io.env) || hasOidc(io.env)
+      ? undefined
+      : identityClient(new URL(server).origin, store, fetcher, io);
   const target: remote.Remote = {
-    client: remote.githubMasked(opClient(server, auth, fetcher, call), io),
+    client: remote.githubMasked(
+      opClient(server, identity?.credentials ?? auth, fetcher, call, identity?.wait),
+      io,
+    ),
     io,
     fetch: fetcher,
     login: store,
   };
-  return { server, fetcher, store, auth, target };
+  return { server, fetcher, store, auth, target, identity };
 }
 
 /** `kitshn help [<command>]` and `kitshn <command> --help`: the overview, or the help of one command. */
@@ -1834,7 +1843,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       passkey: values.passkey ?? false,
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
-    const { server, fetcher, store, auth, target } = serverOf(values.server, io, call);
+    const { server, fetcher, store, auth, target, identity } = serverOf(values.server, io, call);
     const client = target.client;
     if (command === "login")
       return await remote.login(
@@ -2038,6 +2047,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
               : usage(`--kind takes place or compose, not ${kind}.`);
         return await stats(client, io, target, window, values.json ?? false);
       }
+      case "requests":
+        if (!identity) return fail("Requests need a personal login. Remove service or workflow credentials.");
+        await identity.command(rest, values.json ?? false);
+        return EXIT.ok;
       case "asks": {
         if (rest[0] === undefined) return (await remote.asks(target, values.json ?? false)) ?? EXIT.ok;
         if (rest[0] !== "wait") return usage(`asks takes wait, not ${rest[0]}.`);

@@ -4,8 +4,9 @@
 // and the session hosts; the passkey token comes from a browser approval that kitshn hands to the CLI
 // (`passkeyCliLogin` in remote.ts). Known limit: cloudflared keeps its own copy of each of its tokens in ~/.cloudflared
 // (0600). Revisit with a native Access transfer flow if that copy matters.
+import type { IdentityLogin } from "./identity.ts";
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
@@ -14,6 +15,7 @@ import { findCloudflared } from "./cloudflared.ts";
 /** The Access tokens of one kitshn. `sessions` and `passkey` are null until a login reaches those apps. */
 export interface LoginTokens {
   readonly kitshn: string;
+  readonly identity?: IdentityLogin;
   readonly sessions: string | null;
   readonly passkey: string | null;
 }
@@ -100,6 +102,7 @@ const macKeychain: Keychain = {
         ? `delete-generic-password -s ${SERVICE} -a ${account(origin, name)}`
         : `add-generic-password -U -s ${SERVICE} -a ${account(origin, name)} -w ${token}`;
     });
+    if (lines.some((line) => line.length >= 4095)) return false;
     const added = await tool("security", ["-i"], `${lines.join("\n")}\n`);
     // A delete of a missing item fails; check that each token reads back instead.
     for (const name of NAMES)
@@ -151,16 +154,59 @@ export function fileStore(file: string): LoginStore {
       const entry = all()[origin];
       if (!isRecord(entry) || typeof entry["kitshn"] !== "string") return null;
       const text = (name: string) => (typeof entry[name] === "string" ? entry[name] : null);
-      return { kitshn: entry["kitshn"], sessions: text("sessions"), passkey: text("passkey") };
+      return {
+        kitshn: entry["kitshn"],
+        sessions: text("sessions"),
+        passkey: text("passkey"),
+        ...("identity" in entry ? { identity: unpackIdentity(entry["identity"]) } : {}),
+      };
     },
     async write(origin, tokens) {
       const folder = join(file, "..");
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeFileSync(file, `${JSON.stringify({ ...all(), [origin]: tokens }, null, 2)}\n`, { mode: 0o600 });
-      chmodSync(file, 0o600);
+      const temporary = file + "." + crypto.randomUUID();
+      try {
+        writeFileSync(temporary, `${JSON.stringify({ ...all(), [origin]: tokens }, null, 2)}\n`, {
+          mode: 0o600,
+          flag: "wx",
+        });
+        renameSync(temporary, file);
+      } finally {
+        rmSync(temporary, { force: true });
+      }
       return file;
     },
   };
+}
+
+function unpackIdentity(value: unknown): IdentityLogin {
+  if (!isRecord(value) || !isRecord(value["person"]) || typeof value["handle"] !== "string")
+    return fail("Invalid identity login. Sign in again.");
+  return value as IdentityLogin;
+}
+
+// Keep the handle and Access token together across interrupted keychain writes.
+// Base64url respects the security -i character restrictions.
+const PREFIX = "kitshnIdentity.";
+function packed(tokens: LoginTokens): LoginTokens {
+  return {
+    ...tokens,
+    kitshn:
+      PREFIX +
+      Buffer.from(JSON.stringify({ token: tokens.kitshn, identity: tokens.identity })).toString("base64url") +
+      ".v1",
+  };
+}
+function unpack(value: string) {
+  if (!value.startsWith(PREFIX)) return { kitshn: value };
+  try {
+    const data: unknown = JSON.parse(Buffer.from(value.slice(PREFIX.length, -3), "base64url").toString());
+    if (isRecord(data) && typeof data["token"] === "string" && value.endsWith(".v1"))
+      return { kitshn: data["token"], identity: unpackIdentity(data["identity"]) };
+  } catch {
+    /* refuse a partial login */
+  }
+  return fail("Invalid identity login. Sign in again.");
 }
 
 const osKeychain = (): Keychain | null =>
@@ -180,7 +226,8 @@ export function configDir(env: Readonly<Record<string, string | undefined>>): st
 
 /**
  * The keychain of the OS when it works, else the file. A login that the keychain refused goes to the file and leaves
- * the keychain with the tokens of an older login, so a read takes the newer of the two.
+ * the keychain with the tokens of an older login. Compare expiry for legacy tokens only. Once the file holds a
+ * pinned login it wins even after expiry, so an older login cannot silently replace it.
  */
 export function systemStore(
   env: Readonly<Record<string, string | undefined>>,
@@ -190,17 +237,28 @@ export function systemStore(
   return {
     async read(origin) {
       const saved = await file.read(origin);
-      const kitshn = keychain === null ? null : await keychain.get(account(origin, "kitshn"));
-      if (keychain === null || kitshn === null || (saved !== null && endOf(saved.kitshn) >= endOf(kitshn)))
+      if (saved?.identity) return saved;
+      const main = keychain === null ? null : await keychain.get(account(origin, "kitshn"));
+      const stored = main === null ? null : unpack(main);
+      if (
+        keychain === null ||
+        stored === null ||
+        (!stored.identity && saved !== null && endOf(saved.kitshn) >= endOf(stored.kitshn))
+      )
         return saved;
       return {
-        kitshn,
+        ...stored,
         sessions: await keychain.get(account(origin, "sessions")),
-        passkey: await keychain.get(account(origin, "passkey")),
+        passkey: stored.identity ? null : await keychain.get(account(origin, "passkey")),
       };
     },
     async write(origin, tokens) {
-      if (keychain !== null && (await keychain.set(origin, tokens))) return keychain.name;
+      if (
+        keychain !== null &&
+        !(tokens.identity && (await file.read(origin))) &&
+        (await keychain.set(origin, tokens.identity ? packed(tokens) : tokens))
+      )
+        return keychain.name;
       return file.write(origin, tokens);
     },
   };

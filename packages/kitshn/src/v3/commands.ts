@@ -870,7 +870,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: ["kitshn login", "kitshn login --passkey", "kitshn login --server https://kitshn.example.com"],
     notes: [
       "It needs cloudflared: on PATH, in the kitshn data folder of a joined machine, or named by KITSHN_CLOUDFLARED.",
-      "--passkey also signs in to the passkey route: approve the code in a browser.",
+      "On older installations, --passkey also signs in to the passkey route. With identity requests, verify each prompt on your signed-in device.",
     ],
   },
   // ── Tools & API ──
@@ -954,6 +954,34 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "The catalog holds every tool of kitshn's /mcp, plus local_mesh_list and local_mesh_fetch, which reach the cards of the loopback mesh of this machine when the caller holds the same OS user and the loopback mesh is enabled. Under a plugin attestation, local_mesh_* only expose peers on that plugin's link.sock; KITSHN_MESH_PORT=off or place.set_mesh off leaves local mesh tools out.",
     ],
     examples: ['{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"]}}}'],
+  },
+  {
+    name: "requests",
+    scope: "app",
+    group: "Publish & access",
+    summary: "read and answer requests as yourself",
+    server: true,
+    serverFlags: ["server"],
+    arity: 0,
+    usage: [
+      "requests [inbox] [--json]",
+      "requests read <id> [--json]",
+      "requests answer <id> <row> <approve|deny> [--json]",
+    ],
+    subcommands: [
+      { name: "inbox", arity: 0, about: "list your requests" },
+      { name: "read", arity: 1, about: "review one request and its effects" },
+      { name: "answer", arity: 3, about: "approve or deny one eligible row" },
+    ],
+    flags: [JSON_FLAG],
+    examples: [
+      "kitshn requests",
+      "kitshn requests read request-123",
+      "kitshn requests answer request-123 row-1 approve",
+    ],
+    notes: [
+      "For caller verification, open the request link on your signed-in device and enter the code from the initiating terminal.",
+    ],
   },
   {
     name: "asks",

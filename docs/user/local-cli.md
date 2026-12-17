@@ -8,7 +8,7 @@ Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined
 
 **Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Use an HTTP or HTTPS URL without embedded credentials for `--server`. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
 
-Use `restart box --service api` and `rollback box --release r-41` to select a service or revision. Pass JSON to `op`. Use `tool call <tool> --arg key=value` for named tool arguments. Only `op` supports `--passkey` for a direct operation call. Put the remote command after `--`, as in `kitshn run box -- df -h`.
+Use `restart box --service api` and `rollback box --release r-41` to select a service or revision. Pass JSON to `op`. Use `tool call <tool> --arg key=value` for named tool arguments. On older installations, use `op --passkey` for a direct operation that needs a passkey. Put the remote command after `--`, as in `kitshn run box -- df -h`.
 
 ```sh
 export KITSHN_SERVER=https://kitshn.example.com
@@ -84,6 +84,22 @@ Replace the example IDs and choose an end time. Use `--permanent` only when acce
 
 Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Check each Ask separately and verify remaining access after each change. Other Wires can still grant access.
 
+## Verify and answer requests
+
+On installations with identity requests enabled, run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it displays a code, open the printed link on a device signed in as the same person. Check the installation, originating device, operation, effects and verification lifetime. Enter the code only on that installation. Keep the code private.
+
+The original command waits up to 15 minutes by default. When the request is ready, it repeats the exact operation once under the same login. Check the result in the original terminal. If you change logins, stop waiting or lose the reply, check the request and target before running anything again. Stopping a wait does not undo an accepted change.
+
+To review someone else's request, use the request and row IDs from your inbox. Choose one answer per row.
+
+```sh
+kitshn requests
+kitshn requests read request-123
+kitshn requests answer request-123 row-1 approve
+```
+
+Use `deny` to refuse the request. If the answer requires verification, follow the link and finish in your browser. Add `--json` for structured output. Acceptance confirms your answer only. Service tokens, machine credentials and GitHub workflows use their own approval paths.
+
 ## Call ops and handle approvals
 
 Use the identity that the caller supplied. On a joined machine, `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` identifies an agent. Use `--as-machine` only with explicit authority to act as the whole machine.
@@ -103,7 +119,7 @@ kitshn asks wait ask-123 --timeout 300
 - To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Approve once and repeat the exact call. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
 - For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
 - For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. If the outcome is `ask`, use `kitshn asks wait <askId>` to check the decision before acting. For eligible Asks, the first eight distinct request IDs can recover the link. Save the link for file uploads, interactive sessions, machine joins and deployment onboarding. If `requestRecovery` is `unavailable`, keep the returned Ask link. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
-- For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, a person uses the map or `kitshn login --passkey` and `kitshn op ... --passkey`.
+- For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, use the map. On older installations, you can also use `kitshn login --passkey` and `kitshn op ... --passkey`.
 
 A timed decision grants access beyond the immediate request. Check its targets, operations and expiry. Revoke the grant from the decision to withdraw its Wires together. A separate Wire can still grant access. Revocation cannot recall data that a process already read.
 

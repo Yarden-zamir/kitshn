@@ -11,7 +11,7 @@ import {
   type OpOutput,
 } from "@kitshn/core/client";
 import { CliError, fail } from "../cli-error.ts";
-import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore } from "./login.ts";
+import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore, type LoginTokens } from "./login.ts";
 
 /** The answer of one op: its output, an Ask to wait on, or an error. Bytes flow in Sessions (session.ts). */
 export type OpAnswer<T = unknown> =
@@ -34,6 +34,12 @@ export interface CallOptions {
    */
   readonly body?: Blob;
   readonly signal?: AbortSignal;
+  /** Stop waiting without aborting an operation that may already have committed. */
+  readonly requestWait?: {
+    readonly signal?: AbortSignal | undefined;
+    readonly timeoutMs?: number | undefined;
+    readonly pending?: () => Promise<void>;
+  };
   /** Why the caller asks. If the call makes an Ask, the approver sees it (`INTENT_HEADER`). */
   readonly intent?: string;
 }
@@ -127,18 +133,25 @@ export function opClient(
   headers: Credentials,
   fetcher: Fetch = fetch,
   defaults: Pick<CallOptions, "passkey" | "intent"> = {},
+  waitForRequest?: (name: string, id: string, code: unknown, signal: AbortSignal) => Promise<void>,
 ): OpClient {
   async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
     const authHeaders = await callHeaders(headers, options.passkey ?? false, options.signal);
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);
+    const personal = !!authHeaders["Kitshn-Login"];
+    if (personal && !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(name))
+      return fail("Invalid identity operation name.");
     const requestId = requestIdOf(name, input, options.requestId);
     const json = JSON.stringify(input);
     const init: RequestInit = {
       method: "POST",
+      redirect: "error",
+      credentials: "omit",
       headers: {
         ...authHeaders,
+        ...(personal ? { "Kitshn-Identity": "1" } : {}),
         [REQUEST_HEADER]: requestId,
         ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
         ...(options.body === undefined
@@ -148,45 +161,84 @@ export function opClient(
       body: options.body ?? json,
       signal: options.signal ?? null,
     };
-    options.signal?.throwIfAborted();
-    try {
-      const transportFailure = (error: unknown): never => {
-        if (name === "ask.read" && options.signal && !options.signal.aborted)
-          throw new TransientHttpError("Could not read the Ask.", { cause: error });
-        throw error;
-      };
-      const response = await fetcher(url, init).catch(transportFailure);
-      const AnswerError =
-        response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
-      const type = response.headers.get("content-type") ?? "";
-      if (!type.startsWith("application/json")) {
-        const text = await response.text().catch(() => "");
-        throw new AnswerError(
-          `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
-        );
-      }
-      const answer = toAnswer(
-        await response.json().catch((error: unknown) => {
+    async function send(parent?: string): Promise<OpAnswer> {
+      options.signal?.throwIfAborted();
+      try {
+        const transportFailure = (error: unknown): never => {
+          if (name === "ask.read" && options.signal && !options.signal.aborted)
+            throw new TransientHttpError("Could not read the Ask.", { cause: error });
+          if (parent && !hasCommandReceipt(name))
+            return fail("Lost request reply. Verify the target before acting again.");
+          throw error;
+        };
+        const response = await fetcher(
+          url,
+          parent ? { ...init, headers: { ...init.headers, "x-kitshn-request-parent": parent } } : init,
+        ).catch(transportFailure);
+        const AnswerError =
+          response.status >= 500 || response.status === 429 ? TransientHttpError : HttpAnswerError;
+        const type = response.headers.get("content-type") ?? "";
+        if (!type.startsWith("application/json")) {
+          const text = personal ? "" : await response.text().catch(() => "");
+          throw new AnswerError(
+            `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
+          );
+        }
+        const raw: unknown = await response.json().catch((error: unknown) => {
           if (name === "ask.read" && response.ok && !(error instanceof SyntaxError)) transportFailure(error);
           return null;
-        }),
-      );
-      if (answer === null)
-        throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
-      return answer;
-    } catch (error) {
-      if (
-        !hasCommandReceipt(name) ||
-        options.signal?.aborted ||
-        (error instanceof CliError && !(error instanceof HttpAnswerError))
-      )
-        throw error;
-      const recovered = await recoverCommand(name, requestId, () =>
-        call("command.status", { requestId }, options.signal ? { signal: options.signal } : {}),
-      );
-      if (typeof recovered !== "string") return recovered;
-      throw new UnconfirmedCommandError(recovered, { cause: error });
+        });
+        if (isRecord(raw) && ("identityRequest" in raw || ("code" in raw && "askId" in raw))) {
+          if (
+            !personal ||
+            !waitForRequest ||
+            parent ||
+            raw["identityRequest"] !== true ||
+            response.status !== 202 ||
+            raw["ok"] !== false ||
+            typeof raw["askId"] !== "string" ||
+            "continuation" in raw ||
+            "error" in raw ||
+            "data" in raw
+          )
+            return fail("Cannot continue this identity request. Check the request before acting again.");
+          const wait = options.requestWait;
+          const signals = [AbortSignal.timeout(wait?.timeoutMs ?? 15 * 60_000)];
+          if (options.signal) signals.push(options.signal);
+          if (wait?.signal) signals.push(wait.signal);
+          const stop = AbortSignal.any(signals);
+          await wait?.pending?.();
+          await waitForRequest(name, raw["askId"], raw["code"], stop);
+          if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
+          return send(raw["askId"]);
+        }
+        const answer = toAnswer(raw);
+        if (personal && !response.ok && (answer?.ok || (answer && "askId" in answer)))
+          return fail("Inconsistent operation response. Check the target before acting again.");
+        if (parent && answer && !answer.ok && "askId" in answer)
+          return fail("Request still pending after exact retry.");
+        if (answer === null)
+          throw new AnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
+        return answer;
+      } catch (error) {
+        if (
+          !hasCommandReceipt(name) ||
+          options.signal?.aborted ||
+          (error instanceof CliError && !(error instanceof HttpAnswerError))
+        )
+          throw error;
+        const recovered = await recoverCommand(name, requestId, () =>
+          call("command.status", { requestId }, options.signal ? { signal: options.signal } : {}),
+        );
+        if (typeof recovered !== "string") {
+          if (personal && "askId" in recovered)
+            return fail("Lost reply. Check kitshn requests before acting again.");
+          return recovered;
+        }
+        throw new UnconfirmedCommandError(recovered, { cause: error });
+      }
     }
+    return send();
   }
 
   return { server, call } as OpClient;
@@ -247,14 +299,7 @@ export function credentials(
     if (login !== null)
       return async (call) => {
         const tokens = await loginTokens(login, new URL(server).origin);
-        // The passkey route has its own Access app: without its token, Access sends the call to a login page.
-        const token = call?.passkey
-          ? (liveToken(tokens.passkey) ??
-            fail(
-              "this call needs a fresh passkey sign-in. Sign in with your passkey, then run the command again:\n  kitshn login --passkey",
-            ))
-          : tokens.kitshn;
-        return { [ACCESS_TOKEN_HEADER]: token };
+        return personalHeaders(tokens, call?.passkey);
       };
     return fail(
       "set KITSHN_TOKEN=<client id>:<secret> to a token, or run in GitHub Actions with `permissions: id-token: write`.",
@@ -273,4 +318,15 @@ export function credentials(
     }
     return { authorization: `Bearer ${cached.value}` };
   };
+}
+
+export function personalHeaders(tokens: LoginTokens, passkey?: boolean) {
+  // The passkey route has its own Access app: without its token, Access sends the call to a login page.
+  const token = passkey
+    ? (liveToken(tokens.passkey) ??
+      fail(
+        "this call needs a fresh passkey sign-in. Sign in with your passkey, then run the command again:\n  kitshn login --passkey",
+      ))
+    : tokens.kitshn;
+  return { [ACCESS_TOKEN_HEADER]: token };
 }

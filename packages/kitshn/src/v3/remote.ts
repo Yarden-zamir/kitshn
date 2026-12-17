@@ -1,6 +1,7 @@
 // The remote commands of the CLI: `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
 // `asks`, `login` and the Session of `logs --live`. Each calls one op, and a Pass in its answer opens a Session
 // (session.ts). A machine name resolves to its place card through `state.read`.
+import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
@@ -1319,9 +1320,12 @@ export async function login(
     `kitshn: signing in to ${origin} in the browser (if no window opens, open the link that cloudflared prints).`,
   );
   const kitshn = await accessLogin(`${origin}/`);
-  const email = jwtClaims(kitshn).email;
-  const client = opClient(server, async () => ({ [ACCESS_TOKEN_HEADER]: kitshn }), fetcher);
+  const identity = await connectIdentity(origin, kitshn, fetcher, store);
+  const email = identity?.person.email ?? jwtClaims(kitshn).email;
+  const client = opClient(server, async () => loginHeaders(kitshn, identity), fetcher);
   const state = await readState(client);
+  if (identity && state.viewerId !== identity.person.member)
+    return fail("Signed-in Member changed. Login was not saved.");
   const hosts = sessionHosts(state);
   let sessions: string | null = null;
   let failedHost: string | null = null;
@@ -1346,8 +1350,16 @@ export async function login(
       keptSessions = true;
     }
   }
-  const passkeyToken = passkey ? await passkeyCliLogin(origin, kitshn, email, io, fetcher) : null;
-  const where = await store.write(origin, { kitshn, sessions, passkey: passkeyToken });
+  if (identity && passkey)
+    io.err("Verify protected commands on your signed-in device when prompted. Omit --passkey.");
+  const passkeyToken =
+    passkey && !identity ? await passkeyCliLogin(origin, kitshn, email, io, fetcher) : null;
+  const where = await store.write(origin, {
+    kitshn,
+    sessions,
+    passkey: passkeyToken,
+    ...(identity ? { identity } : {}),
+  });
   const passkeyExp = passkeyToken === null ? null : jwtClaims(passkeyToken).exp;
   const passkeyLeft =
     passkeyExp === null

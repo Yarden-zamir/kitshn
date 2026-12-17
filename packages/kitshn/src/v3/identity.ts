@@ -1,0 +1,244 @@
+import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
+import { REQUEST_ID } from "@kitshn/core/client";
+import { Schema } from "effect";
+import { fail } from "../cli-error.ts";
+import { askLink, personalHeaders, type Credentials, type Fetch } from "./client.ts";
+import { isRecord, safeText, usage, type CliIo } from "./common.ts";
+import { ACCESS_TOKEN_HEADER, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
+
+const Person = Schema.Struct({
+  kind: Schema.Literal("person"),
+  origin: Schema.String,
+  installation: Schema.String,
+  member: Schema.String,
+  email: Schema.String,
+});
+const Session = Schema.Struct({ person: Person, expiresAt: Schema.Number, handle: Schema.String });
+export type IdentityLogin = typeof Session.Type;
+
+const invalid = (): never => fail("Cannot verify this Kitshn login. Run kitshn login again.");
+function checkedLogin(origin: string, value: unknown): IdentityLogin {
+  if (
+    !Schema.is(Session)(value) ||
+    value.person.origin !== origin ||
+    !origin.startsWith("https://") ||
+    !value.person.member ||
+    !value.person.installation ||
+    !value.person.email ||
+    !/^[A-Za-z0-9_-]{43}$/.test(value.handle) ||
+    !Number.isSafeInteger(value.expiresAt)
+  )
+    return invalid();
+  return value;
+}
+function samePerson(expected: typeof Person.Type, actual: unknown) {
+  return (
+    Schema.is(Person)(actual) &&
+    actual.origin === expected.origin &&
+    actual.member === expected.member &&
+    actual.installation === expected.installation &&
+    actual.email === expected.email
+  );
+}
+
+export const loginHeaders = (token: string, login?: IdentityLogin) => ({
+  [ACCESS_TOKEN_HEADER]: token,
+  ...(login ? { "Kitshn-Login": login.handle } : {}),
+});
+
+async function post(
+  fetcher: Fetch,
+  origin: string,
+  headers: Record<string, string>,
+  route: string,
+  body: unknown,
+  signal?: AbortSignal,
+) {
+  const response = await fetcher(new URL("/api/identity/" + route, origin), {
+    method: "POST",
+    redirect: "error",
+    credentials: "omit",
+    signal: signal ?? null,
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }).catch(() => fail("No identity reply. Check the request before acting again."));
+  if (response.status === 404 && route === "capabilities") return null;
+  if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json"))
+    return fail(`Kitshn identity ${route} failed (HTTP ${response.status}). Check your login and request.`);
+  const data: unknown = await response.json().catch(() => null);
+  return isRecord(data) ? data : invalid();
+}
+
+export async function connectIdentity(origin: string, token: string, fetcher: Fetch, store: LoginStore) {
+  if (!origin.startsWith("https://")) return undefined;
+  const saved = await store.read(origin);
+  const previous = saved?.identity && checkedLogin(origin, saved.identity);
+  // Only the authority can rotate a still-live handle onto a new Access assertion.
+  const rotate = previous && previous.expiresAt > Date.now() && saved.kitshn !== token;
+  const data = rotate
+    ? await post(fetcher, origin, loginHeaders(token, previous), "refresh", {})
+    : await post(fetcher, origin, loginHeaders(token), "capabilities", { version: 1 });
+  if (data === null && !previous) return undefined;
+  const login = checkedLogin(origin, rotate ? { ...data, handle: previous.handle } : data);
+  if (login.expiresAt <= Date.now() || (previous && !samePerson(previous.person, login.person))) invalid();
+  return login;
+}
+
+const validTime = (time: number) => Number.isSafeInteger(time) && Number.isFinite(new Date(time).getTime());
+
+const Inbox = Schema.Struct({
+  person: Person,
+  requests: Schema.Array(RequestView),
+});
+const decodeInbox = Schema.decodeUnknownSync(Inbox);
+
+// One command owns a snapshot. Even an exact retry must stop if another login replaced it.
+export function identityClient(origin: string, store: LoginStore, fetcher: Fetch, io: CliIo) {
+  let pinned: LoginTokens | undefined;
+  async function current() {
+    const tokens = await loginTokens(store, origin);
+    pinned ??= tokens;
+    if (pinned.kitshn !== tokens.kitshn || pinned.identity?.handle !== tokens.identity?.handle) invalid();
+    if (!pinned.identity) return undefined;
+    const login = checkedLogin(origin, pinned.identity);
+    if (login.expiresAt <= Date.now() || !samePerson(login.person, tokens.identity?.person)) invalid();
+    return { login, headers: loginHeaders(pinned.kitshn, login) };
+  }
+  const credentials: Credentials = async (options) => {
+    const session = await current();
+    if (!session) return personalHeaders(pinned ?? invalid(), options?.passkey);
+    if (options?.passkey)
+      return fail("Run the command without --passkey. Verify the request on your signed-in device.");
+    return session.headers;
+  };
+  async function inbox(opened?: string, signal?: AbortSignal) {
+    const session =
+      (await current()) ?? fail("Requests need a personal login on a supported server. Run kitshn login.");
+    const data = await post(fetcher, origin, session.headers, "inbox", opened ? { opened } : {}, signal);
+    let result;
+    try {
+      result = decodeInbox(data);
+    } catch {
+      return invalid();
+    }
+    const { person, requests } = result;
+    if (
+      !samePerson(session.login.person, person) ||
+      requests.some(
+        (r) =>
+          r.installation !== person.installation ||
+          !REQUEST_ID.test(r.id) ||
+          !validTime(r.expiresAt) ||
+          r.rows.some((row) => row.validUntil !== null && !validTime(row.validUntil)) ||
+          new Set(r.rows.map((row) => row.id)).size !== r.rows.length,
+      ) ||
+      new Set(requests.map((r) => r.id)).size !== requests.length
+    )
+      return invalid();
+    return result;
+  }
+  async function read(id: string, signal?: AbortSignal) {
+    const { person, requests } = await inbox(id, signal);
+    const view =
+      requests.find((r) => r.id === id) ?? fail("Request unavailable. Check your account and request ID.");
+    return { person, view };
+  }
+
+  async function command(args: readonly string[], json: boolean) {
+    const [verb, id, rowId, action] = args;
+    if (!verb || verb === "inbox") {
+      const { person, requests } = await inbox();
+      show(person, requests, json);
+      return;
+    }
+    if (!id || !REQUEST_ID.test(id)) return usage("Use a request ID from kitshn requests.");
+    const { person, view } = await read(id);
+    if (verb === "read") {
+      show(person, [view], json);
+      return;
+    }
+    if (action !== "approve" && action !== "deny")
+      return usage("Answer with approve or deny. Verify in the browser.");
+    const row = view.rows.find((r) => r.id === rowId);
+    if (
+      !row?.nonce ||
+      !row.actions.includes(action) ||
+      view.state !== "pending" ||
+      view.expiresAt <= Date.now()
+    )
+      return fail("That answer is unavailable. Read the request again.");
+    const response: RequestResponse = { requestId: id, rowId: row.id, action, nonce: row.nonce };
+    const session = (await current()) ?? invalid();
+    const needed = await post(fetcher, origin, session.headers, "requirements", { response });
+    if (!Array.isArray(needed?.["requirements"])) return invalid();
+    if (needed["requirements"].length)
+      return fail("Verify and answer this request in your browser at " + askLink(origin, id));
+    await current();
+    const result = await post(fetcher, origin, session.headers, "respond", { response });
+    if (result?.["accepted"] !== true)
+      return fail("Answer unconfirmed. Read the request before acting again.");
+    io.out(json ? '{"accepted":true}' : "Answer accepted.");
+  }
+
+  function show(person: typeof Person.Type, requests: readonly RequestView[], json: boolean) {
+    const visible = requests.map((view) => ({
+      ...view,
+      rows: view.rows.map((row) => ({ ...row, nonce: undefined })),
+    }));
+    if (json) {
+      io.out(JSON.stringify({ person, requests: visible }));
+      return;
+    }
+    io.out(safeText(`${person.email} (${person.member}) · ${origin} · ${person.installation}`));
+    if (!visible.length) io.out("No requests.");
+    for (const view of visible) {
+      io.out(
+        safeText(
+          `${view.id}  ${view.state}  ${view.caller} (${view.originDevice ?? "unknown device"})  ${view.op}  ${view.target}  expires ${new Date(view.expiresAt).toISOString()}`,
+        ),
+      );
+      for (const text of [view.text, ...view.effects]) io.out("  " + safeText(text));
+      for (const row of view.rows)
+        io.out(
+          safeText(
+            `  ${row.id}  ${row.label}  ${row.answered ? "answered" : row.actions.join(", ")}${row.validUntil === null ? "" : " until " + new Date(row.validUntil).toISOString()}`,
+          ),
+        );
+      io.out(askLink(origin, view.id));
+    }
+  }
+
+  async function wait(name: string, id: string, code: unknown, stop: AbortSignal) {
+    if (
+      !REQUEST_ID.test(id) ||
+      (code !== undefined && (typeof code !== "string" || !/^[a-f0-9]{8}$/.test(code)))
+    )
+      return invalid();
+    let shown = false;
+    for (;;) {
+      if (stop.aborted) return fail("Stopped waiting. Check the request before acting again.");
+      const { person, view } = await read(id, stop);
+      if (view.op !== name || view.caller !== person.member) return invalid();
+      if (view.expiresAt <= Date.now()) return fail("Request expired. Check the target before acting again.");
+      if (view.state === "ready") {
+        if (!view.rows.length || view.rows.some((row) => !row.answered))
+          return fail("Request is missing required answers.");
+        if (!(await current()) || stop.aborted || view.expiresAt <= Date.now()) return invalid();
+        return;
+      }
+      if (view.state !== "pending")
+        return fail(`Request ${id} is ${view.state}. Check the target before acting again.`);
+      if (!shown) {
+        io.err(safeText(`${person.email} · ${name} · ${askLink(origin, id)}`));
+        const verifying = view.rows.some((row) => row.kind === "verification" && !row.answered);
+        if (verifying && !code)
+          return fail("No matching code for this login. Check the request before acting again.");
+        if (code && verifying)
+          io.err(`Verify this request on your signed-in device with code ${code}. Never share this code.`);
+        shown = true;
+      }
+      await (io.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(2000);
+    }
+  }
+  return { credentials, command, wait };
+}
