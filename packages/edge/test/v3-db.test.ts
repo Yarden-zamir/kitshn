@@ -1704,6 +1704,7 @@ describe("state export", () => {
                 "deliveries",
                 "job_causes",
                 "value_expiry_state",
+                "gateway_routes",
                 "command_receipts",
                 "client_connections",
                 "oauth_clients",

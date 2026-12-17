@@ -181,6 +181,14 @@ export interface MeshProxyTarget {
 
 /** One projection at one instant. Each effective change in the lease gets its own projection. */
 export interface DaemonGrants {
+  /** Only on the gateway's own table. Omission revokes the corresponding routes. */
+  readonly gatewayRoutes?: readonly {
+    readonly cardId: CardId;
+    readonly placeId: CardId;
+    readonly routes: readonly import("./routing.ts").GatewayRoute[];
+    /** Missing closes at lease expiry. Null permits offline service until the next policy. */
+    readonly offlineUntil?: number | null;
+  }[];
   readonly cardId: CardId;
   /**
    * The capability keys of the card, so the daemon lets an external plugin expose only cards that hold its own

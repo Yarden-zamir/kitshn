@@ -1,0 +1,138 @@
+import {
+  cardTarget,
+  decodeOpInput,
+  effectiveAudience,
+  EVERYONE_MEMBER_ID,
+  gatewayRouteKeys,
+  showValue,
+  isFullGrant,
+  isJsonObject,
+  isMachineCard,
+  machinePlace,
+  placeIngress,
+  previewLink,
+  workloadDriver,
+  type CardId,
+  type DaemonGrants,
+  type Graph,
+  type OpInput,
+  type PauseMode,
+} from "@kitshn/core";
+import { findLeaf } from "./graph.ts";
+
+type Configuration = OpInput<"routes.configure">;
+type Binding = Configuration & { readonly placeId: CardId };
+
+function joinedLan(graph: Graph, id: CardId) {
+  const card = graph.cards.get(id);
+  const machine = card?.capabilities.place?.config["machine"];
+  return (
+    card &&
+    isMachineCard(card) &&
+    placeIngress(card) === "lan" &&
+    isJsonObject(machine) &&
+    typeof machine["clientId"] === "string" &&
+    machine["clientId"] !== "" &&
+    findLeaf(graph, "place", id) !== null
+  );
+}
+
+export function routeSource(graph: Graph, { cardId, gatewayId }: Configuration) {
+  const app = graph.cards.get(cardId);
+  if (!app || isMachineCard(app) || previewLink(app)) return null;
+  const placeId = machinePlace(app);
+  const driver = workloadDriver(app);
+  return placeId &&
+    driver &&
+    driver !== "cf-worker" &&
+    joinedLan(graph, placeId) &&
+    joinedLan(graph, gatewayId)
+    ? placeId
+    : null;
+}
+
+/** Run only after the rule. A new listener must never displace another workload on the gateway. */
+export function routeReview(sql: SqlStorage, graph: Graph, input: Configuration) {
+  const source = routeSource(graph, input);
+  if (!source) return "Choose a non-preview workload and gateway on joined LAN machines.";
+  const bindings = readRoutes(sql, input.gatewayId);
+  const taken = new Set(
+    bindings.filter((b) => b.cardId !== input.cardId).flatMap((b) => b.routes.flatMap(gatewayRouteKeys)),
+  );
+  for (const key of input.routes.flatMap(gatewayRouteKeys)) {
+    if (taken.has(key))
+      return "Conflicting gateway routes. Choose a different listener or remove the existing route first.";
+    taken.add(key);
+  }
+  const previous = bindings.find((b) => b.cardId === input.cardId);
+  const effects = [`Workload machine ${source}`];
+  if (previous) effects.push(`Replace existing routes ${showValue(previous.routes)}.`);
+  if (input.routes.length)
+    effects.push(
+      input.serveOffline
+        ? "Offline service can outlast revocation until reconnection or public access expiry."
+        : "Close routes when the gateway policy expires.",
+    );
+  return effects;
+}
+
+export function writeRoutes(sql: SqlStorage, input: Configuration, placeId: CardId) {
+  const { cardId, gatewayId, routes, serveOffline } = input;
+  if (!routes.length)
+    sql.exec("DELETE FROM gateway_routes WHERE gateway_id=? AND card_id=?", gatewayId, cardId);
+  else
+    sql.exec(
+      `INSERT INTO gateway_routes(gateway_id,card_id,place_id,routes,serve_offline) VALUES(?,?,?,?,?)
+    ON CONFLICT(gateway_id,card_id) DO UPDATE SET place_id=excluded.place_id,routes=excluded.routes,serve_offline=excluded.serve_offline`,
+      gatewayId,
+      cardId,
+      placeId,
+      JSON.stringify(routes),
+      serveOffline ? 1 : 0,
+    );
+  sql.exec("UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'");
+}
+
+export function readRoutes(sql: SqlStorage, gatewayId: CardId): Binding[] {
+  const bindings: Binding[] = [];
+  for (const row of sql.exec<{ card_id: string; place_id: string; routes: string; serve_offline: number }>(
+    "SELECT card_id,place_id,routes,serve_offline FROM gateway_routes WHERE gateway_id=? ORDER BY card_id",
+    gatewayId,
+  )) {
+    try {
+      const input = decodeOpInput("routes.configure", {
+        cardId: row.card_id,
+        gatewayId,
+        routes: JSON.parse(row.routes),
+        serveOffline: row.serve_offline === 1,
+      });
+      if (input.routes.length) bindings.push({ ...input, placeId: row.place_id as CardId });
+    } catch {
+      /* An unreadable binding grants nothing. Other apps still receive policy. */
+    }
+  }
+  return bindings;
+}
+
+/** Recompute at each lease boundary. Never carry a public grant past its last independent Wire. */
+export function gatewayRoutes(
+  graph: Graph,
+  bindings: readonly Binding[],
+  now: number,
+  mode: PauseMode,
+): NonNullable<DaemonGrants["gatewayRoutes"]> {
+  if (mode === "lockdown") return [];
+  return bindings.flatMap((binding) => {
+    const { cardId, placeId, routes, serveOffline } = binding;
+    if (routeSource(graph, binding) !== placeId) return [];
+    const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
+      (grant) => grant.leafId === EVERYONE_MEMBER_ID && isFullGrant(grant) && !grant.needsPasskey,
+    );
+    if (!grants.length) return [];
+    const offlineUntil = grants.reduce<number | null>(
+      (end, { endsAt }) => (end === null || endsAt === null ? null : Math.max(end, endsAt)),
+      0,
+    );
+    return [{ cardId, placeId, routes, ...(serveOffline ? { offlineUntil } : {}) }];
+  });
+}

@@ -115,6 +115,14 @@ const cardCapabilitiesTable = (name: string) =>
 
 /** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
 export const TABLES = {
+  gateway_routes: `CREATE TABLE IF NOT EXISTS gateway_routes (
+        gateway_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        place_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        routes TEXT NOT NULL CHECK(json_valid(routes) AND json_type(routes)='array'),
+        serve_offline INTEGER NOT NULL CHECK(serve_offline IN (0,1)),
+        PRIMARY KEY(gateway_id,card_id)
+      ) STRICT`,
   ...OAUTH_TABLES,
   client_connections: `CREATE TABLE client_connections (
     id TEXT PRIMARY KEY, entry TEXT NOT NULL, initiator TEXT NOT NULL,
@@ -469,6 +477,7 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "job_causes",
   "value_expiry_state",
   "command_receipts",
+  "gateway_routes",
   "site_drops",
   "site_releases",
   "site_heads",
@@ -921,6 +930,23 @@ export function migrateV3(
              BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
           );
         }
+      }
+      // Approval is independent of card state. Copy and Undo can never recreate it.
+      sql.exec(TABLES.gateway_routes);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
+        WHEN OLD.place_id IS NOT NEW.place_id BEGIN DELETE FROM gateway_routes WHERE card_id=OLD.id; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
+        WHEN NEW.relation='preview_of' BEGIN DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id; END`);
+      for (const action of ["DELETE", "UPDATE OF config"]) {
+        const changed =
+          action === "DELETE"
+            ? "1"
+            : `(OLD.capability='workload' AND json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver'))
+          OR (OLD.capability='place' AND (json_extract(NEW.config,'$.ingress') IS NOT 'lan'
+            OR json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')))`;
+        sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
+          WHEN OLD.capability IN ('workload','place') AND (${changed})
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id); END`);
       }
     }
     sql.exec(

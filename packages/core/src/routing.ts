@@ -116,6 +116,13 @@ function covers(pattern: string, hostname: string) {
   );
 }
 
+/** Paths default to root. Separate protocols on the same host can have different owners. */
+export function gatewayRouteKeys(route: GatewayRoute): string[] {
+  return route.kind === "tcp"
+    ? ["tcp:" + route.port]
+    : route.protocols.map((protocol) => protocol + ":" + route.hostname + (route.pathPrefix ?? "/"));
+}
+
 export function validateGatewayClaims(config: GatewayConfig, claims: readonly GatewayClaim[]): void {
   requireFields(config, ["provider", "bind", "hostnames", "dns", "httpPort", "https", "tcpPorts"]);
   const { provider, bind, hostnames, dns, httpPort, https, tcpPorts = [] } = config;
@@ -151,16 +158,15 @@ export function validateGatewayClaims(config: GatewayConfig, claims: readonly Ga
     requireFields(route.target, ["host", "port"]);
     checkHost(route.target.host);
     checkPort(route.target.port);
+    for (const key of gatewayRouteKeys(route)) claim(key);
     if (route.kind === "tcp") {
       if (!tcpPorts.includes(route.port)) throw new Error("TCP port outside gateway scope");
-      claim("tcp:" + route.port);
       continue;
     }
     if (!hostnames.some((pattern) => covers(pattern, route.hostname)))
       throw new Error("Hostname outside gateway scope");
     for (const protocol of route.protocols) {
       if (!(protocol === "https" ? https : httpPort)) throw new Error("Missing gateway listener");
-      claim(protocol + ":" + route.hostname + (route.pathPrefix ?? "/"));
     }
   }
 }
