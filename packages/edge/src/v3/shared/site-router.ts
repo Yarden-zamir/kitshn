@@ -519,7 +519,10 @@ async function hook(
     });
     if (delivery === "invalid") return fail(409, "invalid", "Check the saved action before retrying.");
     if (delivery === null) return fail(429, "queue-full", "This site has too many calls waiting; try later.");
-    return json({ deliveryId: delivery.id, status: delivery.status }, 202);
+    return json(
+      { ...(handle ? { saved: true } : {}), deliveryId: delivery.id, status: delivery.status },
+      202,
+    );
   }
   if (!resolution.ok) return fail(503, "hook-unavailable", "Hook target unavailable");
   const outcome = await deliver(resolution.dispatch, text, hop, send, envelopeOf(config.envelope));

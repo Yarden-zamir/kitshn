@@ -9,6 +9,7 @@ import {
   type CronFire,
   type CronSchedule,
   type DeliveryOutcome,
+  type DeliveryProgress,
   type DeliveryStatus,
   type HookDelivery,
   type HookEnqueue,
@@ -439,7 +440,7 @@ export class SiteDO extends DurableObject {
   }
 
   /** RPC: stores a queued call, due now, so the alarm tries it at once. Null when the queue is full. */
-  async enqueue(call: HookEnqueue): Promise<HookDelivery | "invalid" | null> {
+  async enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | null> {
     const sql = this.ctx.storage.sql;
     const id = crypto.randomUUID();
     const row = await this.ctx.storage.transaction(async () => {
@@ -451,7 +452,7 @@ export class SiteDO extends DurableObject {
           payload: request.payload,
         });
         if (proof.status === "committed" && proof.result.kind === "queued")
-          return this.row(proof.result.deliveryId) ?? ("invalid" as const);
+          return this.row(proof.result.deliveryId) ?? proof.result.final ?? ("invalid" as const);
         if (proof.status !== "new") return "invalid" as const;
         if (this.queueFull()) return null;
         commitRequest(this.data.sql, request.id, proof, { kind: "queued", hook: call.hook, deliveryId: id });
@@ -481,7 +482,7 @@ export class SiteDO extends DurableObject {
       if (alarm === null || alarm > now) await this.ctx.storage.setAlarm(now);
       return this.row(id);
     });
-    if (!row || row === "invalid") return row;
+    if (!row || row === "invalid" || !("site_id" in row)) return row;
     if (row.id === id) this.broadcastHook(row);
     return deliveryOf(row);
   }

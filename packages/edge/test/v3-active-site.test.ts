@@ -1249,7 +1249,11 @@ describe("an Active Site hook", () => {
       state.storage.sql.exec("DELETE FROM hook_deliveries");
     });
     expect(await status()).toEqual(final);
-    expect((await post()).status).toBe(409);
+    expect(await (await post()).json()).toEqual({
+      saved: true,
+      status: "completed",
+      deliveryId: result.body["deliveryId"],
+    });
     expect(seen).toHaveLength(1);
   });
   it("shows the delivery log to control only, never through the public op path", async () => {

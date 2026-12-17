@@ -1963,7 +1963,7 @@ export interface ActiveSiteBackend {
     windowSec: number,
   ): Promise<boolean>;
   /** Stores a queued call and tries it at once; null when the queue is full. */
-  enqueue(call: HookEnqueue): Promise<HookDelivery | "invalid" | null>;
+  enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | null>;
   delivery(id: string): Promise<HookDelivery | null>;
   /** The newest queued calls first. */
   deliveries(filter: {
