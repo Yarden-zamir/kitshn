@@ -382,6 +382,45 @@ describe("/connect", () => {
     }
   });
 
+  it("drops the tunnel host of a LAN workload on a shared tunnel machine and keeps its neighbours", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    type Table = { cardId: string; tunnelHosts?: string[] };
+    const hostsOf = (message: Record<string, unknown>) =>
+      Object.fromEntries(
+        (message["tables"] as Table[]).map((table) => [table.cardId, table.tunnelHosts ?? []]),
+      );
+    try {
+      await answer(daemon, key, V3_PROTOCOL);
+      expect(hostsOf(await daemon.next("grants"))["groceries"]).toEqual(["groceries.example.com"]);
+      // A second app of the same machine opts in to LAN; groceries keeps its tunnel host.
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+        const sql = durable.storage.sql;
+        const groceries = getCard(sql, "groceries")!;
+        putCard(sql, {
+          ...withCapability(groceries, "workload", {
+            ...groceries.capabilities.workload!.config,
+            hostname: "nas.example.com",
+            ingress: "lan",
+          }),
+          id: "nas" as CardId,
+          name: "nas",
+        });
+      });
+      const seen = daemon.messages.length;
+      daemon.send({ type: "policy-refresh" });
+      const hosts = hostsOf(await daemon.next("grants", seen));
+      expect(hosts["nas"]).toEqual([]);
+      expect(hosts["groceries"]).toEqual(["groceries.example.com"]);
+    } finally {
+      daemon.socket.close();
+      // This file shares storage between tests: leave the demo map as it was.
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+        durable.storage.sql.exec("DELETE FROM cards WHERE id='nas'"),
+      );
+    }
+  });
+
   it("sends LAN routes only on the gateway's own leased table and withdraws them on removal", async () => {
     await seedWithMachine();
     const key = await addSecondMachine();

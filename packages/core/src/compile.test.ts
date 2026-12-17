@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { machinePolicy, compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
+import {
+  machinePolicy,
+  compileAccess,
+  daemonGrants,
+  doorProjection,
+  lanDoorPort,
+  placeGrantTable,
+  workloadIngress,
+} from "./compile.ts";
+import { dropsWorkloadLan } from "./card.ts";
 import { buildGraph } from "./build.ts";
 import { isActive } from "./audience.ts";
 import { capabilityConfigProblem, capabilitySpec } from "./capabilities.ts";
@@ -175,6 +184,71 @@ describe("daemon grant tables", () => {
     // A tunnel machine serves it through Cloudflare, and a card with no lanPort has no door.
     expect(daemonGrants(lanWorld("tunnel", 8080, everyone), C("web"), 0).lanPort).toBeUndefined();
     expect(daemonGrants(lanWorld("lan", undefined, everyone), C("web"), 0).lanPort).toBeUndefined();
+  });
+
+  it("keeps machine LAN as the ceiling and lets one workload of a shared tunnel machine be LAN", () => {
+    const shared = (own: "lan" | undefined, placeId = "box", ingress: "tunnel" | "lan" = "tunnel") =>
+      buildGraph({
+        ...world([wire("open", onCard("web"), "everyone"), wire("open-n", onCard("neighbour"), "everyone")]),
+        cards: [
+          card("box", "home", {
+            capabilities: { place: { version: 1, config: { kind: "machine", ingress }, grantedBy: null } },
+          }),
+          card("web", "proj", {
+            placeId,
+            capabilities: {
+              workload: {
+                version: 1,
+                config: { driver: "compose", lanPort: 8080, ...(own === undefined ? {} : { ingress: own }) },
+                grantedBy: null,
+              },
+            },
+          }),
+          card("neighbour", "proj", {
+            placeId: "box",
+            capabilities: {
+              workload: { version: 1, config: { driver: "compose", lanPort: 9090 }, grantedBy: null },
+            },
+          }),
+          {
+            ...card("pr", "proj", {
+              placeId: "box",
+              capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },
+            }),
+            links: [{ relation: "preview_of", toCardId: C("web"), config: { pr: 1 } }],
+          },
+        ],
+      });
+    const lan = shared("lan");
+    const of = (graph: ReturnType<typeof shared>, id: string) =>
+      workloadIngress(graph, graph.cards.get(C(id))!);
+    expect([of(lan, "web"), of(lan, "neighbour"), of(lan, "pr"), of(lan, "box")]).toEqual([
+      "lan",
+      "tunnel",
+      "lan",
+      "tunnel",
+    ]);
+    // Only the LAN workload opens its door on the shared machine.
+    expect(daemonGrants(lan, C("web"), 0).lanPort).toBe(8080);
+    expect(daemonGrants(lan, C("neighbour"), 0).lanPort).toBeUndefined();
+    expect(daemonGrants(lan, C("web"), 0, "lockdown").lanPort).toBeUndefined();
+    expect(daemonGrants(shared(undefined), C("web"), 0).lanPort).toBeUndefined();
+    // A LAN machine makes every card LAN, whatever the workload says.
+    const ceiling = shared(undefined, "box", "lan");
+    expect([of(ceiling, "web"), of(ceiling, "neighbour")]).toEqual(["lan", "lan"]);
+    // On the edge a workload opens no LAN door.
+    const onEdge = { ...lan.cards.get(C("web"))!, placeId: C("place-edge") };
+    // Writes refuse that state; if it existed, the card would still get no Cloudflare object, and no door either.
+    expect(workloadIngress(lan, onEdge)).toBe("lan");
+    expect(lanDoorPort(lan, onEdge)).toBeNull();
+    // The kernel takes ingress lan on machine drivers only, and a write may not drop it.
+    const workload = capabilitySpec("workload");
+    expect(capabilityConfigProblem(workload, { driver: "site", ingress: "lan" })).toBeNull();
+    expect(capabilityConfigProblem(workload, { driver: "compose", ingress: "tunnel" })).not.toBeNull();
+    expect(capabilityConfigProblem(workload, { driver: "cf-worker", ingress: "lan" })).not.toBeNull();
+    expect(dropsWorkloadLan({ ingress: "lan" }, { driver: "compose" })).toBe(true);
+    expect(dropsWorkloadLan({ ingress: "lan" }, null)).toBe(false);
+    expect(dropsWorkloadLan({ driver: "compose" }, { ingress: "lan" })).toBe(false);
   });
 
   it("gives a site with data its Active Site: the config, the level of everyone, and the Pause", () => {

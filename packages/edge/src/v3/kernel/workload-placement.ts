@@ -1,5 +1,6 @@
 import {
   PLACE_EDGE_ID,
+  ownWorkloadIngress,
   placementProblem,
   siteFile,
   workloadDriver,
@@ -266,6 +267,8 @@ export async function checkSiteMoves(
 
 export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string | null) {
   if (card.placeId === target) return null;
+  if (ownWorkloadIngress(card) === "lan" && (target === null || target === PLACE_EDGE_ID))
+    return "A LAN workload runs only on a machine. Choose a machine.";
   if (card.capabilities.data)
     return "An Active Site cannot change or restore place. Back up its data with site.export on the edge or a machine backup.";
   const placement = placements(sql, [card]).get(card.id);

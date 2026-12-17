@@ -57,11 +57,13 @@ const WorkloadConfig = CapabilityConfig.check(
       (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]) &&
       (config["lanPort"] === undefined || isLanPort(config["lanPort"])) &&
       (config["hostAccess"] === undefined || isHostAccessList(config["hostAccess"])) &&
+      (config["ingress"] === undefined ||
+        (config["ingress"] === "lan" && config["driver"] !== "cf-worker")) &&
       (config["driver"] !== "cf-worker" ||
         config["script"] === undefined ||
         workerScriptProblem(config["script"]) === null),
     {
-      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a lanPort (if any) from 1 to 65535, a hostAccess list (if any) of up to ${COMPOSE_HOST_ACCESS_MAX} unique strings, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
+      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a lanPort (if any) from 1 to 65535, a hostAccess list (if any) of up to ${COMPOSE_HOST_ACCESS_MAX} unique strings, an ingress (if any) of lan on a driver other than cf-worker, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
     },
   ),
 );
