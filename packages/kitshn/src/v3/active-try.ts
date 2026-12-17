@@ -317,7 +317,12 @@ function proxy(
     (answer) => {
       if (release) {
         const headers = new Headers();
+        // The preview owns its release, even when the upstream also serves a Site.
+        delete answer.headers["x-kitshn-release"];
         releaseHeaders(headers, release);
+        const timing = answer.headers["server-timing"];
+        if (timing) headers.append("server-timing", String(timing));
+        delete answer.headers["server-timing"];
         headers.forEach((value, key) => res.setHeader(key, value));
       }
       if (

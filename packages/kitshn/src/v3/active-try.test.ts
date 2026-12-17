@@ -47,6 +47,7 @@ beforeAll(async () => {
   upstream = createServer((req, res) => {
     if (req.url?.startsWith("/missing") || req.url?.startsWith("//")) res.statusCode = 404;
     if (req.url === "/offline") res.statusCode = 503;
+    res.setHeader("server-timing", "db;dur=10");
     res.end("<h1>static</h1>");
   });
   await new Promise<void>((done) => upstream.listen(0, "127.0.0.1", done));
@@ -355,6 +356,80 @@ describe("local test identities", () => {
       const preview = await startActiveTry({ ...options("use"), dataDir: join(dataDir, "quota") });
       return { data: preview.site.data, writeRow: preview.site.writeRow, close: preview.close };
     });
+  });
+
+  it("keeps edit receipts across a preview restart while changing release and indexes", async () => {
+    const opts = {
+      ...options("use"),
+      dataDir: join(dataDir, "restart"),
+      config: { collections: { notes: {} } },
+    };
+    const first = await startActiveTry({
+      ...opts,
+      config: {
+        collections: { notes: { compoundIndexes: [{ where: ["priority", "status"], sort: "createdAt" }] } },
+      },
+    });
+    const origin = "http://127.0.0.1:" + first.port;
+    const release = async () => {
+      const reply = await fetch(origin, { method: "HEAD", headers: { connection: "close" } });
+      const id = reply.headers.get("x-kitshn-release");
+      expect(id).toBeTruthy();
+      const timing = reply.headers.get("server-timing")?.split(", ");
+      expect(timing?.[0]).toBe(`kitshn;desc="${id}"`);
+      expect(timing?.at(-1)).toBe("db;dur=10");
+      const page = await fetch(origin, { headers: { connection: "close" } });
+      expect(page.headers.get("x-kitshn-release")).toBe(id);
+      expect(page.headers.get("server-timing")).toBe(reply.headers.get("server-timing"));
+      await page.text();
+      return id;
+    };
+    const indexes = (server: ActiveTryServer) =>
+      server.site.data.sql.all(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'",
+      );
+    const send = async (path: string, body: unknown, method = "POST", headers = {}) => {
+      const response = await fetch(origin + "/_kitshn/" + path, {
+        method,
+        body: JSON.stringify(body),
+        headers: {
+          origin,
+          "content-type": "application/json",
+          "x-kitshn-requested": "1",
+          connection: "close",
+          ...headers,
+        },
+      });
+      expect(response.ok).toBe(true);
+      return (await response.json()) as Record<string, unknown>;
+    };
+    let preview: ActiveTryServer | undefined = first;
+    try {
+      const before = await release();
+      expect(indexes(first)).toHaveLength(1);
+      const row = await send("data/notes?id=task", { status: "open" });
+      const handle = await send("recovery/prepare", { action: "patch", name: "notes" });
+      const patch = () =>
+        send("recovery/edit/notes/task", { status: "closed" }, "PATCH", {
+          "x-kitshn-request-id": handle["id"],
+          "if-match": JSON.stringify(row["revision"]),
+        });
+      await patch();
+      await first.close();
+      preview = undefined;
+      preview = await startActiveTry({ ...opts, port: first.port });
+      expect(await release()).not.toBe(before);
+      expect(indexes(preview)).toHaveLength(0);
+      const receipt = { status: "committed", id: "task" };
+      expect(await send("recovery/check", handle)).toEqual(receipt);
+      expect(await patch()).toEqual(receipt);
+      expect(preview.site.data.getRow("notes", "task")).toMatchObject({
+        version: 2,
+        data: { status: "closed" },
+      });
+    } finally {
+      await preview?.close();
+    }
   });
 
   it("declines anonymous recovery before issuing a handle on plain HTTP", async () => {

@@ -3,6 +3,7 @@ import { jobSpecHash } from "@kitshn/core/client";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
@@ -357,7 +358,16 @@ describe("the site plugin (a site on a machine)", () => {
             },
           ],
           activeSite: {
-            config: { state: true, kv: true, live: true, visitorChoices: true, uploads: { enabled: true } },
+            config: {
+              state: true,
+              kv: true,
+              live: true,
+              visitorChoices: true,
+              uploads: { enabled: true },
+              collections: {
+                notes: { compoundIndexes: [{ where: ["status", "priority"], sort: "createdAt" }] },
+              },
+            },
             everyoneLevel: "view",
             paused: false,
           },
@@ -488,6 +498,63 @@ describe("the site plugin (a site on a machine)", () => {
       "5",
       "bytes",
     ]);
+    expect(readdirSync(join(siteFolderOf(data, C("board")), "data", "uploads"))).toEqual([id]);
+    // Recovery uses the same authenticated Unix socket, site.db and upload folder as the ordinary routes.
+    const db = new Database(join(siteFolderOf(data, C("board")), "data", "site.db"), { readonly: true });
+    try {
+      expect(
+        db.query("SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'").all(),
+      ).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+    const send = async (path: string, value: unknown) =>
+      (
+        await call("/_kitshn/" + path, {
+          method: "POST",
+          headers: { ...write, ...ann, "content-type": "application/json" },
+          body: JSON.stringify(value),
+        })
+      ).body!;
+    const handle = await send("recovery/prepare", { action: "upload", name: "" });
+    const upload = () =>
+      call("/_kitshn/recovery/upload", {
+        method: "POST",
+        headers: { ...write, ...ann, "x-kitshn-request-id": String(handle["id"]) },
+        body: "retry me",
+      });
+    expect((await upload()).status).toBe(201);
+    const recovered = (await send("recovery/check", handle))["upload"] as { id: string; url: string };
+    expect((await upload()).body).toEqual(recovered);
+    const initial = await send("data/notes?id=task", { file: recovered.url });
+    const cleanup = () =>
+      call("/_kitshn/recovery/cleanup/" + recovered.id, { method: "DELETE", headers: { ...write, ...ann } });
+    expect((await cleanup()).status).toBe(409);
+    for (const action of ["patch", "delete"]) {
+      const row =
+        action === "patch"
+          ? initial
+          : (await call("/_kitshn/data/notes/task", { headers: { ...site, ...ann } })).body!;
+      const edit = await send("recovery/prepare", { action, name: "notes" });
+      const update = () =>
+        call("/_kitshn/recovery/edit/notes/task", {
+          method: action.toUpperCase(),
+          headers: {
+            ...write,
+            ...ann,
+            "content-type": "application/json",
+            "x-kitshn-request-id": String(edit["id"]),
+            "if-match": JSON.stringify(row["revision"]),
+          },
+          ...(action === "patch" ? { body: JSON.stringify({ status: "done" }) } : {}),
+        });
+      expect((await update()).status).toBe(200);
+      const receipt = { status: "committed", id: "task" };
+      expect(await send("recovery/check", edit)).toEqual(receipt);
+      expect((await update()).body).toEqual(receipt);
+    }
+    expect((await cleanup()).status).toBe(204);
+    expect(await send("recovery/check", handle)).toMatchObject({ status: "removed" });
     expect(readdirSync(join(siteFolderOf(data, C("board")), "data", "uploads"))).toEqual([id]);
     // The backup takes the data folder beside the release.
     expect((await host.backupHook(C("board"))).paths.map((path) => path.name)).toEqual(["site", "data"]);
