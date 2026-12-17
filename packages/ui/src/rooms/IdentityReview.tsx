@@ -12,7 +12,7 @@ type Stage =
 
 export function useIdentityReview(
   identity: IdentitySharing | undefined,
-  onCommitted: () => void,
+  onCommitted: (proposal: Proposal) => void,
   summary: (proposal: Proposal) => ReactNode,
   canConfirm: (proposal: Proposal) => boolean = () => true,
 ) {
@@ -67,7 +67,7 @@ export function useIdentityReview(
       const result = review ? await identity.commit(review) : await identity.status(proposal.requestId);
       if (result === "committed") {
         setStage({ kind: "editing" });
-        onCommitted();
+        onCommitted(proposal);
       } else if (result === "stale") failed("Access changed. Review the current settings again.");
       else setStage({ kind: "pending", proposal });
     } catch {

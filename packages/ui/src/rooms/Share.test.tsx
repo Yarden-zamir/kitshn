@@ -340,6 +340,7 @@ it("retains the exact deadline and request ID across an Ask and reload and only 
   await click("Request approval");
   expect(runCall.mock.calls[0]?.[1]).toMatchObject({ click: true, passkey: true });
   await screen.findByText("Open approval");
+  expect(screen.queryByRole("button", { name: "Copy invitation" })).toBeNull();
   first.unmount();
   open();
   await click("Resume approval");
@@ -357,6 +358,11 @@ it("retains the exact deadline and request ID across an Ask and reload and only 
   await click("Finish sharing");
   await screen.findByText(/Map updated/);
   expect(runCall.mock.calls[3]).toEqual(runCall.mock.calls[0]);
+  await click("Copy invitation");
+  const invitation = await navigator.clipboard.readText();
+  expect(invitation.split("\n")[1]).toBe(window.location.origin + "/#card/app");
+  expect(invitation).not.toContain("bob");
+  expect(runCall).toHaveBeenCalledTimes(4);
 });
 
 it("sends the nested reviewed input and reads its receipt on a lost HTTP reply", async () => {
@@ -784,4 +790,29 @@ it("stops an ordinary review if the source becomes explicit before confirmation"
   fireEvent.click(confirm);
   expect(await screen.findByText("This Wire changed. Check access again.")).toBeTruthy();
   expect(runCall).not.toHaveBeenCalled();
+});
+
+it("offers the system share sheet only after confirming access and retains a copy fallback", async () => {
+  const share = vi.fn().mockRejectedValue(new Error("not supported"));
+  Object.defineProperty(navigator, "share", { configurable: true, value: share });
+  try {
+    const { open, click, runCall } = fixture();
+    open(graph, identityFixture());
+    await click(/^bob ends/);
+    await click("USE");
+    await click("Review access");
+    expect(screen.queryByText("Copy invitation")).toBeNull();
+    runCall.mockResolvedValueOnce({ ok: true, data: { wireId: direct.id, changeId: "one" as ChangeId } });
+    await click("Share until expiry");
+    await click("Share invitation…");
+    expect(share).toHaveBeenCalledWith({
+      text: expect.stringContaining("Sign in"),
+      url: window.location.origin + "/#card/app",
+    });
+    expect(await screen.findByText(/Sharing unavailable/)).toBeTruthy();
+    await click("Copy invitation");
+    expect(runCall).toHaveBeenCalledTimes(1);
+  } finally {
+    Reflect.deleteProperty(navigator, "share");
+  }
 });

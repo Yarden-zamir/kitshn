@@ -26,6 +26,8 @@ Open **⋯ → Share** to see the Access Matrix. Select a direct Wire to edit it
 
 Choose **Invite someone** for a person who can already sign in. The default is **View** for 24 hours. Choose **Until…** to set a local date and time. Review the time zone, recipient and affected Cards before saving. The Wire starts when the map changes and ends at the displayed deadline, even if nobody opens the link.
 
+After Kitshn confirms a direct grant to a person, choose **Copy invitation** or **Share invitation…** if your device supports sharing. Send the message yourself. A Card link opens that Card on the map. A Room link opens the map. The recipient signs in with the email you invited. Forwarding the message grants no access.
+
 For a group, agent or scoped Wire, choose **＋** beside a level. Search long lists by name, type or Member ID. Check the ID when names match. Expand **Operations, approval and passkey** to limit the Wire. Choose **Review access** to check the effects. **Back** returns to your draft.
 
 - A Room Wire reaches current and future Cards, including Cards in Folders. Private takes no direct Room Wires. Moving a Card into Private removes its direct Wires. Top-level access still applies.

@@ -12,6 +12,7 @@ import {
   type AskId,
 } from "@kitshn/core/client";
 import { useEffect, useState, useLayoutEffect, useRef } from "react";
+import { hashOfRoute } from "../app/views.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -69,6 +70,41 @@ function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
           {entry.publicRead ? "Anyone can read" : "Restricted"}
         </p>
       ))}
+    </div>
+  );
+}
+
+/** Invitations carry only a destination. A forwarded message cannot grant a Wire. */
+function Invitation({ target, recipient }: { target: Target; recipient: string }) {
+  const [failed, setFailed] = useState(false);
+  const url = new URL("/", window.location.origin);
+  if (target.targetKind === "card") url.hash = hashOfRoute({ view: "map", cardId: target.targetId });
+  const text =
+    target.targetKind === "card"
+      ? "I shared a Card with you in Kitshn. Sign in with the invited email address."
+      : "I shared a Room with you in Kitshn. Sign in with the invited email address to see it on the map.";
+  const share = async () => {
+    setFailed(false);
+    try {
+      await navigator.share({ text, url: url.href });
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) setFailed(true);
+    }
+  };
+  return (
+    <div className="share-note share-invitation">
+      <p>
+        Send the invitation to <bdi>{recipient}</bdi>. Kitshn doesn’t email invitations.
+      </p>
+      <div className="share-line">
+        <CopyButton idle="Copy invitation" label="Copy invitation" text={text + "\n" + url.href} />
+        {typeof navigator.share === "function" && (
+          <Button size="sm" onClick={() => void share()}>
+            Share invitation…
+          </Button>
+        )}
+      </div>
+      {failed && <p role="alert">Sharing unavailable. Copy the invitation instead.</p>}
     </div>
   );
 }
@@ -234,7 +270,7 @@ export function useSharing(props: Props) {
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [version, setVersion] = useState(0);
-  const [committed, setCommitted] = useState(false);
+  const [committed, setCommitted] = useState<MemberId | null>(null);
   const installation = target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
   const privateRoom = target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID;
   const refresh = () => {
@@ -249,7 +285,9 @@ export function useSharing(props: Props) {
   const identity = props.identity;
   const changes = useIdentityReview(
     identity,
-    () => {
+    (proposal) => {
+      const edited = "wires" in proposal ? proposal.wires[0] : null;
+      setCommitted(edited && !("delete" in edited) ? edited.who : null);
       setStatus("Map updated. The destination has not confirmed the change.");
       refresh();
     },
@@ -504,7 +542,7 @@ export function useSharing(props: Props) {
         return;
       }
       remember(null);
-      setCommitted(intent.call.name === "wire.set");
+      setCommitted(intent.call.name === "wire.set" ? (intent.call.input.who as MemberId) : null);
       setStatus("Map updated. The destination has not confirmed the change.");
       refresh();
     } catch {
@@ -586,6 +624,7 @@ export function useSharing(props: Props) {
       !identity?.wires.get(g.wireId as Wire["id"])?.requirements?.length &&
       (g.endsAt === null || g.endsAt > now),
   );
+  const recipient = committed && graph.members.get(committed);
   const controls = read && (
     <div className="share-inline" ref={section} tabIndex={-1} aria-label="Sharing" role="region">
       {(review?.partial ?? lookup?.partial) && <p className="share-warning">Some access is hidden</p>}
@@ -742,6 +781,16 @@ export function useSharing(props: Props) {
       )}
       {lookup && !intent && !error && !editor && (
         <>
+          {recipient &&
+            recipient.kind === "leaf" &&
+            recipient.verifier === "person" &&
+            lookup.grants.some(
+              (g) =>
+                g.leafId === recipient.id &&
+                g.who === recipient.id &&
+                !g.inherited &&
+                (g.endsAt === null || g.endsAt > now),
+            ) && <Invitation key={recipient.id} target={target} recipient={recipient.name || recipient.id} />}
           {requests.map((request) => (
             <div className="share-note" key={request.askId}>
               <p>
@@ -812,7 +861,7 @@ export function useSharing(props: Props) {
           {target.targetKind === "card" && snapshot.siteReleases[target.targetId]?.state === "routing" ? (
             <p className="share-note">Kitshn is checking this Site’s address. You can share access now.</p>
           ) : (
-            <Address graph={graph} target={target} committed={committed} />
+            <Address graph={graph} target={target} committed={committed !== null} />
           )}
         </>
       )}

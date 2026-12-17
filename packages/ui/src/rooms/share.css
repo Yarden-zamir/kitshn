@@ -150,3 +150,7 @@
   text-overflow: ellipsis;
   max-width: 42%;
 }
+
+.share-invitation .share-line {
+  margin-top: 8px;
+}
