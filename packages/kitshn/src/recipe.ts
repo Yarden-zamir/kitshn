@@ -81,26 +81,58 @@ export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0
 export function deployOrder(apps: {
   readonly [key: string]: { readonly needs?: { readonly apps?: ReadonlyArray<string> } };
 }): { readonly order: ReadonlyArray<string> } | { readonly error: string } {
-  const pending = new Set(Object.keys(apps).sort());
-  for (const key of pending)
-    for (const before of apps[key]?.needs?.apps ?? []) {
+  const keys = Object.keys(apps).sort();
+  const dependents = new Map(keys.map((key) => [key, [] as string[]]));
+  const remaining = new Map<string, number>();
+  // Initially sorted, so the ready keys already form a min-heap.
+  const ready: string[] = [];
+  for (const key of keys) {
+    const needs = apps[key]?.needs?.apps ?? [];
+    for (const before of needs) {
       if (before === key) return { error: `The app ${key} needs itself (K-820).` };
-      if (!pending.has(before))
-        return { error: `The app ${key} needs ${before}, but no app has that key (K-820).` };
+      const after = dependents.get(before);
+      if (!after) return { error: `The app ${key} needs ${before}, but no app has that key (K-820).` };
+      after.push(key);
     }
-  const order: Array<string> = [];
-  while (pending.size > 0) {
-    let next: string | undefined;
-    for (const key of pending) {
-      if ((apps[key]?.needs?.apps ?? []).some((before) => pending.has(before))) continue;
-      next = key;
-      break;
-    }
-    if (next === undefined)
-      return { error: `The apps ${[...pending].join(", ")} need each other, a cycle (K-820).` };
-    pending.delete(next);
-    order.push(next);
+    if (needs.length === 0) ready.push(key);
+    else remaining.set(key, needs.length);
   }
+  const order: string[] = [];
+  while (ready.length) {
+    const next = ready[0]!;
+    order.push(next);
+    const last = ready.pop()!;
+    if (ready.length) {
+      let i = 0;
+      while (2 * i + 1 < ready.length) {
+        let child = 2 * i + 1;
+        if (child + 1 < ready.length && ready[child + 1]! < ready[child]!) child++;
+        if (last <= ready[child]!) break;
+        ready[i] = ready[child]!;
+        i = child;
+      }
+      ready[i] = last;
+    }
+    for (const key of dependents.get(next)!) {
+      const count = remaining.get(key)! - 1;
+      if (count > 0) {
+        remaining.set(key, count);
+        continue;
+      }
+      remaining.delete(key);
+      // Newly unblocked apps compete with all ready apps, even from earlier rounds.
+      let i = ready.length;
+      while (i > 0) {
+        const parent = Math.floor((i - 1) / 2);
+        if (ready[parent]! <= key) break;
+        ready[i] = ready[parent]!;
+        i = parent;
+      }
+      ready[i] = key;
+    }
+  }
+  if (remaining.size)
+    return { error: `The apps ${[...remaining.keys()].join(", ")} need each other, a cycle (K-820).` };
   return { order };
 }
 

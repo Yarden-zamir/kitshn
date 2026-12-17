@@ -18,7 +18,7 @@ import {
 } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
-import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
+import { RECIPE_CARD_KIND, recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 import { card, legacyCard } from "../src/v3/db/testkit.ts";
 
@@ -527,6 +527,82 @@ describe("stored compiled recipes (K-803)", () => {
     cards: { app: "web" },
   });
 
+  it.each([true, false])(
+    "leaves a reassigned card with its new repo (sibling declared: %s)",
+    async (keep) => {
+      const object = await seed();
+      const base = snapshot("old");
+      const apps = { ...base.apps, docs: { file: { path: "docs.html" } } };
+      await runInDurableObject(stub(object), (_, { storage }) => {
+        saveRecipe(storage, "777", "acme/shop", {
+          ...base,
+          apps,
+          cards: { app: "web", docs: "shared" },
+          at: 1,
+        });
+        saveRecipe(storage, "888", "acme/other", { ...base, cards: { app: "shared" }, at: 2 });
+      });
+      await data(object, shop, "deploy.recipe_save", { ...base, apps: keep ? apps : base.apps });
+      expect(await data(object, ana, "deploy.recipe_read", { cardId: "shared" })).toMatchObject({
+        repoId: "888",
+      });
+      expect(await inDb(object, (sql) => recipeByRepoId(sql, "777")?.current.cards)).toEqual({ app: "web" });
+    },
+  );
+
+  it("skips unchanged indexes and rolls back a failed card replacement", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const save = (at: number, id: string) =>
+        saveRecipe(storage, "777", "acme/shop", {
+          ...snapshot("test"),
+          at,
+          cards: { app: id },
+        });
+      save(1, "web");
+      storage.sql.exec(`CREATE TRIGGER stop_index BEFORE INSERT ON plugin_kv
+        WHEN NEW.plugin_kind = '${RECIPE_CARD_KIND}' BEGIN SELECT RAISE(ABORT, 'index interrupted'); END`);
+      save(2, "web");
+      expect(() => save(3, "docs")).toThrow(/index interrupted/);
+    });
+    expect(await data(object, ana, "deploy.recipe_read", { cardId: "web" })).toMatchObject({
+      current: { at: 2, cards: { app: "web" } },
+      previous: { at: 1 },
+    });
+  });
+
+  it("checks bytes before card requirements and recipe validation", async () => {
+    const object = await seed();
+    const result = await op(object, shop, "deploy.recipe_save", {
+      ...snapshot("é".repeat(131072)),
+      apps: { Bad: {} },
+      cards: { Bad: "shared" },
+    });
+    expect(result.body.error?.message).toContain("262144 bytes");
+  });
+
+  it("rejects an oversized merged snapshot without rotating history", async () => {
+    const object = await seed();
+    const base = snapshot("");
+    const apps = { ...base.apps, docs: { file: { path: "docs.html" } } };
+    await runInDurableObject(stub(object), (_, { storage }) =>
+      saveRecipe(storage, "777", "acme/shop", {
+        ...base,
+        apps,
+        cards: { docs: "a".repeat(80) },
+        at: 1,
+      }),
+    );
+    const input = { ...base, apps };
+    const commit = "x".repeat(262144 - JSON.stringify(input).length - 40);
+    const result = await op(object, shop, "deploy.recipe_save", {
+      ...input,
+      source: { ...base.source, commit },
+    });
+    expect(result.body.error?.message).toContain("262144 bytes");
+    expect(await inDb(object, (sql) => recipeByRepoId(sql, "777")?.current.at)).toBe(1);
+  });
+
   it("checks control of every card in a large recipe and keeps sibling mappings", async () => {
     const object = await seed();
     const keys = Array.from({ length: 32 }, (_, i) => `page-${i}`);
@@ -644,7 +720,7 @@ describe("stored compiled recipes (K-803)", () => {
     };
     // A snapshot that a deploy stored before the server stripped them.
     await runInDurableObject(stub(object), (_, state) =>
-      saveRecipe(state.storage.sql, "777", "acme/shop", { ...withSubscriptions("old"), at: 1 }),
+      saveRecipe(state.storage, "777", "acme/shop", { ...withSubscriptions("old"), at: 1 }),
     );
     const saved = await op(object, shop, "deploy.recipe_save", withSubscriptions("new"));
     expect(saved.body.ok, JSON.stringify(saved.body)).toBe(true);
