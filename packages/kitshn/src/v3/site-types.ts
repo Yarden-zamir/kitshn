@@ -83,6 +83,13 @@ export async function siteTypes(apps: Apps): Promise<string> {
       );
       return `    ${literal(key)}: {
       collections: ${collections};
+      compoundIndexes: ${fields(active.collections, ({ compoundIndexes }) => JSON.stringify(compoundIndexes?.map(({ where, sort }) => ({ where, sort })) ?? []))};
+      queuedHooks: ${
+        Object.entries(active.hooks ?? {})
+          .filter(([, hook]) => hook.delivery === "queue")
+          .map(([name]) => literal(name))
+          .join(" | ") || "never"
+      };
       queries: ${queries};
       keys: ${[...new Set(keys)].map(literal).join(" | ") || "never"};
       hooks: ${fields(active.hooks, () => "Json")};

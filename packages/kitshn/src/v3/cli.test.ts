@@ -2278,14 +2278,17 @@ it("types --sites derives rows, SQLite columns, keys and callable inputs without
   files({
     "kitshn.recipe.ts": recipe(`{ board:site({
       output:"dist", kv:true,
-      collections:{tasks:{shape:{fields:{title:{type:"string"},done:{type:"boolean",optional:true,nullable:true}}}}, free:{}},
+      collections:{tasks:{compoundIndexes:[{where:["done"],sort:"updatedAt"}],shape:{fields:{title:{type:"string"},done:{type:"boolean",optional:true,nullable:true}}}}, free:{}},
       queries:{mine:{sql:"SELECT id, count(*) AS total FROM rows WHERE created_by = :me AND created_at > :since", params:["since"]}},
-      hooks:{ping:{target:{kind:"card",cardId:"target",path:"/private-path"}}},
+      hooks:{ping:{delivery:"queue",target:{kind:"card",cardId:"target",path:"/private-path"}}},
       ops:{restart:{cardId:"target",op:"compose.restart",fixedInput:{service:"internal-name"},allowInputKeys:["delay"]}},
       inbound:{status:{auth:"wire",target:{kind:"kv",key:"health"}}}
     }), other:site({output:"public", state:true}) }`),
     "check.ts": `import type { KitshnSites } from "kitshn";
     type B = KitshnSites["board"];
+    const sort: B["compoundIndexes"]["tasks"][0]["sort"] = "updatedAt";
+    const field: B["compoundIndexes"]["tasks"][0]["where"][0] = "done";
+    const queued: B["queuedHooks"] = "ping";
     const a: B["collections"]["tasks"] = {title:"read",done:null};
     const b: B["collections"]["tasks"] = {title:"read"};
     // @ts-expect-error required title

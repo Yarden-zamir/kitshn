@@ -5,6 +5,8 @@ export type Scalar = string | number | boolean | null;
 export interface SiteContract {
   collections: Record<string, JsonObject>;
   queries: Record<string, { params: Record<string, Scalar>; row: Record<string, Scalar> }>;
+  compoundIndexes?: Record<string, readonly { where: readonly string[]; sort: "createdAt" | "updatedAt" }[]>;
+  queuedHooks?: string;
   keys: string;
   hooks: Record<string, Json>;
   ops: Record<string, JsonObject>;
@@ -12,6 +14,7 @@ export interface SiteContract {
 export type Name<T> = keyof T & string;
 export type Key<C extends SiteContract> = C["keys"] | (string & {});
 export interface Me {
+  recovery?: { version: 1; actions: (Action | "row.create")[]; serverTime: number };
   signedIn: boolean;
   principalId: string | null;
   leafId: string;
@@ -62,16 +65,87 @@ export type Change =
   | { type: "connected" | "reset" | "unavailable" }
   | { type: "row"; collection: string; id?: string }
   | { type: "kv"; key: string; scope: string }
-  | { type: "hook" };
+  | { type: "hook"; delivery?: { id: string } }
+  | { type: "receipt"; id: string }
+  | { type: "upload" };
 export type Condition =
   { ifVersion?: number; ifRevision?: never } | { ifRevision: string; ifVersion?: never };
 export type Patch<T> = { [K in keyof T]?: Exclude<T[K], null> | ({} extends Pick<T, K> ? null : never) };
+export type Action = "patch" | "delete" | "upload" | "hook" | "op";
+export type QueuedHook<C extends SiteContract> = C extends { queuedHooks: infer N }
+  ? N & Name<C["hooks"]>
+  : Name<C["hooks"]>;
+export type ActionName<C extends SiteContract, A extends Action> = A extends "op"
+  ? Name<C["ops"]>
+  : A extends "hook"
+    ? QueuedHook<C>
+    : A extends "upload"
+      ? ""
+      : Name<C["collections"]>;
+export interface Handle<A extends Action = Action, N extends string = string> {
+  readonly action: A;
+  readonly name: N;
+  readonly id: string;
+  readonly expires: number;
+}
+export interface Upload {
+  id: string;
+  url: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  createdBy: string | null;
+  createdAt: number;
+}
+export interface Delivery {
+  id: string;
+  hook: string;
+  status: "queued" | "retrying" | "delivered" | "completed" | "failed";
+  attempts: number;
+  lastStatus: number | null;
+  updatedAt: number;
+}
+export type ButtonProgress = { askId?: string; approved?: boolean } & (
+  | { status: "pending"; askId: string; url: string }
+  | {
+      status:
+        | "saved"
+        | "checking"
+        | "approved"
+        | "denied"
+        | "expired"
+        | "started"
+        | "completed"
+        | "failed"
+        | "unknown";
+    }
+);
+export type Committed = { status: "committed"; id: string };
+export type Progress<A extends Action> = A extends "op"
+  ? ButtonProgress
+  : | { status: "unknown" }
+    | (A extends "hook"
+        ? { saved: true; deliveryId: string } & (Delivery | { status: "saved" })
+        : A extends "upload"
+          ? | { status: "removed"; id: string }
+            | { status: "committed"; upload: Upload; attachment: "attached" | "unattached" }
+          : Committed);
+export interface ReleaseOffer {
+  from: string;
+  to: string;
+  update(): Promise<void>;
+}
+export interface ReleaseWatch {
+  check(): Promise<void>;
+  stop(): void;
+}
+export type Preserve = () => boolean | Promise<boolean>;
 export type HookResult =
   | { status: "delivered"; upstreamStatus: number; body: string; truncated: boolean }
   | {
       deliveryId: string;
-      status: string;
-      onStatus: (callback: (event: { id: string; status: string }) => void) => () => void;
+      status: Delivery["status"];
+      onStatus: (callback: (event: Delivery) => void) => () => void;
     };
 export type OpResult =
   | { status: "ok"; data: Json }
@@ -84,10 +158,28 @@ interface Writer {
 interface Sdk {
   onEvent(callback: (event: Change) => void): () => void;
   collection(name: string): {
+    submitPatch(
+      id: string,
+      data: object,
+      handle: Handle<"patch">,
+      opts: { ifRevision: string },
+    ): Promise<Committed>;
+    submitDelete(id: string, handle: Handle<"delete">, opts: { ifRevision: string }): Promise<Committed>;
     add(data: JsonObject, opts?: { id?: string }): Promise<Row<JsonObject>>;
     patch(id: string, data: object, opts?: Condition): Promise<Row<JsonObject>>;
     delete(id: string, opts?: Condition): Promise<null>;
   };
+  prepare<A extends Action, N extends string>(action: A, name: N): Promise<Handle<A, N>>;
+  submitUpload(file: Blob, handle: Handle<"upload">, opts?: { filename?: string }): Promise<Upload>;
+  cleanupUpload(id: string): Promise<null>;
+  submitHook(
+    name: string,
+    payload: Json,
+    handle: Handle<"hook">,
+    opts?: { headers: Record<string, string> },
+  ): Promise<Extract<HookResult, { deliveryId: string }>>;
+  submitOp(name: string, input: JsonObject, handle: Handle<"op">): Promise<ButtonProgress>;
+  watchRelease(offer: (offer: ReleaseOffer) => void, preserve: Preserve): ReleaseWatch;
   state(): Writer;
   kv(key: string, opts?: { scope: "me" }): Writer;
   hook(name: string, payload: Json, opts?: { headers: Record<string, string> }): Promise<HookResult>;
@@ -114,17 +206,17 @@ export class SiteError extends Error {
 }
 
 // The plain SDK's getters do not take AbortSignal. Keep reads cancellable through response decoding.
-async function read<T>(path: string, signal?: AbortSignal, params?: object): Promise<T> {
+async function read<T>(path: string, signal?: AbortSignal, body?: object): Promise<T> {
   const result = await fetch("/_kitshn/" + path, {
     signal: signal ?? null,
     credentials: "same-origin",
     cache: "no-store",
     ...(path === "me" ? { redirect: "manual" } : {}),
-    ...(params
+    ...(body
       ? {
           method: "POST",
           headers: { "x-kitshn-requested": "1", "content-type": "application/json" },
-          body: JSON.stringify({ params }),
+          body: JSON.stringify(body),
         }
       : {}),
   });
@@ -156,8 +248,13 @@ export interface Read<T> {
 export function affected(key: readonly unknown[], event: Change) {
   const [kind, name, arg] = key;
   if (event.type === "connected" || event.type === "reset") return true;
+  if (event.type === "receipt") return kind === "status" && arg === event.id;
+  if (event.type === "upload") return kind === "query" || (kind === "status" && name === "upload");
+  if (event.type === "hook")
+    return (kind === "delivery" && name === event.delivery?.id) || (kind === "status" && name === "hook");
   if (event.type === "row")
     return (
+      (kind === "status" && name === "upload") ||
       kind === "query" ||
       (name === event.collection && (kind === "list" || (kind === "row" && arg === event.id)))
     );
@@ -360,6 +457,14 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     };
   }
   const reads = {
+    status<A extends Action>(handle: Handle<A>) {
+      return resource(["status", handle.action, handle.id, handle.name], (signal) =>
+        read<Progress<A>>("recovery/check", signal, handle),
+      );
+    },
+    deliveryStatus(id: string) {
+      return resource(["delivery", id], (signal) => read<Delivery>("delivery/" + enc(id), signal));
+    },
     me: { key: ["me"], fetch: me } as Read<Me>,
     list<N extends Name<C["collections"]>>(name: N, options: List<C["collections"][N]> = {}) {
       const params = new URLSearchParams();
@@ -388,7 +493,9 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     state: resource(["state", "state", "shared"], (signal) => read<Entry>("state", signal)),
     query<N extends Name<C["queries"]>>(name: N, params: C["queries"][N]["params"]) {
       return resource(["query", name, params], (signal) =>
-        read<{ rows: C["queries"][N]["row"][]; truncated: boolean }>("query/" + enc(name), signal, params),
+        read<{ rows: C["queries"][N]["row"][]; truncated: boolean }>("query/" + enc(name), signal, {
+          params,
+        }),
       );
     },
   };
@@ -400,6 +507,13 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     if (before !== generation) throw new Error("Account changed. Check the result before retrying.");
     if (event) emit(event);
     return result;
+  }
+  async function submit<T>(handle: Handle, send: (client: Sdk) => Promise<T>, event?: Change) {
+    try {
+      return await write(send, event);
+    } finally {
+      emit({ type: "receipt", id: handle.id });
+    }
   }
   function writer(get: (client: Sdk) => Writer, key: string, scope: string) {
     const event = { type: "kv" as const, key, scope };
@@ -415,12 +529,48 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     watch,
     me,
     live,
+    prepare<A extends Action, N extends ActionName<C, A> = ActionName<C, A>>(
+      action: A,
+      ...args: A extends "upload" ? [] : [name: N]
+    ) {
+      return write((client) => client.prepare(action, (args[0] ?? "") as N));
+    },
+    status: <A extends Action>(handle: Handle<A>, signal?: AbortSignal) => reads.status(handle).fetch(signal),
+    deliveryStatus: (id: string, signal?: AbortSignal) => reads.deliveryStatus(id).fetch(signal),
+    submitUpload: (file: Blob, handle: Handle<"upload">, opts?: { filename?: string }) =>
+      submit(handle, (client) => client.submitUpload(file, handle, opts), { type: "upload" }),
+    cleanupUpload: (id: string) => write((client) => client.cleanupUpload(id), { type: "upload" }),
+    submitHook: <N extends QueuedHook<C>>(
+      name: N,
+      payload: C["hooks"][N],
+      handle: Handle<"hook", NoInfer<N>>,
+      opts?: { headers: Record<string, string> },
+    ) => submit(handle, (client) => client.submitHook(name, payload, handle, opts)),
+    submitOp: <N extends Name<C["ops"]>>(name: N, input: C["ops"][N], handle: Handle<"op", NoInfer<N>>) =>
+      submit(handle, (client) => client.submitOp(name, input, handle)),
+    watchRelease: async (offer: (next: ReleaseOffer) => void, preserve: Preserve) =>
+      (await sdk()).watchRelease(offer, preserve),
     collection<N extends Name<C["collections"]>>(name: N) {
       type Data = C["collections"][N];
       const event = { type: "row" as const, collection: name };
       return {
         list: (options?: List<Data>, signal?: AbortSignal) => reads.list(name, options).fetch(signal),
         get: (id: string, signal?: AbortSignal) => reads.row(name, id).fetch(signal),
+        submitPatch: (
+          id: string,
+          patch: Patch<Data>,
+          handle: Handle<"patch", N>,
+          opts: { ifRevision: string },
+        ) =>
+          submit(handle, (client) => client.collection(name).submitPatch(id, patch, handle, opts), {
+            ...event,
+            id,
+          }),
+        submitDelete: (id: string, handle: Handle<"delete", N>, opts: { ifRevision: string }) =>
+          submit(handle, (client) => client.collection(name).submitDelete(id, handle, opts), {
+            ...event,
+            id,
+          }),
         add: (data: Data, opts?: { id?: string }) =>
           write((client) => client.collection(name).add(data, opts) as Promise<Row<Data>>, event),
         patch: (id: string, data: Patch<Data>, opts?: Condition) =>
@@ -464,4 +614,46 @@ function deferred<T>() {
     reject = no;
   });
   return { promise, resolve, reject };
+}
+
+// Both adapters accept a single mutation argument. Never allocate a new handle on a retry.
+export function recoveryMutations<C extends SiteContract>(site: Site<C>) {
+  return {
+    patch:
+      <N extends Name<C["collections"]>>(name: N) =>
+      ({
+        id,
+        patch,
+        handle,
+        ifRevision,
+      }: {
+        id: string;
+        patch: Patch<C["collections"][N]>;
+        handle: Handle<"patch", N>;
+        ifRevision: string;
+      }) =>
+        site.collection(name).submitPatch(id, patch, handle, { ifRevision }),
+    delete:
+      <N extends Name<C["collections"]>>(name: N) =>
+      ({ id, handle, ifRevision }: { id: string; handle: Handle<"delete", N>; ifRevision: string }) =>
+        site.collection(name).submitDelete(id, handle, { ifRevision }),
+    upload: ({ file, handle, filename }: { file: Blob; handle: Handle<"upload">; filename?: string }) =>
+      site.submitUpload(file, handle, filename === undefined ? undefined : { filename }),
+    hook:
+      <N extends QueuedHook<C>>(name: N) =>
+      ({
+        payload,
+        handle,
+        headers,
+      }: {
+        payload: C["hooks"][N];
+        handle: Handle<"hook", N>;
+        headers?: Record<string, string>;
+      }) =>
+        site.submitHook(name, payload, handle, headers ? { headers } : undefined),
+    op:
+      <N extends Name<C["ops"]>>(name: N) =>
+      ({ input, handle }: { input: C["ops"][N]; handle: Handle<"op", N> }) =>
+        site.submitOp(name, input, handle),
+  };
 }
