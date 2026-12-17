@@ -3,6 +3,8 @@ import { cardTarget, machinePolicy } from "@kitshn/core";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { GITHUB_ISSUER } from "../src/v3/plugins/github.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "@kitshn/core/attest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
@@ -679,6 +681,118 @@ describe("/connect", () => {
         durable.storage.sql.exec("DELETE FROM wires WHERE id = 'w-partner-bot'");
         durable.storage.sql.exec("DELETE FROM cards WHERE id = 'bot'");
       });
+      daemon.socket.close();
+    }
+  });
+
+  it("deploys a service from one scoped production ref without a GitHub App or owner grant", async () => {
+    const key = await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const ref = "refs/heads/production";
+    const trust = { ownerId: "7", repoId: "42", repository: "acme/scoped", ref, environment: "prod" };
+    const scoped = { ...v3Env, DEPLOY_REPOSITORIES: JSON.stringify([trust]) };
+    expect(scoped.GITHUB_APP_ID).toBeFalsy();
+    expect(scoped.GITHUB_APP_KEY).toBeFalsy();
+    expect(scoped.DEPLOY_OWNER_IDS).toBeFalsy();
+    const cardId = "scoped-service";
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "service",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["service"] },
+          ops: [{ name: "service.apply", mode: "call", level: "control" }],
+        },
+      ],
+    });
+    const received: string[] = [];
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type !== "op") return;
+      received.push(String(message["op"]));
+      daemon.send({ type: "result", id: message["id"], ok: true, data: {} });
+    });
+    await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 1);
+    const keys = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(keys.publicKey)), kid: "test-github", alg: "RS256" };
+    const fetchKeys = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === GITHUB_ISSUER + "/.well-known/jwks") return Response.json({ keys: [jwk] });
+      throw Error("Unexpected request outside the signing key fixture");
+    });
+    const call = async (name: string, input: object, environment = "prod") => {
+      const token = await new SignJWT({
+        repository: trust.repository,
+        repository_id: trust.repoId,
+        repository_owner: "acme",
+        repository_owner_id: trust.ownerId,
+        ref,
+        environment,
+        event_name: "push",
+        actor: "alice",
+        run_id: "1234",
+        run_attempt: "1",
+      })
+        .setProtectedHeader({ alg: "RS256", kid: jwk.kid })
+        .setIssuer(GITHUB_ISSUER)
+        .setAudience("https://" + HOST)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(keys.privateKey);
+      return worker.fetch(
+        new Request("https://" + HOST + "/deploy/op/" + name, {
+          method: "POST",
+          headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+          body: JSON.stringify(input),
+        }),
+        scoped,
+      );
+    };
+    try {
+      await runInDurableObject(object, (_, durable) => {
+        putCard(durable.storage.sql, {
+          ...legacyCard({ id: cardId, kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+          capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+        });
+      });
+      const input = { cardId, command: ["sleep", "10"] };
+      expect((await call("service.apply", input, "wrong")).status).toBe(401);
+      expect((await call("service.apply", input)).status).toBe(403);
+      expect(received).toEqual([]);
+      await runInDurableObject(object, (_, durable) => {
+        const sql = durable.storage.sql;
+        expect(getMember(sql, "repo:acme/scoped")?.body).toMatchObject({ repoId: "42" });
+        for (const id of [cardId, "vps-1"])
+          putWire(sql, { ...shareWire(id), id: "scoped-" + id, who: "repo:acme/scoped", level: "control" });
+      });
+      const resolve = await call("deploy.ensure_card", {
+        cardId,
+        key: "scoped",
+        driver: "service",
+        hostnames: [],
+      });
+      expect(await resolve.json()).toMatchObject({
+        ok: true,
+        data: { cardId, created: false, placeId: "vps-1" },
+      });
+      const result = await call("service.apply", input);
+      expect(await result.json()).toMatchObject({ ok: true });
+      expect(received).toEqual(["service.apply"]);
+      await runInDurableObject(object, (_, durable) =>
+        expect(new TextDecoder().decode(getPluginKv(durable.storage.sql, "service-place", cardId)!)).toBe(
+          "vps-1",
+        ),
+      );
+    } finally {
+      fetchKeys.mockRestore();
       daemon.socket.close();
     }
   });

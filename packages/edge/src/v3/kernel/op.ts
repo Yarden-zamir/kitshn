@@ -2,7 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
-import { routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
+import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
@@ -657,8 +657,7 @@ async function run(
     (caller.preview || caller.plugin !== null || caller.memberId === EVERYONE_MEMBER_ID)
   )
     throw new OpFailure("refused", "Gateway routes need a signed-in caller outside pull request previews.");
-  // A deleted and recreated card can have the same id and fields. Bind retries to the original graph.
-  const routeRevision = call.op === "routes.configure" ? store.getMeta(storage.sql, "graph_revision") : null;
+  const route = call.op === "routes.configure" ? routeApproval(storage.sql, call.input) : null;
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
     const before = loadGraph(storage.sql);
@@ -687,8 +686,8 @@ async function run(
     askBinding(
       plugins.askKey,
       text,
-      routeRevision
-        ? { input: call.input, routeRevision }
+      route
+        ? { input: call.input, generations: route.generations }
         : (reviewed ?? (binding === null ? call.input : { input: call.input, binding })),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
@@ -698,7 +697,7 @@ async function run(
   if (replay) return replay;
   const sql = storage.sql;
   const graph = loadGraph(sql);
-  if (routeRevision && routeRevision !== store.getMeta(sql, "graph_revision"))
+  if (route && route.revision !== store.getMeta(sql, "graph_revision"))
     throw invalid("The map changed. Review gateway routes again.");
   if (
     draft &&
@@ -848,8 +847,9 @@ async function run(
             text,
             hash,
             requirements,
-            ...(call.op === "routes.configure"
+            ...(call.op === "routes.configure" && route
               ? {
+                  onAsk: route.remember,
                   oneTimeReview: () => {
                     const effects = routeReview(sql, graph, call.input);
                     if (typeof effects === "string") throw invalid(effects);

@@ -933,10 +933,16 @@ export function migrateV3(
       }
       // Approval is independent of card state. Copy and Undo can never recreate it.
       sql.exec(TABLES.gateway_routes);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS gateway_review_delete AFTER DELETE ON cards
+        BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
-        WHEN OLD.place_id IS NOT NEW.place_id BEGIN DELETE FROM gateway_routes WHERE card_id=OLD.id; END`);
+        WHEN OLD.place_id IS NOT NEW.place_id BEGIN
+          DELETE FROM gateway_routes WHERE card_id=OLD.id;
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
-        WHEN NEW.relation='preview_of' BEGIN DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id; END`);
+        WHEN NEW.relation='preview_of' BEGIN
+          DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id;
+          DELETE FROM meta WHERE key='gateway-review:'||NEW.from_card_id; END`);
       for (const action of ["DELETE", "UPDATE OF config"]) {
         const changed =
           action === "DELETE"
@@ -946,7 +952,9 @@ export function migrateV3(
             OR json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')))`;
         sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
           WHEN OLD.capability IN ('workload','place') AND (${changed})
-          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id); END`);
+          BEGIN
+          DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
       }
     }
     sql.exec(
