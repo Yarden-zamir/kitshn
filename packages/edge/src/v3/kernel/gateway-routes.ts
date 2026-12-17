@@ -20,6 +20,7 @@ import {
   type OpInput,
   type PauseMode,
 } from "@kitshn/core";
+import { getCard, getMeta, putMetaIfAbsent, deleteMeta } from "../db/store.ts";
 import { findLeaf } from "./graph.ts";
 
 type Configuration = OpInput<"routes.configure">;
@@ -60,6 +61,25 @@ export function routeSource(graph: Graph, { cardId, gatewayId }: Configuration) 
     joinedLan(graph, gatewayId)
     ? placeId
     : null;
+}
+
+// A pending approval belongs to these three Card identities. Remember their current
+// generation only when an Ask is actually opened. A move, rejoin, removal or change
+// of binding retires the generation even if Undo restores identical Card fields.
+const reviewKey = (id: string) => "gateway-review:" + id;
+export function routeApproval(sql: SqlStorage, input: Configuration) {
+  const revision = getMeta(sql, "graph_revision");
+  if (!revision) throw new Error("Missing graph revision");
+  const source = getCard(sql, input.cardId)?.placeId;
+  const ids = [...new Set([input.cardId, input.gatewayId, ...(source ? [source] : [])])];
+  const generations = ids.map((id) => [id, getMeta(sql, reviewKey(id)) ?? revision] as const);
+  return {
+    revision,
+    generations,
+    remember: () => {
+      for (const [id, value] of generations) putMetaIfAbsent(sql, reviewKey(id), value);
+    },
+  };
 }
 
 /** Run only after the rule. A new listener must never displace another workload on the gateway. */
@@ -114,6 +134,7 @@ export function writeRoutes(sql: SqlStorage, input: Configuration, placeId: Card
       JSON.stringify(routes),
       serveOffline ? 1 : 0,
     );
+  deleteMeta(sql, reviewKey(cardId));
   sql.exec("UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'");
 }
 

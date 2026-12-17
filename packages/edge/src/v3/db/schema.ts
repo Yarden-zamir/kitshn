@@ -933,13 +933,30 @@ export function migrateV3(
       }
       // Approval is independent of card state. Copy and Undo can never recreate it.
       sql.exec(TABLES.gateway_routes);
+      // Earlier preview databases have route cleanup triggers without review invalidation.
+      // Replace them once, in the same transaction that installs the new guards.
+      if (
+        !sql
+          .exec("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='gateway_review_delete'")
+          .toArray().length
+      ) {
+        for (const name of ["routes_move", "routes_preview", "routes_DELETE", "routes_UPDATE"])
+          sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      }
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS gateway_review_delete AFTER DELETE ON cards
+        BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
-        WHEN OLD.place_id IS NOT NEW.place_id BEGIN DELETE FROM gateway_routes WHERE card_id=OLD.id; END`);
+        WHEN OLD.place_id IS NOT NEW.place_id BEGIN
+          DELETE FROM gateway_routes WHERE card_id=OLD.id;
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
-        WHEN NEW.relation='preview_of' BEGIN DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id; END`);
+        WHEN NEW.relation='preview_of' BEGIN
+          DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id;
+          DELETE FROM meta WHERE key='gateway-review:'||NEW.from_card_id; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_DELETE AFTER DELETE ON card_capabilities
           WHEN OLD.capability IN ('workload','place')
-          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id); END`);
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
       // A LAN workload of a machine with tunnel ingress keeps its binding when that machine's config changes. A new
       // client, or a gateway that leaves LAN ingress, drops every binding. `routeSource` still checks each delivery.
       sql.exec("DROP TRIGGER IF EXISTS routes_UPDATE");
@@ -947,14 +964,16 @@ export function migrateV3(
           WHEN OLD.capability='workload'
             AND (json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver')
               OR (json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'))
-          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id); END`);
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
       const newClient = `json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')`;
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_place_config AFTER UPDATE OF config ON card_capabilities
-          WHEN OLD.capability='place' AND (json_extract(NEW.config,'$.ingress') IS NOT 'lan' OR ${newClient})
+          WHEN OLD.capability='place' AND ((json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan') OR ${newClient})
           BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,gateway_id)
             OR (place_id=OLD.card_id AND (${newClient} OR NOT EXISTS (SELECT 1 FROM card_capabilities w
               WHERE w.card_id=gateway_routes.card_id AND w.capability='workload'
-                AND json_extract(w.config,'$.ingress') IS 'lan'))); END`);
+                AND json_extract(w.config,'$.ingress') IS 'lan')));
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
       // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
       const ownLan = (card: string) =>
         `EXISTS (SELECT 1 FROM card_capabilities w WHERE w.card_id=${card} AND w.capability='workload'

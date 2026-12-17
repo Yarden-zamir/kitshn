@@ -1,3 +1,4 @@
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import { gatewayRoutes, readRoutes } from "../src/v3/kernel/gateway-routes.ts";
 import {
   placements,
@@ -7337,6 +7338,110 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect((await run("ci", { ...routesInput, serveOffline: false })).body.ok).toBe(false);
     expect((await run("ci", { ...routesInput, routes: [{ kind: "tcp", port: 4243 }] })).body.ok).toBe(false);
   });
+
+  it("keeps gateway consent through Card lookup and an unrelated edit, but not Card recreation", async () => {
+    const object = await seedRoutes();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("ci-gateway", { who: "ci", targetKind: "card", targetId: "m-b", asks: "ana" })),
+    );
+    const run = (input = routesInput) => op(object, "ci", "routes.configure", input);
+    const ask = (await run()).body.askId;
+    expect(ask).toBeDefined();
+    expect((await op(object, "ana", "ask.answer", approve(ask))).body.ok).toBe(true);
+    const revision = () => inDb(object, (sql) => getMeta(sql, "graph_revision"));
+    const before = await revision();
+    expect(
+      (
+        await op(object, "ci", "deploy.ensure_card", {
+          cardId: "lan-app",
+          driver: "compose",
+          key: "app",
+          hostnames: [],
+        })
+      ).body,
+    ).toMatchObject({ ok: true, data: { created: false } });
+    expect(await revision()).toBe(before);
+    await inDb(object, (sql) => putRoom(sql, { id: "unrelated", parentRoomId: null, name: "Unrelated" }));
+    expect(await revision()).not.toBe(before);
+    expect((await run()).body).toMatchObject({ ok: true });
+    const changed = { ...routesInput, serveOffline: false };
+    const second = (await run(changed)).body.askId;
+    expect((await op(object, "ana", "ask.answer", approve(second))).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      const original = getCard(sql, "lan-app")!;
+      sql.exec("DELETE FROM cards WHERE id='lan-app'");
+      putCard(sql, original);
+    });
+    const recreated = (await run(changed)).body;
+    expect(recreated.askId).toBeTruthy();
+    expect(recreated.askId).not.toBe(second);
+    expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
+  });
+
+  it("upgrades a gateway with pre-existing triggers and retires consent on a gateway rejoin", async () => {
+    const object = await seedRoutes();
+    await runInDurableObject(stub(object), (_, state) => {
+      const { sql } = state.storage;
+      sql.exec("DROP TRIGGER gateway_review_delete");
+      sql.exec("DROP TRIGGER routes_UPDATE");
+      sql.exec(`CREATE TRIGGER routes_UPDATE AFTER UPDATE OF config ON card_capabilities
+        WHEN OLD.capability='place' BEGIN DELETE FROM gateway_routes WHERE gateway_id=OLD.card_id; END`);
+      migrateV3(state.storage);
+      migrateV3(state.storage);
+      putWire(sql, wire("ci-gateway", { who: "ci", targetKind: "card", targetId: "m-b", asks: "ana" }));
+    });
+    const run = () => op(object, "ci", "routes.configure", routesInput);
+    const ask = (await run()).body.askId;
+    expect((await op(object, "ana", "ask.answer", approve(ask))).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      for (const clientId of ["other", "m-b"])
+        sql.exec(
+          "UPDATE card_capabilities SET config=json_set(config,'$.machine.clientId',?) WHERE card_id='m-b' AND capability='place'",
+          clientId,
+        );
+    });
+    const retry = (await run()).body;
+    expect(retry.askId).toBeTruthy();
+    expect(retry.askId).not.toBe(ask);
+    expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
+  });
+
+  it.each(["move", "rejoin", "replace"] as const)(
+    "retires a pending route approval after %s even when the old settings return",
+    async (action) => {
+      const object = await seedRoutes();
+      await inDb(object, (sql) =>
+        putWire(sql, wire("ci-gateway", { who: "ci", targetKind: "card", targetId: "m-b", asks: "ana" })),
+      );
+      const run = () => op(object, "ci", "routes.configure", routesInput);
+      const ask = (await run()).body.askId;
+      expect((await op(object, "ana", "ask.answer", approve(ask))).body.ok).toBe(true);
+      if (action === "replace") {
+        for (const routes of [routesInput.routes, []])
+          expect(
+            (await op(object, "ana", "routes.configure", { ...routesInput, routes, serveOffline: false }))
+              .body.ok,
+          ).toBe(true);
+      } else if (action === "move") {
+        for (const placeId of ["m-b", "m-a"])
+          expect((await op(object, "ana", "card.set_place", { cardId: "lan-app", placeId })).body.ok).toBe(
+            true,
+          );
+      } else {
+        await inDb(object, (sql) => {
+          for (const clientId of ["other", "m-a"])
+            sql.exec(
+              "UPDATE card_capabilities SET config=json_set(config,'$.machine.clientId',?) WHERE card_id='m-a' AND capability='place'",
+              clientId,
+            );
+        });
+      }
+      const retry = (await run()).body;
+      expect(retry.askId).toBeTruthy();
+      expect(retry.askId).not.toBe(ask);
+      expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
+    },
+  );
 
   it("projects only public LAN routes through independent Wire expiry, Lockdown and withdrawal", async () => {
     const object = await seedRoutes();
