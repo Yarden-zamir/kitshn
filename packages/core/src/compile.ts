@@ -1,6 +1,9 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
 // the game-port doors (K-2005). Only full-level, no-ask grants reach those checks. A leased plugin also receives
 // separate client permissions for specific operations. These never count as visitor grants.
+import { buildGraph } from "./build.ts";
+import type { PolicyWire } from "./wire-policy.ts";
+import { normalizeWireRequirements } from "./wire-requirements.ts";
 import {
   capabilityConfig,
   capabilityKeys,
@@ -12,6 +15,7 @@ import {
 import { permissionChanges, effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
   EVERYONE_MEMBER_ID,
+  atLeast,
   cardTarget,
   higherLevel,
   machinePlace,
@@ -19,6 +23,9 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type GraphInput,
+  type Wire,
+  type WireId,
   type Level,
   type MemberId,
 } from "./model.ts";
@@ -342,4 +349,126 @@ export function machinePolicy<T>(graph: Graph, now: number, deadline: number, pr
     last = encoded;
   }
   return { current, transitions, expiresAt: changes[limit] ?? deadline };
+}
+
+export const CONTENT_MFA_MS = 24 * 60 * 60_000;
+
+type Limitation = "approval" | "signed-check" | "access-excluded" | "freshness" | "operation-scope";
+
+// Only complete paths leave the kernel. The private graph indexes external grants only.
+// Never return it to a caller, even when every Wire happens to be representable.
+export function externalProjection(
+  input: Omit<GraphInput, "wires"> & { readonly wires: readonly PolicyWire[] },
+  defaultAgeMs: number,
+) {
+  if (!Number.isSafeInteger(defaultAgeMs) || defaultAgeMs < 0)
+    throw new Error("Invalid default verification age");
+  const omitted = new Map<WireId, Limitation>();
+  const unconditional = new Set<WireId>();
+  const seen = new Set<WireId>();
+  const wires: Wire[] = [];
+  for (const wire of input.wires) {
+    if (seen.has(wire.id)) throw new Error("Duplicate Wire");
+    seen.add(wire.id);
+    const rows = normalizeWireRequirements(wire);
+    if (!rows.length) unconditional.add(wire.id);
+    for (const row of rows) {
+      if (row.kind !== "verification") omitted.set(wire.id, row.kind);
+      else if (!row.methods.includes("access-passkey")) omitted.set(wire.id, "access-excluded");
+      // Only the original flags carry the historical split between content MFA and kernel freshness.
+      else if ("requirements" in wire && (row.maxAgeMs ?? defaultAgeMs) < CONTENT_MFA_MS)
+        omitted.set(wire.id, "freshness");
+      if (omitted.has(wire.id)) break;
+    }
+    if (omitted.has(wire.id)) continue;
+    if (wire.ops !== null) {
+      omitted.set(wire.id, "operation-scope");
+      // Keep the boundary for client permissions. isFullGrant excludes scoped rows.
+    }
+    const { requirements: _, ...scope } = wire;
+    wires.push({ ...scope, asks: null, needsPasskey: rows.length > 0 });
+  }
+  const graph = buildGraph({ ...input, wires });
+  const daemon = (id: CardId, now: number, mode: PauseMode) => daemonGrants(graph, id, now, mode);
+  const access = (id: CardId, now: number, mode: PauseMode) => compileAccess(graph, id, now, mode);
+
+  function siteLevel(
+    id: CardId,
+    leaf: MemberId | null,
+    accessPasskey: boolean,
+    now: number,
+    mode: PauseMode,
+  ) {
+    const table = daemon(id, now, mode);
+    let best: Level | null = table.activeSite?.everyoneLevel ?? (table.public ? "view" : null);
+    if (mode !== "off" && !table.public) return null;
+    for (const row of table.rows) {
+      if (row.leafId !== leaf || (row.needsPasskey && !accessPasskey)) continue;
+      best = best === null ? row.level : higherLevel(best, row.level);
+    }
+    return best;
+  }
+
+  // Call only for Active Sites. On public hosts login apps identify writers. On private
+  // hosts the ordinary host app already identifies visitors. Only the MFA app proves MFA.
+  function siteLogins(id: CardId, now: number, mode: PauseMode) {
+    const host = access(id, now, mode);
+    const table = daemon(id, now, mode);
+    const everyone = table.activeSite?.everyoneLevel;
+    if (everyone && atLeast(everyone, "use")) return { plain: null, passkey: null };
+    const writers = host.allow.filter(
+      (entry) =>
+        !host.bypass ||
+        table.rows.some(
+          (row) =>
+            row.leafId === entry.leafId &&
+            row.needsPasskey === entry.needsPasskey &&
+            atLeast(row.level, "use"),
+        ),
+    );
+    const policy = (allow: AccessPolicy["allow"]) =>
+      allow.length ? { cardId: id, bypass: false, allow } : null;
+    const plain = host.bypass ? writers.filter((entry) => !entry.needsPasskey) : [];
+    const protectedWriters = writers.filter((entry) => entry.needsPasskey);
+    return {
+      plain: plain.length
+        ? policy([
+            ...plain,
+            ...protectedWriters
+              .filter((entry) => !plain.some((p) => p.leafId === entry.leafId))
+              .map((entry) => ({ ...entry, needsPasskey: false })),
+          ])
+        : null,
+      passkey: policy(protectedWriters),
+    };
+  }
+
+  function doors(id: CardId, now: number, mode: PauseMode): Doors {
+    const table = daemon(id, now, mode);
+    if (table.public) return { cardId: id, openToAll: true };
+    return {
+      cardId: id,
+      openToAll: false,
+      people:
+        mode === "lockdown"
+          ? []
+          : table.rows
+              .filter((row) => row.verifier === "person" && !row.needsPasskey && atLeast(row.level, "use"))
+              .map(({ leafId, externalId }) => ({ leafId, externalId })),
+    };
+  }
+
+  return {
+    omitted: omitted as ReadonlyMap<WireId, Limitation>,
+    // Additional filter for separately authorized, op-scoped plugin grants. Never a grant on its own.
+    unconditional: (id: WireId) => unconditional.has(id),
+    access,
+    siteLevel,
+    siteLogins,
+    daemon,
+    doors,
+    tables: (place: CardId, now: number, mode: PauseMode) => placeGrantTable(graph, place, now, mode),
+    schedule: <T>(now: number, deadline: number, project: (at: number) => T) =>
+      machinePolicy(graph, now, deadline, project),
+  };
 }

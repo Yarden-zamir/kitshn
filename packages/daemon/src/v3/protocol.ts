@@ -65,7 +65,10 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.6.0";
+export const V3_PROTOCOL = "4.7.0";
+/** 4.7 validates the identity projection across the entire lease, including future views. */
+export const speaksIdentityProjection = (protocol: string) =>
+  /^4\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(protocol) && atLeast(protocol, 4, 7);
 /** A compact sample, independent of the plugin catalog and policy lease. */
 export const speaksTunnel = (protocol: string) => atLeast(protocol, 4, 5);
 
@@ -665,6 +668,7 @@ const PolicyView = Schema.Struct({
 export type PolicyView = typeof PolicyView.Type;
 
 const Policy = Schema.Struct({
+  identityProjection: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.Int,
   issuedAt: Schema.Int,
   expiresAt: Schema.Int,

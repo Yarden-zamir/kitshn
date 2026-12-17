@@ -3,6 +3,32 @@ import type { AccessTable, GrantTable } from "./grants.ts";
 import type { ReachTable } from "./link.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
 
+// Identity projections require a bounded provider observation. Check every transition
+// before accepting the first view, while a rejected replacement can still close the lease.
+function validProjection(policy: Policy, initial: PolicyView) {
+  for (const card of policy.cards)
+    for (const entry of card.audiences) {
+      if (entry.passkey || (entry.passkeyFor && entry.passkeyAfter !== undefined)) return false;
+      const after = entry.passkeyFor?.after ?? entry.passkeyAfter;
+      const before = entry.passkeyBefore;
+      if (after === undefined && before === undefined) continue;
+      if (
+        after === undefined ||
+        before === undefined ||
+        before * 1000 > policy.issuedAt ||
+        before * 1000 + LEASE_MS < policy.expiresAt
+      )
+        return false;
+    }
+  for (const view of [initial, ...policy.transitions.map(({ value }) => value)])
+    for (const table of view.tables) {
+      if (!table.public && table.lanPort !== undefined) return false;
+      if (table.activeSite && table.public !== (table.activeSite.everyoneLevel !== null)) return false;
+      if (table.rows.some((row) => row.needsPasskey && row.verifier !== "person")) return false;
+    }
+  return true;
+}
+
 interface Targets {
   readonly grants: GrantTable;
   readonly cursor?: { read: () => number; write: (revision: number) => void };
@@ -81,6 +107,7 @@ export class MachinePolicy {
     }
     const now = this.wall();
     if (
+      (policy.identityProjection && !validProjection(policy, view)) ||
       issuedAt > now + 5000 ||
       expiresAt <= now ||
       expiresAt <= issuedAt ||

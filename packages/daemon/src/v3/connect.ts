@@ -48,6 +48,7 @@ import {
   speaksContainment,
   speaksDrops,
   speaksEvents,
+  speaksIdentityProjection,
   speaksPolicy,
   speaksStats,
   speaksTunnel,
@@ -434,6 +435,7 @@ export class Connection {
   /** The Worker of this connection answers `CONNECT_PING`. */
   #workerPings = false;
   #leased = false;
+  #identityProjection = false;
   #refreshAt = 0;
   #retryReportsAt = 0;
   /** The Worker of this connection reads `card-health` (protocol 4.1). */
@@ -556,6 +558,7 @@ export class Connection {
       this.#workerStats = speaksStats(message.protocol);
       this.#workerContainment = speaksContainment(message.protocol);
       this.#leased = speaksPolicy(message.protocol);
+      this.#identityProjection = speaksIdentityProjection(message.protocol);
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
       this.#retryReportsAt = this.#refreshAt;
       if (this.deps.health) this.deps.health.pings = this.#workerPings;
@@ -630,6 +633,11 @@ export class Connection {
         this.#jobHub.acknowledge(message.id);
         return;
       case "grants":
+        if (
+          message.policy?.identityProjection &&
+          (!this.#identityProjection || !deps.policy || !message.places)
+        )
+          return this.#refuse("Identity grants require a negotiated policy lease.");
         if (deps.policy) {
           const { policy, tables, places } = message;
           if (!policy || !places || !this.#leased) return;
