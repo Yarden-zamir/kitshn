@@ -1103,30 +1103,71 @@ export default defineApps({
     expect(op("deploy.ensure_card")).toBeUndefined();
     expect(op("release.deploy")).toBeUndefined();
   });
-  it("binds a single-app Site to the sibling card that this repo's stored recipe names", async () => {
-    sibling();
-    const stored = (repo: string) => ({
+  it.each([
+    ["a Site with its own card", false, "o/kitshn-v3"],
+    ["a Site whose card kitshn ensures, from a mixed-case repo", true, "O/Kitshn-V3"],
+  ])(
+    "binds a single-app Site to the sibling card that this repo's stored recipe names: %s",
+    async (_, cardless, env) => {
+      sibling(true, cardless);
+      const stored = (repo: string) => ({
+        repoId: "1",
+        repo,
+        current: {
+          source: { commit: null, sha256: "a".repeat(64) },
+          inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "o", name: "r", slug: "r" } },
+          apps: {},
+          cards: { board: "board-prod", api: "real-api-prod" },
+          at: 1,
+        },
+        previous: null,
+      });
+      const answer = (repo: string) => (call: Recorded) =>
+        call.path === "/op/deploy.recipe_read" ? run(stored(repo)) : deploySibling(call);
+      const repo = { GITHUB_REPOSITORY: env };
+      // kitshn stores the repo in lower case.
+      expect(await cli(["deploy", "--app", "board"], answer("o/kitshn-v3"), repo), err.join("\n")).toBe(
+        EXIT.ok,
+      );
+      expect(op("deploy.recipe_read")?.input).toEqual({ repo: env });
+      expect((op("release.deploy")!.input as { manifest: { active: object } }).manifest.active).toMatchObject(
+        {
+          hooks: { calculate: { target: { kind: "card", cardId: "real-api-prod" } } },
+        },
+      );
+      // Never the card map of another repository.
+      server.calls.length = 0;
+      expect(await cli(["deploy", "--app", "board"], answer("someone/else"), repo)).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("Deploy the full recipe");
+      expect(op("release.deploy")).toBeUndefined();
+    },
+  );
+  it("never binds a single-app Site to a card that the sibling no longer names", async () => {
+    files({
+      "kitshn.recipe.ts": `import {defineApps,site,cfApp} from "kitshn";
+        const api = cfApp({main:"worker.js", card:"new-api", hostname:true, compatibilityDate:"2026-10-20"});
+        const board = site({card:"board-prod",output:"dist",hostname:true,hooks:{calculate:{target:{kind:"app",app:api,path:"/calculate"}}}});
+        export default defineApps({board,api});`,
+      "worker.js": "export default {fetch(){return new Response('ok')}}",
+      "dist/index.html": "ok",
+    });
+    const stored = {
       repoId: "1",
-      repo,
+      repo: "o/kitshn-v3",
       current: {
         source: { commit: null, sha256: "a".repeat(64) },
         inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "o", name: "r", slug: "r" } },
         apps: {},
-        cards: { board: "board-prod", api: "real-api-prod" },
+        cards: { board: "board-prod", api: "old-api" },
         at: 1,
       },
       previous: null,
-    });
-    const answer = (repo: string) => (call: Recorded) =>
-      call.path === "/op/deploy.recipe_read" ? run(stored(repo)) : deploySibling(call);
-    expect(await cli(["deploy", "--app", "board"], answer("o/kitshn-v3")), err.join("\n")).toBe(EXIT.ok);
-    expect(op("deploy.recipe_read")?.input).toEqual({ cardId: "board-prod" });
-    expect((op("release.deploy")!.input as { manifest: { active: object } }).manifest.active).toMatchObject({
-      hooks: { calculate: { target: { kind: "card", cardId: "real-api-prod" } } },
-    });
-    // Never the card map of another repository.
-    server.calls.length = 0;
-    expect(await cli(["deploy", "--app", "board"], answer("someone/else"))).toBe(EXIT.failed);
+    };
+    expect(
+      await cli(["deploy", "--app", "board"], (call) =>
+        call.path === "/op/deploy.recipe_read" ? run(stored) : deploySibling(call),
+      ),
+    ).toBe(EXIT.failed);
     expect(err.join("\n")).toContain("Deploy the full recipe");
     expect(op("release.deploy")).toBeUndefined();
   });

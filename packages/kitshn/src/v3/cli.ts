@@ -945,13 +945,19 @@ async function siblingCards(
     (hook) => hook.target.kind === "app",
   );
   if (only === null || preview || !hooksSibling) return deployed;
-  const answer = await client.call("deploy.recipe_read", { cardId: cardOf(only, app!) });
+  // By repo, so a Site with no `card:` (its card is ensured) or newly added to the recipe still finds its siblings.
+  const answer = await client.call("deploy.recipe_read", { repo });
   const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
-  // Only the recipe of this repository names its siblings.
-  if (Option.isNone(stored) || stored.value.repo !== repo) return deployed;
+  // Only the recipe of this repository names its siblings. GitHub names are case-insensitive; kitshn stores lower case.
+  if (Option.isNone(stored) || stored.value.repo.toLowerCase() !== repo.toLowerCase()) return deployed;
   const cards = new Map(deployed);
-  for (const [key, cardId] of Object.entries(stored.value.current.cards))
-    if (key !== only && !cards.has(key)) cards.set(key, cardId);
+  for (const [key, cardId] of Object.entries(stored.value.current.cards)) {
+    const sibling = apps[key];
+    // A sibling that now names another card must deploy first, so never bind to the card it left.
+    const named = sibling === undefined ? null : cardOf(key, sibling);
+    if (key !== only && sibling !== undefined && !cards.has(key) && (named === null || named === cardId))
+      cards.set(key, cardId);
+  }
   return cards;
 }
 
