@@ -11,7 +11,7 @@ import {
 type Web = Extract<GatewayClaim, { kind: "http" }>;
 type Listener = { hostname: string; port: number; tls: GatewayConfig["https"]; routes: Web[] };
 
-const address = ({ target }: GatewayClaim) => target.host + ":" + target.port;
+const targetAddress = ({ target }: GatewayClaim) => target.host + ":" + target.port;
 const prefix = (route: Web) => route.pathPrefix ?? "/";
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -39,7 +39,7 @@ function listeners(config: GatewayConfig, claims: readonly GatewayClaim[]) {
   return sorted;
 }
 
-function nginxLocations(route: Web) {
+function nginxLocations(route: Web, address: typeof targetAddress) {
   const path = prefix(route);
   const matches = path === "/" ? ["/"] : ["= " + path, "^~ " + path + "/"];
   return matches.map((match) =>
@@ -70,7 +70,7 @@ function nginxLocations(route: Web) {
   );
 }
 
-function nginxServer(bind: string, { hostname, port, tls, routes }: Listener) {
+function nginxServer(bind: string, { hostname, port, tls, routes }: Listener, address: typeof targetAddress) {
   // nginx's native *.example.com also accepts a.b.example.com. Match one label like Caddy and TLS.
   const pattern = hostname.replaceAll(".", "[.]").replace(/^\*/, "[a-z0-9-]+");
   const name = hostname.startsWith("*.") ? "~^" + pattern + "$" : hostname;
@@ -81,13 +81,13 @@ function nginxServer(bind: string, { hostname, port, tls, routes }: Listener) {
     // The first server on a listener can also receive requests for unknown hosts.
     "  if ($http_host !~* ^" + pattern + "(:[0-9]+)?$) { return 404; }",
     ...(tls ? ["  ssl_certificate " + tls.certificate + ";", "  ssl_certificate_key " + tls.key + ";"] : []),
-    ...routes.flatMap(nginxLocations),
+    ...routes.flatMap((route) => nginxLocations(route, address)),
     ...(routes.some((route) => prefix(route) === "/") ? [] : ["  location / { return 404; }"]),
     "}",
   ].join("\n");
 }
 
-function caddySite(bind: string, { hostname, port, tls, routes }: Listener) {
+function caddySite(bind: string, { hostname, port, tls, routes }: Listener, address: typeof targetAddress) {
   return [
     (tls ? "https://" : "http://") + hostname + ":" + port + " {",
     "  bind " + bind,
@@ -121,12 +121,18 @@ type LocalAdapter<P extends GatewayProvider> = RoutingAdapter<
   GatewayConfig,
   GatewayClaim,
   GatewayFragments
->;
+> & {
+  plan(
+    config: GatewayConfig,
+    claims: readonly GatewayClaim[],
+    address?: typeof targetAddress,
+  ): GatewayFragments;
+};
 
 export const nginxRouting: LocalAdapter<"nginx"> = {
   provider: "nginx",
   capabilities: routingCapabilities.nginx,
-  plan(config, claims) {
+  plan(config, claims, address: typeof targetAddress = targetAddress) {
     if (config.provider !== "nginx") throw new Error("Expected nginx scope");
     validateGatewayClaims(config, claims);
     return {
@@ -135,7 +141,7 @@ export const nginxRouting: LocalAdapter<"nginx"> = {
           ? `map $http_upgrade $kitshn_connection_upgrade { default upgrade; "" ""; }\n`
           : "") +
         listeners(config, claims)
-          .map((group) => nginxServer(config.bind, group))
+          .map((group) => nginxServer(config.bind, group, address))
           .join("\n"),
       stream: claims
         .filter((route) => route.kind === "tcp")
@@ -157,12 +163,12 @@ export const nginxRouting: LocalAdapter<"nginx"> = {
 export const caddyRouting: LocalAdapter<"caddy"> = {
   provider: "caddy",
   capabilities: routingCapabilities.caddy,
-  plan(config, claims) {
+  plan(config, claims, address: typeof targetAddress = targetAddress) {
     if (config.provider !== "caddy") throw new Error("Expected Caddy scope");
     validateGatewayClaims(config, claims);
     return {
       http: listeners(config, claims)
-        .map((group) => caddySite(config.bind, group))
+        .map((group) => caddySite(config.bind, group, address))
         .join("\n"),
       stream: "",
     };
@@ -171,4 +177,20 @@ export const caddyRouting: LocalAdapter<"caddy"> = {
 
 export function renderGateway(config: GatewayConfig, claims: readonly GatewayClaim[]): GatewayFragments {
   return (config.provider === "nginx" ? nginxRouting : caddyRouting).plan(config, claims);
+}
+
+/** Only daemon-owned, generation-specific sockets may appear in the proxy configuration. */
+export function renderGatedGateway(
+  config: GatewayConfig,
+  claims: readonly GatewayClaim[],
+  sockets: ReadonlyMap<GatewayClaim, string>,
+) {
+  const adapter = config.provider === "nginx" ? nginxRouting : caddyRouting;
+  return adapter.plan(config, claims, (route) => {
+    const path = sockets.get(route);
+    if (!path || !/^[/][a-zA-Z0-9_./-]+$/.test(path) || path.length > 103)
+      throw new Error("Invalid gateway socket path");
+    if (config.provider === "caddy") return "unix/" + path;
+    return "unix:" + path + (route.kind === "http" ? ":" : "");
+  });
 }

@@ -222,6 +222,28 @@ export const CardGrants = Schema.Struct({
   hostAccess: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX))),
   siteRoute: Schema.optionalKey(Schema.Boolean),
   tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
+  gatewayRoutes: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        cardId: CardId,
+        placeId: CardId,
+        routes: Schema.Array(
+          Schema.Union([
+            Schema.Struct({
+              kind: Schema.Literal("http"),
+              hostname: Text,
+              protocols: Schema.Array(Schema.Literals(["http", "https"])),
+              pathPrefix: Schema.optionalKey(Text),
+              stripPrefix: Schema.optionalKey(Schema.Boolean),
+              streaming: Schema.optionalKey(Schema.Boolean),
+            }),
+            Schema.Struct({ kind: Schema.Literal("tcp"), port: Schema.Int }),
+          ]),
+        ),
+        offlineUntil: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      }),
+    ),
+  ),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
   activeSite: Schema.optionalKey(
     Schema.Struct({
