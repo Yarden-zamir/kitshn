@@ -12,7 +12,7 @@ import {
 } from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
-import { configureNeeds, siteGrants } from "./site-config.ts";
+import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
 import {
   ActiveConfigSchema,
   DEFAULT_LIST_LIMIT,
@@ -265,7 +265,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         // An approval can let the caller configure the site, never lend the outright grants that unattended hooks
         // borrow, so refuse those before asking anyone.
         beforeAsk(input, memberId) {
-          withGrants(input.cardId, input.active, memberId);
+          refuseBorrowedHookGrants(config.graph(), input.active, memberId, Date.now());
         },
         async run(context, input) {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);

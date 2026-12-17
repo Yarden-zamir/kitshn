@@ -829,6 +829,11 @@ describe("an Active Site hook", () => {
     ]);
     expect(sent?.headers.get("cf-access-client-id")).toBe(tokenOf("app-sync").clientId);
     expect(sent?.headers.get("cf-access-client-secret")).toBe(tokenOf("app-sync").clientSecret);
+    // K-414: the Worker names the sender and the body kind, so a receiver sharing the token can tell Sites apart.
+    expect([sent?.headers.get("x-kitshn-site"), sent?.headers.get("x-kitshn-envelope")]).toEqual([
+      cardId,
+      "kitshn",
+    ]);
     expect(await sent?.json()).toMatchObject({
       actor: { principalId: identity, name: "Ana", kind: "identity", sets: ["all:people"] },
       cardId,
@@ -1324,6 +1329,31 @@ describe("an Active Site hook", () => {
       expect.stringContaining("without an Ask or passkey"),
     ]);
     expect(asked).not.toHaveProperty("askId");
+    // Nor does a passkey step-up lend it: refuse instead of sending the caller to /op/passkey.
+    await appCard("app-passkey");
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: "app-passkey",
+        who: leaves.bob,
+        level: "use",
+        ops: null,
+        needsPasskey: true,
+        asks: null,
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const stepUp = await asBob("site.configure", {
+      cardId: siteId,
+      active: { hooks: { ping: toApp("app-passkey") } },
+    });
+    expect([stepUp.error?.code, stepUp.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("without an Ask or passkey"),
+    ]);
     await wire("app-config", leaves.bob, "use");
     expect((await asBob("site.configure", input)).ok).toBe(true);
     expect(

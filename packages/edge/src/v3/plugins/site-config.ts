@@ -37,6 +37,38 @@ export function configureNeeds(input: { readonly cardId: CardId; readonly active
   return needs;
 }
 
+/**
+ * Before an Ask for `site.configure`: refuse the grants that unattended hooks borrow from the configurer and that no
+ * approval can lend, because a hook delivers later with no one to ask. It checks nothing else, so a caller who would
+ * only get an Ask learns no more than that its own Wires fall short (K-418). Missing cards are left to the rule and
+ * the commit checks.
+ */
+export function refuseBorrowedHookGrants(
+  graph: Graph,
+  active: ActiveConfig,
+  memberId: MemberId,
+  now: number,
+) {
+  for (const [name, hook] of Object.entries(active.hooks ?? {})) {
+    const target = hook.target.kind === "card" ? hook.target.cardId : null;
+    if (
+      target !== null &&
+      graph.cards.has(target as CardId) &&
+      !grantUses(graph, memberId, target, HOOK_TARGET_OP, now)
+    )
+      throw new PluginError(
+        "refused",
+        `Hook ${name} needs use for site.hook on ${target} without an Ask or passkey.`,
+      );
+    for (const ref of hookStores(hook))
+      if (graph.cards.has(ref.storeId as CardId) && !grantReadsSecret(graph, memberId, ref, now))
+        throw new PluginError(
+          "refused",
+          `Hook ${name} needs permission to read ${ref.key} of ${ref.storeId} without an Ask or passkey.`,
+        );
+  }
+}
+
 export function siteGrants(config: { readonly cards: CardReader; readonly graph: () => Graph }) {
   /**
    * The checks that the schema cannot make: each target card and store exists (and is no site-to-itself loop), then

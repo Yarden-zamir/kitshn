@@ -1229,7 +1229,11 @@ export function gate(
   }
   const verdict = operationVerdict(graph, caller, call, now);
   if (verdict.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
-  if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
+  if (verdict.verdict === "refuse") {
+    // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
+    if (verdict.reason === "missing" && verdict.passkeyHelps) call.beforeAsk?.();
+    throw refusal(graph, caller.memberId, verdict, call.op, now);
+  }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
