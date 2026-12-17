@@ -72,6 +72,19 @@ export function decodeState(body: unknown): KernelState {
     (!Array.isArray(body.reservedSites) || !body.reservedSites.every((id) => typeof id === "string"))
   )
     throw new Error(where + ": invalid reserved Sites");
+  if (
+    body.placements !== undefined &&
+    (!isRecord(body.placements) ||
+      Object.values(body.placements).some(
+        (value) =>
+          !isRecord(value) ||
+          (value.lastDeploy !== null && typeof value.lastDeploy !== "string") ||
+          (value.tunnelReported !== undefined && typeof value.tunnelReported !== "boolean") ||
+          typeof value.busy !== "boolean" ||
+          typeof value.deployed !== "boolean",
+      ))
+  )
+    throw new Error(where + ": invalid placements");
   if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
   for (const release of Object.values(body.siteReleases)) {
     if (

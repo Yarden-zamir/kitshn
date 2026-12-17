@@ -1,5 +1,6 @@
 // Undo patches (K-1502). Every kernel write goes through a Writer, which records the state of each row before
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
+import { moveProblem } from "./workload-placement.ts";
 import {
   cardTarget,
   childrenOf,
@@ -100,6 +101,13 @@ const RowPatch = Schema.Union([
 const Patch = Schema.Array(RowPatch);
 
 export type RowPatch = typeof RowPatch.Type;
+
+export function undoMoves(patch: readonly RowPatch[]) {
+  const moves: [string, string | null][] = [];
+  for (const entry of patch)
+    if (entry.table === "cards" && entry.before) moves.push([entry.id, entry.before.placeId]);
+  return moves;
+}
 export type MemberState = typeof MemberState.Type;
 export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabilities" }>;
 
@@ -541,6 +549,13 @@ export function undoProblem(
   rulesFor: (key: CapabilityKey) => CapabilityRules,
 ): string | null {
   for (const entry of patch) {
+    if (entry.table === "cards" && entry.before !== null) {
+      const card = store.getCard(sql, entry.id);
+      if (card && card.placeId !== entry.before.placeId) {
+        const problem = moveProblem(sql, card, entry.before.placeId);
+        if (problem) return problem;
+      }
+    }
     const remove =
       entry.table === "cards" && entry.before === null
         ? entry.id

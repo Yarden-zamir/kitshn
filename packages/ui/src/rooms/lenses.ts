@@ -34,6 +34,7 @@ import { appKindOf } from "./app-ops.ts";
 import { configDriftOf } from "./deployments.ts";
 import { cardFace } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
+import { placementWarning, type PlacementRecords } from "./placement.ts";
 import { effectiveStatus, healthOf } from "./health.ts";
 import { WIN_HEAD } from "./FolderWindow.tsx";
 import {
@@ -381,6 +382,7 @@ export interface LensInput {
   /** The spotlight or search highlight: it wins over the base lens. */
   readonly override: Highlight | null;
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
+  readonly placements?: PlacementRecords;
   /** The Compose cards with a health problem (health.ts); a missing card is healthy. */
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
   readonly checks: ReadonlyMap<CardId, AppEnvCheck>;
@@ -568,6 +570,7 @@ export function prepareLens(input: LensInput): PreparedLens {
         const host = machinePlace(card);
         const place = host === null ? undefined : graph.cards.get(host);
         const health = healthOf(cardHealth, card.id);
+        const warning = placementWarning(card, input.placements);
         const status = effectiveStatus(cardFace(card).status, health);
         // Stores, repos and zones report no status, so their `unknown` is no warning.
         const reportsStatus = health !== undefined || appKindOf(card) !== null || cardLook(card) === "place";
@@ -576,7 +579,7 @@ export function prepareLens(input: LensInput): PreparedLens {
         const outline =
           PROBLEM_STATES.has(status) || failed
             ? "problem"
-            : (status === "unknown" && reportsStatus) || env > 0 || configDriftOf(card) !== null
+            : warning || (status === "unknown" && reportsStatus) || env > 0 || configDriftOf(card) !== null
               ? "warn"
               : null;
         const onFilter =
@@ -586,13 +589,16 @@ export function prepareLens(input: LensInput): PreparedLens {
         tiles.set(card.id, {
           ...blankTile(placeFilter === "all" && !problemsOnly ? null : hit ? "hit" : "dim"),
           outline: hit ? outline : null,
-          host:
-            host === null
+          host: warning
+            ? null
+            : host === null
               ? { label: "edge", slot: -1 }
-              : { label: `@${place === undefined ? host : cardFace(place).title}`, slot: placeSlot(host) },
+              : place
+                ? { label: `@${cardFace(place).title}`, slot: placeSlot(host) }
+                : null,
         });
         // A machine on its own, or under the pointer: a tether from it to each card that it runs.
-        if (host !== null && host !== card.id)
+        if (!warning && place && host !== null && host !== card.id)
           edges.push({
             key: `tether ${host}>${card.id}`,
             kind: "tether",

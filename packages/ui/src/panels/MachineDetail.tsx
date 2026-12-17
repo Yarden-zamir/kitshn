@@ -10,6 +10,7 @@ import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import { usePlacementWarning } from "../rooms/placement.ts";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { PlaceStats } from "../viewers/PlaceStats.tsx";
@@ -25,7 +26,7 @@ import {
 /** Deletes the `place` card of a machine (`card.delete`). */
 export type RemoveMachine = (placeId: CardId) => Promise<OpResult<OpName>>;
 
-/** The cards that run on a machine (`placeId`). */
+/** The cards configured on a machine (`placeId`). */
 export const hostedCards = (graph: Graph | undefined, placeId: CardId): Card[] =>
   graph === undefined ? [] : [...graph.cards.values()].filter((card) => card.placeId === placeId);
 
@@ -313,7 +314,15 @@ function HostedOnly({
   return <HostedCards name={cardFace(place).title} cards={hostedCards(graph, place.id)} nav={nav} />;
 }
 
-/** The cards that run on a machine, as chips that open each card. */
+function ConfiguredCard({ card, nav }: { card: Card; nav: EntityNav | undefined }) {
+  const warning = usePlacementWarning(card);
+  return (
+    <span>
+      <CardChip card={card} nav={nav} />
+      {warning && <> · {warning}</>}
+    </span>
+  );
+}
 function HostedCards({
   name,
   cards,
@@ -324,14 +333,14 @@ function HostedCards({
   readonly nav?: EntityNav | undefined;
 }) {
   return (
-    <section className="machine-section" aria-label={`Cards on ${name}`}>
-      <span className="label">Cards on this machine · {cards.length}</span>
+    <section className="machine-section" aria-label={`Cards configured on ${name}`}>
+      <span className="label">Cards configured here · {cards.length}</span>
       {cards.length === 0 ? (
-        <span className="muted ops-meta">No card runs here yet.</span>
+        <span className="muted ops-meta">No cards configured here.</span>
       ) : (
         <div className="ops-row">
           {cards.map((card) => (
-            <CardChip key={card.id} card={card} nav={nav} />
+            <ConfiguredCard key={card.id} card={card} nav={nav} />
           ))}
         </div>
       )}

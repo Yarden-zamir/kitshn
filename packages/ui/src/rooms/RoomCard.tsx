@@ -1,8 +1,16 @@
+import { usePlacementWarning, placementWarning, Placements } from "./placement.ts";
 import { useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
 import { cardLook, isMachineCard } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
-import { memo, type CSSProperties, type PointerEvent, type ReactElement, type ReactNode } from "react";
+import {
+  memo,
+  useContext,
+  type CSSProperties,
+  type PointerEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { useUiPrefs } from "../lib/prefs.ts";
 import { cx } from "../primitives/cx.ts";
 import { DOT_TEXT, Dot } from "../primitives/Dot.tsx";
@@ -345,11 +353,12 @@ export function TileFace(props: TileFaceProps) {
     </span>,
   );
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
-  const dot = detail?.dot ?? tileStatus(card, face, props.health);
+  const warning = usePlacementWarning(card);
+  const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
   const status = tip(
     tips,
-    detail?.label ?? DOT_TEXT[dot],
-    <Dot state={dot} label={detail?.label ?? `${face.title} is ${dot}`} />,
+    warning ?? detail?.label ?? DOT_TEXT[dot],
+    <Dot state={dot} label={warning ?? detail?.label ?? `${face.title} is ${dot}`} />,
   );
   const kindTag = <span className="kind-tag">{detail?.label ?? lookOf(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
@@ -569,7 +578,8 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
-  const dot = detail?.dot ?? tileStatus(card, face, props.health);
+  const warning = usePlacementWarning(card);
+  const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
   return (
     <>
       <div
@@ -578,7 +588,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         aria-label={[
           face.title,
           cardLook(card),
-          detail?.label ?? dot,
+          warning ?? detail?.label ?? dot,
           ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
           ...(props.alerts ? [alertBadge(props.alerts).text] : []),
           ...(props.lit ? [] : ["private"]),
@@ -711,6 +721,7 @@ function FolderMachineDot({ id }: { id: CardId }) {
  * the rest and opens the Folder like the tile does. The drag ghost shows the same face.
  */
 export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onCardDown }: FolderFaceProps) {
+  const placements = useContext(Placements);
   const count = <span className="folder-count">{cards.length}</span>;
   if (w === 1 && h === 1)
     return (
@@ -751,7 +762,7 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
               {isMachineCard(card) ? (
                 <FolderMachineDot id={card.id} />
               ) : (
-                <Dot state={tileStatus(card, face)} />
+                <Dot state={placementWarning(card, placements) ? "unknown" : tileStatus(card, face)} />
               )}
               <span className="folder-slot-name clip" data-rename-card={card.id}>
                 {face.title}

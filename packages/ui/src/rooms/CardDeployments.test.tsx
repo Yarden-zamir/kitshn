@@ -1,5 +1,6 @@
 // The Deployments section and the "Out of date" banner of an app card (#384): the standing of each release, Restart,
 // Rollback with its confirm or its "Why?" step, and the three answers of Redeploy.
+import { Placements, type PlacementRecords } from "./placement.ts";
 import { demoJob } from "./demo-exec.ts";
 import { capabilityCard } from "./capability-card.ts";
 import {
@@ -90,20 +91,22 @@ function source() {
   } satisfies AppOpsSource;
 }
 
-function renderDeployments(cardId: string, ops = source()) {
+function renderDeployments(cardId: string, ops = source(), placements?: PlacementRecords) {
   const onChanged = vi.fn();
   render(
-    <CardDeployments
-      card={cardOf(cardId)}
-      graph={graph}
-      viewer={YOU}
-      now={NOW}
-      gateOptions={{ complete: true, pauseMode: "off" }}
-      jobs={jobs}
-      source={ops}
-      onOpen={vi.fn()}
-      onChanged={onChanged}
-    />,
+    <Placements value={placements}>
+      <CardDeployments
+        card={cardOf(cardId)}
+        graph={graph}
+        viewer={YOU}
+        now={NOW}
+        gateOptions={{ complete: true, pauseMode: "off" }}
+        jobs={jobs}
+        source={ops}
+        onOpen={vi.fn()}
+        onChanged={onChanged}
+      />
+    </Placements>,
   );
   return {
     ops,
@@ -113,6 +116,14 @@ function renderDeployments(cardId: string, ops = source()) {
 }
 
 describe("Deployments", () => {
+  it("keeps history without Active or machine controls when the place differs", () => {
+    const { rows } = renderDeployments("riffle", source(), {
+      riffle: { deployed: true, busy: false, lastDeploy: "pi" },
+    });
+    expect(rows()).toHaveLength(3);
+    expect(screen.queryByText("Active")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Restart|Rollback/ })).toBeNull();
+  });
   it("marks the active, a kept and a pruned release, and restarts the active one", async () => {
     const { ops, rows, onChanged } = renderDeployments("riffle");
     const [active, kept, pruned] = rows();

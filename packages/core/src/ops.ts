@@ -355,8 +355,8 @@ export const kernelOps = {
     input: Schema.Struct({ cardId: CardId, placeId: CardId }),
     output: Changed,
     description:
-      "Move the workload of a card to another place: place-edge or a machine (a site runs on either). Needs control on the card and on the place. The new place serves it after its next deploy; a card with data (an Active Site) stays where it runs: copy its data out with site.export first.",
-    ask: { text: "move the card {cardId} to the place {placeId}" },
+      "Set the configured place before deployment or restore a recorded deployment place. Requires control on the Card and the place. This does not transfer a release or its data.",
+    ask: { text: "set the configured place of {cardId} to {placeId}" },
   }),
   "card.create": defineOp({
     input: Schema.Struct({

@@ -49,6 +49,19 @@ describe("card tile tooltips", () => {
 });
 
 describe("card tile drift", () => {
+  it("marks a stranded app on the map and in its configured machine’s details", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const placements = { riffle: { lastDeploy: "pi", deployed: true, busy: false } };
+    render(<App demo source={{ ...source, load: async () => ({ ...(await source.load()), placements }) }} />);
+    await screen.findByRole("region", { name: "Room Home lab" });
+    const warning = "Place differs from last deployment";
+    const app = tile(/^riffle/);
+    expect(app.getAttribute("aria-label")).not.toContain("online");
+    expect(within(app).getByRole("img", { name: warning }).classList.contains("unknown")).toBe(true);
+    fireEvent.keyDown(tile(/^studio/), { key: "Enter" });
+    const cards = await screen.findByRole("region", { name: "Cards configured on studio" });
+    expect(cards.textContent).toContain("riffle · " + warning);
+  });
   it("tags an app whose store values changed after its deploy, and names the store in the tooltip", async () => {
     render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
     await screen.findByRole("region", { name: "Room Home lab" });
