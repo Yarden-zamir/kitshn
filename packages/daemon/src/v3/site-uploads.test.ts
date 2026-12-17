@@ -1,3 +1,5 @@
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ActiveConfig } from "@kitshn/core/active-site";
 import { routeActiveSite, type UploadBucket } from "../../../edge/src/v3/shared/site-router.ts";
@@ -21,8 +23,9 @@ const caller = {
 function site(
   edit: (runtime: ReturnType<typeof machineRuntime>) => ReturnType<typeof machineRuntime> = (r) => r,
   maxTotalBytes = 20,
+  folder = tempFolder(),
 ) {
-  const backend = new MachineSiteBackend(tempFolder(), C("board"));
+  const backend = new MachineSiteBackend(folder, C("board"));
   const runtime = edit(machineRuntime(backend));
   let principal = "ana";
   const visit = () => ({
@@ -283,6 +286,23 @@ describe("recoverable upload attempts", () => {
       await Promise.all(waited);
       expect(pending()).toEqual([]);
       await reply;
+    } finally {
+      backend.close();
+    }
+  });
+
+  it("opens a staging table made by an earlier build without its newer columns", async () => {
+    const folder = tempFolder();
+    const old = new Database(join(folder, "site.db"), { create: true });
+    old.exec(
+      "CREATE TABLE site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL) WITHOUT ROWID",
+    );
+    old.close();
+    const { backend, upload, prepare } = site(undefined, 20, folder);
+    try {
+      expect((await upload("recovery/upload", 3, 3, { "x-kitshn-request-id": await prepare() })).status).toBe(
+        201,
+      );
     } finally {
       backend.close();
     }

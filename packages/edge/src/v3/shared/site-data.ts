@@ -323,6 +323,11 @@ export class SiteData {
 
   #open() {
     for (const schema of DATA_SCHEMAS) this.sql.all(schema);
+    // An earlier build of recoverable uploads made the staging table without these columns.
+    const staging = this.sql.all("PRAGMA table_info(site_receipts_uploads)").map((field) => field["name"]);
+    for (const column of ["request", "actor"])
+      if (!staging.includes(column))
+        this.sql.all(`ALTER TABLE site_receipts_uploads ADD COLUMN ${column} TEXT`);
     // K-414: a call queued before the body kind was kept has none, so it is sent as `raw`.
     if (!this.sql.all("PRAGMA table_info(hook_deliveries)").some((field) => field["name"] === "envelope"))
       this.sql.all("ALTER TABLE hook_deliveries ADD COLUMN envelope TEXT");
