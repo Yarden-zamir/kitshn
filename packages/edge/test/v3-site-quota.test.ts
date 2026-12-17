@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { drainSubmissions } from "../src/v3/site/submissions.ts";
 import { MAX_ROWS_PER_COLLECTION, type RowWrite, type SiteUpload } from "@kitshn/core/active-site";
 import { MAX_UPLOADS, SiteData } from "../src/v3/shared/site-data.ts";
-import { removeUsageSchema, removeRevisions } from "./site-conformance.ts";
+import { removeUsageSchema, removeRevisions, checkCompoundIndexes } from "./site-conformance.ts";
 
 const caller = { level: "use", principalId: "writer" } as const;
 const create = (id: string, collection = "tasks"): RowWrite => ({
@@ -403,10 +403,16 @@ it("bounds compound index maintenance and uses the installed plan without changi
   });
 });
 
+it("returns the same pages with and without a compound index across value types", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("index-properties"), (_, { storage }) => {
+    checkCompoundIndexes(measured(storage).data);
+  });
+});
+
 it("keeps exact authorized pages and totals when index installation fails or text prefixes collide", async () => {
   await runInDurableObject(env.SITE_DO!.getByName("index-fallback"), (_, { storage }) => {
     const { data } = measured(storage);
-    const prefix = "🍎".repeat(20);
+    const prefix = "🍎".repeat(64);
     for (const [i, priority] of [1, true, 1, "1", null, 1, 1].entries()) {
       storage.sql.exec(
         "INSERT INTO rows(collection,id,data_json,version,created_by,created_at,updated_at) VALUES ('tasks',?,?,1,?,?,?)",

@@ -456,7 +456,7 @@ Keep the same reader, filters and sort while paging. Each page sees current data
 
 #### Index a filtered list
 
-Add `compoundIndexes: [{ where: ["status", "priority"], sort: "createdAt" }]` to the collection recipe. Use `list({ where: { status: "open", priority: 1 }, sort: "createdAt", dir: "desc" })`. The index supports both directions. Each index covers one collection, one to three distinct equality fields and either `createdAt` or `updatedAt`. A Site may declare up to four. Each text key uses at most 64 bytes. The query still compares full values.
+Add `compoundIndexes: [{ where: ["status", "priority"], sort: "createdAt" }]` to the collection recipe. Use `list({ where: { status: "open", priority: 1 }, sort: "createdAt", dir: "desc" })`. The index supports both directions. Each index covers one collection, one to three distinct equality fields and either `createdAt` or `updatedAt`. A Site may declare up to four. Each text key keeps its first 64 characters, at most 256 bytes. The query still compares full values, including empty strings.
 
 Kitshn applies indexes after approved configuration changes, when a machine opens or updates its Site database and when local preview starts. If installation fails, the same query still works and can scan more rows. A local Worker measured 1,001 writes to index 1,000 rows. With one index, a subsequent insert used five writes instead of four in Site storage, excluding the submission event.
 

@@ -4,6 +4,7 @@ import {
   checkSite,
   checkTable,
   checkDiskQuotas,
+  checkCompoundIndexes,
 } from "../../../edge/test/site-conformance.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -356,6 +357,15 @@ describe("local test identities", () => {
       const preview = await startActiveTry({ ...options("use"), dataDir: join(dataDir, "quota") });
       return { data: preview.site.data, writeRow: preview.site.writeRow, close: preview.close };
     });
+  });
+
+  it("returns the same pages with and without a compound index across value types", async () => {
+    const preview = await startActiveTry({ ...options("use"), dataDir: join(dataDir, "index-properties") });
+    try {
+      checkCompoundIndexes(preview.site.data);
+    } finally {
+      await preview.close();
+    }
   });
 
   it("keeps edit receipts across a preview restart while changing release and indexes", async () => {

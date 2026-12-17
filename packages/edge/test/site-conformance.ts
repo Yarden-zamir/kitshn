@@ -307,3 +307,73 @@ export async function checkSite(
   const csrf = await send("/_kitshn/state", { method: "PUT", body: "{}" });
   expect([csrf.status, await csrf.json()]).toMatchObject([403, { error: { code: "csrf" } }]);
 }
+
+/**
+ * A compound index changes the plan alone. Compare every indexed page with the same unindexed
+ * page across value types that SQLite and JSON treat differently.
+ */
+export function checkCompoundIndexes(data: SiteData) {
+  const long = "a".repeat(80);
+  const apple = "🍎".repeat(40);
+  const values = [null, 0, 1, 1.5, -1, true, false, "", "0", "1", "true", "null", long + "x", long + "y"];
+  values.push(apple + "a", apple + "b", '{"a":1}', "[1]", "é", "e\u0301");
+  const stored: unknown[] = [...values, { a: 1 }, [1]];
+  let n = 0;
+  for (const status of stored)
+    for (const priority of [null, 1, ""]) {
+      n++;
+      data.sql.all(
+        "INSERT INTO rows(collection,id,data_json,version,created_by,created_at,updated_at) VALUES ('props',?,?,1,'a',?,?)",
+        String(n).padStart(4, "0"),
+        JSON.stringify({ status, priority }),
+        n,
+        (n * 7) % 13,
+      );
+    }
+  const indexes = (["createdAt", "updatedAt"] as const).flatMap((sort) => [
+    { collection: "props", where: ["status"], sort },
+    { collection: "props", where: ["status", "priority"], sort },
+  ]);
+  const pages = () =>
+    indexes.flatMap((index) =>
+      values.flatMap((status) =>
+        (["asc", "desc"] as const).map((dir) => {
+          const where = [
+            { field: "status", value: status },
+            ...(index.where.length > 1 ? [{ field: "priority", value: status === "" ? "" : 1 }] : []),
+          ];
+          const query = {
+            collection: "props",
+            where,
+            sort: { by: index.sort, dir },
+            limit: 3,
+            includeTotal: true,
+            scope: "all",
+            principalId: "a",
+            indexes: [],
+            compoundIndexes: [index],
+          } as const;
+          const ids: string[] = [];
+          let cursor: string | null = null;
+          let total: number | undefined;
+          do {
+            const page = data.listRows({ ...query, cursor });
+            if ("problem" in page) throw Error(page.problem);
+            ids.push(...page.rows.map((row) => row.id));
+            total = page.total;
+            cursor = page.cursor;
+          } while (cursor);
+          return { index: index.where.join() + index.sort, status, dir, ids, total };
+        }),
+      ),
+    );
+  const unindexed = pages();
+  // Each value matches itself at least once, so a dropped row shows as a difference.
+  for (const page of unindexed) expect(page.ids.length, JSON.stringify(page)).toBeGreaterThan(0);
+  expect(data.syncIndexes(indexes)).toBe(true);
+  expect(
+    data.sql.all("SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'"),
+  ).toHaveLength(indexes.length);
+  expect(pages()).toEqual(unindexed);
+  expect(data.syncIndexes([])).toBe(true);
+}

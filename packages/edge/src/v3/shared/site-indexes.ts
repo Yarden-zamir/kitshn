@@ -3,9 +3,11 @@ import { SLUG_PATTERN, type SiteIndex, type RowListQuery } from "@kitshn/core/ac
 import type { SiteSql } from "./site-data.ts";
 import { fieldSql } from "./site-pagination.ts";
 
-// Keep at most 64 bytes of each text key, including JSON arrays and objects. Numbers stay
-// numeric so SQLite's integer/real equality still holds. The original predicates break ties.
-const prefix = (value: string) => `substr(CAST(${value} AS BLOB),1,64)`;
+// Keep the first 64 characters of each text key, including JSON arrays and objects, at most
+// 256 bytes. Numbers stay numeric so SQLite's integer/real equality still holds. The original
+// predicates break ties. Cut the text before the cast: some SQLite versions return NULL for a
+// substring of a zero-length BLOB, and NULL never equals the bound empty string.
+const prefix = (value: string) => `CAST(substr(${value},1,64) AS BLOB)`;
 function key(field: string) {
   const value = fieldSql(field);
   return `CASE WHEN typeof(${value})='text' THEN ${prefix(value)} ELSE ${value} END`;
@@ -14,7 +16,8 @@ function nameOf({ collection, where, sort }: SiteIndex) {
   return (
     "site_compound_" +
     createHash("sha256")
-      .update(JSON.stringify([collection, where, sort]))
+      // The key expression is part of the name, so changing it rebuilds the index.
+      .update(JSON.stringify([collection, where.map(key), sort]))
       .digest("hex")
   );
 }
