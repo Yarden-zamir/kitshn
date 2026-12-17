@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import type { ActiveConfig } from "@kitshn/core/active-site";
+import { routeActiveSite, type UploadBucket } from "../../../edge/src/v3/shared/site-router.ts";
+import { MachineSiteBackend, machineRuntime } from "./plugins/site-active.ts";
+import { C, tempFolder } from "./testkit.ts";
+
+const origin = "https://board.example.com";
+const config = { uploads: { enabled: true, maxTotalBytes: 20 } } satisfies ActiveConfig;
+const caller = {
+  signedIn: true,
+  principalId: "ana",
+  leafId: "ana",
+  name: null,
+  kind: "person",
+  sets: [],
+  level: "use",
+  passkeyLevel: "use",
+  passkey: false,
+} as const;
+
+function site(
+  edit: (runtime: ReturnType<typeof machineRuntime>) => ReturnType<typeof machineRuntime> = (r) => r,
+) {
+  const backend = new MachineSiteBackend(tempFolder(), C("board"));
+  const runtime = edit(machineRuntime(backend));
+  const visit = {
+    kind: "site",
+    config,
+    cardId: C("board"),
+    paused: false,
+    everyoneLevel: null,
+    everyoneUses: false,
+    logins: { plain: true, passkey: false },
+    caller,
+  } as const;
+  const send = (path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
+    routeActiveSite(
+      new Request(origin + "/_kitshn/" + path, {
+        ...init,
+        headers: { origin, "x-kitshn-requested": "1", ...init.headers },
+      }),
+      visit as never,
+      runtime,
+    );
+  // A body that ends after `sent` bytes, although it declares `declared`.
+  const upload = (path: string, declared: number, sent = declared, headers: Record<string, string> = {}) =>
+    send(path, {
+      method: "POST",
+      headers: { "content-length": String(declared), ...headers },
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(sent).fill(97));
+          controller.close();
+        },
+      }),
+      duplex: "half",
+    } as RequestInit & { headers: Record<string, string> });
+  const prepare = async () => {
+    const reply = await send("recovery/prepare", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "upload", name: "" }),
+    });
+    expect(reply.status).toBe(200);
+    return ((await reply.json()) as { id: string }).id;
+  };
+  const pending = () =>
+    backend.data.sql.all<{ object: string; started: number }>("SELECT * FROM site_receipts_uploads");
+  return { backend, runtime, send, upload, prepare, pending };
+}
+
+describe("recoverable upload attempts", () => {
+  it("frees a short attempt at once so its retry and unrelated cleanup proceed", async () => {
+    const { backend, send, upload, prepare, pending } = site();
+    try {
+      const unrelated = (await (await upload("uploads", 2)).json()) as { id: string };
+      const handle = await prepare();
+      for (let n = 0; n < 33; n++)
+        expect((await upload("recovery/upload", 9, 5, { "x-kitshn-request-id": handle })).status).toBe(400);
+      expect(pending()).toEqual([]);
+      expect((await upload("recovery/upload", 9, 9, { "x-kitshn-request-id": handle })).status).toBe(201);
+      expect((await send("uploads/" + unrelated.id, { method: "DELETE" })).status).toBe(204);
+    } finally {
+      backend.close();
+    }
+  });
+
+  it("fences earlier unfinished attempts of the same handle when it stages again", async () => {
+    let hang = 2;
+    const { backend, upload, prepare, pending } = site((runtime) => {
+      const bucket = runtime.bucket!;
+      return {
+        ...runtime,
+        bucket: {
+          ...bucket,
+          // Two requests end without a reply, so their catch never runs.
+          put: (key, body, options) => (hang-- > 0 ? new Promise(() => {}) : bucket.put(key, body, options)),
+        },
+      };
+    });
+    try {
+      const handle = await prepare();
+      for (let n = 0; n < 2; n++) void upload("recovery/upload", 9, 9, { "x-kitshn-request-id": handle });
+      await expect.poll(() => pending().length).toBe(2);
+      // The first sweep removes the first attempt, but the second still holds 9 bytes until this
+      // stage fences it. The 12-byte retry fits only after a second sweep.
+      expect((await upload("recovery/upload", 12, 12, { "x-kitshn-request-id": handle })).status).toBe(201);
+      expect(pending()).toEqual([]);
+    } finally {
+      backend.close();
+    }
+  });
+
+  it("keeps the slot of a storage failure until the bucket confirms the object is gone", async () => {
+    let fail = true;
+    let deletes = true;
+    const stored = new Set<string>();
+    const { backend, upload, prepare, pending } = site((runtime) => {
+      const bucket = runtime.bucket!;
+      const flaky: UploadBucket = {
+        async put(key, body, options) {
+          await bucket.put(key, body, options);
+          stored.add(key);
+          // The object committed, but the reply was lost.
+          if (fail) throw new Error("connection reset");
+        },
+        get: (key, range) => bucket.get(key, range),
+        async delete(key) {
+          if (!deletes) throw new Error("bucket down");
+          stored.delete(key);
+          await bucket.delete(key);
+        },
+      };
+      return { ...runtime, bucket: flaky };
+    });
+    try {
+      const handle = await prepare();
+      const attempt = () => upload("recovery/upload", 9, 9, { "x-kitshn-request-id": handle });
+      deletes = false;
+      expect((await attempt()).status).toBe(502);
+      expect(stored.size).toBe(1);
+      expect(pending()).toEqual([expect.objectContaining({ started: 0 })]);
+      deletes = true;
+      expect((await attempt()).status).toBe(502);
+      fail = false;
+      expect((await attempt()).status).toBe(201);
+      expect(stored.size).toBe(1);
+      expect(pending()).toEqual([]);
+    } finally {
+      backend.close();
+    }
+  });
+});

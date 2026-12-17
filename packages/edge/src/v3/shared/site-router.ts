@@ -1034,21 +1034,32 @@ async function upload(
   let replay = false;
   await sweepUploads(backend, bucket);
   if (handle) {
-    const stage = await backend.stageUpload(handle, record, maxTotalBytes);
+    let stage = await backend.stageUpload(handle, record, maxTotalBytes);
+    // A full stage fences the earlier attempts of this handle. Remove their objects, then try once more.
+    if (stage === "full") {
+      await sweepUploads(backend, bucket);
+      stage = await backend.stageUpload(handle, record, maxTotalBytes);
+    }
     if (stage === "invalid") return fail(400, "invalid", "Unknown upload handle.");
     if (stage === "full") return fail(409, "full", "No space to stage this upload.");
     replay = stage === "replay";
   }
   let seen = 0;
+  // Set only when this route ends the body. Then no bucket can hold the object.
+  let refused = false;
   const counter = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       seen += chunk.byteLength;
       hash?.update(chunk);
-      if (seen > Math.min(cap, length)) controller.error(new UploadTooLarge());
-      else controller.enqueue(chunk);
+      if (seen > Math.min(cap, length)) {
+        refused = true;
+        controller.error(new UploadTooLarge());
+      } else controller.enqueue(chunk);
     },
     flush(controller) {
-      if (seen !== length) controller.error(new Error("The body is shorter than its Content-Length."));
+      if (seen === length) return;
+      refused = true;
+      controller.error(new Error("The body is shorter than its Content-Length."));
     },
   });
   try {
@@ -1056,6 +1067,7 @@ async function upload(
     if (replay) await stream.pipeTo(new WritableStream());
     else await bucket.put(key, stream, { contentType, length });
   } catch (error) {
+    if (handle && !replay) await releaseAttempt(backend, bucket, key, refused);
     if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
     if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
     console.error(`v3 site upload of ${site.cardId} failed`, error);
@@ -1092,6 +1104,26 @@ async function upload(
     return fail(409, "full", "This site holds its maximum number of uploads.");
   }
   return json(uploadView(record), 201);
+}
+
+/**
+ * A refused body frees its slot at once. After a storage error the object may exist, so the slot stays charged until
+ * a bucket delete succeeds, here or in a later sweep. An older backend without the call keeps the one-hour fence.
+ */
+async function releaseAttempt(
+  backend: ActiveSiteBackend,
+  bucket: UploadBucket,
+  key: string,
+  absent: boolean,
+) {
+  try {
+    await backend.abandonUpload(key, absent);
+    if (absent) return;
+    await bucket.delete(key);
+    await backend.retireUploads([key]);
+  } catch (error) {
+    console.error(`v3 site upload attempt ${key} not released`, error);
+  }
 }
 
 async function sweepUploads(backend: ActiveSiteBackend, bucket: UploadBucket) {

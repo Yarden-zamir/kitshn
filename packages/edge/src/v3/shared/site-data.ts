@@ -148,7 +148,8 @@ export const DATA_SCHEMAS = [
   "CREATE TABLE IF NOT EXISTS site_shapes (id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL)",
   ...RECEIPT_SCHEMAS,
   // Keep staging private even during rollback: older SQL guards already exclude site_receipts*.
-  "CREATE TABLE IF NOT EXISTS site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL) WITHOUT ROWID",
+  // `started` is 0 once an attempt is fenced: its object may exist until a bucket delete confirms it gone.
+  "CREATE TABLE IF NOT EXISTS site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL, request TEXT) WITHOUT ROWID",
   // An older daemon can open this database. Its unguarded DELETE must fail before it drops bytes.
   `CREATE TRIGGER IF NOT EXISTS site_upload_referenced BEFORE DELETE ON uploads
     WHEN NOT EXISTS (SELECT 1 FROM site_receipts_uploads WHERE object=OLD.r2_key AND started=0)
@@ -886,15 +887,26 @@ export class SiteData {
     if (
       pending!.n >= MAX_PENDING_UPLOADS ||
       pending!.bytes + this.uploadStats().totalBytes + upload.sizeBytes > maxBytes
-    )
+    ) {
+      // An earlier attempt of this handle may have ended without a reply. When it blocks this one, it can no longer
+      // commit, and the caller sweeps its object before staging again. Concurrent duplicates that fit both proceed.
+      this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE request=? AND started>0", request.id);
       return "full";
+    }
     this.sql.all(
-      "INSERT INTO site_receipts_uploads VALUES (?,?,?)",
+      "INSERT INTO site_receipts_uploads (object,bytes,started,request) VALUES (?,?,?,?)",
       upload.r2Key,
       upload.sizeBytes,
       Date.now(),
+      request.id,
     );
     return "ready";
+  }
+
+  abandonUpload(object: string, absent: boolean): void {
+    // Only an attempt still in flight. A fenced one already waits for its bucket delete.
+    if (absent) this.sql.all("DELETE FROM site_receipts_uploads WHERE object=? AND started>0", object);
+    else this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE object=? AND started>0", object);
   }
 
   // Fence interrupted attempts before removing bytes. A failed bucket delete stays eligible for another sweep.
@@ -998,7 +1010,11 @@ export class SiteData {
         result = { ok: false, reason: "full" };
         return;
       }
-      this.sql.all("INSERT INTO site_receipts_uploads VALUES (?,?,0)", upload.r2Key, upload.sizeBytes);
+      this.sql.all(
+        "INSERT INTO site_receipts_uploads (object,bytes,started) VALUES (?,?,0)",
+        upload.r2Key,
+        upload.sizeBytes,
+      );
       this.sql.all("DELETE FROM uploads WHERE id = ?", id);
       result = { ok: true, upload };
     });
@@ -1287,6 +1303,8 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   finishUpload: ActiveSiteBackend["finishUpload"] = async (request, upload, digest, maxBytes) =>
     this.data.finishUpload(request, upload, digest, maxBytes);
   retireUploads: ActiveSiteBackend["retireUploads"] = async (removed) => this.data.retireUploads(removed);
+  abandonUpload: ActiveSiteBackend["abandonUpload"] = async (object, absent) =>
+    this.data.abandonUpload(object, absent);
   attachment: ActiveSiteBackend["attachment"] = async (id) => this.data.attachment(id);
   bindOp: ActiveSiteBackend["bindOp"] = async (request, intent) => this.data.bindOp(request, intent);
   issueRequest: ActiveSiteBackend["issueRequest"] = async (scope) => this.data.issueRequest(scope);

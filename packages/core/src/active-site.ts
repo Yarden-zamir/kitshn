@@ -1945,6 +1945,11 @@ export interface ActiveSiteBackend {
     maxBytes: number,
   ): Promise<UploadCommit>;
   retireUploads(removed: string[]): Promise<string[]>;
+  /**
+   * End a staged attempt whose transfer failed. `absent` frees its slot and bytes at once and is only for a body the
+   * route refused, which no bucket stores. Otherwise the attempt waits for a confirmed bucket delete.
+   */
+  abandonUpload(object: string, absent: boolean): Promise<void>;
   attachment(id: string): Promise<"attached" | "unattached" | "removed">;
   bindOp(request: SiteRequest, intent: string): Promise<boolean>;
   issueRequest(scope: ReceiptScope): Promise<{ id: string; expires: number }>;

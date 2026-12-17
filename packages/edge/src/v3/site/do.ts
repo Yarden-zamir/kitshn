@@ -277,6 +277,9 @@ export class SiteDO extends DurableObject {
   async retireUploads(removed: string[]): Promise<string[]> {
     return this.data.retireUploads(removed);
   }
+  async abandonUpload(object: string, absent: boolean): Promise<void> {
+    this.data.abandonUpload(object, absent);
+  }
   async attachment(id: string): Promise<"attached" | "unattached" | "removed"> {
     return this.data.attachment(id);
   }
@@ -922,6 +925,7 @@ export function cloudflareSiteBackend(
     | "stageUpload"
     | "finishUpload"
     | "retireUploads"
+    | "abandonUpload"
     | "attachment"
     | "bindOp"
     | "issueRequest"
@@ -952,6 +956,7 @@ export function cloudflareSiteBackend(
     stageUpload: (request, upload, maxBytes) => stub.stageUpload(request, upload, maxBytes),
     finishUpload: (request, upload, digest, maxBytes) => stub.finishUpload(request, upload, digest, maxBytes),
     retireUploads: (removed) => stub.retireUploads(removed),
+    abandonUpload: (object, absent) => stub.abandonUpload(object, absent),
     attachment: (id) => stub.attachment(id),
     bindOp: (request, intent) => stub.bindOp(request, intent),
     issueRequest: (scope) => stub.issueRequest(scope),
