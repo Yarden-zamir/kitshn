@@ -16,7 +16,8 @@ function answering(response: () => Response) {
 
 describe("deliver", () => {
   it("distinguishes an exact fit from a clipped reply and preserves complete Unicode characters", async () => {
-    const read = (body: BodyInit) => deliver(dispatch, "{}", 0, answering(() => new Response(body)).fetcher);
+    const read = (body: BodyInit) =>
+      deliver(dispatch, "{}", 0, answering(() => new Response(body)).fetcher, null);
     const full = "x".repeat(2048);
     expect(await read(full)).not.toHaveProperty("truncated");
     expect(await read(full + "y")).toMatchObject({ body: full, truncated: true });
@@ -38,13 +39,13 @@ describe("deliver", () => {
         controller.error(new Error("lost reply"));
       },
     });
-    const result = await deliver(dispatch, "{}", 0, answering(() => new Response(broken)).fetcher);
+    const result = await deliver(dispatch, "{}", 0, answering(() => new Response(broken)).fetcher, null);
     expect(result).toMatchObject({ ok: true, retryable: false, status: 200, truncated: true });
   });
 
   it("sends the body with the next hop count, never follows a redirect, and returns the answer", async () => {
     const { seen, fetcher } = answering(() => new Response("thanks", { status: 201 }));
-    expect(await deliver(dispatch, '{"a":1}', 1, fetcher)).toEqual({
+    expect(await deliver(dispatch, '{"a":1}', 1, fetcher, null)).toEqual({
       ok: true,
       retryable: false,
       status: 201,
@@ -61,7 +62,7 @@ describe("deliver", () => {
 
   it("retries only network errors, 408, 425, 429 and 5xx; a redirect fails for good", async () => {
     const outcome = async (status: number) =>
-      deliver(dispatch, "{}", 0, answering(() => new Response(null, { status })).fetcher);
+      deliver(dispatch, "{}", 0, answering(() => new Response(null, { status })).fetcher, null);
     expect(await outcome(302)).toMatchObject({ ok: false, retryable: false, status: 302 });
     expect(await outcome(404)).toMatchObject({ ok: false, retryable: false, status: 404 });
     for (const status of [408, 425, 429, 500, 503])
@@ -69,7 +70,7 @@ describe("deliver", () => {
     const down: Fetch = async () => {
       throw new Error("connection refused https://secret.example.com");
     };
-    expect(await deliver(dispatch, "{}", 0, down)).toMatchObject({
+    expect(await deliver(dispatch, "{}", 0, down, null)).toMatchObject({
       ok: false,
       retryable: true,
       status: null,
@@ -83,12 +84,50 @@ describe("deliver", () => {
       headers: { "cf-access-client-id": "cid", "cf-access-client-secret": "sec" },
     };
     expect(
-      await deliver(cardDispatch, "{}", 0, answering(() => new Response(null, { status: 302 })).fetcher),
+      await deliver(
+        cardDispatch,
+        "{}",
+        0,
+        answering(() => new Response(null, { status: 302 })).fetcher,
+        null,
+      ),
     ).toMatchObject({ ok: false, retryable: true, status: 302 });
     expect(
-      await deliver(cardDispatch, "{}", 0, answering(() => new Response(null, { status: 403 })).fetcher),
+      await deliver(
+        cardDispatch,
+        "{}",
+        0,
+        answering(() => new Response(null, { status: 403 })).fetcher,
+        null,
+      ),
     ).toMatchObject({ ok: false, retryable: true, status: 403 });
     expect(await outcome(403)).toMatchObject({ ok: false, retryable: false, status: 403 });
+  });
+
+  it("names the kind of the body it sends on a token call only, and an unknown kind as raw (K-414)", async () => {
+    const card: HookDispatch = {
+      url: "https://app.example.com/in",
+      method: "POST",
+      headers: { "cf-access-client-id": "cid", "cf-access-client-secret": "sec" },
+    };
+    const sent = async (target: HookDispatch, kind: "kitshn" | "raw" | null) => {
+      const seen: Request[] = [];
+      await deliver(
+        target,
+        "{}",
+        0,
+        async (input, init) => {
+          seen.push(new Request(input, init));
+          return new Response("ok");
+        },
+        kind,
+      );
+      return seen[0]!.headers.get("x-kitshn-envelope");
+    };
+    expect(await sent(card, "kitshn")).toBe("kitshn");
+    expect(await sent(card, "raw")).toBe("raw");
+    expect(await sent(card, null)).toBe("raw");
+    expect(await sent(dispatch, "kitshn")).toBeNull();
   });
 });
 

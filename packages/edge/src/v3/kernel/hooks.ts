@@ -6,7 +6,6 @@ import type { CardId, Graph, MemberId, PauseMode } from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
 import {
   grantReadsSecret,
-  HOOK_ENVELOPE_HEADER,
   HOOK_SITE_HEADER,
   HOOK_TARGET_OP,
   activeConfigOf,
@@ -155,7 +154,6 @@ export async function resolveHook(
         "cf-access-client-id": token.clientId,
         "cf-access-client-secret": token.clientSecret,
         [HOOK_SITE_HEADER]: site.id,
-        [HOOK_ENVELOPE_HEADER]: hook.envelope === "raw" ? "raw" : "kitshn",
       };
     }
     targetCard = card.id;

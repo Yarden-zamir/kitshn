@@ -33,6 +33,7 @@ import {
   type SiteUpload,
   type SqlParam,
   type UploadDeleteResult,
+  type HookEnvelope,
 } from "@kitshn/core/active-site";
 import type { JobCause } from "../db/store.ts";
 import {
@@ -80,6 +81,8 @@ type DeliveryRow = {
   target_card: string | null;
   target_place: string | null;
   payload_json: string;
+  /** K-414: the kind of `payload_json`; null for a call queued before it was kept. */
+  envelope: string | null;
   last_status: number | null;
   last_error: string | null;
   created_by: string | null;
@@ -123,6 +126,10 @@ export function holdMs(code: string): number | null {
       return null;
   }
 }
+
+/** K-414: the kind of a stored call. A call queued before kitshn kept it counts as `raw` (`deliver`). */
+const envelopeOfRow = (stored: string | null): HookEnvelope | null =>
+  stored === "kitshn" || stored === "raw" ? stored : null;
 
 const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
   id: row.id,
@@ -369,8 +376,8 @@ export class SiteDO extends DurableObject {
     const now = Date.now();
     sql.exec(
       `INSERT INTO hook_deliveries (id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
-         target_place, payload_json, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         target_place, payload_json, envelope, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       call.siteId,
       call.hook,
@@ -380,6 +387,7 @@ export class SiteDO extends DurableObject {
       call.targetCard,
       call.targetPlace,
       call.body,
+      call.envelope,
       call.createdBy,
       now,
       now,
@@ -545,6 +553,7 @@ export class SiteDO extends DurableObject {
         siteId: row.site_id,
         hook: fire.hook,
         body: fire.body,
+        envelope: fire.envelope,
         hop: 0,
         maxAttempts: fire.maxAttempts,
         targetCard: null,
@@ -559,7 +568,7 @@ export class SiteDO extends DurableObject {
       console.warn(`v3 site cron ${row.name} not sent: ${resolution.code}`);
       return;
     }
-    const outcome = await deliver(resolution.dispatch, fire.body, 0, this.fetcher());
+    const outcome = await deliver(resolution.dispatch, fire.body, 0, this.fetcher(), fire.envelope);
     if (!outcome.ok) console.warn(`v3 site cron ${row.name} got ${outcome.status ?? outcome.error}`);
   }
 
@@ -641,7 +650,13 @@ export class SiteDO extends DurableObject {
           // Each attempt names its call, so a target can drop a second copy (delivery is at least once).
           headers: { ...resolution.dispatch.headers, [DELIVERY_ID_HEADER]: row.id },
         };
-        outcome = await deliver(dispatch, row.payload_json, row.hop, this.fetcher());
+        outcome = await deliver(
+          dispatch,
+          row.payload_json,
+          row.hop,
+          this.fetcher(),
+          envelopeOfRow(row.envelope),
+        );
       } else {
         hold = holdMs(resolution.code);
         if (resolution.held !== undefined)

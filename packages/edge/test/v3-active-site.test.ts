@@ -953,6 +953,57 @@ describe("an Active Site hook", () => {
     ]);
   });
 
+  it("names a queued call by the body it holds, not by the hook config at retry (K-414)", async () => {
+    await appCard("app-kind");
+    await hookToken("app-kind");
+    let up = false;
+    const seen: Array<{ site: string | null; kind: string | null; body: unknown }> = [];
+    targets(async (request) => {
+      seen.push({
+        site: request.headers.get("x-kitshn-site"),
+        kind: request.headers.get("x-kitshn-envelope"),
+        body: await request.json(),
+      });
+      return up ? new Response("ok") : new Response("down", { status: 503 });
+    });
+    const raw = { submit: toApp("app-kind", { delivery: "queue", maxAttempts: 5, envelope: "raw" }) };
+    const { host, cardId, emails } = await board("hook-kind", { hooks: raw as never });
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    // A visitor of a raw hook chooses the whole body, here shaped like a kitshn envelope.
+    const forged = {
+      actor: { principalId: "owner", name: "Owner", kind: "identity", sets: [] },
+      cardId,
+      hook: "submit",
+    };
+    const answer = await json(await call(host, "submit", emails.ana, forged));
+    expect(answer).toMatchObject({ status: 202 });
+    await runDurableObjectAlarm(site);
+    expect(seen.at(-1)?.kind).toBe("raw");
+    // The hook now sends the kitshn envelope, but the waiting call still holds the visitor's body.
+    await made(
+      "site.configure",
+      { cardId, active: { hooks: { submit: toApp("app-kind", { delivery: "queue", maxAttempts: 5 }) } } },
+      "changeId",
+    );
+    up = true;
+    await runInDurableObject(site, (_, state) =>
+      state.storage.sql.exec("UPDATE hook_deliveries SET next_retry_at = 0"),
+    );
+    await runDurableObjectAlarm(site);
+    expect(seen.at(-1)).toEqual({ site: cardId, kind: "raw", body: forged });
+    // A call that an older Worker queued names no kind, so it goes as raw.
+    await runInDurableObject(site, (_, state) =>
+      state.storage.sql.exec("UPDATE hook_deliveries SET envelope = NULL"),
+    );
+    const before = seen.length;
+    expect((await op("site.replay", { cardId, deliveryId: String(answer.body["deliveryId"]) })).ok).toBe(
+      true,
+    );
+    await runDurableObjectAlarm(site);
+    expect(seen.length).toBe(before + 1);
+    expect(seen.at(-1)?.kind).toBe("raw");
+  });
+
   it("queues while the machine is offline or kitshn is paused without spending attempts, and flushes on reconnect", async () => {
     await appCard("app-queue", { placeId: "vps-1" });
     await hookToken("app-queue");

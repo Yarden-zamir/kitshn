@@ -45,6 +45,7 @@ import {
   byteRangeHeaders,
   downloadsOnly,
   etagOf,
+  envelopeOf,
   hookBody,
   ipBucket,
   isJsonObject,
@@ -490,6 +491,7 @@ async function hook(
       siteId: site.cardId,
       hook: name,
       body: text,
+      envelope: envelopeOf(config.envelope),
       hop,
       maxAttempts: config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
       targetCard: resolution.ok ? resolution.targetCard : (held?.targetCard ?? null),
@@ -500,7 +502,7 @@ async function hook(
     return json({ deliveryId: delivery.id, status: delivery.status }, 202);
   }
   if (!resolution.ok) return fail(503, "hook-unavailable", "Hook target unavailable");
-  const outcome = await deliver(resolution.dispatch, text, hop, send);
+  const outcome = await deliver(resolution.dispatch, text, hop, send, envelopeOf(config.envelope));
   return outcome.ok
     ? json({
         status: "delivered",

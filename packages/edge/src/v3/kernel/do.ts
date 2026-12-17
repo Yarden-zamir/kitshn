@@ -167,6 +167,7 @@ import {
   hasSiteSockets,
   cronPayload,
   grantReadsSecret,
+  envelopeOf,
   hookBody,
   hookTokenCards,
   hookTokenName,
@@ -2645,6 +2646,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook: cron.hook,
       delivery: hook.delivery ?? "sync",
       body: JSON.stringify(body),
+      envelope: envelopeOf(hook.envelope),
       maxAttempts: hook.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     };
   }

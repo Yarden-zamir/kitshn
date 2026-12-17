@@ -1,10 +1,12 @@
 // One attempt of an outgoing hook, and the Turnstile check of a call. The Worker runs `deliver` for a `sync` hook and the
 // `SiteDO` runs it for each attempt of a `queue` hook. Both take `fetch` as an argument, so tests pass their own.
 import {
+  HOOK_ENVELOPE_HEADER,
   HOP_HEADER,
   TURNSTILE_VERIFY_URL,
   type DeliveryOutcome,
   type HookDispatch,
+  type HookEnvelope,
 } from "@kitshn/core/active-site";
 
 export type Fetch = typeof fetch;
@@ -57,12 +59,23 @@ export async function deliver(
   body: string,
   hop: number,
   fetcher: Fetch,
+  /** The kind of `body`, as fixed when the call was made. Unknown (a call queued before K-414 named it) is `raw`. */
+  envelope: HookEnvelope | null,
 ): Promise<DeliveryOutcome> {
+  // K-414: only a call with a card's hook token names its body, from the body sent, never from the config now.
+  const kind = Object.hasOwn(dispatch.headers, "cf-access-client-id")
+    ? { [HOOK_ENVELOPE_HEADER]: envelope ?? "raw" }
+    : {};
   let response: Response;
   try {
     response = await fetcher(dispatch.url, {
       method: dispatch.method,
-      headers: { ...dispatch.headers, "content-type": "application/json", [HOP_HEADER]: String(hop + 1) },
+      headers: {
+        ...dispatch.headers,
+        ...kind,
+        "content-type": "application/json",
+        [HOP_HEADER]: String(hop + 1),
+      },
       body,
       redirect: "manual",
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),

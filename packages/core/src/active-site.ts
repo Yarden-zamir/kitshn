@@ -124,6 +124,10 @@ export const HOP_HEADER = "x-kitshn-hop";
  */
 export const HOOK_SITE_HEADER = "x-kitshn-site";
 export const HOOK_ENVELOPE_HEADER = "x-kitshn-envelope";
+/** What a hook sends: the `kitshn` envelope, or a body that the caller chose (`raw`). */
+export type HookEnvelope = "kitshn" | "raw";
+export const envelopeOf = (envelope: "kitshn" | "raw" | undefined): HookEnvelope =>
+  envelope === "raw" ? "raw" : "kitshn";
 export const MAX_HOPS = 3;
 export const DEFAULT_HOOK_BODY_BYTES = 262_144;
 export const MAX_HOOK_BODY_BYTES = 1_048_576;
@@ -953,6 +957,7 @@ export interface CronFire {
   readonly hook: string;
   readonly delivery: "sync" | "queue";
   readonly body: string;
+  readonly envelope: HookEnvelope;
   readonly maxAttempts: number;
 }
 
@@ -1285,6 +1290,8 @@ export interface HookEnqueue {
   readonly siteId: string;
   readonly hook: string;
   readonly body: string;
+  /** The kind of `body` (`x-kitshn-envelope`), fixed when the call is made, never read again from the hook config. */
+  readonly envelope: HookEnvelope;
   readonly hop: number;
   readonly maxAttempts: number;
   readonly targetCard: string | null;
