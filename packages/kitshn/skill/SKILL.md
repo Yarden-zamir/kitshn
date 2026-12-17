@@ -106,7 +106,7 @@ export default defineApps({
 ```
 
 - A `gateway` implies `ingress: "lan"`. You do not need to set both.
-- A deploy without `card` asks `deploy.ensure_card` for a LAN card.
+- A deploy without `card` asks `deploy.ensure_card` for a LAN card. When you name an existing tunnel Card, switching to LAN requires control of that Card and its machine. Verify that the app can go offline at its old address before approving.
 - A LAN workload can share a machine with apps that use the Cloudflare Tunnel. The gateway itself needs a joined machine with LAN ingress.
 - The CLI checks ingress before sending secrets or source. For an existing Card, it reads the effective ingress from `state.read` or checks the binding through `routes.configure`. If it cannot verify LAN ingress, it stops. Upgrade an older server before using a shared machine.
 - `kitshn apply` makes a LAN service card only on a machine with LAN ingress.

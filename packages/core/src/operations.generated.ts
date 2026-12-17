@@ -405,6 +405,7 @@ export type AdapterOperations = {
       readonly proxies?: globalThis.ReadonlyArray<string>;
       readonly releaseDigest?: string;
       readonly ingress?: "lan";
+      readonly existingPlace?: string;
     };
     readonly output: {
       readonly cardId: string;

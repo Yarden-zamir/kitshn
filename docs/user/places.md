@@ -91,7 +91,7 @@ For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` fil
 
 Set [LAN ingress in the recipe](deploy-app.md#serve-an-app-only-on-the-lan) to keep a workload off the Cloudflare Tunnel while other apps on its machine continue using it. The map shows **LAN** and the Card panel shows **Ingress · LAN only**. This setting alone grants nobody access. A LAN port open to everyone has a separate **LAN · Everyone** label.
 
-An existing app needs control of both its Card and its machine to switch to LAN. Omitting the setting on a later deploy keeps it on the LAN. To publish through Cloudflare again, deploy a separate Card and verify its access before retiring the original.
+The first per-app LAN setting on an installation prevents rollback to Workers that do not understand it. Keep a compatible Worker build available for recovery. An existing app needs control of both its Card and its machine to switch to LAN. Omitting the setting on a later deploy keeps it on the LAN. To publish through Cloudflare again, deploy a separate Card and verify its access before retiring the original.
 
 ## A machine on the LAN only: `ingress: "lan"`
 

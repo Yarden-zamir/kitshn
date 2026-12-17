@@ -7640,7 +7640,12 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await joinMachines(object);
     const created = await op(object, "agent", "deploy.ensure_card", { ...composeInput, cardId: "web" });
     expect(created.body.ok).toBe(true);
-    const optIn = { ...composeInput, cardId: "web", ingress: "lan" };
+    const optIn = { ...composeInput, cardId: "web", ingress: "lan", existingPlace: "m-a" };
+    expect((await op(object, "ana", "deploy.ensure_card", { ...optIn, cardId: "gone" })).body.ok).toBe(false);
+    expect(await workloadOf(object, "gone")).toBeNull();
+    expect((await op(object, "ana", "deploy.ensure_card", { ...optIn, existingPlace: "m-b" })).body.ok).toBe(
+      false,
+    );
     // Control of the card alone cannot open a LAN door on a shared machine.
     await inDb(object, (sql) =>
       putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob" })),
@@ -7695,6 +7700,32 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       inDb(object, (sql) => sql.exec("UPDATE cards SET place_id='place-edge' WHERE id='web'")),
     ).rejects.toThrow(/only on a machine/);
     expect(await workloadOf(object, "web")).toMatchObject({ ingress: "lan" });
+  });
+
+  it("retains LAN ingress across removal attempts and fences older Workers only after opting in", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    const version = () => inDb(object, (sql) => getMeta(sql, "v3_schema_version"));
+    expect(await version()).toBe("19");
+    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body.ok).toBe(true);
+    expect(await version()).toBe("20");
+    await runInDurableObject(stub(object), (_, state) => {
+      expect(migrateV3(state.storage)).toBe(20);
+      expect(() => migrateV3(state.storage, 19)).toThrow("no step forward");
+    });
+    const target = { cardId: "nas", capability: "workload" };
+    expect((await op(object, "ana", "card.remove_capability", target)).body.error?.message).toContain("LAN");
+    expect(
+      (await op(object, "ana", "card.set_capability", { ...target, config: { driver: "compose" } })).body.ok,
+    ).toBe(false);
+    await expect(
+      inDb(object, (sql) =>
+        sql.exec("DELETE FROM card_capabilities WHERE card_id='nas' AND capability='workload'"),
+      ),
+    ).rejects.toThrow(/LAN ingress/);
+    expect(await workloadOf(object, "nas")).toMatchObject({ ingress: "lan" });
+    expect((await op(object, "ana", "card.delete", { cardId: "nas" })).body.ok).toBe(true);
+    expect(await version()).toBe("20");
   });
 
   it("records LAN route evidence and confirms a LAN Site route without Cloudflare, but never a tunnel neighbour", async () => {

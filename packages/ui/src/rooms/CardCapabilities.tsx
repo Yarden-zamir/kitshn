@@ -256,6 +256,7 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
     void store.run("card.remove_capability", { cardId: card.id, capability: key });
   const removable = (key: CapabilityKey) =>
     canRemove &&
+    !(key === "workload" && ownWorkloadIngress(card) === "lan") &&
     opWritesCapability(key, "card.remove_capability") &&
     capabilitySetProblem(
       keys.filter((each) => each !== key),

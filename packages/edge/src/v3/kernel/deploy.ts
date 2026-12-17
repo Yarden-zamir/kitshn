@@ -44,6 +44,7 @@ import {
   isPlaceCard,
   machinePlace,
   ownWorkloadIngress,
+  workloadIngress,
   workloadDriver,
   capabilityConfig,
   previewOf,
@@ -592,7 +593,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const needs = [control(cardTarget(cardId)), control(cardTarget(placeId))];
     const text =
       `${ENSURE_OP} ${cardId}: opt in to LAN ingress on machine ${placeId}; ` +
-      "its Cloudflare DNS records, Access applications and tunnel routes are removed";
+      (workloadIngress(graph, card) === "lan"
+        ? "keep this app on the LAN if the machine switches to tunnel ingress"
+        : "remove Cloudflare DNS, Access and tunnel routes for this app") +
+      (card.capabilities.workload?.config["lanPort"]
+        ? ". An Everyone Wire can open the LAN port on every machine address, including public addresses."
+        : "");
     const gated = await gateDeployEnsure(storage, gateCaller(caller), {
       askKey: await config.askKey(),
       op: ENSURE_OP,
@@ -678,6 +684,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
            * existing app opts in with an approval for its card and machine. Missing never removes it.
            */
           ingress: Schema.optionalKey(Schema.Literals(["lan"])),
+          /** An explicit recipe Card must still exist at the placement the client reviewed. */
+          existingPlace: Schema.optionalKey(CardIdSchema),
         }),
         output: Schema.Struct({
           cardId: CardIdSchema,
@@ -721,6 +729,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // Case A: the card exists. A preview run only reads which card it is; it never changes the prod card.
           const existing = graph.cards.get(cardId);
           const from = existing === undefined ? null : workloadDriver(existing);
+          if (
+            input.existingPlace !== undefined &&
+            (!existing || existing.placeId !== input.existingPlace || from !== input.driver)
+          )
+            throw new PluginError(
+              "refused",
+              "The selected workload or its machine changed. Check the Card before retrying.",
+            );
           if (
             existing !== undefined &&
             input.driver === "site" &&

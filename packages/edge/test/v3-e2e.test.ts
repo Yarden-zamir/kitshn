@@ -423,6 +423,89 @@ describe("/connect", () => {
     }
   });
 
+  it("checks the destination zone before moving from a LAN machine to an edge Site", async () => {
+    await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const cardId = "lan-to-edge";
+    await runInDurableObject(object, (_, state) => {
+      const sql = state.storage.sql;
+      putCard(
+        sql,
+        legacyCard({
+          id: "lan-source",
+          kind: "place",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: { ingress: "lan" },
+        }),
+      );
+      putCard(sql, {
+        ...legacyCard({ id: cardId, kind: "site", placeId: "lan-source", roomId: PRIVATE_ROOM_ID, body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },
+      });
+    });
+    try {
+      const result = await op("owner", "release.deploy", {
+        cardId,
+        requestId: "lan-destination",
+        manifest: {
+          key: "app",
+          move: true,
+          hostnames: ["external.corp.internal"],
+          files: [{ path: "index.html", contentType: "text/html", sha256: "a".repeat(64) }],
+        },
+      });
+      expect(JSON.stringify(result.body)).toContain("Hostname external.corp.internal is not allowed");
+      await runInDurableObject(object, (_, state) => {
+        expect(getCard(state.storage.sql, cardId)?.placeId).toBe("lan-source");
+        expect(
+          state.storage.sql.exec("SELECT 1 FROM site_releases WHERE card_id=?", cardId).toArray(),
+        ).toEqual([]);
+      });
+    } finally {
+      await runInDurableObject(object, (_, state) => {
+        deleteCard(state.storage.sql, cardId);
+        deleteCard(state.storage.sql, "lan-source");
+      });
+    }
+  });
+
+  it("allows external hostnames only for a LAN Site and still reserves the control host", async () => {
+    await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const cardId = "lan-host-edit";
+    const set = (hostname: string, lan: boolean) =>
+      op("owner", "card.set_capability", {
+        cardId,
+        capability: "workload",
+        config: { driver: "site", hostnames: [hostname], ...(lan ? { ingress: "lan" } : {}) },
+      });
+    try {
+      await runInDurableObject(object, (_, state) => {
+        putCard(state.storage.sql, {
+          ...legacyCard({ id: cardId, kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+          capabilities: { workload: { version: 1, config: { driver: "site" }, grantedBy: null } },
+        });
+      });
+      expect((await set("app.corp.internal", false)).body.ok).toBe(false);
+      expect(
+        (
+          await op("owner", "deploy.ensure_card", {
+            cardId,
+            key: "local",
+            driver: "site",
+            ingress: "lan",
+            hostnames: [],
+          })
+        ).body.ok,
+      ).toBe(true);
+      expect((await set("app.corp.internal", true)).body.ok).toBe(true);
+      expect((await set(HOST, true)).body.ok).toBe(false);
+    } finally {
+      await runInDurableObject(object, (_, state) => deleteCard(state.storage.sql, cardId));
+    }
+  });
+
   it("sends LAN routes only on the gateway's own leased table and withdraws them on removal", async () => {
     await seedWithMachine();
     const key = await addSecondMachine();

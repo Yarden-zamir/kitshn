@@ -36,6 +36,8 @@ import {
   type JsonObject,
   isJsonObject,
   capabilityConfig,
+  ownWorkloadIngress,
+  workloadIngress,
   canonicalJson,
   OrganizeError,
   organizeEffects,
@@ -894,8 +896,10 @@ async function run(
         : undefined;
   const siteHosts = workload?.driver === "site" ? configHostnames(workload) : [];
   const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
+  const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
+  const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
   for (const host of claim?.hostnames ?? [])
-    plugins.validateCardHostname?.(host, siteHosts.includes(host), retained.includes(host));
+    plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
   if (taken !== null)
     throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);
@@ -3297,6 +3301,11 @@ function execute(
           capabilityConfig(card, "values_meta"),
           null,
           now,
+        );
+      if (capability === "workload" && card && ownWorkloadIngress(card) === "lan")
+        throw new OpFailure(
+          "refused",
+          "Removing this workload would discard LAN protection. Delete the Card to retire it.",
         );
       if (capability === "workload" && hasPendingRetirement(sql, cardId))
         throw invalid("Finish Site cleanup before removing the workload.");

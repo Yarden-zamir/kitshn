@@ -516,7 +516,7 @@ async function requireLan(
   key: string,
   cardId: string,
   reported: string | null,
-  gateway: boolean,
+  app: App,
 ): Promise<void> {
   if (reported !== null) {
     if (reported === "lan") return;
@@ -524,9 +524,34 @@ async function requireLan(
       `${key} asks for LAN ingress, but deploy.ensure_card reports ${reported} ingress for ${cardId}. kitshn sent no source, secrets or routes.`,
     );
   }
-  if (gateway) return;
+  if (app.gateway && !app.card) return;
   const state = await remote.readState(client);
   const card = state.cards.find((each) => each.id === cardId);
+  // Only a server reporting workload ingress understands an opt-in. Pin explicit
+  // Cards to the observed driver and machine so a stale selection cannot create a new Card.
+  if (card?.ingress === "tunnel" && card.placeId && card.placeId !== PLACE_EDGE_ID && app.card === cardId) {
+    const field = pluginFieldOf(app);
+    if (!isEnsuredField(field)) return fail("Select a machine workload for LAN ingress.");
+    const result = await callData(client, "deploy.ensure_card", {
+      cardId,
+      key,
+      driver: ensuredDriverOf(field),
+      hostnames: [],
+      ingress: "lan",
+      existingPlace: card.placeId,
+    });
+    if (
+      isRecord(result) &&
+      result["ingress"] === "lan" &&
+      result["cardId"] === cardId &&
+      result["placeId"] === card.placeId
+    )
+      return;
+    return fail(
+      "The server did not confirm LAN ingress on the selected machine. No source or secrets were sent.",
+    );
+  }
+  if (app.gateway) return;
   if (
     card?.placeId &&
     card.placeId !== PLACE_EDGE_ID &&
@@ -611,7 +636,7 @@ async function apply(
     const label = nameWithId(title, cardId);
     const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
-      if (lan) await requireLan(client, key, cardId, null, app.gateway !== undefined);
+      if (lan) await requireLan(client, key, cardId, null, app);
       await configureGateway(client, io, app, cardId, appLabel + ": ");
       const env = await appEnv(client, app, cardId, false, params);
       await deployService(
@@ -936,8 +961,7 @@ async function deployApp(
   const prodCardId = prod.cardId;
   // Refuse an unverified LAN card, then an unsupported or unauthorized gateway, before sending source, secrets or
   // starting the app. A LAN app has no previews.
-  if (ingressOf(app) === "lan")
-    await requireLan(client, key, prodCardId, prod.ingress, app.gateway !== undefined);
+  if (ingressOf(app) === "lan") await requireLan(client, key, prodCardId, prod.ingress, app);
   if (!preview) await configureGateway(client, io, app, prodCardId, label);
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });

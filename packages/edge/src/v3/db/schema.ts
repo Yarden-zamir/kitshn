@@ -853,13 +853,18 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "CREATE INDEX clients_state ON client_connections(state,expires_at)",
     "CREATE INDEX clients_initiator ON client_connections(initiator,entry,state)",
   ],
+  // Version 20 is a minimum reader version. A Worker that ignores workload ingress must never serve these Cards.
+  [],
 ];
+export const V3_BASE_SCHEMA_VERSION = 19;
+const WORKLOAD_LAN_VERSION = 20;
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;
 export const V3_VERSION_KEY = "v3_schema_version";
 
 /**
- * Brings the schema to `target` (default `V3_SCHEMA_VERSION`) in one transaction; a second call does nothing. It takes
+ * Installs the schema through `target` and returns the minimum compatible reader version. The version stays at 19 until
+ * this database uses per-workload LAN ingress. It takes
  * the storage, not only `sql`, so a failed statement rolls the whole version back. A lower `target` builds the shape of
  * an older schema, which the tests of the in-place migrations start from.
  */
@@ -877,14 +882,14 @@ export function migrateV3(
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
   if (!Number.isInteger(target) || target < from || target > V3_SCHEMA_VERSION)
     throw new Error(`v3 schema version ${target} is no step forward from ${from}`);
+  let installed = target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(from, target))
       for (const statement of statements) {
         if (typeof statement === "string") sql.exec(statement);
         else statement(sql);
       }
-    // The previous Worker rejects a higher version. It ignores these private tables and
-    // the guards are inert on its data, so install both without raising the version.
+    // These additions are safe for the previous Worker until the first per-workload LAN opt-in.
     if (target === V3_SCHEMA_VERSION) {
       sql.exec(TABLES.site_drops);
       sql.exec(
@@ -980,6 +985,26 @@ export function migrateV3(
       const ownLan = (card: string) =>
         `EXISTS (SELECT 1 FROM card_capabilities w WHERE w.card_id=${card} AND w.capability='workload'
           AND json_extract(w.config,'$.ingress') IS 'lan')`;
+      // Preserve rollback on installations that never opted in. The first opt-in advances
+      // the version in the Card transaction. Never lower it on deletion or a later restart.
+      if (
+        target === WORKLOAD_LAN_VERSION &&
+        from < WORKLOAD_LAN_VERSION &&
+        !sql
+          .exec(
+            "SELECT 1 FROM card_capabilities WHERE capability='workload' AND json_extract(config,'$.ingress')='lan' LIMIT 1",
+          )
+          .toArray().length
+      )
+        installed = V3_BASE_SCHEMA_VERSION;
+      for (const action of ["INSERT", "UPDATE OF config"])
+        sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_version_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
+          WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress')='lan'
+          BEGIN UPDATE meta SET value='${WORKLOAD_LAN_VERSION}' WHERE key='${V3_VERSION_KEY}' AND CAST(value AS INTEGER)<${WORKLOAD_LAN_VERSION}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_remove BEFORE DELETE ON card_capabilities
+          WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress')='lan'
+            AND EXISTS (SELECT 1 FROM cards WHERE id=OLD.card_id)
+          BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_kept BEFORE UPDATE OF config ON card_capabilities
           WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress') IS 'lan'
             AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'
@@ -996,8 +1021,8 @@ export function migrateV3(
     sql.exec(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       V3_VERSION_KEY,
-      String(target),
+      String(installed),
     );
   });
-  return target;
+  return installed;
 }

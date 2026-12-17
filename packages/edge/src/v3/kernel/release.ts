@@ -282,6 +282,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     if (!place?.capabilities.place) changed();
     return workloadIngress(graph, { ...card, placeId }) === "lan" ? null : config.tunnelOf(placeId);
   }
+  // A driver move can change both the place and the rules for external DNS.
+  function validateDestination(graph: Graph, card: Card, placeId: CardId, hostnames: readonly string[]) {
+    const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
+    config.validateHostnames?.(card.id, hostnames, undefined, lan);
+  }
   const grants = siteGrants({
     cards: sqlCards(sql),
     memberExists: (id) => store.getMember(sql, id) !== null,
@@ -499,7 +504,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const moving = workloadDriver(card) !== "site";
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
-    config.validateHostnames?.(cardId, hostnames);
+    validateDestination(graph, card, placeId, hostnames);
     const requirements: Requirement[] = [
       need,
       ...(config.zoneRequirements?.({ cardId, hostnames }, OP) ?? []),
@@ -723,7 +728,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         target(config, fresh.graph, fresh.card, caller, manifest) !== placeId
       )
         changed();
-      config.validateHostnames?.(card.id, hostnames);
+      validateDestination(fresh.graph, fresh.card, placeId, hostnames);
       return fresh.card;
     };
     let socket: string | null = null;
@@ -891,7 +896,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const live = rowOf(input);
       const { graph } = verify(caller, live);
       if (!live.current || !routed(live) || live.state === "confirmed") changed();
-      config.validateHostnames?.(card.id, plan.hostnames);
+      validateDestination(graph, card, plan.placeId, plan.hostnames);
       if (plan.retire?.kind === "cf-worker") {
         if (config.account()?.accountId !== plan.retire.accountId) changed();
         validateWorkerScript(card.id, plan.retire.script, sqlWorkerScriptOwners(sql));
@@ -1044,7 +1049,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         } else if (!row.current) return { state: "changed" };
         if (inFlight.has(input.cardId)) return { state: "busy" };
         if (row.state !== "confirmed") {
-          config.validateHostnames?.(card.id, plan.hostnames);
+          validateDestination(graph, card, plan.placeId, plan.hostnames);
           if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
             return { state: "disconnected", phase: row.state, routedAt: row.routed_at };
           if (
@@ -1180,7 +1185,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           const fresh = verify(caller, current);
           if (snapshot(fresh.graph, fresh.card) !== snapshotBefore) changed();
           requireNoRetirement(card.id);
-          config.validateHostnames?.(card.id, hostnames);
+          validateDestination(fresh.graph, fresh.card, placeId, hostnames);
           const { spa, autoindex, headers, commit } = input.manifest;
           const op = "site.deploy_bundle";
           const grant = await bridge.sessionOp(

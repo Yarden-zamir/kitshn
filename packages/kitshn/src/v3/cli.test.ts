@@ -632,6 +632,26 @@ describe("kitshn deploy", () => {
       ).toBe(EXIT.ok);
       expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
     });
+    it("binds an explicit LAN opt-in to its existing machine before sending secrets", async () => {
+      files(lanService('card:"placed", ingress:"lan", source:false'));
+      expect(
+        await cli(["deploy"], (call) =>
+          call.path === "/op/state.read"
+            ? stateWith("tunnel", "box", "tunnel")
+            : call.path === "/op/deploy.ensure_card"
+              ? ask("lan-opt-in")
+              : run({}),
+        ),
+      ).toBe(EXIT.asked);
+      expect(op("deploy.ensure_card")?.input).toMatchObject({
+        ingress: "lan",
+        existingPlace: "box",
+        cardId: "placed",
+        driver: "service",
+      });
+      nothingSent();
+    });
+
     it("verifies an existing card through the ingress of its machine", async () => {
       files(lanService('card: "placed", ingress: "lan", source: false'));
       const answer = (ingress: string) => (call: Recorded) =>
