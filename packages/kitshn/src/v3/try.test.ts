@@ -685,3 +685,22 @@ describe("try --upstream", () => {
     }
   });
 });
+
+it("names the unreachable --upstream origin when the dev server is down", async () => {
+  const apps = { board: { site: { output: "missing", active: { live: true } } } };
+  const upstream = "http://127.0.0.1:5173";
+  const now = vi.spyOn(Date, "now");
+  try {
+    const result = await tryApp(apps, options({ upstream, port: await freePort() }), io, {
+      ...fakeDeps().deps,
+      fetch: async () => {
+        now.mockReturnValue(Date.now() + 300_000);
+        throw new Error("connection refused");
+      },
+    });
+    expect(result).toBe(false);
+    expect(err.join("\n")).toContain(upstream + " is not reachable");
+  } finally {
+    now.mockRestore();
+  }
+});

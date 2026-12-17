@@ -2,13 +2,17 @@
 import { compileQuery, OP_TARGET_KEY } from "@kitshn/core/active-site";
 import { KV_SCHEMA, ROWS_SCHEMA, UPLOADS_SCHEMA } from "../../../edge/src/v3/shared/site-data.ts";
 import type { Apps } from "./recipe.ts";
+import { CliError } from "../cli-error.ts";
 
 const literal = (name: string) => JSON.stringify(name);
-function fields<T>(values: Readonly<Record<string, T>> | undefined, render: (value: T) => string) {
+function fields<T>(
+  values: Readonly<Record<string, T>> | undefined,
+  render: (value: T, name: string) => string,
+) {
   return (
     "{ " +
     Object.entries(values ?? {})
-      .map(([key, value]) => literal(key) + ": " + render(value))
+      .map(([key, value]) => literal(key) + ": " + render(value, key))
       .join("; ") +
     " }"
   );
@@ -22,18 +26,29 @@ const properties = (names: readonly string[], type: string, optional = false) =>
     : "Record<string, never>";
 
 export async function siteTypes(apps: Apps): Promise<string> {
-  const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(":memory:");
+  let db: import("node:sqlite").DatabaseSync;
+  try {
+    const { DatabaseSync } = await import("node:sqlite");
+    db = new DatabaseSync(":memory:");
+  } catch {
+    throw new CliError("kitshn types --sites needs node:sqlite. Use Node 22.16 or later.");
+  }
   try {
     db.exec([KV_SCHEMA, ROWS_SCHEMA, UPLOADS_SCHEMA].join(";"));
-    function columns(sql: string) {
+    function columns(sql: string, name: string) {
       const compiled = compileQuery(sql);
-      if ("problem" in compiled) throw new Error(compiled.problem);
+      if ("problem" in compiled) throw new CliError(`Check the SQL of ${name}. ${compiled.problem}`);
       // Prepare against empty tables. Do not execute the query or emit unnamed SQL expressions.
-      const statement = db.prepare(compiled.text);
-      if (typeof statement.columns !== "function")
-        throw new Error("Use Node 22.16 or later for kitshn types --sites.");
-      const names = statement.columns().map((column) => column.name);
+      let names: string[];
+      try {
+        const statement = db.prepare(compiled.text);
+        if (typeof statement.columns !== "function")
+          throw new CliError(`Use Node 22.16 or later to read columns of ${name} with kitshn types --sites.`);
+        names = statement.columns().map((column) => column.name);
+      } catch (error) {
+        if (error instanceof CliError) throw error;
+        throw new CliError(`Cannot read columns of ${name}. Check the SQL and its table and column names.`);
+      }
       return names.every((name) => /^[A-Za-z_][A-Za-z_0-9]*$/.test(name))
         ? properties(names, "string | number | null")
         : "Record<string, string | number | null>";
@@ -51,7 +66,8 @@ export async function siteTypes(apps: Apps): Promise<string> {
       });
       const queries = fields(
         active.queries,
-        (query) => `{ params: ${properties(query.params ?? [], scalar)}; row: ${columns(query.sql)} }`,
+        (query, name) =>
+          `{ params: ${properties(query.params ?? [], scalar)}; row: ${columns(query.sql, key + ".queries." + name)} }`,
       );
       const keys = Object.values(active.inbound ?? {}).flatMap(({ target }) =>
         target.kind === "kv" ? [target.key] : [],

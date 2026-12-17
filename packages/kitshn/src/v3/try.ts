@@ -669,7 +669,12 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     const answer = await firstAnswer(deps, address, Promise.race([exited, stopped]));
     if (interrupted()) return false;
     if (answer === null) {
-      if (!stopping.signal.aborted) io.err(`kitshn: ${address} gave no answer.`);
+      if (!stopping.signal.aborted)
+        io.err(
+          upstream
+            ? `kitshn: ${upstream.origin} is not reachable. Start the dev server or check --upstream.`
+            : `kitshn: ${address} gave no answer.`,
+        );
       return false;
     }
     io.out(`kitshn: route check: ${answer.status} ${answer.contentType}`);
