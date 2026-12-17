@@ -1,0 +1,85 @@
+body {
+  min-height: 100vh;
+}
+main {
+  max-width: 38rem;
+  margin: auto;
+  padding: 18px;
+  display: grid;
+  gap: 18px;
+  overflow-wrap: anywhere;
+}
+header,
+.line,
+.row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.line {
+  justify-content: space-between;
+}
+h1 {
+  font-size: 1.65rem;
+}
+h2 {
+  font-size: 1.2rem;
+}
+h3 {
+  font-size: 1rem;
+}
+main > section {
+  min-width: 0;
+  padding: 16px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  box-shadow: var(--shadow);
+  background: var(--surface);
+}
+p,
+.manage {
+  font-size: 0.88rem;
+  margin: 8px 0;
+  line-height: 1.4;
+}
+main > section > .mono {
+  margin: 4px 0 12px;
+}
+article,
+.manage,
+.review {
+  margin: 12px 0;
+  border-top: var(--bw) solid var(--hairline);
+  padding-top: 12px;
+}
+article p {
+  margin: 4px 0;
+}
+.row,
+.manage h3,
+.manage .line {
+  margin-top: 12px;
+}
+form label {
+  font-weight: 700;
+  font-size: 0.84rem;
+}
+form input {
+  background: var(--canvas);
+  width: 100%;
+  display: block;
+  padding: 10px;
+  margin-top: 5px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  font-family: var(--mono);
+  font-weight: 400;
+  font-size: 0.85rem;
+}
+[role="alert"],
+[role="status"] {
+  border-left: 4px solid var(--warning);
+  padding: 5px 8px;
+  background: var(--raised);
+}

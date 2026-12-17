@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis"],
+    "externalBin": ["binaries/cloudflared"],
+    "createUpdaterArtifacts": true,
+    "macOS": { "hardenedRuntime": true, "minimumSystemVersion": "13.0" },
+    "windows": { "digestAlgorithm": "sha256", "timestampUrl": "http://timestamp.digicert.com" }
+  }
+}
