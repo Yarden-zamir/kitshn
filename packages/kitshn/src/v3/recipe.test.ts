@@ -87,6 +87,49 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ plugin: { config: {} } }))).toEqual(["app.plugin.kind"]);
   });
 
+  it("accepts only scoped LAN route declarations for machine apps", () => {
+    const route = {
+      kind: "http",
+      hostname: "*.example.test",
+      protocols: ["http", "https"],
+      pathPrefix: "/reports",
+      stripPrefix: true,
+    };
+    const gateway = { gatewayId: "front", routes: [route], serveOffline: true };
+    const site = { output: "dist", runsOn: "office" };
+    expect(validateRecipe({ pages: { site, gateway } })).toEqual([]);
+    expect(validateRecipe({ pages: { site, gateway: { ...gateway, routes: [] } } })).toEqual([]);
+    for (const bad of [
+      { site: { output: "dist" }, gateway },
+      { site, gateway, previews: { hostname: "site-pr-{pr}.example.test" } },
+      { file: { path: "file.html" }, gateway },
+      { site, gateway: { ...gateway, cardId: "other" } },
+      ...[
+        { ...route, target: { host: "localhost", port: 80 } },
+        { ...route, pathPrefix: "/../admin" },
+        { ...route, protocols: [] },
+        { kind: "tcp", port: 0 },
+      ].map((item) => ({ site, gateway: { ...gateway, routes: [item] } })),
+    ])
+      expect(validateRecipe({ pages: bad })).not.toEqual([]);
+  });
+
+  it("accepts large recipes and dependencies across folders", () => {
+    const keys = Array.from({ length: 500 }, (_, i) => `page-${i}`);
+    const pages = Object.fromEntries(keys.map((key) => [key, { site: { output: key } }]));
+    expect(validateRecipe({ ...pages, index: { site: { output: "dist" }, needs: { apps: keys } } })).toEqual(
+      [],
+    );
+    const long = "a".repeat(100);
+    expect(
+      issuesOf({ [long]: valid.docs, index: { site: { output: "dist" }, needs: { apps: [long] } } }),
+    ).toEqual([]);
+    const file = { path: "report.html" };
+    expect(issuesOf({ [long]: { file } })).toEqual([long]);
+    expect(issuesOf({ [long]: { file, card: "report" } })).toEqual([]);
+    for (const key of ["-page", "page-", "page/one"]) expect(issuesOf({ [key]: valid.docs })).toEqual([key]);
+  });
+
   it("refuses bad app keys, card ids, unknown keys and an empty recipe", () => {
     expect(issuesOf({ Web: valid.docs })).toEqual(["Web"]);
     expect(issuesOf(withApp({ ...valid.docs, card: "no spaces" }))).toEqual(["app.card"]);

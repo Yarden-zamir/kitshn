@@ -149,8 +149,9 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 ## Places on the map
 
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
-- **Configured place** shows where Kitshn directs the Card. For Compose and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
+- **Configured place** shows where Kitshn directs the Card. For Compose, services and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
 - Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
+- If a service launch loses its confirmation, Kitshn keeps the configured place reserved. Retry the deployment there or remove the service there before changing place.
 - For older Compose deployments with no recorded machine, Kitshn checks the release tag the machine removed. If it cannot match the tag, cleanup may have run. Kitshn keeps the deployment record and reports the uncertainty. Verify the original machine before redeploying and removing the app again.
 - If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment.
 - Active Sites cannot change or restore place while they hold data. A confirmed release identifies where the code ran. It cannot show whether another place received later writes. Back up each place that may hold data. Verify the data on a separate Card before switching traffic.

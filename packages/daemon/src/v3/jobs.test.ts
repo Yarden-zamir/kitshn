@@ -86,6 +86,28 @@ it("recovers only pending exits and keeps acknowledged spools out of reconnects"
 });
 
 describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout: SHIM.timeout }, () => {
+  it("recovers a failed shim lookup after disconnect, without overwriting an existing Job", async () => {
+    const data = tempFolder();
+    const first = new Jobs({
+      data,
+      shimCommand: async () => {
+        throw new Error("missing shim");
+      },
+      log: () => {},
+      report: () => false,
+    });
+    const id = J("missing");
+    await expect(first.start(id, sh("true"))).rejects.toThrow("missing shim");
+    first.close();
+    const { jobs, reports } = jobsIn(data);
+    await jobs.recover();
+    expect(reports).toEqual([{ jobId: id, event: { kind: "exit", code: null, signal: null } }]);
+    const other = J("existing");
+    jobs.openSession(other);
+    jobs.failBeforeStart(other);
+    expect(reports.at(-1)).toEqual({ jobId: other, event: { kind: "start" } });
+  });
+
   it("runs a process in a shim: live output, the real exit, the spool and the reports", async () => {
     const { jobs, reports } = jobsIn();
     const seen = collect();

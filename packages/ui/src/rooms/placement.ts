@@ -9,6 +9,7 @@ export const Placements = createContext<PlacementRecords>(undefined);
 // that nor a different machine confirms the status at the configured place.
 export function placementWarning(card: Card, records: PlacementRecords) {
   const record = records && Object.hasOwn(records, card.id) ? records[card.id] : undefined;
+  if (record?.unconfirmed) return "Service activation unconfirmed";
   if (!record?.deployed) return null;
   if (!record.lastDeploy) return "Deployment place unknown";
   return record.lastDeploy === card.placeId ? null : "Place differs from last deployment";

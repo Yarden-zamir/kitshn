@@ -6,8 +6,14 @@
 //    and one `update` job to the release of this Worker, so no machine is stranded (K-627, K-724).
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
-import { teardownProblem } from "./workload-placement.ts";
-import { RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import {
+  holdServicePlace,
+  SERVICE_APPLY_OP,
+  SERVICE_PUBLISH_OP,
+  serviceProblem,
+  teardownProblem,
+} from "./workload-placement.ts";
 import {
   LEASE_MS,
   machinePolicy,
@@ -59,6 +65,7 @@ import {
   speaksEvents,
   speaksPolicy,
   speaksContainment,
+  speaksServiceActions,
   type PolicyView,
   speaksStats,
   decodeDaemonMessage,
@@ -120,8 +127,10 @@ import {
   syncCardIssues,
   type StatsRuntime,
 } from "./stats.ts";
+import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
+  SERVICE_ACTION_UPDATE,
   dropRevokedGates,
   preparePass,
   revokedJobs,
@@ -520,6 +529,9 @@ const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =
 /** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
 const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
+const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
+  onExcessProperty: "error",
+});
 
 /** The job kinds that a `call` op of a machine plugin records, by its short name. `remove` is the teardown of a card. */
 const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
@@ -553,6 +565,7 @@ export interface SessionHooks {
   readonly redeem: (
     placeId: CardId,
     message: Extract<DaemonV3Message, { type: "session-redeem" }>,
+    serviceActions: boolean,
   ) => Promise<RedeemResult>;
   /** The OpenSSH public key line of the SSH CA, made once; null when kitshn keeps no secret. */
   readonly sshCaPublicKey: () => Promise<string | null>;
@@ -564,7 +577,7 @@ const COMPOSE_DEPLOY_OP = "compose.deploy";
  * A1: machine ops that run a command of the caller's choice on the host, so they need what `exec.run` needs on the
  * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
  */
-const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply"]);
+const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply", "service.publish"]);
 /** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
 const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
@@ -1124,7 +1137,11 @@ export class ConnectBridge {
   ) {
     let result: RedeemResult;
     try {
-      result = await this.sessions.redeem(placeId, message);
+      result = await this.sessions.redeem(
+        placeId,
+        message,
+        speaksServiceActions(attachmentOf(socket)?.protocol ?? ""),
+      );
     } catch (redeemError) {
       console.error(`v3 redeem of a Pass on ${placeId} failed`, redeemError);
       result = { ok: false, error: "kitshn could not check the Pass." };
@@ -1164,6 +1181,8 @@ export class ConnectBridge {
       .toArray()
       .filter(({ kind }) => (IN_DAEMON_JOB_KINDS as readonly string[]).includes(kind))
       .flatMap(({ id }) => endJob(sql, id, "lost", now) ?? []);
+    for (const job of lost)
+      if (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP) this.jobDone(job);
     if (lost.length > 0) this.publish(lost.map(jobEvent));
   }
 
@@ -1208,7 +1227,12 @@ export class ConnectBridge {
             Date.now(),
           );
     if (next !== null) this.publish([jobEvent(next)]);
-    if (next !== null && event.kind !== "start" && next.kind === "deploy") this.jobDone(next);
+    if (
+      next !== null &&
+      event.kind !== "start" &&
+      (next.kind === "deploy" || (next.kind === "session" && next.summary === SERVICE_PUBLISH_OP))
+    )
+      this.jobDone(next);
   }
 
   /**
@@ -1557,6 +1581,7 @@ export class ConnectBridge {
     const placeCard = graph.cards.get(placeId);
     // Protocol 4.5: the desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
     const mesh = containment && placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
+    const bindings = readRoutes(sql, placeId);
     const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
       const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at);
@@ -1565,6 +1590,9 @@ export class ConnectBridge {
         placeId,
         [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
           ...table,
+          ...(table.cardId === placeId && bindings.length
+            ? { gatewayRoutes: gatewayRoutes(graph, bindings, at, mode) }
+            : {}),
           ...(table.capabilities?.some((key) => externalPluginOf(key) !== null)
             ? { clientGrants: { paused: mode !== "off", grants: clients?.get(table.cardId) ?? [] } }
             : {}),
@@ -1740,6 +1768,8 @@ export class ConnectBridge {
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
     const short = name.slice(dot + 1);
+    // A Session Pass keeps its spec. Service env values belong only in the direct stream.
+    if (name === "service.publish" && Option.isNone(decodePublish(rawInput))) return null;
     const target = decodeTarget(rawInput);
     if (dot < 1 || Option.isNone(target)) return null;
     const card = graph.cards.get(target.value.cardId);
@@ -1762,7 +1792,8 @@ export class ConnectBridge {
         input: rawInput,
       };
     };
-    const job = jobOf(short);
+    // A service apply is a deploy Job, so the card stays busy until its outcome is known.
+    const job = name === SERVICE_APPLY_OP ? "deploy" : jobOf(short);
     const base = {
       input: MachineTarget,
       level: spec.level,
@@ -1807,6 +1838,11 @@ export class ConnectBridge {
             run: async (context) => {
               if (name === "compose.remove") {
                 const problem = teardownProblem(this.ctx.storage.sql, cardId, placeId);
+                if (problem) throw new PluginError("refused", problem);
+              }
+              // The running Job already holds the card, so a check in this turn fences a move that came first.
+              if (name === SERVICE_APPLY_OP || name === "service.remove") {
+                const problem = serviceProblem(this.ctx.storage.sql, cardId, placeId);
                 if (problem) throw new PluginError("refused", problem);
               }
               if (RELEASE_CALLS.has(name))
@@ -1866,7 +1902,12 @@ export class ConnectBridge {
                     ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
-                    requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
+                    requirements: [
+                      { ...cardTarget(cardId), level: spec.level, op: name },
+                      ...(HOST_COMMAND_OPS.has(name)
+                        ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
+                        : []),
+                    ],
                     spec: { kind: "op", ...message(context.caller.memberId) },
                     ...(context.caller.commandId === undefined
                       ? {}
@@ -1934,6 +1975,8 @@ export class ConnectBridge {
       // Preparing the Pass yielded. A first placement could have changed before the Job pinned it.
       if (name === "compose.deploy_bundle" && store.getCard(sql, cardId)?.placeId !== placeId)
         throw new PluginError("refused", "The configured place changed. Retry the deploy.");
+      const serviceRefusal = name === SERVICE_PUBLISH_OP ? serviceProblem(sql, cardId, placeId) : null;
+      if (serviceRefusal) throw new PluginError("refused", serviceRefusal);
       store.putJob(sql, job);
       if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(
@@ -2094,6 +2137,10 @@ export class ConnectBridge {
     return result;
   }
 
+  serviceActions(placeId: CardId): boolean {
+    return speaksServiceActions(this.socketOf(placeId)?.attachment.protocol ?? "");
+  }
+
   /** `job-start`: starts a Job with no Session. Resolves with the `result` data: `{}`, or `WaitResult` with `wait`. */
   startJob(
     placeId: CardId,
@@ -2102,6 +2149,8 @@ export class ConnectBridge {
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
     startTimeoutMs?: number,
   ): Promise<unknown> {
+    if (spec.kind === "action" && spec.supervised && !this.serviceActions(placeId))
+      throw new PluginError("invalid", SERVICE_ACTION_UPDATE);
     // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
     const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
     return this.request(
@@ -2190,7 +2239,15 @@ export class ConnectBridge {
 
   /** Sends a machine op to the connected daemon of `placeId` and waits for its JSON result. */
   call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
-    return this.request(placeId, (id) => ({ type: "op", id, ...message }), message.op);
+    return this.request(
+      placeId,
+      (id) => ({ type: "op", id, ...message }),
+      message.op,
+      MACHINE_CALL_TIMEOUT_MS,
+      message.op === SERVICE_APPLY_OP && message.cardId
+        ? () => holdServicePlace(this.ctx.storage.sql, message.cardId!, placeId)
+        : undefined,
+    );
   }
 
   /** Sends a message that the daemon answers with `result` of the same id, and waits for that answer. */
@@ -2199,18 +2256,21 @@ export class ConnectBridge {
     build: (id: string) => WorkerMessage,
     what: string,
     timeoutMs: number = MACHINE_CALL_TIMEOUT_MS,
+    onUnanswered?: () => void,
   ): Promise<unknown> {
     const connected = this.socketOf(placeId);
     if (connected === null)
       return Promise.reject(new PluginError("offline", `The machine ${placeId} is not connected.`));
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
-      const unanswered = (reason: string) =>
+      const unanswered = (reason: string) => {
+        onUnanswered?.();
         reject(
           what === "job-start" || what === "job-stop"
             ? new UnconfirmedJobRequest(reason)
             : new PluginError("internal", reason),
         );
+      };
       const timer = setTimeout(() => {
         this.calls.delete(id);
         unanswered(`${placeId} did not answer ${what} in time.`);

@@ -125,7 +125,7 @@ export async function warnUntrusted(dir: string, io: CliIo, context: DeployConte
   }
   if (ownerId !== null && !context.trustedOwners.includes(ownerId))
     io.err(
-      `kitshn: warning: ${repo.owner} is not a GitHub owner that this kitshn trusts, so it will refuse its deploys. ` +
+      `kitshn: warning: ${repo.owner} is not a GitHub owner that this kitshn trusts across all repositories. Deploys require a matching repository grant. ` +
         `${RECIPE_FILE} runs on this machine now: read it first if you do not know this repo.`,
     );
 }

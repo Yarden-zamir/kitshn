@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as remote from "./remote.ts";
 import * as build from "../build.ts";
 import { EXIT, runCli } from "./cli.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
@@ -354,6 +355,28 @@ export const badMatch = subscribe({ on: "github.pushed", where: { match: { nope:
 });
 
 describe("kitshn apply", () => {
+  it("checks gateway approval before starting a service", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service } from "kitshn"; export default defineApps({ sync: service({card:"sync", command:["sync"], gateway:{gatewayId:"front",routes:[{kind:"tcp",port:9494}]}}) });',
+    });
+    const answer = (call: Recorded): Reply =>
+      call.path === "/op/state.read"
+        ? run({
+            places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
+            rooms: [],
+            cards: [{ id: "sync", name: "sync", placeId: "box", capabilities: {} }],
+            myAsks: [],
+            asksToAnswer: [],
+          })
+        : call.path === "/op/routes.configure"
+          ? ask("route-approval")
+          : run({});
+    expect(await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" })).toBe(EXIT.asked);
+    expect(op("routes.configure")?.input).toMatchObject({ cardId: "sync", gatewayId: "front" });
+    expect(op("service.apply")).toBeUndefined();
+  });
+
   it("puts a service and the Actions of a card on this machine, making the cards that are missing", async () => {
     files({
       "kitshn.recipe.ts": `import { defineApps, service, cardActions, action, site, secret } from "kitshn";
@@ -476,6 +499,104 @@ describe("kitshn deploy", () => {
     return run({});
   };
 
+  it("uses the placed service card on a first runsOn deploy", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn:"Linux", command:["web"] }) });',
+    });
+    expect(
+      await cli(["deploy"], (call) =>
+        call.path === "/op/deploy.ensure_card" ? run({ cardId: "placed" }) : run({}),
+      ),
+    ).toBe(EXIT.ok);
+    expect(op("deploy.ensure_card")?.input).toMatchObject({ driver: "service", runsOn: "Linux" });
+    expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
+  });
+
+  it("configures scheduled host Actions on the deployed service card", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service, action } from "kitshn"; export default defineApps({ web: service({ card: "bot", command:["web"], actions:{ sync:action({title:"Sync",level:"control",run:()=>["sync"],schedule:"* * * * *"}) } }) });',
+    });
+    expect(await cli(["deploy"], () => run({}))).toBe(EXIT.ok);
+    expect(op("actions.configure")?.input).toMatchObject({
+      cardId: "bot",
+      actions: { sync: { run: ["sync"], schedule: "* * * * *" } },
+    });
+  });
+
+  it("streams only committed source and sends the service env in the Session header", async () => {
+    files({
+      outside: "ignored",
+      "app/kitshn.recipe.ts":
+        'import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ source:true, command:["web"], env:{TOKEN:secret.string()} }) });',
+      "app/web": "content",
+      "app/.env": "ignored",
+      "app/nested/.env.local": "ignored",
+    });
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: dir,
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      });
+    git("init", "-q");
+    git("add", "-f", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=test@example.com", "commit", "-qm", "test");
+    files({ "app/private": "ignored" });
+    const open = vi
+      .spyOn(remote, "openSession")
+      .mockResolvedValue({} as Awaited<ReturnType<typeof remote.openSession>>);
+    const runSession = vi.spyOn(remote, "runJobSession").mockImplementation(async (_io, _session, stdin) => {
+      if (typeof stdin === "boolean") throw new Error("expected source");
+      const chunks = [];
+      for await (const chunk of stdin) chunks.push(chunk);
+      expect(JSON.parse(Buffer.from(chunks.shift()!).toString())).toEqual({
+        env: { TOKEN: "fixture" },
+        secretKeys: ["TOKEN"],
+      });
+      expect(
+        execFileSync("tar", ["-tzf", "-"], { input: Buffer.concat(chunks), encoding: "utf8" })
+          .trim()
+          .split("\n")
+          .filter((name) => !name.endsWith("/")),
+      ).toEqual(["kitshn.recipe.ts", "web"]);
+      return 0;
+    });
+    try {
+      const result = await cli(["deploy", "--dir", join(dir, "app")], (call) =>
+        call.path === "/op/stores.env"
+          ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
+          : run({ kind: "session", jobId: "j", placeId: "machine", pass: "p", direct: "d", relay: "r" }),
+      );
+      expect(result, err.join("\n")).toBe(EXIT.ok);
+      expect(runSession).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+      runSession.mockRestore();
+    }
+  });
+
+  it("keeps source service secrets out of the Session grant request", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ source:true, command:["web"], env:{TOKEN:secret.string()} }) });',
+    });
+    expect(
+      await cli(["deploy"], (call) =>
+        call.path === "/op/stores.env"
+          ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
+          : run({}),
+      ),
+    ).not.toBe(EXIT.ok);
+    expect(op("service.publish")?.input).toMatchObject({
+      cardId: "web",
+      command: ["web"],
+      key: expect.any(String),
+    });
+    expect(op("service.publish")?.input).not.toHaveProperty("env");
+    expect(op("service.apply")).toBeUndefined();
+  });
+
   it("keeps the secret names beside the service environment on deploy", async () => {
     files({
       "kitshn.recipe.ts":
@@ -489,6 +610,53 @@ describe("kitshn deploy", () => {
       ),
     ).toBe(EXIT.ok);
     expect(op("service.apply")?.input).toMatchObject({ env: { TOKEN: "fixture" }, secretKeys: ["TOKEN"] });
+  });
+
+  it("checks a LAN gateway before deploying the app and stops on an Ask", async () => {
+    const gateway = {
+      gatewayId: "front",
+      serveOffline: true,
+      routes: [
+        { kind: "http", hostname: "docs.example.test", protocols: ["http", "https"] },
+        { kind: "tcp", port: 9494 },
+      ],
+    };
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ docs: site({ card:"docs", output:"dist", gateway:${JSON.stringify(gateway)} }) }`,
+      ),
+      "dist/index.html": "hello",
+    });
+    expect(
+      await cli(["deploy"], (call) =>
+        call.path === "/op/routes.configure" ? ask("route-approval") : answer(call),
+      ),
+    ).toBe(EXIT.asked);
+    expect(op("routes.configure")?.input).toEqual({ cardId: "docs", ...gateway });
+    expect(op("release.deploy")).toBeUndefined();
+  });
+
+  it("deploys only the named folder and saves only its card mapping", async () => {
+    const keys = Array.from({ length: 100 }, (_, i) => `page-${i}`);
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ ${keys.map((key) => `"${key}": site({ card: "${key}", output: "${key}" })`).join(",")} }`,
+      ),
+      "page-42/index.html": "selected",
+    });
+    expect(await cli(["deploy", "--app", "page-42"], answer, { GITHUB_ACTIONS: "true" })).toBe(EXIT.ok);
+    expect(
+      server.calls.filter((call) => call.path === "/op/release.deploy").map((call) => call.input),
+    ).toMatchObject([{ cardId: "page-42" }]);
+    expect(op("release.upload")?.body.toString()).toBe("selected");
+    expect((op("deploy.recipe_save")!.input as { cards: unknown }).cards).toEqual({ "page-42": "page-42" });
+    expect(op("deploy.ensure_card")).toBeUndefined();
+  });
+
+  it("refuses an unknown app without deploying siblings", async () => {
+    files(repo);
+    expect(await cli(["deploy", "--app", "missing-page"], answer)).not.toBe(EXIT.ok);
+    expect(server.calls.map((call) => call.path)).toEqual(["/op/deploy.context"]);
   });
 
   it("dispatches each app to its plugin's deploy op, with its typed env, and stores the recipe", async () => {
@@ -1498,6 +1666,14 @@ describe("kitshn logs", () => {
     expect(await cli(["logs", "box", "--tail", "1"], () => run(stored))).toBe(EXIT.usage);
     expect(server.calls.map((call) => call.path)).toEqual(["/op/deploy.recipe_read"]);
     expect(err.at(-1)).toContain("--tail is unavailable");
+  });
+
+  it("prints string lines from service.logs and honors the requested limit", async () => {
+    expect(
+      await cli(["logs", "bot", "--plugin", "service", "--tail", "2"], () => run({ lines: ["one", "two"] })),
+    ).toBe(EXIT.ok);
+    expect(op("service.logs")?.input).toEqual({ cardId: "bot", lines: 2 });
+    expect(out).toEqual(["one", "two"]);
   });
 
   it("needs --plugin without a recipe", async () => {

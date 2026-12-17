@@ -175,12 +175,15 @@ export function workloadPlaceProblem(driver: unknown, placeId: string | null): s
 export interface Placement {
   readonly lastDeploy: string | null;
   readonly tunnelReported?: boolean;
+  readonly unconfirmed?: boolean;
   readonly busy: boolean;
   readonly deployed: boolean;
 }
 
 export function placementProblem(placement: Placement, target: string | null): string | null {
   if (placement.busy) return "Wait for the deployment or cleanup to finish before changing place.";
+  if (placement.unconfirmed)
+    return "Service activation was not confirmed. Retry the deployment or remove the service on the configured machine before changing place.";
   if (placement.tunnelReported && !placement.deployed)
     return "The machine reported a tunnel for this Card. Verify a separate Card on the destination before switching traffic.";
   if (!placement.deployed || (target !== null && target === placement.lastDeploy)) return null;

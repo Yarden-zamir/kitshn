@@ -65,6 +65,7 @@ import {
 } from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
+  deployRepositories,
   githubAppClient,
   githubPlugin,
   parsePreviewTrustEnv,
@@ -137,8 +138,9 @@ export interface V3Env {
    * is published.
    */
   readonly GITHUB_WEBHOOK_SECRET?: string;
-  /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Empty: no repo signs in. */
+  /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Independent of exact repository grants. */
   readonly DEPLOY_OWNER_IDS?: string;
+  readonly DEPLOY_REPOSITORIES?: string;
   /** Default PR preview trust mode: `"same-repo"` (default) or `"strict"`. Per-repo `repo` cards can override it. */
   readonly DEPLOY_PREVIEW_TRUST?: string;
   /** Comma-separated GitHub logins (or `owner/repo:login`) trusted for PR previews even in strict / `pull_request_target` mode. */
@@ -194,12 +196,14 @@ const ownerIds = (env: V3Env) =>
 
 function githubVerifyConfig(env: V3Env, deferPreviewGate = false): GithubVerifyConfig | null {
   const owners = ownerIds(env);
-  return owners.length === 0
+  const repositories = deployRepositories(env.DEPLOY_REPOSITORIES);
+  return owners.length === 0 && repositories.length === 0
     ? null
     : {
         // A workflow asks for the origin of its `--server`, which stays the old host until its repo moves (K-1209).
         audiences: adminHosts(env).map((host) => `https://${host}`),
         ownerIds: owners,
+        repositories,
         previewTrust: parsePreviewTrustEnv(env.DEPLOY_PREVIEW_TRUST),
         trustedActors: parseTrustedActorsEnv(env.DEPLOY_TRUSTED_ACTORS),
         deferPreviewGate,
@@ -256,7 +260,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       !env.GITHUB_APP_ID || !env.GITHUB_APP_KEY
         ? off("github", "GITHUB_APP_ID or GITHUB_APP_KEY")
         : verify === null
-          ? off("github", "DEPLOY_OWNER_IDS")
+          ? off("github", "DEPLOY_OWNER_IDS or DEPLOY_REPOSITORIES")
           : githubPlugin({
               verify: { ...verify, isAllowedRun: async (repo, runId) => runs.has(repo, runId) },
               cards,
@@ -451,7 +455,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override previewGateConfig() {
     const owners = ownerIds(this.env);
-    if (owners.length === 0) return null;
+    if (owners.length === 0 && !deployRepositories(this.env.DEPLOY_REPOSITORIES).length) return null;
     return {
       ownerIds: owners,
       defaultTrust: parsePreviewTrustEnv(this.env.DEPLOY_PREVIEW_TRUST),
@@ -964,7 +968,7 @@ export async function relaySession(
       401,
       scope === "deploy"
         ? hasAuth
-          ? "GitHub Actions OIDC token was refused (check audience, expiry, and repo owner)."
+          ? "GitHub Actions OIDC token was refused (check audience, expiry, and repository trust)."
           : "Send the GitHub Actions OIDC token of this run as a Bearer token."
         : "Sign in first.",
     );

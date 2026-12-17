@@ -1,4 +1,4 @@
-// The public contract for built-in machine calls. Bundle transfers only open through deploy.start.
+// The public contract for built-in machine calls. Service source uses a direct Session.
 import { Schema } from "effect";
 import { composeOps, execOps, kernelOps } from "@kitshn/core";
 import { BEAM_OP, MAX_BEAM_BYTES } from "kitshn/beam";
@@ -19,18 +19,20 @@ import {
 const Hostname = Schema.String.check(Schema.isPattern(HOSTNAME));
 const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
 export const RESTART_POLICIES = ["always", "on-failure", "never"] as const;
-export const ApplyInput = Schema.Struct({
+export const ServicePublishInput = Schema.Struct({
   command: Command,
-  /** A folder of the app folder (`data` by default), or an absolute path on the machine. */
-  cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
-  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
   restart: Schema.optionalKey(Schema.Literals(RESTART_POLICIES)),
   /** The loopback port that the service listens on, which its hostnames and the mesh reach. */
   port: Schema.optionalKey(Port),
   hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
   recipeKey: Schema.optionalKey(Schema.String),
   environment: Schema.optionalKey(Schema.String),
+});
+export const ApplyInput = Schema.Struct({
+  ...ServicePublishInput.fields,
+  cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
+  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export const ServiceLogsInput = Schema.Struct({
   lines: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 }))),
@@ -168,6 +170,10 @@ export const machineOps = {
     "Remove a Compose app and optionally its volumes.",
     true,
   ),
+  "service.publish": {
+    ...stream(ServicePublishInput, "Upload committed source and start a service."),
+    level: "control",
+  },
   "service.apply": call("control", ApplyInput, serviceChange, "Configure and start a service."),
   "service.start": call("control", empty, serviceChange, "Start a service."),
   "service.stop": call("control", empty, serviceChange, "Stop a service.", true),

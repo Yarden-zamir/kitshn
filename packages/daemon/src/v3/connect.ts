@@ -715,6 +715,7 @@ export class Connection {
         return;
       }
       case "sessions-close":
+        if (message.jobIds === null) deps.policy?.clear();
         deps.exec?.closeSessions(message.jobIds, message.reason);
         return;
       case "pong":

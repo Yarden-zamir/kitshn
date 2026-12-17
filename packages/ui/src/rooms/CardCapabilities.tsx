@@ -333,15 +333,19 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                         <dt>Configured place</dt>
                         <dd>{placeName(card.placeId)}</dd>
                       </div>
-                      {(workloadDriver(card) === "compose" || workloadDriver(card) === "site") && (
+                      {(workloadDriver(card) === "compose" ||
+                        workloadDriver(card) === "site" ||
+                        workloadDriver(card) === "service") && (
                         <div>
                           <dt>Last deployment</dt>
                           <dd>
-                            {!placement.deployed
-                              ? "No deployment recorded"
-                              : placement.lastDeploy
-                                ? placeName(placement.lastDeploy)
-                                : "Place unknown"}
+                            {placement.unconfirmed
+                              ? "Activation unconfirmed"
+                              : !placement.deployed
+                                ? "No deployment recorded"
+                                : placement.lastDeploy
+                                  ? placeName(placement.lastDeploy)
+                                  : "Place unknown"}
                           </dd>
                         </div>
                       )}

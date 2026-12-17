@@ -26,6 +26,18 @@ Identify the caller, target Card, environment, intended audience and result the 
 
 Each app has a card in a Room. Wires on the card or its Room give Members `view`, `use` or `control`. A `view` Wire for `everyone` makes the app public. Check inherited Wires before you publish. If the app needs a visitor identity, [verify the Access JWT](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/app-identity.md).
 
+### Trust one repository
+
+GitHub Actions can authenticate directly with OIDC. Give the workflow `id-token: write` and `contents: read` for checkout. The kitshn GitHub App is only needed for operations that call GitHub, such as dispatching a workflow from the map.
+
+To accept a repository without trusting its whole organization, set the Worker secret `DEPLOY_REPOSITORIES` (preserved during installation upgrades) to a JSON array like this one.
+
+```json
+[{"ownerId":"7","repoId":"42","repository":"example/site","ref":"refs/heads/main","environment":"prod"}]
+```
+
+Use numeric GitHub IDs as strings, a lowercase repository name, an exact branch ref and the job's GitHub environment. Protect the environment in GitHub. A malformed list grants no repository access. Only production events qualify. Existing owner-wide trust still applies independently. Check inherited Wires on **Repos** before adding trust. Authorize the repo Member for its Cards and destinations separately.
+
 ### Choose a recipe
 
 Put `kitshn.recipe.ts` at the repo root. For a static site, build the files into `dist` and publish that folder.
@@ -41,15 +53,44 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 | Static files or an [Active Site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md) with shared data | `site({ output: "public" })` on the edge, or add `runsOn` for a machine |
 | Custom Worker code with optional assets, KV, Durable Objects or crons | `cfApp({ main: "src/worker.ts", compatibilityDate: "2026-01-01" })` on the edge |
 | Docker on a machine | `compose()` reads `compose.yaml` or `compose.yml` |
-| A process without Docker | `service({ command: ["bun", "server.ts"] })` on a machine |
+| A process without Docker | `service({ source: true, command: ["bun", "server.ts"] })` on a machine |
 | [Commands or HTTPS checks](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md) on an existing card | `cardActions({ card, actions })` |
 | One file | `file({ path: "report.pdf" })` |
 | A TCP or UDP port on a machine | `ports({ hostname: "game", protocol: "tcp", port: 25565 })` |
 | A custom deployment | `plugin("nix", { flake: ".#app" }, { card: "server" })` calls `nix.deploy` |
 
+### Deploy a service with a recurring command
+
+```ts
+import { action, defineApps, service } from "kitshn";
+
+export default defineApps({
+  web: service({
+    runsOn: "place:os-linux",
+    source: true,
+    command: ["python3", "web.py"],
+    restart: "always",
+    actions: {
+      sync: action({
+        title: "Sync",
+        level: "control",
+        run: () => ["python3", "sync.py"],
+        schedule: "*/5 * * * *",
+      }),
+    },
+  }),
+});
+```
+
+Use `runsOn` for the first deploy from GitHub Actions. It selects a machine from Deploy machines. Later deploys keep that card and machine. To target an existing service, replace `runsOn` with `card`. Without either option, `kitshn deploy` uses the app key as the card id. For `kitshn apply`, omit `runsOn` and select the machine with `--machine`. Starting arbitrary code requires control of the service and permission to run `exec.run` on the machine.
+
+With `source: true`, commit the files first. The CLI streams a Git archive of the recipe directory at HEAD, excluding `.env` and `.env.*`. Keep secrets out of tracked files. The machine needs tar, the runtime and dependencies. Symlinks are refused. Each upload gets a fresh directory. Older directories stay on disk so existing Jobs can finish. Use `KITSHN_DATA_DIR` for data that survives redeployment. Without `source`, the command uses files already on the machine and defaults to the data directory.
+
+The CLI configures Actions after starting the service. If configuration fails, the service can already be running with the previous Actions. Set `actions: {}` to clear them. Omitting the field leaves them alone. Run `kitshn do <card> sync` between ticks. Check Jobs for command output and `kitshn logs <card> --plugin service --tail 50` for the supervised process. A successful start confirms process launch. Check the app endpoint separately. After a daemon restart, redeploy services that report `needs-env`.
+
 ### Connect apps and supply values
 
-Use `defineApps` for up to ten named apps. Start each key with a lowercase letter. Use lowercase letters and digits. Both constructors accept a function of `{ zone, zones, repo }`.
+Use `defineApps` for named apps. Start each key with a lowercase letter. Use lowercase letters, digits and internal hyphens. Keys have no separate length limit. Set an explicit hostname if the generated DNS label exceeds 63 characters. Set `card` explicitly if the key would otherwise serve as a Card ID longer than 64 characters. Both constructors accept a function of `{ zone, zones, repo }`.
 
 ```ts
 import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";
@@ -133,6 +174,25 @@ jobs:
 4. To deploy to one existing card, specify `card` in the recipe and give that repository `control` on the card. To create a card instead, omit `card` and authorize the repository to request `deploy.ensure_card` in a dedicated Room such as **Deployments**. Set the Wire to require owner approval. A missing Room grant can cause refusal before any Ask appears. Review the Room, machine, keys and each suggested Wire at the workflow’s `/ask` link. Creation grants the repository continuing `control` on the new card.
 5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
 
+### Deploy one folder at a time
+
+Give each folder its own app key and output path. These sites each get a separate card.
+
+```ts
+import { defineApps, site } from "kitshn";
+
+export default defineApps({
+  "field-notes": site({ output: "field-notes" }),
+  "trip-map": site({ output: "trip-map" }),
+});
+```
+
+Set `app: field-notes` beside `server` under `with`. The workflow runs `kitshn deploy --app field-notes`. The CLI validates the whole recipe and deploys only that key. It skips even the apps in its `needs`. Use the same key for preview cleanup. Omit `app` to deploy all apps in dependency order. An empty or unknown key fails.
+
+Full and single-app deploys share a queue for each Git ref or pull request because they update the same subscriptions and recipe. GitHub allows up to 100 pending jobs per queue.
+
+Each app needs its own deployment authority. The stored recipe, including card mappings and metadata, must fit in 256 KiB.
+
 ### Deploy a Worker locally with approval
 
 Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If the Worker has assets and needs approval, keep the command open during review.
@@ -148,7 +208,7 @@ Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3
 ### Recover a deploy
 
 - If a key fails validation, check its source and preview policy. After a store change, `kitshn redeploy web-prod` refreshes the values. A GitHub parameter can require another workflow dispatch.
-- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` only for Compose history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
+- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` for Compose or supervised service history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
 - To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 - For a Site, check **Releases** after activation. A route can still await verification. If cleanup fails, keep the new Site active and retry the printed `release.activate` command with the same identity. Finish cleanup before another release.
 - Before you [move a Worker or Compose app to a site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.
@@ -725,7 +785,13 @@ Test Access login and logout, outgoing hooks, Turnstile, op buttons, Asks and We
 
 ### Define Actions in a recipe
 
-A `compose` app takes `actions`. For a card that the recipe does not deploy, such as a machine, use `cardActions`:
+Both `compose` and `service` apps take `actions`. A supervised service runs host commands in its working directory by default. Each command shares `KITSHN_DATA_DIR` and `KITSHN_LOG_DIR`. Declare the Action’s own `secrets` to read stores. The service environment stays private to its process.
+
+Supervised Actions require daemon protocol 4.7 or later. Update the daemon if a tick reports `skipped:update-daemon`. To use another directory, set `cwd` in the Action definition. Callers cannot override the directory.
+
+A queued or running command on a supervised service blocks a second manual run of the same Action. A tick skips an active manual run. With `replace`, a tick can stop an earlier scheduled run and wait for its exit.
+
+For a card that the recipe does not deploy, such as a machine, use `cardActions`:
 
 ```ts
 import { action, cardActions, defineApps } from "kitshn";

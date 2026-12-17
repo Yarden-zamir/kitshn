@@ -68,7 +68,14 @@ import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { commit, spendApproval, recordApprovalGrants } from "./op.ts";
-import { recipeByCard, recipeByRepo, recipeByRepoId, saveRecipe, RECIPE_KIND } from "./recipes.ts";
+import {
+  checkRecipeSize,
+  recipeByCard,
+  recipeByRepo,
+  recipeByRepoId,
+  saveRecipe,
+  RECIPE_KIND,
+} from "./recipes.ts";
 import { cardRooms, defaultWires, resolveSuggest, wireGrant, writeRoom, writeWires } from "./suggest.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
@@ -100,6 +107,7 @@ import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
+  DeployAppKey,
   deriveAppCardId,
   findCardByRepoKey,
   matchingPlaces,
@@ -122,8 +130,6 @@ const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
 );
 const PrNumber = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(9_999_999));
-/** The key of one app of a repo, as `AppKey` of the kitshn recipe (packages/kitshn/src/v3/recipe.ts). */
-const AppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/));
 
 const encodeJson = (value: unknown): ArrayBuffer => {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -452,8 +458,6 @@ export interface DeployPluginConfig {
   };
 }
 
-/** A stored recipe holds at most this much JSON. */
-const RECIPE_MAX_BYTES = 256 * 1024;
 const EnvSummary = Schema.Array(
   Schema.Struct({
     key: Schema.String,
@@ -560,12 +564,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         description:
           "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
-          key: AppKey,
+          key: DeployAppKey,
           /**
            * The workload driver of the app: a Compose project on a machine, a Worker on the edge, or a site, on the
            * edge or, with `runsOn`, on a machine.
            */
-          driver: Schema.Literals(["compose", "cf-worker", "site"]),
+          driver: Schema.Literals(["compose", "cf-worker", "site", "service"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           /** The machines that may run a new card (`RunOnTarget`), always among Deploy machines (K-610). */
@@ -713,7 +717,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
           const onEdge =
             input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
-          const what = { "cf-worker": "Worker app", site: "site", compose: "Compose app" }[input.driver];
+          const what = {
+            "cf-worker": "Worker app",
+            site: "site",
+            compose: "Compose app",
+            service: "supervised service",
+          }[input.driver];
           const where = onEdge
             ? ""
             : ` on a machine of ${DEPLOY_SET_NAME}${runsOn === undefined ? "" : ` for runsOn ${JSON.stringify(runsOn)}`}`;
@@ -1568,10 +1577,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           source: RecipeSnapshot.fields.source,
           inputs: RecipeSnapshot.fields.inputs,
           apps: RecipeSnapshot.fields.apps,
-          cards: Schema.Record(Schema.String, CardIdSchema).check(
-            Schema.isMinProperties(1),
-            Schema.isMaxProperties(10),
-          ),
+          cards: Schema.Record(Schema.String, CardIdSchema).check(Schema.isMinProperties(1)),
           params: Schema.optionalKey(
             Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Z0-9_]{1,64}$/))).check(
               Schema.isMaxLength(100),
@@ -1580,8 +1586,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
         level: "control",
-        requires: (input) =>
-          Object.values(input.cards).map((cardId) => ({ ...cardTarget(cardId), level: "control" as const })),
+        requires: (input) => {
+          checkRecipeSize(input);
+          return [...new Set(Object.values(input.cards))].map((cardId) => ({
+            ...cardTarget(cardId),
+            level: "control" as const,
+          }));
+        },
         async run(context, input) {
           // A preview runs code of a pull request, so it never replaces what production declares.
           if (context.caller.preview)
@@ -1596,15 +1607,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "invalid",
               `The recipe has issues: ${issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
             );
-          if (new TextEncoder().encode(JSON.stringify(input)).byteLength > RECIPE_MAX_BYTES)
-            throw new PluginError("invalid", `A stored recipe holds at most ${RECIPE_MAX_BYTES} bytes.`);
-          const replaced = recipeByRepoId(sql, repoId) !== null;
-          saveRecipe(sql, repoId, repo, {
+          const stored = saveRecipe(storage, repoId, repo, {
             ...input,
             apps: withoutSubscriptions(input.apps),
             at: context.now,
           });
-          return { repoId, replaced };
+          return { repoId, replaced: stored.previous !== null };
         },
       }),
       recipe_read: callOp({

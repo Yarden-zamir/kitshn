@@ -203,7 +203,28 @@ export function evaluatePreviewTrust(
   };
 }
 
+const NumericId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/));
+const RepositoryTrust = Schema.Struct({
+  ownerId: NumericId,
+  repoId: NumericId,
+  repository: Schema.String.check(Schema.isPattern(/^[a-z0-9_-]+\/[a-z0-9_.-]+$/)),
+  ref: Schema.String.check(Schema.isPattern(/^refs\/heads\/[^*\s]+$/)),
+  environment: Schema.String.check(Schema.isPattern(/^\S(.*\S)?$/)),
+});
+const decodeRepositories = Schema.decodeUnknownOption(Schema.Array(RepositoryTrust), {
+  onExcessProperty: "error",
+});
+export function deployRepositories(raw?: string): readonly (typeof RepositoryTrust.Type)[] {
+  if (!raw) return [];
+  try {
+    return Option.getOrElse(decodeRepositories(JSON.parse(raw)), () => []);
+  } catch {
+    return [];
+  }
+}
+
 export interface GithubVerifyConfig {
+  readonly repositories?: readonly (typeof RepositoryTrust.Type)[];
   /** The `aud` values that a workflow may ask for: the kitshn origin, and the old one during a host move (K-1209). */
   readonly audiences: readonly string[];
   /** K-811: the GitHub ids of the owner accounts whose repos kitshn trusts. */
@@ -240,7 +261,8 @@ function pullNumber(ref: string): number | null {
 export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
   verifyRun(request: Request): Promise<RunVerdict>;
 } {
-  if (config.ownerIds.length === 0) throw new Error("github needs at least one trusted owner id (K-811).");
+  if (config.ownerIds.length === 0 && !config.repositories?.length)
+    throw new Error("github needs a trusted owner or repository (K-811).");
   // One key set per verifier, so its key cache lives as long as the Worker isolate.
   const keys = config.keys ?? createRemoteJWKSet(new URL(`${GITHUB_ISSUER}/.well-known/jwks`));
 
@@ -257,7 +279,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       return { verdict: "invalid", reason: error instanceof Error ? error.message : String(error) };
     }
     const text = (name: string) => (typeof payload[name] === "string" ? payload[name] : "");
-    const run: RunClaims = {
+    const claims: RunClaims = {
       repo: text("repository").toLowerCase(),
       repoId: text("repository_id"),
       owner: text("repository_owner"),
@@ -273,15 +295,37 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       // The Worker knows no `repo` card, so it uses the default trusted refs; the kernel applies the card's own.
       preview: runIsPreview(text("event_name"), text("ref")),
     };
-    if (!run.repo || !run.repoId || !run.ownerId || !run.actor || !run.eventName || !run.runId)
+    if (
+      !claims.repo ||
+      !claims.repoId ||
+      !claims.ownerId ||
+      !claims.actor ||
+      !claims.eventName ||
+      !claims.runId
+    )
       return { verdict: "invalid", reason: "The token lacks a repository, owner, actor, event or run." };
-    if (!config.ownerIds.includes(run.ownerId))
-      return { verdict: "invalid", reason: `kitshn does not trust the owner of ${run.repo} (K-811).` };
+    const scoped =
+      PRODUCTION_EVENTS.has(claims.eventName) &&
+      config.repositories?.some(
+        (entry) =>
+          entry.ownerId === claims.ownerId &&
+          entry.repoId === claims.repoId &&
+          entry.repository === claims.repo &&
+          entry.ref === claims.ref &&
+          entry.environment === text("environment"),
+      );
+    const run = scoped ? { ...claims, preview: false } : claims;
+    if (!config.ownerIds.includes(run.ownerId) && !scoped)
+      return {
+        verdict: "invalid",
+        reason: `kitshn does not trust the owner or deployment of ${run.repo} (K-811).`,
+      };
     const identity: VerifiedIdentity = {
       verifier: "repo",
       externalId: run.repo,
       passkeyApp: false,
       preview: run.preview,
+      ...(scoped ? { oidcScopedRef: run.ref } : {}),
       oidcPr: run.pr,
       oidcHeadRef: run.headRef || null,
       oidcRepoId: run.repoId,

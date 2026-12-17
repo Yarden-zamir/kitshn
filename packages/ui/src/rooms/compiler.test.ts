@@ -34,10 +34,11 @@ interface CompilerEvent {
 }
 
 describe("React Compiler", () => {
-  it("compiles hot UI components without bailouts", async () => {
-    const uiRoot = resolve(import.meta.dirname, "../..");
-    const bailouts: string[] = [];
-    for (const rel of HOT_FILES) {
+  it.each(HOT_FILES)(
+    "compiles %s without bailouts",
+    async (rel) => {
+      const uiRoot = resolve(import.meta.dirname, "../..");
+      const bailouts: string[] = [];
       const file = resolve(uiRoot, rel);
       const events: CompilerEvent[] = [];
       await transformAsync(readFileSync(file, "utf8"), {
@@ -68,7 +69,8 @@ describe("React Compiler", () => {
         events.some((event) => event.kind === "CompileSuccess"),
         `${rel} should have at least one compiled function`,
       ).toBe(true);
-    }
-    expect(bailouts).toEqual([]);
-  }, 30_000);
+      expect(bailouts).toEqual([]);
+    },
+    30_000,
+  );
 });

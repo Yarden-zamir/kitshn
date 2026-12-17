@@ -65,7 +65,10 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.6.0";
+export const V3_PROTOCOL = "4.7.0";
+
+// Older decoders discard supervised and run the command in the daemon home.
+export const speaksServiceActions = (protocol: string) => atLeast(protocol, 4, 7);
 /** A compact sample, independent of the plugin catalog and policy lease. */
 export const speaksTunnel = (protocol: string) => atLeast(protocol, 4, 5);
 
@@ -222,6 +225,28 @@ export const CardGrants = Schema.Struct({
   hostAccess: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(COMPOSE_HOST_ACCESS_MAX))),
   siteRoute: Schema.optionalKey(Schema.Boolean),
   tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
+  gatewayRoutes: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        cardId: CardId,
+        placeId: CardId,
+        routes: Schema.Array(
+          Schema.Union([
+            Schema.Struct({
+              kind: Schema.Literal("http"),
+              hostname: Text,
+              protocols: Schema.Array(Schema.Literals(["http", "https"])),
+              pathPrefix: Schema.optionalKey(Text),
+              stripPrefix: Schema.optionalKey(Schema.Boolean),
+              streaming: Schema.optionalKey(Schema.Boolean),
+            }),
+            Schema.Struct({ kind: Schema.Literal("tcp"), port: Schema.Int }),
+          ]),
+        ),
+        offlineUntil: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      }),
+    ),
+  ),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
   activeSite: Schema.optionalKey(
     Schema.Struct({
@@ -490,6 +515,7 @@ export const JobSpec = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("run"), ...ProcessSpec }),
   Schema.Struct({
     kind: Schema.Literal("action"),
+    supervised: Schema.optionalKey(Schema.Boolean),
     cardId: CardId,
     service: Schema.NullOr(Text),
     /** The `timeoutMs` of the Action: the job-shim stops the program after it. */

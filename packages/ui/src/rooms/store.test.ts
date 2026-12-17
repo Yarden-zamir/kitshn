@@ -287,7 +287,8 @@ describe("useRooms", () => {
     let changeId = "";
     vi.spyOn(source, "call").mockImplementationOnce(async (name, input, options) => {
       const result = await origCall(name, input, options);
-      if (result.ok && "changeId" in result.data) changeId = result.data.changeId;
+      if (result.ok && "changeId" in result.data && result.data.changeId !== null)
+        changeId = result.data.changeId;
       return result;
     });
 

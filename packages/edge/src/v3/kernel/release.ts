@@ -66,7 +66,7 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import { commit, gateDeployEnsure, PAUSED_MESSAGE, pauseModeOf, spendApproval } from "./op.ts";
-import { deriveAppCardId, matchingPlaces } from "./placement.ts";
+import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
   siteIngress,
   routeEvidence,
@@ -78,7 +78,7 @@ import {
 
 const File = SiteArtifactFileSchema;
 const Manifest = Schema.Struct({
-  key: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/)),
+  key: DeployAppKey,
   move: Schema.Boolean,
   commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{7,40}$/))),
   files: Schema.Array(File).check(Schema.isMinLength(1)),

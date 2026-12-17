@@ -54,10 +54,11 @@ import { ReachTable, serveLinks } from "./link.ts";
 import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
 import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
+import { configuredGateway } from "./gateway.ts";
 import { appSocketFolder } from "./apphost.ts";
 import { recoverReleases, setComposeContainment } from "./plugins/compose-release.ts";
 import { sitePlugin } from "./plugins/site.ts";
-import { servicePlugin } from "./plugins/service.ts";
+import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { dropDrainer } from "./drops.ts";
@@ -514,6 +515,16 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);
   const runner = options.runner ?? bunRunner;
   const grants = new GrantTable();
+  const placeId = identity.machineId as CardId;
+  const gateway = configuredGateway(
+    process.env["KITSHN_GATEWAY_CONFIG"],
+    placeId,
+    data,
+    () => grants.policyTime(),
+    (id) => host.localService(id),
+    log,
+  );
+
   const lanDoors = new LanDoors({
     allows: (id, port) => grants.get(id)?.lanPort === port,
     localService: (cardId) => host.localService(cardId),
@@ -533,7 +544,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   const listen = options.sessionListen ?? (await sessionListen(data));
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
-  const placeId = identity.machineId as CardId;
   const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
   const metrics = new Metrics({
@@ -549,7 +559,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   // One startup sweep of leftover `.part` files: beams and offline drops wait for it before they write their own.
   const swept = sweepStaleParts(inbox).catch(() => 0);
   const drops = dropDrainer({ identity, inbox, swept, notify, log });
-  const service = servicePlugin({ data, access, log });
+  const service = servicePlugin({ data, access, log, onPublished: () => host.refreshExposures() });
   const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const host = new PluginHost([
     composePlugin({
@@ -620,6 +630,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
     home: homedir(),
     projectOf: (cardId) => activeProjectOf(data, cardId),
+    serviceContext: (cardId) => serviceActionContext(data, cardId),
   });
   sessions.listen(listen);
 
@@ -914,6 +925,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   );
   writeFileSync(gateFile, String(gate.port), { mode: 0o600 });
   policy = new MachinePolicy({
+    gateway,
     grants,
     reach,
     access,
@@ -992,7 +1004,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             : metrics.composeStats(target.cardId, windowMs, maxPoints),
         health: () => metrics.health.snapshot(),
       },
-      exec: execPort(jobs, sessions, { home: homedir() }),
+      exec: execPort(jobs, sessions, {
+        home: homedir(),
+        serviceContext: (cardId) => serviceActionContext(data, cardId),
+      }),
       health,
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
       sessionProblem: () => problems.session,
@@ -1036,6 +1051,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   );
   return async () => {
     stopping.abort();
+    gateway?.stop();
     current?.close();
     clearInterval(probe);
     clearInterval(factsTimer);

@@ -71,6 +71,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "room.move",
   "room.rename",
   "room.turn_into_room",
+  "routes.configure",
   "secrets.delete",
   "secrets.set",
   "site.configure",
