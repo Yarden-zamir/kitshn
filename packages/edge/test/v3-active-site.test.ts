@@ -2729,6 +2729,35 @@ describe("an Active Site op button", () => {
       expect(await (await submit("blue")).json()).toEqual(expected);
       expect(await targetKey(target, "status")).toBe("amber");
     }
+    // A longer approval installs a Wire. The original handle can still continue exactly once.
+    handle = await prepare();
+    const grant = (await (await submit("green")).json()) as { askId: string };
+    const original = handle;
+    handle = await prepare();
+    expect(await (await submit("green")).json()).toEqual(grant);
+    const duplicate = handle;
+    handle = original;
+    expect(
+      (
+        await op("ask.answer", {
+          askId: grant.askId,
+          answer: "approve",
+          duration: "1h",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).ok,
+    ).toBe(true);
+    expect(await check(emails.bob)).toMatchObject({ status: "approved", askId: grant.askId });
+    await Promise.all([submit("green"), submit("green")]);
+    expect(await check(emails.bob)).toEqual({ status: "completed", approved: true, askId: grant.askId });
+    handle = duplicate;
+    expect(await (await submit("green")).json()).toEqual({
+      status: "unknown",
+      approved: true,
+      askId: grant.askId,
+    });
+    expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 2 });
   });
 
   it("reopens an interrupted button claim and follows its Job without dispatching twice", async () => {

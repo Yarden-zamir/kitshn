@@ -1253,7 +1253,28 @@ export function gate(
   const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
-    if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval changed.");
+    if (caller.siteAction?.approval) {
+      // A longer approval installs a Wire. The graph already authorizes this call outright.
+      // Consume only its original Ask so two handles sharing it cannot both continue.
+      const approval = unusedApproval(
+        storage.sql,
+        { caller: caller.memberId, op: call.op, argsHash: call.hash },
+        now,
+      );
+      if (
+        !approval ||
+        approval.id !== caller.siteAction.approval ||
+        !decodeSpec(approval.spec).answer?.grants?.length
+      )
+        throw new OpFailure("refused", "The button approval changed.");
+      const { action } = caller.siteAction;
+      storage.transactionSync(() => {
+        markUsed(storage.sql, approval.id as AskId, now);
+        action.started(approval.id);
+      });
+      // Dispatch must still require the Wire if the graph changes before a Job starts.
+      return { kind: "run", approval: null };
+    }
     caller.siteAction?.action.started();
     return { kind: "run", approval: null };
   }
