@@ -631,6 +631,72 @@ site({
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
+### React, Vite and TypeScript
+
+Start with the [notes board](https://github.com/Yarden-zamir/kitshn/blob/main/examples/active-sites/react-board/README.md) or add the same kitshn release package you use for recipes to a Vite app. React is an optional peer. Plain TypeScript needs only `kitshn/site`.
+
+```sh
+pnpm add https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn.tgz
+pnpm exec kitshn types --sites
+```
+
+Review the recipe first. `--sites` runs it and adds `KitshnSites` to `kitshn-env.d.ts`. Include that file in your app's TypeScript project. Run the command again after editing the recipe. Use Node 22.16 or later for SQLite column names. Plain `kitshn types` replaces the file with recipe declarations only.
+
+For a recipe that exports `defineApps({ board })`, with `live: true` and a `notes` collection shaped as `{ text: string }`, create one client outside React.
+
+```tsx
+import type { KitshnSites } from "kitshn";
+import { createSite } from "kitshn/site";
+import { createHooks } from "kitshn/react";
+
+const site = createSite<KitshnSites["board"]>();
+const { useCollection, useMe, useMutation } = createHooks(site);
+
+function Notes() {
+  const me = useMe();
+  const page = useCollection("notes", { limit: 10 });
+  const add = useMutation(site.collection("notes").add);
+  const error = me.error ?? page.error ?? add.error;
+  if (error) return <p role="alert">{error.message}</p>;
+  if (!page.data) return <p>Loading notes…</p>;
+  return <>
+    {page.data.rows.map(row => <p key={row.id}>{row.data.text}</p>)}
+    {me.data?.canUse && <button disabled={add.loading}
+      onClick={() => void add.mutate({ text: "Back at six" }).catch(() => {})}>
+      Leave a note
+    </button>}
+  </>;
+}
+```
+
+Use `{ live: false }` in `createSite` when the recipe omits live updates. The client reads from its own origin and loads `/_kitshn/sdk.js` there for writes and live events. Vite needs no external module rule. The Site checks every request against Wires, even when a button is visible.
+
+- Reads return `data`, `loading`, `error` and `refresh()`. Pass `page.data.cursor` to the next `useCollection` call through component state. A null cursor ends the list. Use `useRow(name, id)` for one row.
+- Use `useKv(key, "me")` for personal values, `useKv(key)` for shared keys, `useSiteState()` for the shared document and `usePresence()` for live visitors.
+- `useQuery(name, params)` checks declared parameters. Omit `:me` and pass `{}` for a query with no client parameters. Give computed columns simple SQL aliases for typed names. SQLite values can be strings, numbers or null. Collection shapes type reads and writes. Collections without shapes accept JSON objects.
+- `useHook(name)` and `useOp(name)` return a mutation with `mutate(input)`. Hooks take JSON. Op inputs expose the keys the browser can set. Recipe inbound targets suggest known KV keys. Other keys remain valid.
+- Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. A mutation rejects on error. Check uncertain outcomes before repeating a write.
+
+### TanStack Query
+
+With an existing React Query v5 client, install `@tanstack/react-query` 5.108.7 or later in v5. Use the same `site` instance and connect once for the lifetime of the app's `queryClient`.
+
+```tsx
+import { createQueries } from "kitshn/tanstack";
+import { useMutation, useQuery } from "@tanstack/react-query";
+
+const api = createQueries(site);
+const disconnect = api.connect(queryClient);
+
+function useNotes() {
+  const page = useQuery(api.collection("notes", { limit: 10 }));
+  const add = useMutation(api.add("notes"));
+  return { page, add };
+}
+```
+
+Call `disconnect()` when disposing of that client. Query factories also cover `me`, `row`, `kv`, `state` and `query`. Use `api.hook(name)` and `api.op(name)` with `useMutation`. Live events invalidate matching reads. Account changes reset Site queries and remove Site mutations from the cache. Keep the `["kitshn", "site"]` key prefix out of persistence and use a principal key for forms that hold mutation results.
+
 ### Save a draft without racing a delete
 
 Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Changing the signed-in account or leaf invalidates the handle.
@@ -785,6 +851,14 @@ Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` wi
 ```sh
 kitshn try --port 8787
 ```
+
+For hot updates, run `pnpm exec vite --host 127.0.0.1 --strictPort` in the app folder. In a second terminal run the following command and open `http://127.0.0.1:8787`.
+
+```sh
+pnpm exec kitshn try --upstream http://127.0.0.1:5173 --port 8787
+```
+
+Kitshn skips the Site build, serves `/_kitshn/*` locally and forwards other HTTP requests and WebSocket upgrades to Vite. The upstream must be a local HTTP origin on a separate port. Restart the preview after changing the recipe. Stop Vite separately.
 
 The default test Member has `use`. To check another permission, stop the preview and set `KITSHN_TRY_AS` when you start it again.
 

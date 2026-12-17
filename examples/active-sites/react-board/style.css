@@ -1,0 +1,105 @@
+:root {
+  font:
+    112.5%/1.5 "Bricolage Grotesque",
+    system-ui,
+    sans-serif;
+  --paper: #fbfbf9;
+  --surface: #fff;
+  --ink: #19191b;
+  --dot: #19191b18;
+  --edge: #19191b;
+  --shadow: 2px 2px #19191b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #141417;
+    --surface: #1e1e23;
+    --ink: #f4f4ef;
+    --edge: #76767f;
+    --dot: #ffffff14;
+    --shadow: 2px 2px #070709;
+  }
+}
+body {
+  color: var(--ink);
+  background: radial-gradient(var(--dot) 1px, transparent 1.2px) 0 0 / 18px 18px var(--paper);
+}
+main {
+  margin: 8vh auto;
+  max-width: 32rem;
+  padding: 0 0.75rem;
+}
+header,
+form,
+nav {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  justify-content: space-between;
+}
+h1 {
+  font-size: clamp(1.8rem, 7vw, 2.5rem);
+  letter-spacing: -0.04em;
+  font-weight: 800;
+}
+span {
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  padding: 0.2rem 0.55rem;
+  background: #c4b5fd;
+  color: #19191b;
+  border: 1.5px solid #19191b;
+  border-radius: 4px;
+}
+button,
+input,
+article {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  padding: 0.6rem 0.8rem;
+  border: 1.5px solid var(--edge);
+  border-radius: 5px;
+}
+input {
+  flex: 1;
+  min-width: 0;
+}
+button,
+article {
+  box-shadow: var(--shadow);
+}
+button {
+  font-weight: 700;
+  cursor: pointer;
+}
+form button {
+  background: #ffd23f;
+  color: #19191b;
+  border-color: #19191b;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+button:enabled:hover {
+  transform: translate(-1px, -1px);
+}
+button:enabled:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+:focus-visible {
+  outline: 3px solid #9b7420;
+  outline-offset: 3px;
+}
+section {
+  margin: 1.4rem 0;
+}
+article {
+  margin-top: 0.6rem;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
