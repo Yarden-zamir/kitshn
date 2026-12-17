@@ -1,5 +1,6 @@
 // Undo patches (K-1502). Every kernel write goes through a Writer, which records the state of each row before
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
+import { moveProblem } from "./workload-placement.ts";
 import {
   cardTarget,
   childrenOf,
@@ -541,6 +542,13 @@ export function undoProblem(
   rulesFor: (key: CapabilityKey) => CapabilityRules,
 ): string | null {
   for (const entry of patch) {
+    if (entry.table === "cards" && entry.before !== null) {
+      const card = store.getCard(sql, entry.id);
+      if (card && card.placeId !== entry.before.placeId) {
+        const problem = moveProblem(sql, card, entry.before.placeId);
+        if (problem) return problem;
+      }
+    }
     const remove =
       entry.table === "cards" && entry.before === null
         ? entry.id

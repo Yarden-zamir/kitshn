@@ -1926,6 +1926,9 @@ export class ConnectBridge {
     };
     const sql = this.ctx.storage.sql;
     const { grant, ended } = this.ctx.storage.transactionSync(() => {
+      // Preparing the Pass yielded. A first placement could have changed before the Job pinned it.
+      if (name === "compose.deploy_bundle" && store.getCard(sql, cardId)?.placeId !== placeId)
+        throw new PluginError("refused", "The configured place changed. Retry the deploy.");
       store.putJob(sql, job);
       if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(

@@ -382,7 +382,7 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       }
       break;
     case "card.set_place":
-      if (parts.length === 3) return ["Moved ", cardPart(parts[1]!), " to ", cardPart(parts[2]!)];
+      if (parts.length === 3) return ["Set place of ", cardPart(parts[1]!), " to ", cardPart(parts[2]!)];
       break;
     case "place.set_ingress":
       if (parts.length === 3) return ["Set ingress of ", cardPart(parts[1]!), ` to ${parts[2]}`];

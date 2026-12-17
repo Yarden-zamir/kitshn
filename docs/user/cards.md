@@ -149,7 +149,9 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 ## Places on the map
 
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
-- **Change place** in the Workload section moves a workload to another place that runs its driver (`card.set_place`): a `site` moves between `place-edge` and any machine, a Compose app between machines. The panel asks first: the workload stops serving at its old place now, and the new place serves it after its next deploy there. Undo moves it back. A site that holds Active Site data stays where it runs: kitshn refuses to move it either way until its data is copied out and removed.
+- **Configured place** shows where Kitshn directs the Card. For Compose and Sites, **Last deployment** shows the recorded destination when known. A deployment record cannot confirm that the app still serves requests.
+- Use **Change place** before deployment. Changing place cannot transfer a release or its data. For a deployed app, deploy a separate Card on the destination and verify it before switching traffic. Keep the original available until then.
+- If the configured place differs from the recorded deployment, check that the release is still there. Use **Restore place** to direct the Card back. Undo also checks the current deployment. Active Site data stays on its original place.
 - A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after the Owner approves on `/ask` (see [Move an app to a site](places.md#move-an-app-to-a-site)).
 - A machine card has an ingress control: `Tunnel` (the default, through Cloudflare) or `LAN` (`place.set_ingress`).
 - A card on a `LAN` machine that `everyone` can view shows a `LAN · Everyone` badge with its `lanPort` in its panel, and a `LAN` pill on its tile: that port is open to the network of the machine. Lockdown closes it.

@@ -1,4 +1,5 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
+import { placements } from "./workload-placement.ts";
 import {
   KITSHN_ROOM_ID,
   type CardHealth,
@@ -50,6 +51,7 @@ export interface V3State {
   /** Available to map viewers without disclosing provider inventory. */
   readonly siteStorageBound?: boolean;
   readonly reservedSites: readonly CardId[];
+  readonly placements: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<
     Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
   >;
@@ -355,6 +357,14 @@ export function readState(
     siteMeta: cachedMetas(sql, cards, now),
     reservedSites: shownCards.filter((card) => reserved.has(card.id)).map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards),
+    placements: Object.fromEntries(
+      [...placements(sql, shownCards)].map(([id, placement]) => [
+        id,
+        placement.lastDeploy && !cards.some((card) => card.id === placement.lastDeploy)
+          ? { ...placement, lastDeploy: null }
+          : placement,
+      ]),
+    ),
     ...recipeMap(
       sql,
       cards,

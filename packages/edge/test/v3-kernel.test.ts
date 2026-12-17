@@ -1,3 +1,4 @@
+import { recordDeployment } from "../src/v3/kernel/workload-placement.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { editRegistry, structuredEdit } from "./structured-edit.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
@@ -100,7 +101,7 @@ import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
-import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
+import { claimedHostnames, daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { seesCard } from "../src/v3/kernel/stats.ts";
 import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
 import { sqlCfObjectStore } from "../src/v3/reconcile/client.ts";
@@ -1927,6 +1928,124 @@ describe("workloads by place", () => {
 });
 
 describe("card.set_place", () => {
+  it("keeps release evidence after job expiry and refuses a preview refresh on a different machine", async () => {
+    const object = await seed();
+    const input = { cardId: "parent", pr: 42, hostname: "parent-pr-42.example.com" };
+    const preview = () =>
+      op(object, { ...people.ci, preview: true, oidcPr: 42 }, "deploy.preview_ensure", input);
+    const cardId = "parent-pr-42";
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        legacyCard({ id: "parent", kind: "compose-app", placeId: "first", roomId: "team", body: {} }),
+      );
+    });
+    const created = await preview();
+    expect(created.body.ok, JSON.stringify(created.body)).toBe(true);
+    await inDb(object, (sql) => {
+      recordDeployment(sql, {
+        id: "ship",
+        cardId,
+        placeId: "first",
+        caller: "ana",
+        kind: "deploy",
+        state: "succeeded",
+        createdAt: 1,
+        progress: null,
+        summary: null,
+      });
+      putCard(sql, { ...getCard(sql, "parent")!, placeId: "second" });
+    });
+    const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
+    expect(state.placements[cardId]).toEqual({ deployed: true, busy: false, lastDeploy: "first" });
+    expect((await preview()).body.error?.message).toContain("cannot transfer");
+    expect(await inDb(object, (sql) => getCard(sql, cardId)?.placeId)).toBe("first");
+  });
+
+  it("protects recorded releases even without a recent Job", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        legacyCard({
+          id: "reader",
+          kind: "compose-app",
+          placeId: "first",
+          roomId: "team",
+          body: { deploy: { activeRelease: "v1" } },
+        }),
+      );
+      putCard(sql, legacyCard({ id: "docs", kind: "site", placeId: null, roomId: "team", body: {} }));
+      sql.exec(
+        "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES ('rev','docs','ana','req','{}','confirmed',1,?)",
+        JSON.stringify({ placeId: "place-edge" }),
+      );
+      sql.exec("INSERT INTO site_heads(card_id,revision) VALUES ('docs','rev')");
+    });
+    for (const cardId of ["reader", "docs", "app"]) {
+      const before = await inDb(object, (sql) => getCard(sql, cardId));
+      expect(
+        (await op(object, "ana", "card.set_place", { cardId, placeId: "second" })).body.error?.message,
+      ).toContain("cannot transfer");
+      expect(await inDb(object, (sql) => getCard(sql, cardId))).toEqual(before);
+    }
+  });
+
+  it("protects deployed Compose through Undo and permits repair and placement after teardown", async () => {
+    const object = await seed();
+    const cardId = "reader";
+    const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
+    const read = () => inDb(object, (sql) => getCard(sql, cardId));
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second", "third"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        legacyCard({ id: cardId, kind: "compose-app", placeId: "first", roomId: "team", body: {} }),
+      );
+    });
+    const initial = await move("second");
+    expect(initial.body.ok).toBe(true);
+    const job: Job = {
+      id: "ship",
+      placeId: "second",
+      cardId,
+      kind: "deploy",
+      caller: "ana",
+      state: "running",
+      progress: null,
+      summary: null,
+      createdAt: Date.now(),
+    };
+    await inDb(object, (sql) => putJob(sql, job));
+    expect((await move("third")).body.error?.message).toContain("Wait");
+    await inDb(object, (sql) => putJob(sql, { ...job, state: "succeeded" }));
+    const before = await read();
+    expect((await move("third")).body.error?.message).toContain("deploy");
+    expect((await op(object, "ana", "change.undo", { changeId: initial.body.data?.changeId })).body.ok).toBe(
+      false,
+    );
+    expect(await read()).toEqual(before);
+    expect((await move("second")).body.ok).toBe(true);
+    await inDb(object, (sql) => putCard(sql, { ...before!, placeId: "first" }));
+    expect((await move("third")).body.ok).toBe(false);
+    expect((await move("second")).body.ok).toBe(true);
+    expect((await read())?.placeId).toBe("second");
+    await inDb(object, (sql) =>
+      putJob(sql, {
+        ...job,
+        id: "remove",
+        kind: "teardown",
+        state: "succeeded",
+        createdAt: job.createdAt + 1,
+      }),
+    );
+    expect((await move("third")).body.ok).toBe(true);
+  });
   it("moves a site between place-edge and a machine, never a Worker to a machine, and never a site that holds data", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -2822,6 +2941,19 @@ describe("alarm after an op that asks for the reconciler", () => {
     await until(async () => (await alarmAt(object)) === endsAt);
     return { object, endsAt };
   }
+
+  it("card.set_place preserves the reported tunnel even without a deployment record", async () => {
+    const { object } = await timedMap();
+    await inDb(object, (sql) =>
+      putCard(sql, legacyCard({ id: "other", kind: "place", placeId: null, roomId: "team", body: {} })),
+    );
+    const routes = () => inDb(object, (sql) => daemonTunnels(sql, loadGraph(sql)));
+    const before = await routes();
+    expect(before.some((route) => route.cardId === "shop" && route.placeId === "box")).toBe(true);
+    const result = await op(object, "ana", "card.set_place", { cardId: "shop", placeId: "other" });
+    expect(result.body.error?.message).toContain("tunnel");
+    expect(await routes()).toEqual(before);
+  });
 
   /** Runs an op as `/op` does and reads the alarm right after it, before the alarm can run. */
   const opThenAlarm = (object: string, name: string, input: unknown) =>
@@ -3949,6 +4081,7 @@ describe("demo seed and /api/state", () => {
         "admin",
         "pauseMode",
         "pendingAsksCount",
+        "placements",
         "recipeCards",
         "recipeNeeds",
         "rooms",

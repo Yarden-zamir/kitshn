@@ -17,9 +17,9 @@ const setup = {
   reload: vi.fn(async () => {}),
 };
 
-function renderCard(cardId: string) {
+function renderCard(cardId: string, snapshot = {}) {
   const run = vi.fn(async () => ({ ok: true, data: {} }));
-  const store = { run, runBatch: vi.fn(), setNotice: vi.fn() } as unknown as RoomsStore;
+  const store = { snapshot, run, runBatch: vi.fn(), setNotice: vi.fn() } as unknown as RoomsStore;
   render(
     <CardCapabilities
       card={graph.cards.get(cardId as CardId)!}
@@ -153,10 +153,37 @@ describe("card capabilities", () => {
       "Cloudflare edge",
     ]);
     await userEvent.click(menuItem("Cloudflare edge"));
-    const dialog = await screen.findByRole("dialog", { name: "Run handbook on Cloudflare edge?" });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Set Cloudflare edge as the place for handbook?",
+    });
     expect(run).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Change place" }));
     expect(run).toHaveBeenCalledWith("card.set_place", { cardId: "handbook", placeId: "place-edge" });
+  });
+
+  it("distinguishes configuration from missing deployment evidence and blocks moving a release", () => {
+    const { section } = renderCard("riffle");
+    expect(section.textContent).toContain("Configured placestudio");
+    expect(section.textContent).toContain("Last deploymentPlace unknown");
+    expect(section.textContent).toContain("cannot transfer a deployment");
+    expect(within(section).queryByText("Change place")).toBeNull();
+  });
+
+  it("offers only the recorded machine for repair", async () => {
+    const { section } = renderCard("riffle", {
+      placements: { riffle: { deployed: true, busy: false, lastDeploy: "pi" } },
+    });
+    expect(section.textContent).toContain("Last deploymentpi");
+    await userEvent.click(within(section).getByText("Restore place"));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["pi"]);
+  });
+
+  it("blocks changing a published Site", () => {
+    const { section } = renderCard("handbook", {
+      siteReleases: { handbook: { active: "rev", state: "confirmed" } },
+    });
+    expect(within(section).queryByText("Change place")).toBeNull();
+    expect(section.textContent).toContain("cannot transfer a deployment");
   });
 
   it("keeps an Active Site where it runs", () => {

@@ -170,3 +170,19 @@ export function workloadPlaceProblem(driver: unknown, placeId: string | null): s
     return `A ${driver} workload runs on a machine, not on place-edge.`;
   return null;
 }
+
+/** Evidence about a release, independent of the configured place. A successful deploy does not prove current health. */
+export interface Placement {
+  readonly lastDeploy: string | null;
+  readonly tunnelReported?: boolean;
+  readonly busy: boolean;
+  readonly deployed: boolean;
+}
+
+export function placementProblem(placement: Placement, target: string | null): string | null {
+  if (placement.busy) return "Wait for the deployment or cleanup to finish before changing place.";
+  if (placement.tunnelReported && !placement.deployed)
+    return "The machine reported a tunnel for this Card. Verify a separate Card on the destination before switching traffic.";
+  if (!placement.deployed || (target !== null && target === placement.lastDeploy)) return null;
+  return "Changing place cannot transfer a deployment. Deploy a separate Card on the new place and verify it before switching traffic.";
+}

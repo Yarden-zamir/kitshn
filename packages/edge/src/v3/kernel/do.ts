@@ -1,3 +1,4 @@
+import { recordDeployment } from "./workload-placement.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -1177,6 +1178,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected async jobDone(job: store.Job): Promise<void> {
     if (job.state !== "succeeded" || job.cardId === null) return;
     try {
+      recordDeployment(this.ctx.storage.sql, job);
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));

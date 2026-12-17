@@ -1691,7 +1691,9 @@ function CardPanel({
 }: CardPanelProps) {
   const face = cardFace(card);
   const health = healthOf(snapshot.cardHealth, card.id);
-  const status = effectiveStatus(face.status, health);
+  const lastDeploy = snapshot.placements?.[card.id]?.lastDeploy;
+  const mismatch = !!lastDeploy && lastDeploy !== card.placeId;
+  const status = mismatch ? "unknown" : effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({
     source,
@@ -1821,6 +1823,7 @@ function CardPanel({
           <Tag>{lookName(lookOf(card))}</Tag>
           {/* A machine shows its live connection in its details below. */}
           {routing && <Tag tone="warning">Checking route</Tag>}
+          {mismatch && <Tag tone="warning">Place differs from last deployment</Tag>}
           {!machine && !routing && (
             <>
               <Dot state={status} />
@@ -1829,7 +1832,12 @@ function CardPanel({
           )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
           {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
-          {host && <CardChip card={host} nav={nav} />}
+          {host && (
+            <>
+              <span className="muted">Configured place</span>
+              <CardChip card={host} nav={nav} />
+            </>
+          )}
           <span className="grow" />
           <Button size="sm" onClick={onHistory}>
             History

@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { moveProblem } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -3060,13 +3061,9 @@ function execute(
       if (!isPlaceCard(getCard(graph, placeId))) throw invalid(`Card ${placeId} is not a place.`);
       const driver = card.capabilities.workload?.config["driver"];
       if (driver === undefined) throw invalid(`Card ${cardId} has no workload to move.`);
-      // The data of an Active Site lives where the site runs (the SiteDO of place-edge, or site.db on its machine), so
-      // it never moves with the card.
-      if (card.capabilities.data !== undefined && placeId !== card.placeId)
-        throw invalid(
-          `Card ${cardId} holds data (an Active Site) that stays where it runs: copy it out (site.export on place-edge, a backup on a machine) and remove its data before it moves.`,
-        );
       checkWorkloadPlace(driver, placeId);
+      const problem = moveProblem(sql, card, placeId);
+      if (problem) throw invalid(problem);
       writer.cardRow(cardId, { ...card, placeId });
       // K-818: the host access that an owner of one machine approved never follows the card to another machine.
       const workload = card.capabilities.workload;

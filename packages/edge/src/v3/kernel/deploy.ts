@@ -5,6 +5,7 @@
 // - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
 //   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
 //   no size cap of a request applies, and an offline machine fails at once. `deploy.job_status` reads a Job's output.
+import { moveProblem } from "./workload-placement.ts";
 import {
   hasFullControl,
   DEPLOY_SET_NAME,
@@ -999,6 +1000,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             now: context.now,
             previewOf: input.cardId,
           });
+          if (existing && existing.placeId !== parent.placeId) {
+            const problem = moveProblem(sql, existing, parent.placeId);
+            if (problem) throw new PluginError("refused", problem);
+          }
           const skipped: string[] = [];
           // One transaction on a graph read inside it: the preview guard checks the graph that the writes land on.
           storage.transactionSync(() => {
