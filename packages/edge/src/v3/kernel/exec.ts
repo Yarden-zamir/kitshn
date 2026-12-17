@@ -846,7 +846,7 @@ function actionPlan(
   // The caller needs `use` on the Action's own stores too: an interactive run never borrows `grantedBy`.
   const input = {
     ...requested,
-    cwd: action.cwd ?? requested.cwd,
+    cwd: action.cwd ?? (workloadDriver(card) === "service" ? null : requested.cwd),
     secrets: [...new Set([...(action.secrets ?? []), ...requested.secrets])],
   };
   const requirements = [need(card.id, action.level, op), ...storeRequirements(graph, input.secrets)];
@@ -866,6 +866,7 @@ function actionPlan(
       kind: "action",
       cardId: card.id,
       service: action.service ?? null,
+      ...(workloadDriver(card) === "service" ? { supervised: true } : {}),
       ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
       argv: [...built.argv],
       cwd: input.cwd,
@@ -1095,6 +1096,7 @@ export async function startScheduledAction(input: {
       kind: "action",
       cardId: card.id,
       service: action.service ?? null,
+      ...(workloadDriver(card) === "service" ? { supervised: true } : {}),
       ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
       argv: [...built.argv],
       cwd: action.cwd ?? null,
@@ -1225,6 +1227,20 @@ interface LaunchInput {
   readonly onJob?: (jobId: JobId) => void;
 }
 
+/** A manual Job does not update the schedule cursor. Count it from reservation through observed exit. */
+export function activeServiceAction(sql: SqlStorage, card: Card, name: string) {
+  return (
+    workloadDriver(card) === "service" &&
+    sql
+      .exec(
+        "SELECT 1 FROM jobs WHERE card_id = ? AND kind = 'action' AND state IN ('queued','running') AND json_extract(progress, '$.action') = ? LIMIT 1",
+        card.id,
+        name,
+      )
+      .toArray().length > 0
+  );
+}
+
 /** A process: with `wait` the Worker waits for its end, with `detach` it starts with no Session, else it is a Pass. */
 function launchPlan(input: LaunchInput): Plan {
   const { sql, caller, options, runtime, placeId, now } = input;
@@ -1232,6 +1248,10 @@ function launchPlan(input: LaunchInput): Plan {
   if (options.wait === true && options.stdin)
     throw invalid("A call with wait sends no stdin: open a Session instead.");
   if (options.timeoutMs !== undefined && options.wait !== true) throw invalid("timeoutMs goes with wait.");
+  const checkOverlap = () => {
+    if (input.actionName && activeServiceAction(sql, input.card, input.actionName))
+      throw invalid("This service Action is already running.");
+  };
   const spec = input.spec as JobSpec;
   const notify = input.notify ?? notifyOf(options.notify, undefined);
   if (options.wait !== true && options.detach !== true) {
@@ -1253,7 +1273,7 @@ function launchPlan(input: LaunchInput): Plan {
       notify,
       ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       job: null,
-      check: () => {},
+      check: checkOverlap,
       extra: async () => ({}),
       now,
       runtime,
@@ -1293,6 +1313,7 @@ function launchPlan(input: LaunchInput): Plan {
     session: null,
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
+      checkOverlap();
     },
     write: (_pass, usedApproval = false) => {
       approved = usedApproval;

@@ -65,6 +65,7 @@ export interface RedeemRequest {
 }
 
 export interface SessionDeps {
+  readonly serviceContext?: (cardId: CardId) => { cwd: string; env: Record<string, string> } | null;
   readonly generation?: () => string | null;
   readonly authorized?: (id: JobId | null) => boolean;
   readonly jobs: Jobs;
@@ -95,6 +96,7 @@ export function processOf(
   home: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
   project: (cardId: CardId) => string = projectOf,
+  serviceContext?: SessionDeps["serviceContext"],
 ): JobProcess {
   if (spec.kind === "action")
     for (const name of Object.keys(spec.env)) {
@@ -128,10 +130,13 @@ export function processOf(
       maskValues,
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
     };
+  const supervised = spec.kind === "action" && spec.supervised;
+  const service = supervised ? serviceContext?.(spec.cardId) : null;
+  if (supervised && !service) throw new Error("Deploy the service before running its Actions.");
   return {
     argv: [program, ...args],
-    cwd: spec.cwd ?? home,
-    env: all,
+    cwd: spec.cwd ?? service?.cwd ?? home,
+    env: service ? { ...all, ...service.env } : all,
     stdin: spec.stdin,
     maskValues,
     ...(spec.kind === "action" && spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
@@ -259,7 +264,7 @@ class Session {
     switch (spec.kind) {
       case "run":
       case "action": {
-        const process = processOf(spec, deps.home, deps.env, deps.projectOf);
+        const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
         return processSession(this, (sink) => deps.jobs.start(jobId, process, sink), true);
       }
       case "attach": {
@@ -871,13 +876,13 @@ export async function waitFor(
 export function execPort(
   jobs: Jobs,
   sessions: SessionServer,
-  deps: Pick<SessionDeps, "home" | "env" | "projectOf">,
+  deps: Pick<SessionDeps, "home" | "env" | "projectOf" | "serviceContext">,
 ): ExecPort {
   return {
     async start(jobId, spec, wait) {
       if (spec.kind !== "run" && spec.kind !== "action")
         throw new Error(`job-start runs a process, not a ${spec.kind} Session`);
-      const process = processOf(spec, deps.home, deps.env, deps.projectOf);
+      const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
       if (wait === null) {
         await jobs.start(jobId, process);
         return {};

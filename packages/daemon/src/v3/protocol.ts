@@ -490,6 +490,7 @@ export const JobSpec = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("run"), ...ProcessSpec }),
   Schema.Struct({
     kind: Schema.Literal("action"),
+    supervised: Schema.optionalKey(Schema.Boolean),
     cardId: CardId,
     service: Schema.NullOr(Text),
     /** The `timeoutMs` of the Action: the job-shim stops the program after it. */

@@ -433,7 +433,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [
       { name: "plugin", value: "kind", about: "the plugin of the card, such as compose" },
       { name: "live", about: "follow new lines" },
-      { name: "tail", value: "n", about: "Compose history only (1 to 5000 lines, default 200)" },
+      {
+        name: "tail",
+        value: "n",
+        about: "Compose and supervised service history (1 to 5000 lines, default 200)",
+      },
       DIR,
     ],
     examples: ["kitshn logs my-app-prod", "kitshn logs my-app-prod --plugin compose --tail 50"],

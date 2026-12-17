@@ -936,6 +936,10 @@ export const service = (
   options: AppCommon &
     WithEnv & {
       readonly command: readonly [string, ...string[]];
+      /** Deploy committed files from the recipe directory over a direct Session. */
+      readonly source?: boolean;
+      readonly runsOn?: RunOn;
+      readonly actions?: { readonly [name: string]: Action };
       readonly cwd?: string;
       readonly restart?: "always" | "on-failure" | "never";
       readonly port?: number;

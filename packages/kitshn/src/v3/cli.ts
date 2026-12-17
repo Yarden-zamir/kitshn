@@ -504,7 +504,7 @@ async function deployComposeBundle(
 
 /**
  * `kitshn apply`: puts the `service` and `card-actions` apps of a local recipe (dotfiles, a home server) on a machine,
- * straight through `/op`, with no GitHub run and no bundle. Each app goes to the card that the recipe names, else to the
+ * straight through `/op`, with no GitHub run. Each app goes to the card that the recipe names, else to the
  * card of the machine whose name is the app key, which apply makes when there is none.
  */
 async function apply(
@@ -528,6 +528,10 @@ async function apply(
       io.err(`kitshn: ${key} is a ${field} app: kitshn deploy puts it on its card.`);
       continue;
     }
+    if (app.service?.runsOn !== undefined)
+      return fail(
+        "runsOn selects the machine on first deploy. Use kitshn deploy or omit runsOn for kitshn apply.",
+      );
     let cardId = app.card ?? null;
     if (cardId === null) {
       // Without `card`, the app's card is the one of this machine named by its key that apply made: a service card, or
@@ -560,9 +564,10 @@ async function apply(
     const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
       const env = await appEnv(client, app, cardId, false, params);
-      await callData(
-        client,
-        FIELD_TARGETS.service.deploy,
+      await deployService(
+        target,
+        dir,
+        app,
         serviceInput(app.service!, { cardId, key, environment: "prod", env }),
       );
       io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
@@ -607,6 +612,36 @@ function serviceInput(
   };
 }
 
+async function deployService(
+  target: remote.Remote,
+  dir: string,
+  app: App,
+  input: ReturnType<typeof serviceInput>,
+) {
+  const { client } = target;
+  const { env, secretKeys, ...settings } = input;
+  let result: unknown;
+  if (app.service?.source) {
+    const sessionKey = await newSessionKey();
+    const grant = await callData(client, "service.publish", { ...settings, key: sessionKey.thumbprint });
+    await openBundleSession(
+      target,
+      input.cardId,
+      dir,
+      grant,
+      sessionKey,
+      { values: env, secretKeys: new Set(secretKeys) },
+      "service",
+    );
+    result = { started: true };
+  } else {
+    result = await callData(client, FIELD_TARGETS.service.deploy, input);
+  }
+  if (app.actions !== undefined)
+    await callData(client, "actions.configure", { cardId: input.cardId, actions: app.actions });
+  return result;
+}
+
 /** Whether a card runs on a machine (`diagnostics.read` names its machine), not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
   const where = (await callData(client, "diagnostics.read", { cardId })) as { machine?: unknown };
@@ -624,24 +659,34 @@ async function openBundleSession(
   started: unknown,
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
-  site = false,
+  kind: "compose" | "site" | "service" = "compose",
 ) {
-  const machine =
-    typeof started === "object" && started !== null ? (started as { machine?: unknown }).machine : null;
+  const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
+  const machine = grant.placeId;
   target.io.err(`kitshn: sending ${cardId} to ${String(machine)}...`);
-  const session = await remote.openSession(
-    target,
-    remote.grantOf("deploy.start", started),
-    sessionKey,
-    await remote.sessionRoute(target),
-  );
-  const tar = spawn(
-    "tar",
-    site
-      ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
-      : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
-    { stdio: ["ignore", "pipe", "inherit"] },
-  );
+  const session = await remote.openSession(target, grant, sessionKey, await remote.sessionRoute(target));
+  const tar =
+    kind === "service"
+      ? spawn(
+          "git",
+          [
+            "archive",
+            "--format=tar.gz",
+            "HEAD",
+            "--",
+            ".",
+            ":(exclude,glob)**/.env",
+            ":(exclude,glob)**/.env.*",
+          ],
+          { cwd: folder, stdio: ["ignore", "pipe", "inherit"] },
+        )
+      : spawn(
+          "tar",
+          kind === "site"
+            ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
+            : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
+          { stdio: ["ignore", "pipe", "inherit"] },
+        );
   const tarDone = new Promise<number>((done, failed) => {
     tar.once("error", failed);
     tar.once("close", (code: number | null) => done(code ?? 1));
@@ -1095,7 +1140,7 @@ async function deployApp(
             started,
             sessionKey,
             { values: {}, secretKeys: new Set() },
-            true,
+            "site",
           );
         }
       }
@@ -1153,9 +1198,10 @@ async function deployApp(
     }
     case "service": {
       const env = await appEnv(client, app, targetCardId, preview, deployParams);
-      const status = await callData(
-        client,
-        FIELD_TARGETS.service.deploy,
+      const status = await deployService(
+        target,
+        dir,
+        app,
         serviceInput(app.service!, { cardId: targetCardId, key, environment, env }),
       );
       return done([`${app.service!.command.join(" ")}`, JSON.stringify(status)]);
@@ -1291,6 +1337,7 @@ async function saveRecipe(
  */
 function logsInput(kind: string, cardId: string, tail: number, now: number): unknown {
   if (kind === "compose") return { cardId, tail };
+  if (kind === "service") return { cardId, lines: tail };
   if (kind === "cf-app") return { cardId, text: "", from: now - 60 * 60_000, to: now };
   return { cardId };
 }
@@ -1302,7 +1349,8 @@ function printLogs(io: CliIo, data: unknown) {
   }
   if (isRecord(data) && Array.isArray(data["lines"])) {
     for (const line of data["lines"] as unknown[])
-      if (isRecord(line))
+      if (typeof line === "string") io.out(line);
+      else if (isRecord(line))
         io.out(
           `${new Date(Number(line["at"])).toISOString()} ${String(line["source"])} ${String(line["text"])}`,
         );
@@ -1893,7 +1941,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000)
           return usage("--tail takes a number from 1 to 5000.");
         const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
-        if (values.tail !== undefined && kind !== "compose") return usage(logLimitError(kind));
+        if (values.tail !== undefined && kind !== "compose" && kind !== "service")
+          return usage(logLimitError(kind));
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "share": {

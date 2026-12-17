@@ -38,6 +38,7 @@ import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
 import type { Broadcast } from "./events.ts";
 import {
+  activeServiceAction,
   actionsOf,
   requestJobStop,
   clearJobStop,
@@ -828,6 +829,7 @@ async function runOne(
   }
   if (!isCommandAction(action) || placeId === null) return null;
   if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
+  if (!busy && activeServiceAction(deps.sql, card, actionName)) return { outcome: "skipped:running" };
   if (previous !== null && busy) {
     const prevId = previous.id as JobId;
     if (

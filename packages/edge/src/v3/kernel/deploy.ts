@@ -564,7 +564,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
            * The workload driver of the app: a Compose project on a machine, a Worker on the edge, or a site, on the
            * edge or, with `runsOn`, on a machine.
            */
-          driver: Schema.Literals(["compose", "cf-worker", "site"]),
+          driver: Schema.Literals(["compose", "cf-worker", "site", "service"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           /** The machines that may run a new card (`RunOnTarget`), always among Deploy machines (K-610). */
@@ -712,7 +712,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
           const onEdge =
             input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
-          const what = { "cf-worker": "Worker app", site: "site", compose: "Compose app" }[input.driver];
+          const what = {
+            "cf-worker": "Worker app",
+            site: "site",
+            compose: "Compose app",
+            service: "supervised service",
+          }[input.driver];
           const where = onEdge
             ? ""
             : ` on a machine of ${DEPLOY_SET_NAME}${runsOn === undefined ? "" : ` for runsOn ${JSON.stringify(runsOn)}`}`;

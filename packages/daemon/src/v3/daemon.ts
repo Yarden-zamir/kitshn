@@ -57,7 +57,7 @@ import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } fro
 import { appSocketFolder } from "./apphost.ts";
 import { recoverReleases, setComposeContainment } from "./plugins/compose-release.ts";
 import { sitePlugin } from "./plugins/site.ts";
-import { servicePlugin } from "./plugins/service.ts";
+import { servicePlugin, serviceActionContext } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { dropDrainer } from "./drops.ts";
@@ -620,6 +620,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
     home: homedir(),
     projectOf: (cardId) => activeProjectOf(data, cardId),
+    serviceContext: (cardId) => serviceActionContext(data, cardId),
   });
   sessions.listen(listen);
 
@@ -992,7 +993,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             : metrics.composeStats(target.cardId, windowMs, maxPoints),
         health: () => metrics.health.snapshot(),
       },
-      exec: execPort(jobs, sessions, { home: homedir() }),
+      exec: execPort(jobs, sessions, {
+        home: homedir(),
+        serviceContext: (cardId) => serviceActionContext(data, cardId),
+      }),
       health,
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
       sessionProblem: () => problems.session,

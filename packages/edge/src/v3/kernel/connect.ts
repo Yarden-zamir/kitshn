@@ -6,7 +6,7 @@
 //    and one `update` job to the release of this Worker, so no machine is stranded (K-627, K-724).
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
-import { RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
+import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
   LEASE_MS,
   machinePolicy,
@@ -519,6 +519,9 @@ const send = (socket: WebSocket, message: WorkerMessage | LegacyWorkerMessage) =
 /** The input part that picks the target card of a machine op; the daemon decodes the rest itself. */
 const MachineTarget = Schema.Struct({ cardId: CardIdSchema });
 const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
+const decodePublish = Schema.decodeUnknownOption(machineOps["service.publish"].input, {
+  onExcessProperty: "error",
+});
 
 /** The job kinds that a `call` op of a machine plugin records, by its short name. `remove` is the teardown of a card. */
 const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
@@ -563,7 +566,7 @@ const COMPOSE_DEPLOY_OP = "compose.deploy";
  * A1: machine ops that run a command of the caller's choice on the host, so they need what `exec.run` needs on the
  * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
  */
-const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply"]);
+const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply", "service.publish"]);
 /** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
 const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
@@ -1739,6 +1742,8 @@ export class ConnectBridge {
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
     const short = name.slice(dot + 1);
+    // A Session Pass keeps its spec. Service env values belong only in the direct stream.
+    if (name === "service.publish" && Option.isNone(decodePublish(rawInput))) return null;
     const target = decodeTarget(rawInput);
     if (dot < 1 || Option.isNone(target)) return null;
     const card = graph.cards.get(target.value.cardId);
@@ -1861,7 +1866,12 @@ export class ConnectBridge {
                     ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
-                    requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
+                    requirements: [
+                      { ...cardTarget(cardId), level: spec.level, op: name },
+                      ...(HOST_COMMAND_OPS.has(name)
+                        ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
+                        : []),
+                    ],
                     spec: { kind: "op", ...message(context.caller.memberId) },
                     ...(context.caller.commandId === undefined
                       ? {}

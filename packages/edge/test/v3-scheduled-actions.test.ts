@@ -326,6 +326,37 @@ describe("actions.configure", () => {
 });
 
 describe("scheduled Actions", () => {
+  it("reserves a service Action across manual and scheduled runs until exit", async () => {
+    const box = await machine("service-job");
+    await inDb((sql) =>
+      putCard(sql, {
+        ...getCard(sql, box.app)!,
+        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+      }),
+    );
+    const cardId = box.app;
+    expect((await op("actions.configure", { cardId, actions: { backup } })).ok).toBe(true);
+    const run = () => op("action.run", { cardId, action: "backup", detach: true });
+    const first = await run();
+    expect(first.ok).toBe(true);
+    expect((await run()).error?.message).toContain("already running");
+    await runSchedules(Date.now() + 3 * MINUTE);
+    expect(await scheduleRow(cardId)).toMatchObject({ lastOutcome: "skipped:running" });
+    expect(jobStarts(box.messages)).toMatchObject([{ spec: { supervised: true, cwd: null } }]);
+    box.socket!.send(
+      JSON.stringify({
+        type: "job-report",
+        jobId: first.data?.["jobId"],
+        event: { kind: "exit", code: 0, signal: null },
+      }),
+    );
+    await vi.waitFor(async () =>
+      expect((await inDb((sql) => getJob(sql, String(first.data?.["jobId"]))))?.state).not.toBe("running"),
+    );
+    await runSchedules(Date.now() + 6 * MINUTE);
+    expect(jobStarts(box.messages)).toHaveLength(2);
+    expect((await run()).error?.message).toContain("already running");
+  });
   it("runs a due Action as a detached Job of grantedBy with its store keys, and moves to the next time", async () => {
     const box = await machine("sched-run");
     const vault = await secretStore("sched-run-vault");
