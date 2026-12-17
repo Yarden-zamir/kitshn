@@ -2044,6 +2044,10 @@ describe("card.set_place", () => {
         if (source === "retained") putJob(sql, job);
         if (source === "durable") recordDeployment(sql, job);
         expect(teardownProblem(sql, cardId, "second") === null).toBe(source === "unknown");
+        expect(teardownProblem(sql, cardId, "second", remove.id, "v1") === null).toBe(source === "unknown");
+        expect(teardownProblem(sql, cardId, "second", remove.id, "v2")).not.toBeNull();
+        if (source === "unknown")
+          expect(teardownProblem(sql, cardId, "second", remove.id)).toContain("deployment record remains");
         putJob(sql, remove);
         await instance.finishJob(remove);
         expect(getCard(sql, cardId)?.capabilities.workload?.config["deploy"]).toEqual({
@@ -2054,6 +2058,13 @@ describe("card.set_place", () => {
       const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
       expect((await move("third")).body.ok).toBe(false);
       expect((await move("first")).body.ok).toBe(source !== "unknown");
+      if (source === "unknown") {
+        await runInDurableObject(stub(object), async (instance, state) => {
+          await instance.finishJob({ ...remove, progress: { removedRelease: "v1" } });
+          expect(getPluginKv(state.storage.sql, "deploy-env-fp", cardId)).toBeNull();
+        });
+        expect((await move("third")).body.ok).toBe(true);
+      }
     },
   );
   it("protects a mutable edge preview when its parent changes place", async () => {

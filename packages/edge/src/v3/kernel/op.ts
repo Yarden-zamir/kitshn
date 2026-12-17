@@ -3,7 +3,7 @@
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
 import { previewCardId } from "./deploy.ts";
-import { moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
+import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -1558,8 +1558,16 @@ async function withJob(
   save(job);
   if (caller.cause !== undefined) store.putJobCause(storage.sql, job.id, caller.cause);
   let output: unknown;
+  let removedRelease: string | undefined;
   try {
     output = await run();
+    if (call.name === "compose.remove" && cardId !== null) {
+      if (isRecord(output) && typeof output["removedRelease"] === "string")
+        removedRelease = output["removedRelease"];
+      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id, removedRelease);
+      if (problem) throw new PluginError("refused", problem);
+      output = null;
+    }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
     const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
@@ -1576,6 +1584,7 @@ async function withJob(
     state: "succeeded",
     endedAt: Date.now(),
     ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
+    ...(removedRelease === undefined ? {} : { progress: { ...context, removedRelease } }),
   };
   save(done);
   await onJobDone?.(done);

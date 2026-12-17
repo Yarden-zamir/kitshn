@@ -15,14 +15,33 @@ import { readFingerprint } from "./drift.ts";
 const DEPLOY_PLACE = "deploy-place";
 
 /** A successful remove on a different machine says nothing about the deployed release. */
-export function teardownProblem(sql: SqlStorage, id: string, place: string | null, completing?: string) {
+export function teardownProblem(
+  sql: SqlStorage,
+  id: string,
+  place: string | null,
+  completing?: string,
+  removedRelease?: unknown,
+) {
   const card = store.getCard(sql, id);
   if (!card || workloadDriver(card) !== "compose") return null;
   const evidence = placements(sql, [card], completing).get(id);
   // Older deployments can predate the durable record and outlive Job retention. Allow an
   // authorized removal at the configured place, but a no-op there cannot erase unknown evidence.
-  if (evidence?.deployed && !evidence.lastDeploy)
-    return completing === undefined ? null : "The removed machine could not be matched to this deployment.";
+  if (evidence?.deployed && !evidence.lastDeploy) {
+    if (!place || place !== card.placeId) return "Cleanup must run at the configured place.";
+    if (completing === undefined) return null;
+    const deploy = card.capabilities.workload?.config["deploy"];
+    if (
+      typeof removedRelease === "string" &&
+      removedRelease.length > 0 &&
+      deploy &&
+      typeof deploy === "object" &&
+      "activeRelease" in deploy &&
+      deploy.activeRelease === removedRelease
+    )
+      return null;
+    return "Cleanup ran on the configured machine, but Kitshn could not match the release. The deployment record remains. Verify the original machine before redeploying and removing the app again.";
+  }
   if (evidence?.deployed && (!place || evidence.lastDeploy !== place))
     return "Cannot verify a Compose deployment on this machine. Restore the recorded place before removing it.";
   return null;
@@ -34,7 +53,12 @@ export function recordDeployment(sql: SqlStorage, job: store.Job) {
   const card = store.getCard(sql, job.cardId);
   if (!card || workloadDriver(card) !== "compose") return;
   if (job.kind === "teardown") {
-    if (teardownProblem(sql, job.cardId, job.placeId, job.id)) return false;
+    const progress = job.progress;
+    const removed =
+      progress && typeof progress === "object" && "removedRelease" in progress
+        ? progress.removedRelease
+        : null;
+    if (teardownProblem(sql, job.cardId, job.placeId, job.id, removed)) return false;
     store.deletePluginKv(sql, DEPLOY_PLACE, job.cardId);
   } else if (job.placeId)
     store.putPluginKv(sql, DEPLOY_PLACE, job.cardId, new TextEncoder().encode(job.placeId).buffer);

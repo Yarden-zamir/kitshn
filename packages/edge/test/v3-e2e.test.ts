@@ -504,6 +504,7 @@ describe("/connect", () => {
         },
       ],
     });
+    let removedRelease: string | null = null;
     daemon.socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
       const message = JSON.parse(event.data) as Message;
@@ -512,7 +513,10 @@ describe("/connect", () => {
           type: "result",
           id: message["id"],
           ok: true,
-          data: { text: `logs of ${String(message["cardId"])}` },
+          data:
+            message["op"] === "compose.remove"
+              ? { removedRelease }
+              : { text: `logs of ${String(message["cardId"])}` },
         });
     });
     await daemon.next("grants");
@@ -549,6 +553,30 @@ describe("/connect", () => {
         deletePluginKv(durable.storage.sql, "deploy-place", "groceries"),
       );
     }
+
+    await runInDurableObject(object, (_, durable) => {
+      putCard(
+        durable.storage.sql,
+        legacyCard({
+          id: "legacy-app",
+          kind: "compose-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: { deploy: { activeRelease: "v1" } },
+        }),
+      );
+    });
+    const cleanup = () => op("owner", "compose.remove", { cardId: "legacy-app", volumes: false });
+    const unresolved = await cleanup();
+    expect(unresolved.status).toBe(403);
+    expect(JSON.stringify(unresolved.body)).toContain("deployment record remains");
+    removedRelease = "v1";
+    expect(await cleanup()).toEqual({ status: 200, body: { ok: true, data: null } });
+    await runInDurableObject(object, (_, durable) => {
+      expect(
+        getCard(durable.storage.sql, "legacy-app")?.capabilities.workload?.config["deploy"],
+      ).toBeUndefined();
+    });
 
     // A card that no connected machine runs reads as an unknown op.
     expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);
