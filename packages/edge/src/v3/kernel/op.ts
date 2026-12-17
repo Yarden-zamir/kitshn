@@ -1583,7 +1583,7 @@ async function withJob(
     caller: caller.memberId,
     state: "running",
     progress: context,
-    summary: null,
+    summary: call.name === "service.apply" || call.name === "service.remove" ? call.name : null,
     createdAt: now,
   };
   const save = (next: store.Job) => {

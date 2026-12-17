@@ -1,4 +1,4 @@
-import { recordDeployment } from "./workload-placement.ts";
+import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -551,6 +551,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
     migrateV3(ctx.storage);
+    recoverServiceCalls(ctx.storage.sql, Date.now());
     // Reconcile installed and locally attached publishing domains after a restart.
     syncZoneCards(ctx.storage.sql, this.effectiveZones());
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
@@ -1176,9 +1177,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * its env, which clears its drift (#384); a teardown drops them. A failure here only logs: the Job itself succeeded.
    */
   protected async jobDone(job: store.Job): Promise<void> {
-    if (job.state !== "succeeded" || job.cardId === null) return;
+    if (job.cardId === null) return;
     try {
-      if (recordDeployment(this.ctx.storage.sql, job) === false) return;
+      if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));

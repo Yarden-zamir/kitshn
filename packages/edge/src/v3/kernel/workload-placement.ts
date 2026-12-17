@@ -15,6 +15,39 @@ import { readFingerprint } from "./drift.ts";
 const DEPLOY_PLACE = "deploy-place";
 // A supervised service keeps its own record, so a driver change never mixes it with a Compose release.
 const SERVICE_PLACE = "service-place";
+// A missed acknowledgement pins cleanup to its original machine without claiming a successful deployment.
+const UNCONFIRMED_SERVICE = "service-unconfirmed";
+function unconfirmedPlace(sql: SqlStorage, id: string) {
+  const value = store.getPluginKv(sql, UNCONFIRMED_SERVICE, id);
+  return value ? new TextDecoder().decode(value) : null;
+}
+
+export function holdServicePlace(sql: SqlStorage, id: string, place: string) {
+  const card = store.getCard(sql, id);
+  if (
+    !card ||
+    workloadDriver(card) !== "service" ||
+    card.placeId !== place ||
+    store.getPluginKv(sql, SERVICE_PLACE, id)
+  )
+    return;
+  store.putPluginKv(sql, UNCONFIRMED_SERVICE, id, new TextEncoder().encode(place).buffer);
+}
+
+// These synchronous RPCs belong to the previous object instance. No pending response can reach this one.
+// Sessions have their own durable completion reporting and must remain live across object restarts.
+export function recoverServiceCalls(sql: SqlStorage, now: number) {
+  for (const { id } of sql
+    .exec<{ id: string }>(
+      "SELECT id FROM jobs WHERE state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))",
+    )
+    .toArray()) {
+    const job = store.getJob(sql, id);
+    if (!job) continue;
+    if (job.cardId && job.placeId && job.kind === "deploy") holdServicePlace(sql, job.cardId, job.placeId);
+    store.putJob(sql, { ...job, state: "lost", endedAt: now });
+  }
+}
 /** The Session op that uploads and starts a service. Its Job keeps kind `session`, so a daemon restart ends it. */
 export const SERVICE_PUBLISH_OP = "service.publish";
 /** The call that replaces a service in place. It records a `deploy` Job. */
@@ -42,6 +75,8 @@ export function serviceProblem(sql: SqlStorage, id: string, place: string): stri
   const card = store.getCard(sql, id);
   if (!card || workloadDriver(card) !== "service") return null;
   if (card.placeId !== place) return "The configured place changed. Retry on the configured machine.";
+  const pending = unconfirmedPlace(sql, id);
+  if (pending && pending !== place) return "The unconfirmed service must be checked on its original machine.";
   const evidence = placements(sql, [card]).get(id);
   if (evidence?.deployed && evidence.lastDeploy !== place)
     return "Cannot verify the service on this machine. Restore the recorded place before deploying or removing it.";
@@ -58,6 +93,10 @@ export function teardownProblem(
 ) {
   const card = store.getCard(sql, id);
   if (!card || recordKind(card) === null) return null;
+  if (workloadDriver(card) === "service") {
+    const pending = unconfirmedPlace(sql, id);
+    if (pending && pending !== place) return "Cleanup must run where the service was started.";
+  }
   const evidence = placements(sql, [card], completing).get(id);
   // Older deployments can predate the durable record and outlive Job retention. Allow an
   // authorized removal at the configured place, but a no-op there cannot erase unknown evidence.
@@ -82,7 +121,10 @@ export function teardownProblem(
 }
 
 export function recordDeployment(sql: SqlStorage, job: store.Job) {
-  if (!job.cardId || job.state !== "succeeded" || job.summary === "site.deploy_bundle") return;
+  if (!job.cardId || job.summary === "site.deploy_bundle") return;
+  if (job.state === "lost" && job.kind === "session" && job.summary === SERVICE_PUBLISH_OP && job.placeId)
+    holdServicePlace(sql, job.cardId, job.placeId);
+  if (job.state !== "succeeded") return;
   const card = store.getCard(sql, job.cardId);
   const kind = card && recordKind(card);
   if (!kind) return;
@@ -104,6 +146,8 @@ export function recordDeployment(sql: SqlStorage, job: store.Job) {
     store.deletePluginKv(sql, kind, job.cardId);
   } else if (outcome === "deploy" && job.placeId)
     store.putPluginKv(sql, kind, job.cardId, new TextEncoder().encode(job.placeId).buffer);
+  if (kind === SERVICE_PLACE && outcome && job.placeId && unconfirmedPlace(sql, job.cardId) === job.placeId)
+    store.deletePluginKv(sql, UNCONFIRMED_SERVICE, job.cardId);
 }
 
 type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;
@@ -152,7 +196,14 @@ export function placements(
           (config?.["deploy"] != null ||
             config?.["configDrift"] != null ||
             readFingerprint(sql, id as CardId) !== null));
-      if (deployed || busy.has(id)) results.set(id, { lastDeploy, deployed, busy: busy.has(id) });
+      const unconfirmed = kind === SERVICE_PLACE && !deployed && !!unconfirmedPlace(sql, id);
+      if (deployed || busy.has(id) || unconfirmed)
+        results.set(id, {
+          lastDeploy,
+          deployed,
+          busy: busy.has(id),
+          ...(unconfirmed ? { unconfirmed: true } : {}),
+        });
     } else if (driver === "site") {
       const rows = sql
         .exec<{ current: number; state: string; place: string | null }>(

@@ -17,18 +17,11 @@ const setup = {
   reload: vi.fn(async () => {}),
 };
 
-function renderCard(cardId: string, snapshot = {}) {
+function renderCard(cardId: string, snapshot = {}, card = graph.cards.get(cardId as CardId)!) {
   const run = vi.fn(async () => ({ ok: true, data: {} }));
   const store = { snapshot, run, runBatch: vi.fn(), setNotice: vi.fn() } as unknown as RoomsStore;
   render(
-    <CardCapabilities
-      card={graph.cards.get(cardId as CardId)!}
-      graph={graph}
-      viewer={DEMO_VIEWER}
-      now={NOW}
-      store={store}
-      setup={setup}
-    />,
+    <CardCapabilities card={card} graph={graph} viewer={DEMO_VIEWER} now={NOW} store={store} setup={setup} />,
   );
   return { run, section: screen.getByRole("region", { name: "Capabilities" }) };
 }
@@ -173,6 +166,36 @@ describe("card capabilities", () => {
     const { section } = renderCard("handbook");
     expect(section.textContent).toContain("Last deploymentNo deployment recorded");
   });
+  it.each([
+    [true, "Activation unconfirmed"],
+    [false, "studio"],
+  ] as const)("reports service placement when unconfirmed is %s", (unconfirmed, label) => {
+    const base = graph.cards.get("riffle" as CardId)!;
+    const card = {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        workload: { ...base.capabilities.workload!, config: { driver: "service" } },
+      },
+    };
+    const { section } = renderCard(
+      "riffle",
+      {
+        placements: {
+          riffle: {
+            unconfirmed,
+            deployed: !unconfirmed,
+            busy: false,
+            lastDeploy: unconfirmed ? null : "studio",
+          },
+        },
+      },
+      card,
+    );
+    expect(section.textContent).toContain("Last deployment" + label);
+    expect(within(section).queryByText("Change place")).toBeNull();
+  });
+
   it("never prints a hidden machine ID", () => {
     const { section } = renderCard("riffle", {
       placements: { riffle: { deployed: true, busy: false, lastDeploy: "private-machine" } },

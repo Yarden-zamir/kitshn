@@ -1,5 +1,10 @@
 import { gatewayRoutes, readRoutes } from "../src/v3/kernel/gateway-routes.ts";
-import { placements, recordDeployment, teardownProblem } from "../src/v3/kernel/workload-placement.ts";
+import {
+  placements,
+  recordDeployment,
+  teardownProblem,
+  recoverServiceCalls,
+} from "../src/v3/kernel/workload-placement.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { editRegistry, structuredEdit } from "./structured-edit.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
@@ -2273,14 +2278,15 @@ describe("card.set_place", () => {
     // A queued Session (its Pass is not redeemed yet) and a running apply both hold the place.
     await inDb(object, (sql) => putJob(sql, publish));
     expect((await move("third")).body.error?.message).toContain("Wait");
-    // An unverified outcome records nothing.
+    // Losing the confirmation reserves the machine without asserting a deployment.
     await runInDurableObject(stub(object), async (instance, state) => {
       const lost = { ...publish, state: "lost" as const, endedAt: Date.now() };
       putJob(state.storage.sql, lost);
       await instance.finishJob(lost);
       expect(getPluginKv(state.storage.sql, "service-place", cardId)).toBeNull();
     });
-    expect(await placements()).toBeUndefined();
+    expect(await placements()).toEqual({ deployed: false, busy: false, lastDeploy: null, unconfirmed: true });
+    expect((await move("third")).body.error?.message).toContain("not confirmed");
     const apply: Job = { ...publish, id: "apply", kind: "deploy", summary: null, state: "running" };
     await inDb(object, (sql) => putJob(sql, apply));
     expect((await move("third")).body.error?.message).toContain("Wait");
@@ -2340,6 +2346,26 @@ describe("card.set_place", () => {
       expect(getPluginKv(sql, "service-place", cardId)).toBeNull();
     });
     expect((await move("third")).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      putJob(sql, { ...apply, id: "orphan", placeId: "third", summary: "service.apply" });
+      putJob(sql, { ...publish, id: "still-live", placeId: "third", state: "running" });
+      recoverServiceCalls(sql, Date.now());
+      expect(store.getJob(sql, "orphan")?.state).toBe("lost");
+      expect(store.getJob(sql, "still-live")?.state).toBe("running");
+      sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
+      expect(teardownProblem(sql, cardId, "second")).toContain("where the service was started");
+    });
+    expect((await move("second")).body.error?.message).toContain("not confirmed");
+    await inDb(object, (sql) => {
+      recordDeployment(sql, {
+        ...apply,
+        id: "cleanup",
+        placeId: "third",
+        kind: "teardown",
+        state: "succeeded",
+      });
+    });
+    expect((await move("second")).body.ok).toBe(true);
   });
 
   it("records a verified service publish Session and keeps other drivers' Sessions out", async () => {

@@ -8,6 +8,7 @@
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
+  holdServicePlace,
   SERVICE_APPLY_OP,
   SERVICE_PUBLISH_OP,
   serviceProblem,
@@ -1180,6 +1181,8 @@ export class ConnectBridge {
       .toArray()
       .filter(({ kind }) => (IN_DAEMON_JOB_KINDS as readonly string[]).includes(kind))
       .flatMap(({ id }) => endJob(sql, id, "lost", now) ?? []);
+    for (const job of lost)
+      if (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP) this.jobDone(job);
     if (lost.length > 0) this.publish(lost.map(jobEvent));
   }
 
@@ -2236,7 +2239,15 @@ export class ConnectBridge {
 
   /** Sends a machine op to the connected daemon of `placeId` and waits for its JSON result. */
   call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
-    return this.request(placeId, (id) => ({ type: "op", id, ...message }), message.op);
+    return this.request(
+      placeId,
+      (id) => ({ type: "op", id, ...message }),
+      message.op,
+      MACHINE_CALL_TIMEOUT_MS,
+      message.op === SERVICE_APPLY_OP && message.cardId
+        ? () => holdServicePlace(this.ctx.storage.sql, message.cardId!, placeId)
+        : undefined,
+    );
   }
 
   /** Sends a message that the daemon answers with `result` of the same id, and waits for that answer. */
@@ -2245,18 +2256,21 @@ export class ConnectBridge {
     build: (id: string) => WorkerMessage,
     what: string,
     timeoutMs: number = MACHINE_CALL_TIMEOUT_MS,
+    onUnanswered?: () => void,
   ): Promise<unknown> {
     const connected = this.socketOf(placeId);
     if (connected === null)
       return Promise.reject(new PluginError("offline", `The machine ${placeId} is not connected.`));
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
-      const unanswered = (reason: string) =>
+      const unanswered = (reason: string) => {
+        onUnanswered?.();
         reject(
           what === "job-start" || what === "job-stop"
             ? new UnconfirmedJobRequest(reason)
             : new PluginError("internal", reason),
         );
+      };
       const timer = setTimeout(() => {
         this.calls.delete(id);
         unanswered(`${placeId} did not answer ${what} in time.`);
