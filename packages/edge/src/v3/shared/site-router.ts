@@ -1126,17 +1126,22 @@ async function releaseAttempt(
   }
 }
 
+// Cleanup never decides an upload. During a rollout the Site object can predate these calls.
 async function sweepUploads(backend: ActiveSiteBackend, bucket: UploadBucket) {
-  const removed: string[] = [];
-  for (const key of await backend.retireUploads([])) {
-    try {
-      await bucket.delete(key);
-      removed.push(key);
-    } catch {
-      /* retry on the next upload */
+  try {
+    const removed: string[] = [];
+    for (const key of await backend.retireUploads([])) {
+      try {
+        await bucket.delete(key);
+        removed.push(key);
+      } catch {
+        /* retry on the next upload */
+      }
     }
+    if (removed.length) await backend.retireUploads(removed);
+  } catch (error) {
+    console.error("v3 site upload sweep failed", error);
   }
-  if (removed.length) await backend.retireUploads(removed);
 }
 
 /** `/_kitshn/uploads` (POST) and `/_kitshn/uploads/<id>` (GET, HEAD, DELETE). */

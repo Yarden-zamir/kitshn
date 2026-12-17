@@ -150,4 +150,23 @@ describe("recoverable upload attempts", () => {
       backend.close();
     }
   });
+
+  it("stores a plain upload while an older backend lacks the cleanup calls", async () => {
+    const { backend, upload } = site((runtime) => {
+      const current = runtime.backend()!;
+      // A Durable Object from the previous version rejects a call it does not implement.
+      const older = new Proxy(current, {
+        get: (target, name, receiver) =>
+          name === "retireUploads"
+            ? () => Promise.reject(new TypeError("The RPC receiver does not implement the method."))
+            : Reflect.get(target, name, receiver),
+      });
+      return { ...runtime, backend: () => older };
+    });
+    try {
+      expect((await upload("uploads", 3)).status).toBe(201);
+    } finally {
+      backend.close();
+    }
+  });
 });
