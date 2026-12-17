@@ -90,3 +90,4 @@ export * from "./connectivity.ts";
 
 export { readinessOperations } from "./readiness.generated.ts";
 export * from "./readiness.ts";
+export * from "./routing.ts";
