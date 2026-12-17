@@ -1,6 +1,6 @@
 import type { Ask } from "../db/store.ts";
 import type { AskSpec } from "../kernel/asks.ts";
-import type { RequestAction, RequestReceipt, RequestView } from "./contract.ts";
+import type { RequestAction, RequestReceipt, RequestView } from "@kitshn/core/client";
 
 // All digests and identities come from authenticated kernel context, never from the response body.
 export type Origin = {

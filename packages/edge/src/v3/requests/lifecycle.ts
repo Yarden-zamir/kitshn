@@ -18,7 +18,7 @@ import type {
   RequestResponse,
   RequestState,
   RequestView,
-} from "./contract.ts";
+} from "@kitshn/core/client";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Closed = Exclude<RequestState, "pending" | "ready">;
@@ -28,6 +28,8 @@ type Login = Pick<Attempt, "sessionRef" | "device">;
 const complete = (row: Row) => row.answer !== null;
 const verifies = (row: Row) => row.kind === "verification";
 const state = ({ review, closed }: Snapshot) => closed ?? (review.rows.every(complete) ? "ready" : "pending");
+// Even a detached job must return to its originating session after cross-device verification.
+const needsRetry = (review: Review) => review.completion === "retry" || review.rows.some(verifies);
 const prompts = (review: Review) =>
   review.rows
     .filter(
@@ -441,7 +443,7 @@ export class Requests {
       );
       const next = this.load(requestId, now);
       if (action === "deny") this.close(next.review, "denied");
-      else if (state(next) === "ready" && review.completion !== "retry") {
+      else if (state(next) === "ready" && !needsRetry(review)) {
         const current = this.refresh(next);
         if (state(current) === "ready") this.consume(current.review);
       } else this.changed(review, next.review, [rowId]);
@@ -491,7 +493,7 @@ export class Requests {
         }
         if (review.attempt.sessionRef !== login.sessionRef) return { state: "pending" };
       }
-      if (status === "ready" && review.completion === "retry")
+      if (status === "ready" && needsRetry(review))
         return { state: "consumed", receipt: this.consume(review) };
       return { state: status };
     });

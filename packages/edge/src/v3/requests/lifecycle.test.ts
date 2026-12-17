@@ -6,7 +6,7 @@ import { RECEIPT_TTL } from "@kitshn/core/client";
 import { expect, it, onTestFinished } from "vitest";
 import { REQUEST_SCHEMA } from "../db/request-schema.ts";
 import type { Actor, Change, FrozenAsk, Origin, RequestAuthority, Requirement } from "./authority.ts";
-import type { RequestAction, RequestResponse } from "./contract.ts";
+import type { RequestAction, RequestResponse } from "@kitshn/core/client";
 import { Requests } from "./lifecycle.ts";
 
 const actor = (leaf: string, principal = leaf): Actor => ({ leaf, principal });
@@ -234,7 +234,7 @@ it.each(["person", "token", "repo", "machine", "attested", "everyone"])(
 );
 
 it.each(["job", "client", "oauth"] as const)(
-  "commits detached %s once with current evidence, returns no result to the verifier",
+  "only the originating session can commit verified %s after rollover",
   (completion) => {
     const f = fixture();
     f.requests.create({ ...ask, completion }, [verification], login, 0);
@@ -246,10 +246,16 @@ it.each(["job", "client", "oauth"] as const)(
     const response = f.response("v", "verify", caller);
     expect(f.requests.answer(response, caller, proof, 3)).toBe(true);
     expect(f.restart().answer(response, caller, proof, 4)).toBe(false);
+    expect(f.requests.retry("ask", origin, null, 4)).toEqual({ state: "pending" });
+    expect(f.requests.retry("ask", origin, { sessionRef: "other", device: "Phone" }, 4)).toEqual({
+      state: "pending",
+    });
+    expect(f.count("effects")).toBe(0);
+    expect(f.requests.retry("ask", origin, replacement, 5)).toMatchObject({ state: "consumed" });
     expect(f.count("effects")).toBe(1);
     expect(f.requests.retry("ask", origin, null, 5)).toEqual({
       state: "consumed",
-      receipt: { requestId: "ask", acceptedAt: 3, outcome: "committed" },
+      receipt: { requestId: "ask", acceptedAt: 5, outcome: "committed" },
     });
   },
 );
