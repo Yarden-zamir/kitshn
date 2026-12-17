@@ -6,6 +6,7 @@ export interface Attempt {
   readonly attempt: string;
   readonly scope: string;
   readonly deadline: number;
+  readonly maxAgeMs?: number;
 }
 export type Purpose =
   "access" | "register-browser" | `register-native:${string}` | `key:${string}` | `bind:${string}`;
@@ -21,7 +22,10 @@ export type Challenge = {
 export function issue(s: Sessions, a: Attempt, purpose: Purpose) {
   const login = s.live(a.session);
   const issued = s.now();
-  const expires = Math.min(issued + 120_000, login.expires, a.deadline);
+  const age = a.maxAgeMs ?? 0;
+  requireValid(Number.isSafeInteger(age) && age >= 0);
+  const duration = purpose.startsWith("key:") && age > 0 ? Math.min(age, 120_000) : 120_000;
+  const expires = Math.min(issued + duration, login.expires, a.deadline);
   requireValid(a.attempt && a.scope && Number.isSafeInteger(a.deadline) && expires > issued);
   if (purpose.startsWith("key:")) {
     const id = purpose.slice(4);
@@ -39,8 +43,13 @@ export function issue(s: Sessions, a: Attempt, purpose: Purpose) {
       a.scope,
     )
     .toArray()[0];
-  if (existing && existing.expires > issued) {
-    requireValid(existing.purpose === purpose && existing.expires <= a.deadline);
+  if (
+    existing &&
+    existing.expires > issued &&
+    existing.purpose === purpose &&
+    existing.expires <= expires &&
+    existing.expires <= existing.issued + duration
+  ) {
     return { nonce: existing.nonce, expires: existing.expires };
   }
   const nonce = randomId();

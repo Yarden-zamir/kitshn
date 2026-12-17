@@ -59,6 +59,21 @@ type Enrollment = {
   // Confirm the actual fingerprint against the independent review. Recheck the live enrollment request.
   accept: (id: string) => boolean;
 };
+// Called only after independent proof and approval in the enrollment transaction.
+// Never free another person's key or remove a revocation under the current authority.
+function retireSupersededKeys(s: Sessions, login: { member: string; authority: string }, id: string) {
+  s.sql.exec(
+    "DELETE FROM verification_keys WHERE member=? AND authority<>? AND id=?",
+    login.member,
+    login.authority,
+    id,
+  );
+  s.sql.exec(
+    "DELETE FROM verification_keys WHERE id IN (SELECT id FROM verification_keys WHERE member=? AND authority<>? LIMIT 32)",
+    login.member,
+    login.authority,
+  );
+}
 export async function enrollNative(s: Sessions, e: Enrollment, key: NativeKey, signature: string) {
   const id = fingerprint(key);
   const purpose = `register-native:${id}` as const;
@@ -69,6 +84,7 @@ export async function enrollNative(s: Sessions, e: Enrollment, key: NativeKey, s
     const { login } = take(s, e.attempt, e.nonce, purpose);
     s.checkPasskey(evidence, login.id);
     requireValid(!login.device && fingerprint(key) === id && e.accept(id) === true);
+    retireSupersededKeys(s, login, id);
     s.sql.exec(
       "INSERT INTO verification_keys VALUES(?,?,?,?,?,0,0)",
       id,
@@ -96,6 +112,7 @@ export async function enrollBrowser(s: Sessions, e: Enrollment, adapter: Browser
         key.counter >= 0 &&
         e.accept(id) === true,
     );
+    retireSupersededKeys(s, login, id);
     s.sql.exec(
       "INSERT INTO verification_keys VALUES(?,?,?,?,?,?,0)",
       id,

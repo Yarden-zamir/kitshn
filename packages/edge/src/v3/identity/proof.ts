@@ -88,8 +88,9 @@ export async function prove(
     const id = randomId();
     const expires = Math.min(
       current.expires,
-      a.deadline,
-      access?.expires ?? (a.maxAgeMs === 0 ? row.expires : row.issued + a.maxAgeMs),
+      // A reusable proof outlives this request. Each subsequent use checks its own deadline.
+      a.maxAgeMs === 0 ? a.deadline : row.issued + a.maxAgeMs,
+      access?.expires ?? (a.maxAgeMs === 0 ? row.expires : current.expires),
     );
     requireValid(expires > s.now());
     s.sql.exec(

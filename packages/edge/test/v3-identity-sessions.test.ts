@@ -388,3 +388,71 @@ test("unchanged authentication writes nothing and rotation and cleanup stay boun
   expect(cleanup).toBeLessThanOrEqual(3);
   expect(tracked.nextExpiry()).toBeNull();
 });
+
+test("method switches rotate the nonce and short verification windows can immediately retry", async ({
+  s,
+  attempt,
+  time,
+  token,
+}) => {
+  const { key, sign, id } = await native("ES256");
+  const { nonce } = issue(s, attempt, `register-native:${id}`);
+  await enrollNative(
+    s,
+    { attempt, nonce, passkeyToken: await token("step"), accept: () => true },
+    key,
+    await sign(nonce),
+  );
+  const a = { ...attempt, maxAgeMs: 60_000 };
+  const first = issue(s, a, `key:${id}`);
+  const switched = issue(s, a, "access");
+  expect(switched.nonce).not.toBe(first.nonce);
+  expect(() => pending(s, a, first.nonce, `key:${id}`)).toThrow();
+  const next = issue(s, a, `key:${id}`);
+  expect(next.expires).toBe(time.now + 60_000);
+  time.now = next.expires;
+  expect(issue(s, a, `key:${id}`).nonce).not.toBe(next.nonce);
+});
+
+test("reusable verification survives the first request deadline without extending the original proof", async ({
+  s,
+  attempt,
+  time,
+  token,
+}) => {
+  const a = { ...attempt, maxAgeMs: 600_000, deadline: time.now + 60_000 };
+  const { nonce } = issue(s, a, "access");
+  await prove(s, a, nonce, { method: "access", token: await token("step") }, () => true);
+  time.now += 61_000;
+  expect(reusableProof(s, a)).toBeNull();
+  expect(reusableProof(s, { ...attempt, maxAgeMs: 3600000, attempt: "second" })?.expires).toBe(
+    time.now + 539_000,
+  );
+});
+
+test("renewed authority can re-enroll the same key with fresh proof, while current revocation persists", async ({
+  s,
+  attempt,
+  time,
+  token,
+}) => {
+  const { key, sign, id } = await native("ES256");
+  async function enroll() {
+    const login = await s.authenticate(await token());
+    const next = { ...attempt, session: login.session.id };
+    const { nonce } = issue(s, next, `register-native:${id}`);
+    await enrollNative(
+      s,
+      { attempt: next, nonce, passkeyToken: await token("step"), accept: () => true },
+      key,
+      await sign(nonce),
+    );
+    return login.session.id;
+  }
+  const old = await enroll();
+  time.version = "next";
+  const fresh = await enroll();
+  expect(() => s.current(old)).toThrow();
+  s.revokeKey(fresh, id);
+  await expect(enroll()).rejects.toThrow();
+});
