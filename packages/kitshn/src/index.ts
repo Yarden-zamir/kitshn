@@ -790,7 +790,15 @@ export interface Gateway {
     | { readonly kind: "tcp"; readonly port: number }
   )[];
 }
+/** A machine app that serves only on the LAN. */
 interface Routed {
+  /**
+   * `"lan"`: kitshn makes no Cloudflare DNS record, Tunnel route or Access application for the card, so a full hostname
+   * outside the zones of this kitshn works. The first deploy asks for it; a later deploy refuses a card it cannot verify
+   * on the LAN. A LAN app has no previews.
+   */
+  readonly ingress?: "lan";
+  /** A gateway serves only LAN workloads, so it implies `ingress: "lan"`. */
   readonly gateway?: Gateway;
 }
 interface AppCommon {
@@ -1138,7 +1146,12 @@ function compileApps(
       default:
         out[field] = config;
     }
-    if (gateway !== undefined) out["gateway"] = gateway;
+    if (gateway !== undefined) {
+      out["gateway"] = gateway;
+      // A gateway serves only LAN workloads, so the first deploy already asks for a LAN card.
+      if (field === "compose" || field === "site" || field === "service")
+        (out[field] as Record<string, unknown>)["ingress"] = "lan";
+    }
     if (card !== undefined) out["card"] = card;
     if (branch !== undefined) out["branch"] = branch;
     if (needs !== undefined) {

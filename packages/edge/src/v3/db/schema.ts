@@ -853,13 +853,18 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "CREATE INDEX clients_state ON client_connections(state,expires_at)",
     "CREATE INDEX clients_initiator ON client_connections(initiator,entry,state)",
   ],
+  // Version 20 is a minimum reader version. A Worker that ignores workload ingress must never serve these Cards.
+  [],
 ];
+export const V3_BASE_SCHEMA_VERSION = 19;
+const WORKLOAD_LAN_VERSION = 20;
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;
 export const V3_VERSION_KEY = "v3_schema_version";
 
 /**
- * Brings the schema to `target` (default `V3_SCHEMA_VERSION`) in one transaction; a second call does nothing. It takes
+ * Installs the schema through `target` and returns the minimum compatible reader version. The version stays at 19 until
+ * this database uses per-workload LAN ingress. It takes
  * the storage, not only `sql`, so a failed statement rolls the whole version back. A lower `target` builds the shape of
  * an older schema, which the tests of the in-place migrations start from.
  */
@@ -877,14 +882,14 @@ export function migrateV3(
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
   if (!Number.isInteger(target) || target < from || target > V3_SCHEMA_VERSION)
     throw new Error(`v3 schema version ${target} is no step forward from ${from}`);
+  let installed = target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(from, target))
       for (const statement of statements) {
         if (typeof statement === "string") sql.exec(statement);
         else statement(sql);
       }
-    // The previous Worker rejects a higher version. It ignores these private tables and
-    // the guards are inert on its data, so install both without raising the version.
+    // These additions are safe for the previous Worker until the first per-workload LAN opt-in.
     if (target === V3_SCHEMA_VERSION) {
       sql.exec(TABLES.site_drops);
       sql.exec(
@@ -920,6 +925,8 @@ export function migrateV3(
           `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
            SELECT card_id, capability, version, config, granted_by FROM card_capabilities`,
         );
+        // This guard on cards references the table being rebuilt. Reinstall it below after the rename.
+        sql.exec("DROP TRIGGER IF EXISTS workload_lan_move_edge");
         sql.exec("DROP TABLE card_capabilities");
         sql.exec("ALTER TABLE card_capabilities_next RENAME TO card_capabilities");
         sql.exec("CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)");
@@ -953,25 +960,69 @@ export function migrateV3(
         WHEN NEW.relation='preview_of' BEGIN
           DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id;
           DELETE FROM meta WHERE key='gateway-review:'||NEW.from_card_id; END`);
-      for (const action of ["DELETE", "UPDATE OF config"]) {
-        const changed =
-          action === "DELETE"
-            ? "1"
-            : `(OLD.capability='workload' AND json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver'))
-          OR (OLD.capability='place' AND (json_extract(NEW.config,'$.ingress') IS NOT 'lan'
-            OR json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')))`;
-        sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
-          WHEN OLD.capability IN ('workload','place') AND (${changed})
-          BEGIN
-          DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_DELETE AFTER DELETE ON card_capabilities
+          WHEN OLD.capability IN ('workload','place')
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
           DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
-      }
+      // A LAN workload of a machine with tunnel ingress keeps its binding when that machine's config changes. A new
+      // client, or a gateway that leaves LAN ingress, drops every binding. `routeSource` still checks each delivery.
+      sql.exec("DROP TRIGGER IF EXISTS routes_UPDATE");
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_workload_config AFTER UPDATE OF config ON card_capabilities
+          WHEN OLD.capability='workload'
+            AND (json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver')
+              OR (json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'))
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id);
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
+      const newClient = `json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')`;
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_place_config AFTER UPDATE OF config ON card_capabilities
+          WHEN OLD.capability='place' AND ((json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan') OR ${newClient})
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,gateway_id)
+            OR (place_id=OLD.card_id AND (${newClient} OR NOT EXISTS (SELECT 1 FROM card_capabilities w
+              WHERE w.card_id=gateway_routes.card_id AND w.capability='workload'
+                AND json_extract(w.config,'$.ingress') IS 'lan')));
+          DELETE FROM meta WHERE key='gateway-review:'||OLD.card_id; END`);
+      // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
+      const ownLan = (card: string) =>
+        `EXISTS (SELECT 1 FROM card_capabilities w WHERE w.card_id=${card} AND w.capability='workload'
+          AND json_extract(w.config,'$.ingress') IS 'lan')`;
+      // Preserve rollback on installations that never opted in. The first opt-in advances
+      // the version in the Card transaction. Never lower it on deletion or a later restart.
+      if (
+        target === WORKLOAD_LAN_VERSION &&
+        from < WORKLOAD_LAN_VERSION &&
+        !sql
+          .exec(
+            "SELECT 1 FROM card_capabilities WHERE capability='workload' AND json_extract(config,'$.ingress')='lan' LIMIT 1",
+          )
+          .toArray().length
+      )
+        installed = V3_BASE_SCHEMA_VERSION;
+      for (const action of ["INSERT", "UPDATE OF config"])
+        sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_version_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
+          WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress')='lan'
+          BEGIN UPDATE meta SET value='${WORKLOAD_LAN_VERSION}' WHERE key='${V3_VERSION_KEY}' AND CAST(value AS INTEGER)<${WORKLOAD_LAN_VERSION}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_remove BEFORE DELETE ON card_capabilities
+          WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress')='lan'
+            AND EXISTS (SELECT 1 FROM cards WHERE id=OLD.card_id)
+          BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_kept BEFORE UPDATE OF config ON card_capabilities
+          WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress') IS 'lan'
+            AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'
+          BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`);
+      for (const action of ["INSERT", "UPDATE OF config"])
+        sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_not_edge_${action.split(" ")[0]} BEFORE ${action} ON card_capabilities
+          WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress') IS 'lan'
+            AND (SELECT place_id FROM cards WHERE id=NEW.card_id) IS '${PLACE_EDGE_ID}'
+          BEGIN ${fail("a LAN workload runs only on a machine")}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_move_edge BEFORE UPDATE OF place_id ON cards
+          WHEN NEW.place_id IS '${PLACE_EDGE_ID}' AND ${ownLan("NEW.id")}
+          BEGIN ${fail("a LAN workload runs only on a machine")}; END`);
     }
     sql.exec(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       V3_VERSION_KEY,
-      String(target),
+      String(installed),
     );
   });
-  return target;
+  return installed;
 }

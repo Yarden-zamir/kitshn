@@ -34,6 +34,7 @@ import {
   type Verifier,
   isPlaceCard,
   workloadDriver,
+  workloadIngress,
   siteFile,
   isJsonObject,
   capabilityConfig,
@@ -1693,14 +1694,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     hostnames: readonly string[],
     claimant?: HostClaimant,
     siteRelease = false,
+    lan?: boolean,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
     const claimed = claimedHostnames(sql, graph);
     const retained = siteRelease ? retainedSiteHosts(graph, cardId) : [];
+    // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
+    const existing = graph.cards.get(cardId);
+    const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, true, retained.includes(host));
+      this.validateCardHostname(host, !external, retained.includes(host));
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
@@ -2103,8 +2108,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant),
+      validateHostnames: (cardId, hostnames, claimant, lan) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -2129,8 +2134,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true),
+      validateHostnames: (cardId, hostnames, claimant, lan) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),

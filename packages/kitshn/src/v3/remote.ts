@@ -151,6 +151,7 @@ export interface CardRef {
   readonly title: string;
   readonly roomId: string;
   readonly placeId: string | null;
+  readonly ingress?: "lan" | "tunnel";
   /** The config of each capability of the card. */
   readonly configs: Readonly<Record<string, unknown>>;
 }
@@ -219,6 +220,7 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
       title: text(card["name"]) || text(card["id"]),
       roomId: text(card["roomId"]),
       placeId: typeof card["placeId"] === "string" ? card["placeId"] : null,
+      ...(card["ingress"] === "lan" || card["ingress"] === "tunnel" ? { ingress: card["ingress"] } : {}),
       configs: Object.fromEntries(
         Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [
           key,

@@ -19,7 +19,8 @@ import {
   evaluateRule,
   jobSpecHash,
   machinePlace,
-  placeIngress,
+  ownWorkloadIngress,
+  workloadIngress,
   previewLink,
   previewOf,
   roomTarget,
@@ -274,11 +275,17 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         "Finish the current Site move with release.activate before another release.",
       );
   }
-  function tunnelOf(graph: Graph, placeId: CardId) {
+  /** The tunnel that serves the card on `placeId`; null on the edge and for a `lan` card (`workloadIngress`). */
+  function tunnelOf(graph: Graph, placeId: CardId, card: Card) {
     if (placeId === PLACE_EDGE_ID) return null;
     const place = graph.cards.get(placeId);
     if (!place?.capabilities.place) changed();
-    return placeIngress(place) === "lan" ? null : config.tunnelOf(placeId);
+    return workloadIngress(graph, { ...card, placeId }) === "lan" ? null : config.tunnelOf(placeId);
+  }
+  // A driver move can change both the place and the rules for external DNS.
+  function validateDestination(graph: Graph, card: Card, placeId: CardId, hostnames: readonly string[]) {
+    const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
+    config.validateHostnames?.(card.id, hostnames, undefined, lan);
   }
   const grants = siteGrants({
     cards: sqlCards(sql),
@@ -320,7 +327,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const machine = machinePlace(card);
     return canonicalJson({
       place: card.placeId,
-      ingress: machine ? placeIngress(graph.cards.get(machine)!) : null,
+      ingress: machine ? workloadIngress(graph, card) : null,
       room: card.roomId,
       workload: card.capabilities.workload,
       data: card.capabilities.data,
@@ -343,7 +350,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         plan.principal !== releasePrincipal(graph, caller.memberId, row.manifest)) ||
       caller.preview !== plan.preview ||
       (caller.oidcRepoId ?? null) !== plan.repoId ||
-      tunnelOf(graph, plan.placeId) !== plan.tunnelId ||
+      tunnelOf(graph, plan.placeId, card) !== plan.tunnelId ||
       (plan.runsOn !== undefined &&
         !matchingPlaces(graph, plan.runsOn, config.machineStatus).some(
           (place) => place.id === plan.placeId,
@@ -485,6 +492,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     requireNoRetirement(cardId);
     const placeId = target(config, graph, card, caller, manifest);
+    if (placeId === PLACE_EDGE_ID && ownWorkloadIngress(card) === "lan")
+      throw new PluginError("refused", "A LAN workload runs only on a machine. Add runsOn to its recipe.");
     const body = capabilityConfig(card, "workload");
     const hostnames = [
       ...new Set(
@@ -495,7 +504,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const moving = workloadDriver(card) !== "site";
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
-    config.validateHostnames?.(cardId, hostnames);
+    validateDestination(graph, card, placeId, hostnames);
     const requirements: Requirement[] = [
       need,
       ...(config.zoneRequirements?.({ cardId, hostnames }, OP) ?? []),
@@ -548,7 +557,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       previousMachineSite:
         placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null),
       before: beforeDigest,
-      tunnelId: tunnelOf(graph, placeId),
+      tunnelId: tunnelOf(graph, placeId, card),
       ...(retire && manifest.runsOn !== undefined ? { runsOn: manifest.runsOn } : {}),
       hostnames,
       placeId,
@@ -719,7 +728,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         target(config, fresh.graph, fresh.card, caller, manifest) !== placeId
       )
         changed();
-      config.validateHostnames?.(card.id, hostnames);
+      validateDestination(fresh.graph, fresh.card, placeId, hostnames);
       return fresh.card;
     };
     let socket: string | null = null;
@@ -788,6 +797,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const active = manifest.active && grants(card.id, manifest.active, caller.memberId);
       const next: Record<string, JsonObject[string]> = {
         ...(plan.retire ? {} : old),
+        // A move keeps the LAN ingress of the card: it never opens the Site through Cloudflare.
+        ...(old["ingress"] === "lan" ? { ingress: "lan" } : {}),
         driver: "site",
         status: "online",
         appKey: old["appKey"] ?? manifest.key,
@@ -885,7 +896,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const live = rowOf(input);
       const { graph } = verify(caller, live);
       if (!live.current || !routed(live) || live.state === "confirmed") changed();
-      config.validateHostnames?.(card.id, plan.hostnames);
+      validateDestination(graph, card, plan.placeId, plan.hostnames);
       if (plan.retire?.kind === "cf-worker") {
         if (config.account()?.accountId !== plan.retire.accountId) changed();
         validateWorkerScript(card.id, plan.retire.script, sqlWorkerScriptOwners(sql));
@@ -1038,7 +1049,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         } else if (!row.current) return { state: "changed" };
         if (inFlight.has(input.cardId)) return { state: "busy" };
         if (row.state !== "confirmed") {
-          config.validateHostnames?.(card.id, plan.hostnames);
+          validateDestination(graph, card, plan.placeId, plan.hostnames);
           if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
             return { state: "disconnected", phase: row.state, routedAt: row.routed_at };
           if (
@@ -1174,7 +1185,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           const fresh = verify(caller, current);
           if (snapshot(fresh.graph, fresh.card) !== snapshotBefore) changed();
           requireNoRetirement(card.id);
-          config.validateHostnames?.(card.id, hostnames);
+          validateDestination(fresh.graph, fresh.card, placeId, hostnames);
           const { spa, autoindex, headers, commit } = input.manifest;
           const op = "site.deploy_bundle";
           const grant = await bridge.sessionOp(

@@ -404,10 +404,13 @@ export type AdapterOperations = {
       readonly hostAccess?: globalThis.ReadonlyArray<string>;
       readonly proxies?: globalThis.ReadonlyArray<string>;
       readonly releaseDigest?: string;
+      readonly ingress?: "lan";
+      readonly existingPlace?: string;
     };
     readonly output: {
       readonly cardId: string;
       readonly created: boolean;
+      readonly ingress?: "lan";
       readonly placeId: string | null;
       readonly roomId: string | null;
       readonly skipped: globalThis.ReadonlyArray<string>;
@@ -591,6 +594,7 @@ export type AdapterOperations = {
             readonly look: string;
             readonly roomId: string;
             readonly placeId: string | null;
+            readonly ingress?: "lan" | "tunnel";
             readonly publicView: boolean;
             readonly capabilities: {
               readonly [x: string]: {
@@ -2776,6 +2780,7 @@ export type AdapterOperations = {
         readonly look: string;
         readonly roomId: string;
         readonly placeId: string | null;
+        readonly ingress?: "lan" | "tunnel";
         readonly publicView: boolean;
         readonly capabilities: {
           readonly [x: string]: {

@@ -5,6 +5,7 @@ import {
   cardOf,
   composeFileIssue,
   expiresInMs,
+  ingressOf,
   memoryBytes,
   normalizeComposeProxies,
   normalizePreviewLimits,
@@ -112,6 +113,35 @@ describe("validateRecipe", () => {
       ].map((item) => ({ site, gateway: { ...gateway, routes: [item] } })),
     ])
       expect(validateRecipe({ pages: bad })).not.toEqual([]);
+  });
+
+  it("accepts LAN ingress only where a machine serves the card", () => {
+    const lan = { ingress: "lan" } as const;
+    expect(
+      validateRecipe({
+        web: { compose: { file: "compose.yaml", hostname: "tools.corp.internal", ...lan } },
+        docs: { site: { output: "dist", runsOn: "office", ...lan } },
+        pages: { site: { output: "dist", ...lan }, card: "pages" },
+        sync: { service: { command: ["sync"], ...lan } },
+      }),
+    ).toEqual([]);
+    expect(ingressOf({ service: { command: ["sync"] } })).toBeNull();
+    expect(ingressOf({ service: { command: ["sync"], ...lan } })).toBe("lan");
+    // A stored recipe from before ingress names only its gateway, which still means LAN.
+    expect(ingressOf({ service: { command: ["sync"] }, gateway: { gatewayId: "front", routes: [] } })).toBe(
+      "lan",
+    );
+    for (const [app, path] of [
+      [{ site: { output: "dist", ...lan } }, "app.site.runsOn"],
+      [{ "cf-app": { main: "w.ts", compatibilityDate: "2026-01-01", ...lan } }, "app.cf-app.ingress"],
+      [{ ports: { hostname: "game.example.com", port: 1, protocol: "tcp", ...lan } }, "app.ports.ingress"],
+      [{ service: { command: ["sync"], ingress: "tunnel" } }, "app.service.ingress"],
+      [
+        { compose: { file: "compose.yaml", hostname: "web.example.com", ...lan }, previews: {} },
+        "app.previews",
+      ],
+    ] as const)
+      expect(issuesOf({ app })).toEqual([path]);
   });
 
   it("accepts large recipes and dependencies across folders", () => {

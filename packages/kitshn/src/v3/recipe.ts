@@ -47,6 +47,11 @@ const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
 );
+/**
+ * `lan`: the card serves only on the LAN, with no Cloudflare DNS record, Tunnel route or Access application, so its
+ * hostnames may lie outside the zones of this kitshn. A first deploy sends it with `deploy.ensure_card`.
+ */
+const Ingress = Schema.Literal("lan");
 /** One hostname or up to 5 hostnames (first is primary; extras may use KITSHN_ZONES). */
 const Hostnames = Schema.Union([
   Hostname,
@@ -577,6 +582,7 @@ const pluginFields = {
         Schema.isUnique(),
       ),
     ),
+    ingress: Schema.optionalKey(Ingress),
   }),
   /**
    * Custom Worker JS on the Cloudflare edge (`main`), with optional static `assets` that it serves first. A site of
@@ -613,6 +619,8 @@ const pluginFields = {
     hostname: Schema.optionalKey(Hostnames),
     /** The machines that a first deploy may put the site on (as for `compose`); without them, `place-edge`. */
     runsOn: Schema.optionalKey(RunOn),
+    /** A LAN site runs on a machine: it needs `runsOn`, or a `card` on one. */
+    ingress: Schema.optionalKey(Ingress),
     spa: Schema.optionalKey(SiteSpaSchema),
     autoindex: Schema.optionalKey(Schema.Boolean),
     headers: Schema.optionalKey(
@@ -643,6 +651,7 @@ const pluginFields = {
     restart: Schema.optionalKey(Schema.Literals(["always", "on-failure", "never"])),
     port: Schema.optionalKey(Port),
     hostname: Schema.optionalKey(Hostnames),
+    ingress: Schema.optionalKey(Ingress),
   }),
   /**
    * The Actions of a card that this recipe does not deploy: command Actions of a machine or of a card placed on one,
@@ -903,6 +912,16 @@ export const ensuredDriverOf = (field: PluginField): "compose" | "cf-worker" | "
 /** Whether kitshn resolves the card of an app of `field` on deploy (`deploy.ensure_card`) when it names none. */
 export const isEnsuredField = (field: PluginField): boolean => ensuredDriverOf(field) !== null;
 
+/**
+ * `lan` when the app serves only on the LAN: its plugin field sets `ingress: "lan"`, or it names a gateway, which
+ * serves only LAN workloads. Null for the ingress of its place.
+ */
+export function ingressOf(app: App): "lan" | null {
+  if (app.gateway !== undefined) return "lan";
+  const config = app.compose ?? app.site ?? app.service;
+  return config?.ingress === "lan" ? "lan" : null;
+}
+
 /** The card that an app deploys to, or null when kitshn resolves it on deploy (`deploy.ensure_card`). */
 export function cardOf(key: string, app: App): string | null {
   if (app.card !== undefined) return app.card;
@@ -996,9 +1015,14 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   if (app.gateway) {
     if (field !== "compose" && field !== "site" && field !== "service")
       issue("gateway", "Only machine workloads can use a LAN gateway.");
+    if (app.previews) issue("previews", "Deploy previews separately from a LAN gateway.");
+  }
+  if (ingressOf(app) === "lan") {
+    // A Site with no machine runs on place-edge, which has no LAN.
     if (field === "site" && !app.card && app.site?.runsOn === undefined)
       issue("site.runsOn", "Choose a LAN machine for this Site.");
-    if (app.previews) issue("previews", "Deploy previews separately from a LAN gateway.");
+    // A preview card gets no LAN ingress, so it would take a Cloudflare address.
+    if (app.previews && !app.gateway) issue("previews", "A LAN app has no previews.");
   }
   const target = field === "plugin" ? { env: true, backup: true } : FIELD_TARGETS[field];
   // Docker takes only lowercase project names, and the daemon names the project after the card.

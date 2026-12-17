@@ -377,6 +377,44 @@ describe("kitshn apply", () => {
     expect(op("service.apply")).toBeUndefined();
   });
 
+  it("makes a LAN service card only on a machine with LAN ingress", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service } from "kitshn"; export default defineApps({ sync: service({ command:["sync"], ingress: "lan", hostname: "sync.corp.internal" }) });',
+    });
+    let made = false;
+    const answer =
+      (ingress: string) =>
+      (call: Recorded): Reply => {
+        if (call.path === "/op/card.create") {
+          made = true;
+          return run({ cardId: "sync-1" });
+        }
+        if (call.path !== "/op/state.read") return run({});
+        return run({
+          places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
+          rooms: [],
+          cards: [
+            { id: "box", name: "box", placeId: "box", capabilities: { place: { config: { ingress } } } },
+            ...(made
+              ? [{ id: "sync-1", name: "sync", look: "service", placeId: "box", capabilities: {} }]
+              : []),
+          ],
+          myAsks: [],
+          asksToAnswer: [],
+        });
+      };
+    expect(await cli(["apply", "--machine", "box"], answer("tunnel"), { GITHUB_REPOSITORY: "" })).toBe(
+      EXIT.failed,
+    );
+    expect(err.join("\n")).toContain("box does not show ingress lan");
+    expect(op("card.create")).toBeUndefined();
+    expect(op("service.apply")).toBeUndefined();
+    await server.close();
+    expect(await cli(["apply", "--machine", "box"], answer("lan"), { GITHUB_REPOSITORY: "" })).toBe(EXIT.ok);
+    expect(op("service.apply")?.input).toMatchObject({ cardId: "sync-1", hostnames: ["sync.corp.internal"] });
+  });
+
   it("puts a service and the Actions of a card on this machine, making the cards that are missing", async () => {
     files({
       "kitshn.recipe.ts": `import { defineApps, service, cardActions, action, site, secret } from "kitshn";
@@ -510,7 +548,162 @@ describe("kitshn deploy", () => {
       ),
     ).toBe(EXIT.ok);
     expect(op("deploy.ensure_card")?.input).toMatchObject({ driver: "service", runsOn: "Linux" });
+    expect(op("deploy.ensure_card")?.input).not.toHaveProperty("ingress");
     expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
+  });
+
+  describe("LAN ingress", () => {
+    /** `state.read` with the card `placed` on the machine `box`, whose ingress is `ingress`. */
+    const stateWith = (ingress: string, placeId = "box", workload?: string) =>
+      run({
+        places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
+        rooms: [],
+        cards: [
+          { id: "placed", name: "web", placeId, ingress: workload, capabilities: {} },
+          { id: "box", name: "box", placeId: "box", capabilities: { place: { config: { ingress } } } },
+        ],
+        myAsks: [],
+        asksToAnswer: [],
+      });
+    const lanService = (options: string) => ({
+      "kitshn.recipe.ts": `import { defineApps, service, secret } from "kitshn"; export default defineApps({ web: service({ ${options}, command:["web"], hostname: "tools.corp.internal", env: { TOKEN: secret.string() } }) });`,
+    });
+    const nothingSent = () => {
+      for (const name of [
+        "stores.env",
+        "secrets.inject",
+        "service.publish",
+        "service.apply",
+        "routes.configure",
+      ])
+        expect(op(name), name).toBeUndefined();
+    };
+
+    it("asks deploy.ensure_card for a LAN card with an external hostname and deploys once it reports LAN", async () => {
+      files(lanService('runsOn: "Linux", ingress: "lan", source: false'));
+      const code = await cli(["deploy"], (call) =>
+        call.path === "/op/deploy.ensure_card"
+          ? run({ cardId: "placed", ingress: "lan" })
+          : call.path === "/op/stores.env"
+            ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
+            : run({}),
+      );
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(op("deploy.ensure_card")?.input).toMatchObject({
+        driver: "service",
+        runsOn: "Linux",
+        hostnames: ["tools.corp.internal"],
+        ingress: "lan",
+      });
+      expect(op("state.read")).toBeUndefined();
+      expect(op("service.apply")?.input).toMatchObject({ cardId: "placed", secretKeys: ["TOKEN"] });
+    });
+
+    it.each([
+      ["reports tunnel ingress", { cardId: "placed", ingress: "tunnel" }, "lan", "reports tunnel ingress"],
+      ["reports none on a tunnel machine", { cardId: "placed" }, "tunnel", "does not show ingress lan"],
+    ])(
+      "refuses before secrets, routes or source when deploy.ensure_card %s",
+      async (_, ensured, machine, message) => {
+        files(lanService('runsOn: "Linux", ingress: "lan", source: true'));
+        const code = await cli(["deploy"], (call) =>
+          call.path === "/op/deploy.ensure_card"
+            ? run(ensured)
+            : call.path === "/op/state.read"
+              ? stateWith(machine)
+              : run({}),
+        );
+        expect(code).toBe(EXIT.failed);
+        expect(err.join("\n")).toContain(message);
+        nothingSent();
+      },
+    );
+
+    it("accepts a LAN card on a shared tunnel machine", async () => {
+      files(lanService('card: "placed", ingress: "lan", source: false'));
+      expect(
+        await cli(["deploy"], (call) =>
+          call.path === "/op/state.read"
+            ? stateWith("tunnel", "box", "lan")
+            : call.path === "/op/stores.env"
+              ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
+              : run({}),
+        ),
+      ).toBe(EXIT.ok);
+      expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
+    });
+    it("binds an explicit LAN opt-in to its existing machine before sending secrets", async () => {
+      files(lanService('card:"placed", ingress:"lan", source:false'));
+      expect(
+        await cli(["deploy"], (call) =>
+          call.path === "/op/state.read"
+            ? stateWith("tunnel", "box", "tunnel")
+            : call.path === "/op/deploy.ensure_card"
+              ? ask("lan-opt-in")
+              : run({}),
+        ),
+      ).toBe(EXIT.asked);
+      expect(op("deploy.ensure_card")?.input).toMatchObject({
+        ingress: "lan",
+        existingPlace: "box",
+        cardId: "placed",
+        driver: "service",
+      });
+      nothingSent();
+    });
+
+    it("verifies an existing card through the ingress of its machine", async () => {
+      files(lanService('card: "placed", ingress: "lan", source: false'));
+      const answer = (ingress: string) => (call: Recorded) =>
+        call.path === "/op/state.read"
+          ? stateWith(ingress)
+          : call.path === "/op/stores.env"
+            ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
+            : run({});
+      expect(await cli(["deploy"], answer("tunnel"))).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("its machine box does not show ingress lan");
+      nothingSent();
+      await server.close();
+      err.length = 0;
+      expect(await cli(["deploy"], answer("lan"))).toBe(EXIT.ok);
+      expect(op("service.apply")?.input).toMatchObject({
+        cardId: "placed",
+        hostnames: ["tools.corp.internal"],
+      });
+    });
+
+    it("asks for LAN ingress with a gateway from the first deploy and lets routes.configure verify it", async () => {
+      const gateway = { gatewayId: "front", routes: [{ kind: "tcp", port: 9494 }] };
+      files({
+        "kitshn.recipe.ts": `import { defineApps, service } from "kitshn"; export default defineApps({ web: service({ runsOn: "Linux", command:["web"], gateway: ${JSON.stringify(gateway)} }) });`,
+      });
+      expect(
+        await cli(["deploy"], (call) =>
+          call.path === "/op/deploy.ensure_card"
+            ? run({ cardId: "placed" })
+            : call.path === "/op/routes.configure"
+              ? refuse("Choose a non-preview workload and gateway on joined LAN machines.")
+              : run({}),
+        ),
+      ).toBe(EXIT.failed);
+      expect(op("deploy.ensure_card")?.input).toMatchObject({ ingress: "lan" });
+      expect(op("routes.configure")?.input).toEqual({ cardId: "placed", ...gateway });
+      expect(op("state.read")).toBeUndefined();
+      expect(op("service.apply")).toBeUndefined();
+    });
+
+    it("refuses a LAN Site that release.deploy plans on place-edge before sending files", async () => {
+      files({
+        "kitshn.recipe.ts": recipe('{ docs: site({ card: "placed", output: "dist", ingress: "lan" }) }'),
+        "dist/index.html": "hello",
+      });
+      expect(
+        await cli(["deploy"], (call) => (call.path === "/op/state.read" ? stateWith("lan") : run({}))),
+      ).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("plans placed on place-edge");
+      expect(op("release.upload")).toBeUndefined();
+      expect(op("release.activate")).toBeUndefined();
+    });
   });
 
   it("configures scheduled host Actions on the deployed service card", async () => {

@@ -27,7 +27,7 @@ import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
-import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
+import { TABLES, V3_BASE_SCHEMA_VERSION, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
   CHANGES_KEPT_COUNT,
   type Member,
@@ -556,7 +556,7 @@ describe("migrateV3", () => {
     }));
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(putMetaIfAbsent(sql, "once", "first")).toBe("first");
       expect(putMetaIfAbsent(sql, "once", "second")).toBe("first");
       expect(getMeta(sql, "once")).toBe("first");
@@ -568,7 +568,7 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
+      expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_BASE_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
         { id: KITSHN_ROOM_ID },
@@ -671,7 +671,7 @@ describe("migrateV3", () => {
           NOW + DAY,
         );
 
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(getJob(sql, "j1")).toEqual({
         id: "j1",
         placeId: null,
@@ -716,7 +716,7 @@ describe("migrateV3", () => {
           .toSorted(),
       ).toEqual(["jobs_created_at", "jobs_failed", "jobs_place_state", "live_session_jobs"]);
       // A second start does nothing.
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(getJob(sql, "j2")?.state).toBe("lost");
     }));
 
@@ -772,7 +772,7 @@ describe("migrateV3", () => {
         "publicInPrivate",
       ]);
 
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       const graph = loadGraph(sql);
       const now = Date.now();
       const bypassedAfter = [...graph.cards.keys()]
@@ -877,7 +877,7 @@ describe("migrateV3", () => {
         "only the everyone member has the everyone verifier",
       );
       // A second start does nothing.
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(sql.exec("SELECT count(*) AS n FROM wires WHERE who = ?", EVERYONE_MEMBER_ID).one()).toEqual({
         n: 5,
       });
@@ -917,7 +917,7 @@ describe("migrateV3", () => {
         ),
       ).toThrow();
 
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(sql.exec("SELECT * FROM jobs").toArray()).toEqual(before);
       for (const kind of ["rollback", "restart"])
         sql.exec(
@@ -1318,7 +1318,7 @@ describe("migrateV3", () => {
         `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
          VALUES ('d1', 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
       );
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(sql.exec("SELECT fallback FROM deliveries WHERE id = 'd1'").one()).toEqual({ fallback: 0 });
       expect(() => sql.exec("UPDATE deliveries SET fallback = 2 WHERE id = 'd1'")).toThrow();
       sql.exec(
@@ -1336,7 +1336,7 @@ describe("migrateV3", () => {
         `INSERT INTO action_schedules (card_id, action_name, schedule, next_run_at, trigger, last_run_at, last_job_id, last_outcome)
          VALUES ('nas', 'backup', '0 3 * * *', 5, NULL, 4, 'j1', 'started'), ('nas', 'sync', NULL, NULL, 'webhook', NULL, NULL, NULL)`,
       );
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(
         sql
           .exec(
@@ -1370,7 +1370,7 @@ describe("migrateV3", () => {
 
   it("takes a version 14 store to version 15: value_expiry_state goes with its card and takes stages only", async () => {
     await withDbAt(14, (sql, storage) => {
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       sql.exec("INSERT INTO cards (id, name) VALUES ('vault', 'Vault')");
       sql.exec(
         "INSERT INTO value_expiry_state (card_id, key, last_warned_state) VALUES ('vault', 'API_TOKEN', 'expiring_window')",
