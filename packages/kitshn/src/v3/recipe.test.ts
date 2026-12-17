@@ -120,9 +120,14 @@ describe("validateRecipe", () => {
     expect(validateRecipe({ ...pages, index: { site: { output: "dist" }, needs: { apps: keys } } })).toEqual(
       [],
     );
-    expect(issuesOf({ ["a".repeat(32)]: valid.docs })).toEqual([]);
-    for (const key of ["-page", "page-", "page/one", "a".repeat(33)])
-      expect(issuesOf({ [key]: valid.docs })).toEqual([key]);
+    const long = "a".repeat(100);
+    expect(
+      issuesOf({ [long]: valid.docs, index: { site: { output: "dist" }, needs: { apps: [long] } } }),
+    ).toEqual([]);
+    const file = { path: "report.html" };
+    expect(issuesOf({ [long]: { file } })).toEqual([long]);
+    expect(issuesOf({ [long]: { file, card: "report" } })).toEqual([]);
+    for (const key of ["-page", "page-", "page/one"]) expect(issuesOf({ [key]: valid.docs })).toEqual([key]);
   });
 
   it("refuses bad app keys, card ids, unknown keys and an empty recipe", () => {

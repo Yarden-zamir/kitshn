@@ -90,7 +90,7 @@ The CLI configures Actions after starting the service. If configuration fails, t
 
 ### Connect apps and supply values
 
-Use `defineApps` for named apps. Start each key with a lowercase letter. Use up to 32 lowercase letters, digits and internal hyphens. Both constructors accept a function of `{ zone, zones, repo }`.
+Use `defineApps` for named apps. Start each key with a lowercase letter. Use lowercase letters, digits and internal hyphens. Keys have no separate length limit. Set an explicit hostname if the generated DNS label exceeds 63 characters. Set `card` explicitly if the key would otherwise serve as a Card ID longer than 64 characters. Both constructors accept a function of `{ zone, zones, repo }`.
 
 ```ts
 import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";

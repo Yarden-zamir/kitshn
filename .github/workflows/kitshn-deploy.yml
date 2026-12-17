@@ -124,7 +124,7 @@ jobs:
         run: |
           args=()
           if [[ "$APP" != '*' ]]; then
-            [[ "$APP" =~ ^[a-z]([a-z0-9-]{0,30}[a-z0-9])?$ ]] || { echo "kitshn: invalid app key" >&2; exit 1; }
+            [[ "$APP" =~ ^[a-z]([a-z0-9-]*[a-z0-9])?$ ]] || { echo "kitshn: invalid app key" >&2; exit 1; }
             args+=(--app "$APP")
           fi
           node "$RUNNER_TEMP/kitshn.mjs" deploy --server "$SERVER" "${args[@]}"

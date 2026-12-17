@@ -1083,6 +1083,8 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
   for (const [key, app] of Object.entries(apps)) {
     const card = cardOf(key, app);
     if (card === null) continue;
+    if (app.card === undefined && !Schema.is(CardId)(card))
+      issues.push({ path: key, message: "This key cannot be used as a Card ID. Set card explicitly." });
     const other = owners.get(card);
     if (other !== undefined)
       issues.push({ path: key, message: `The apps ${other} and ${key} deploy to the card ${card}.` });

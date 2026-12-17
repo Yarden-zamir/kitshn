@@ -190,8 +190,9 @@ test("the reusable workflow forwards one app as one argument and rejects invalid
   const base = "/tmp/kitshn.mjs\ndeploy\n--server\nhttps://example.org\n";
   expect(invoke("*").stdout).toBe(base);
   expect(invoke("field-notes").stdout).toBe(base + "--app\nfield-notes\n");
-  expect(invoke("a".repeat(32)).stdout).toBe(base + "--app\n" + "a".repeat(32) + "\n");
-  for (const app of ["", "--help", "a b", "a\nb", "a; echo bad", "a-", "a".repeat(33)]) {
+  for (const length of [33, 100])
+    expect(invoke("a".repeat(length)).stdout).toBe(base + "--app\n" + "a".repeat(length) + "\n");
+  for (const app of ["", "--help", "a b", "a\nb", "a; echo bad", "a-"]) {
     const result = invoke(app);
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");

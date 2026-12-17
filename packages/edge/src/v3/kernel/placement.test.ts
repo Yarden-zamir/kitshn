@@ -8,10 +8,17 @@ import {
   type MemberId,
   type RoomId,
 } from "@kitshn/core";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { card as storeCard, legacyCard, placeEdgeCard } from "../db/testkit.ts";
 import { toCard } from "./graph.ts";
-import { deriveAppCardId, findCardByRepoKey, matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
+import {
+  DeployAppKey,
+  deriveAppCardId,
+  findCardByRepoKey,
+  matchingPlaces,
+  type PlaceRuntimeInfo,
+} from "./placement.ts";
 
 const room = { id: "r" as RoomId, parentRoomId: null, name: "r" };
 const card = (id: string, kind: string, body: unknown): Card =>
@@ -95,6 +102,16 @@ describe("runsOn placement (K-610)", () => {
 });
 
 describe("deriveAppCardId", () => {
+  it("retains long deploy keys while bounding derived Card IDs", () => {
+    const key = "a".repeat(100);
+    expect(Schema.decodeUnknownSync(DeployAppKey)(key)).toBe(key);
+    expect(Schema.is(DeployAppKey)("1-old-")).toBe(true);
+    expect(Schema.is(DeployAppKey)("bad/key")).toBe(false);
+    const id = deriveAppCardId("123", "owner/demo", key);
+    expect(id.length).toBeLessThanOrEqual(64);
+    expect(id).not.toBe(deriveAppCardId("123", "owner/demo", key + "b"));
+  });
+
   it("gives the ids of live migrated app cards", () => {
     expect(deriveAppCardId("1404333575", "Yarden-zamir/tick3d")).toBe("app-tick3d-1404333575-prod");
     expect(deriveAppCardId("568822911", "Yarden-zamir/me")).toBe("app-me-568822911-prod");

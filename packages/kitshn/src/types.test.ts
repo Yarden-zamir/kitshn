@@ -29,6 +29,16 @@ const compile = (recipe: Recipe, files: readonly string[] = ["compose.yml"]) =>
 
 // The package typecheck runs this file, so each `@ts-expect-error` below must stay an error.
 describe("recipe constructors (K-801, K-804)", () => {
+  it("checks the generated hostname independently of the app key", () => {
+    const check = (key: string, hostname?: string) =>
+      validateRecipe(compile(defineApps({ [key]: compose(hostname ? { hostname } : {}) })));
+    const limit = 63 - inputs.repo.slug.length - 1;
+    expect(check("a".repeat(limit))).toEqual([]);
+    const key = "a".repeat(100);
+    expect(check(key).map((issue) => issue.path)).toEqual([key + ".compose.hostname"]);
+    expect(check(key, "short")).toEqual([]);
+  });
+
   it("fills the conventions: Compose file, hostnames from the repo slug, and preview addresses", () => {
     expect(compile(defineApp(compose({ previews: true })))).toEqual({
       app: {

@@ -106,6 +106,7 @@ import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
+  DeployAppKey,
   deriveAppCardId,
   findCardByRepoKey,
   matchingPlaces,
@@ -128,8 +129,6 @@ const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
 );
 const PrNumber = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(9_999_999));
-/** The key of one app of a repo, as `AppKey` of the kitshn recipe (packages/kitshn/src/v3/recipe.ts). */
-const AppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/));
 
 const encodeJson = (value: unknown): ArrayBuffer => {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -564,7 +563,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         description:
           "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
-          key: AppKey,
+          key: DeployAppKey,
           /**
            * The workload driver of the app: a Compose project on a machine, a Worker on the edge, or a site, on the
            * edge or, with `runsOn`, on a machine.
