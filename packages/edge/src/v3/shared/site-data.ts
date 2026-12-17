@@ -52,7 +52,7 @@ import { compoundFilter, syncIndexes } from "./site-indexes.ts";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@kitshn/core/client";
-import { RECEIPT_SCHEMAS, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
+import { RECEIPT_SCHEMAS, actorKey, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
 
 export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   scope      TEXT NOT NULL,
@@ -149,7 +149,8 @@ export const DATA_SCHEMAS = [
   ...RECEIPT_SCHEMAS,
   // Keep staging private even during rollback: older SQL guards already exclude site_receipts*.
   // `started` is 0 once an attempt is fenced: its object may exist until a bucket delete confirms it gone.
-  "CREATE TABLE IF NOT EXISTS site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL, request TEXT) WITHOUT ROWID",
+  // `actor` is the keyed visitor of a staged attempt, and null for a file removal. See `#open` for older tables.
+  "CREATE TABLE IF NOT EXISTS site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL, request TEXT, actor TEXT) WITHOUT ROWID",
   // An older daemon can open this database. Its unguarded DELETE must fail before it drops bytes.
   `CREATE TRIGGER IF NOT EXISTS site_upload_referenced BEFORE DELETE ON uploads
     WHEN NOT EXISTS (SELECT 1 FROM site_receipts_uploads WHERE object=OLD.r2_key AND started=0)
@@ -161,6 +162,13 @@ export const DATA_SCHEMAS = [
 /** A site holds at most this many uploads. */
 export const MAX_UPLOADS = 10_000;
 const MAX_PENDING_UPLOADS = 32;
+/**
+ * Staged transfers use at most 24 of the 32 slots, so 8 always remain for the file removals of owners and authors.
+ * One visitor stages at most 4 at a time: a page can still send a few files in parallel, and it takes six visitors
+ * to fill the staging slots.
+ */
+const MAX_STAGED_UPLOADS = 24;
+const MAX_STAGED_PER_VISITOR = 4;
 /** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 /** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
@@ -891,24 +899,33 @@ export class SiteData {
     const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {}, request.quota);
     if (proof.status === "limit") return "recovery-limit";
     if (proof.status !== "new") return proof.status === "full" ? "full" : "invalid";
-    const [pending] = this.sql.all<{ n: number; bytes: number }>(
-      "SELECT COUNT(*) n, coalesce(sum(bytes),0) bytes FROM site_receipts_uploads",
+    const actor = proof.actor ?? null;
+    const [pending] = this.sql.all<{ n: number; bytes: number; mine: number }>(
+      `SELECT COUNT(*) n, coalesce(sum(CASE WHEN started=0 OR actor IS ? THEN bytes END),0) bytes,
+        coalesce(sum(started>0 AND actor IS ?),0) mine FROM site_receipts_uploads`,
+      actor,
+      actor,
     );
-    if (
-      pending!.n >= MAX_PENDING_UPLOADS ||
-      pending!.bytes + this.uploadStats().totalBytes + upload.sizeBytes > maxBytes
-    ) {
+    const blocked =
+      pending!.mine >= MAX_STAGED_PER_VISITOR
+        ? "busy"
+        : pending!.n >= MAX_STAGED_UPLOADS ||
+            pending!.bytes + this.uploadStats().totalBytes + upload.sizeBytes > maxBytes
+          ? "full"
+          : null;
+    if (blocked) {
       // An earlier attempt of this handle may have ended without a reply. When it blocks this one, it can no longer
       // commit, and the caller sweeps its object before staging again. Concurrent duplicates that fit both proceed.
       this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE request=? AND started>0", request.id);
-      return "full";
+      return blocked;
     }
     this.sql.all(
-      "INSERT INTO site_receipts_uploads (object,bytes,started,request) VALUES (?,?,?,?)",
+      "INSERT INTO site_receipts_uploads (object,bytes,started,request,actor) VALUES (?,?,?,?,?)",
       upload.r2Key,
       upload.sizeBytes,
       Date.now(),
       request.id,
+      actor,
     );
     return "ready";
   }
@@ -947,13 +964,13 @@ export class SiteData {
       );
       if (proof.status === "committed" && proof.result.kind === "upload")
         result = this.getUpload(proof.result.id) ?? "removed";
-      const pending = this.sql.all(
-        "SELECT 1 FROM site_receipts_uploads WHERE object=? AND started>0",
+      const [pending] = this.sql.all<{ actor: string | null }>(
+        "SELECT actor FROM site_receipts_uploads WHERE object=? AND started>0",
         upload.r2Key,
       );
-      if (!pending.length) return;
+      if (!pending) return;
       if (proof.status === "new") {
-        const stored = this.recordUpload(upload, maxBytes);
+        const stored = this.#record(upload, maxBytes, pending.actor);
         if (stored === "ok") {
           commitRequest(this.sql, request.id, proof, { kind: "upload", id: upload.id });
           this.sql.all("DELETE FROM site_receipts_uploads WHERE object=?", upload.r2Key);
@@ -989,18 +1006,27 @@ export class SiteData {
       : "unattached";
   }
 
-  /** Records an upload whose bytes are in the bucket already; refuses when count or byte quota is exceeded. */
+  /**
+   * Records an upload whose bytes are in the bucket already; refuses when count or byte quota is exceeded. `quota` is
+   * the uploading visitor, whose own unfinished transfers count against it.
+   */
   recordUpload(
     upload: SiteUpload,
     maxTotalBytes: number = DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+    quota?: string,
   ): "ok" | "count" | "quota" {
+    return this.#record(upload, maxTotalBytes, quota === undefined ? null : actorKey(this.sql, quota));
+  }
+
+  #record(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "ok" | "count" | "quota" {
     const { count, totalBytes } = this.uploadStats();
     if (count >= MAX_UPLOADS) return "count";
-    // A staged transfer has already reserved its own bytes. Keep charging all other attempts
-    // and outstanding bucket deletes, including when the next upload uses the ordinary route.
+    // Charge every outstanding bucket delete, and the caller's own other unfinished transfers. Another visitor's
+    // transfer is charged when it commits, so a stalled body cannot exhaust the quota of everyone else.
     const [pending] = this.sql.all<{ bytes: number }>(
-      "SELECT coalesce(sum(bytes),0) bytes FROM site_receipts_uploads WHERE object<>?",
+      "SELECT coalesce(sum(bytes),0) bytes FROM site_receipts_uploads WHERE object<>? AND (started=0 OR actor IS ?)",
       upload.r2Key,
+      actor,
     );
     if (totalBytes + pending!.bytes + upload.sizeBytes > maxTotalBytes) return "quota";
     this.sql.all(
@@ -1354,8 +1380,8 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
     return result;
   };
   runQuery: ActiveSiteBackend["runQuery"] = async (sql, params) => this.data.runQuery(sql, params);
-  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes) =>
-    this.data.recordUpload(upload, maxTotalBytes);
+  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes, quota) =>
+    this.data.recordUpload(upload, maxTotalBytes, quota);
   getUpload: ActiveSiteBackend["getUpload"] = async (id) => this.data.getUpload(id);
   deleteUpload: ActiveSiteBackend["deleteUpload"] = async (id, rule, caller) =>
     this.data.deleteUpload(id, rule, caller);

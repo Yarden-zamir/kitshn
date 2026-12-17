@@ -741,6 +741,7 @@ export async function serveHost(
   request: Request,
   env: V3Env,
   stub: DurableObjectStub<ProductionKitshnV3>,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   const url = new URL(request.url);
   const library = env.KITSHN_ZONE
@@ -767,6 +768,7 @@ export async function serveHost(
       const sites = env.SITE_DO;
       return routeActiveSite(request, site, {
         login: viewer,
+        ...(ctx ? { waitUntil: (work: Promise<unknown>) => ctx.waitUntil(work) } : {}),
         backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
@@ -1127,7 +1129,7 @@ export async function githubWebhook(
 }
 
 export default {
-  async fetch(request: Request, env: V3Env): Promise<Response> {
+  async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
       return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
@@ -1135,7 +1137,7 @@ export default {
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
     const stub = env.KITSHN.getByName("kitshn");
     if (!isLocalhost(request) && !adminHosts(env).includes(url.hostname))
-      return serveHost(request, env, stub);
+      return serveHost(request, env, stub, ctx);
     // K-625: the Windows join script, below the public Access path `/join`, so the bootstrap needs no new application.
     if (url.pathname === "/join/windows.ps1" && request.method === "GET")
       return serveAssets(new Request(new URL("/join.ps1", url.origin)), env.ASSETS);

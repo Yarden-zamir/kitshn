@@ -328,8 +328,12 @@ export class SiteDO extends DurableObject {
     return this.data.runQuery(sql, params);
   }
 
-  async recordUpload(upload: SiteUpload, maxTotalBytes?: number): Promise<"ok" | "count" | "quota"> {
-    return this.data.recordUpload(upload, maxTotalBytes);
+  async recordUpload(
+    upload: SiteUpload,
+    maxTotalBytes?: number,
+    quota?: string,
+  ): Promise<"ok" | "count" | "quota"> {
+    return this.data.recordUpload(upload, maxTotalBytes, quota);
   }
 
   async getUpload(id: string): Promise<SiteUpload | null> {
@@ -967,7 +971,7 @@ export function cloudflareSiteBackend(
     issueRequest: (scope) => stub.issueRequest(scope),
     createdRow: (scope, id, collection) => stub.createdRow(scope, id, collection),
     runQuery: (sql, params) => stub.runQuery(sql, params),
-    recordUpload: (upload, maxTotalBytes) => stub.recordUpload(upload, maxTotalBytes),
+    recordUpload: (upload, maxTotalBytes, quota) => stub.recordUpload(upload, maxTotalBytes, quota),
     getUpload: (id) => stub.getUpload(id),
     deleteUpload: (id, rule, caller) => stub.cleanupUpload(id, rule, caller),
     uploadStats: () => stub.uploadStats(),

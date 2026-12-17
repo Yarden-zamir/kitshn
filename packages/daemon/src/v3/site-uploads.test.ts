@@ -20,13 +20,14 @@ const caller = {
 
 function site(
   edit: (runtime: ReturnType<typeof machineRuntime>) => ReturnType<typeof machineRuntime> = (r) => r,
+  maxTotalBytes = 20,
 ) {
   const backend = new MachineSiteBackend(tempFolder(), C("board"));
   const runtime = edit(machineRuntime(backend));
   let principal = "ana";
   const visit = () => ({
     kind: "site",
-    config,
+    config: { uploads: { ...config.uploads, maxTotalBytes } },
     cardId: C("board"),
     paused: false,
     everyoneLevel: null,
@@ -70,7 +71,15 @@ function site(
   const as = (name: string) => {
     principal = name;
   };
-  return { backend, runtime, send, upload, prepare, pending, as };
+  // Start an upload whose body never arrives, as a visitor who stalls on purpose.
+  const stall = async (declared: number) =>
+    void send("recovery/upload", {
+      method: "POST",
+      headers: { "content-length": String(declared), "x-kitshn-request-id": await prepare() },
+      body: new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }),
+      duplex: "half",
+    } as RequestInit & { headers: Record<string, string> });
+  return { backend, runtime, send, upload, prepare, pending, as, stall };
 }
 
 describe("recoverable upload attempts", () => {
@@ -201,6 +210,79 @@ describe("recoverable upload attempts", () => {
         statuses.push((await upload("recovery/upload", 2, 1, { "x-kitshn-request-id": handle })).status);
       expect(new Set(statuses)).toEqual(new Set([400]));
       expect((await upload("recovery/upload", 1, 1, { "x-kitshn-request-id": handle })).status).toBe(429);
+    } finally {
+      backend.close();
+    }
+  });
+
+  it("keeps one visitor's stalled uploads from blocking other visitors and the owner's deletion", async () => {
+    const { backend, send, upload, prepare, pending, as, stall } = site(undefined, 1000);
+    const now = vi.spyOn(Date, "now");
+    try {
+      const file = (await (await upload("uploads", 1)).json()) as { id: string };
+      as("mallory");
+      // Stay within the per-visitor rate limits.
+      for (let n = 0; n < 32; n++) {
+        now.mockReturnValue(Date.UTC(2026, 0, 1) + n * 4000);
+        await stall(1);
+      }
+      await expect.poll(() => pending().length).toBeGreaterThan(0);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(pending().length).toBeLessThanOrEqual(4);
+      as("bob");
+      expect((await upload("recovery/upload", 1, 1, { "x-kitshn-request-id": await prepare() })).status).toBe(
+        201,
+      );
+      as("ana");
+      expect((await send("uploads/" + file.id, { method: "DELETE" })).status).toBe(204);
+    } finally {
+      now.mockRestore();
+      backend.close();
+    }
+  });
+
+  it("charges a visitor's stalled bytes to that visitor alone", async () => {
+    const { backend, upload, prepare, pending, as, stall } = site(undefined, 200);
+    try {
+      expect((await upload("uploads", 1)).status).toBe(201);
+      as("mallory");
+      for (let n = 0; n < 4; n++) await stall(45);
+      await expect.poll(() => pending().length).toBe(4);
+      expect((await upload("uploads", 30)).status).toBe(413);
+      as("bob");
+      expect(
+        (await upload("recovery/upload", 10, 10, { "x-kitshn-request-id": await prepare() })).status,
+      ).toBe(201);
+      expect((await upload("uploads", 10)).status).toBe(201);
+    } finally {
+      backend.close();
+    }
+  });
+
+  it("keeps the cleanup of a dropped upload alive past the client", async () => {
+    const waited: Promise<unknown>[] = [];
+    const { backend, send, prepare, pending } = site((runtime) => ({
+      ...runtime,
+      waitUntil: (work) => void waited.push(work),
+    }));
+    try {
+      const handle = await prepare();
+      // The client disconnects after a few bytes, so its body errors.
+      const reply = send("recovery/upload", {
+        method: "POST",
+        headers: { "content-length": "9", "x-kitshn-request-id": handle },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(3));
+            controller.error(new Error("client disconnected"));
+          },
+        }),
+        duplex: "half",
+      } as RequestInit & { headers: Record<string, string> });
+      expect(waited).toHaveLength(1);
+      await Promise.all(waited);
+      expect(pending()).toEqual([]);
+      await reply;
     } finally {
       backend.close();
     }

@@ -399,6 +399,8 @@ export type SiteRuntime = {
   readonly backend: () => ActiveSiteBackend | null;
   /** The R2 bucket of uploads, or null when none is bound. */
   readonly bucket: UploadBucket | null;
+  /** Keeps work running after the client disconnects. A process that never cancels a request omits it. */
+  readonly waitUntil?: (work: Promise<unknown>) => void;
   /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
   readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
 } & (
@@ -1063,12 +1065,14 @@ async function upload(
   if (handle) {
     let stage = await backend.stageUpload(handle, record, maxTotalBytes);
     // A full stage fences the earlier attempts of this handle. Remove their objects, then try once more.
-    if (stage === "full") {
+    if (stage === "full" || stage === "busy") {
       await sweepUploads(backend, bucket);
       stage = await backend.stageUpload(handle, record, maxTotalBytes);
     }
     if (stage === "invalid") return fail(400, "invalid", "Unknown upload handle.");
     if (stage === "full") return fail(409, "full", "No space to stage this upload.");
+    if (stage === "busy")
+      return fail(429, "busy", "You already have 4 uploads in progress. Wait for one to finish.");
     if (stage === "recovery-limit") return recoveryLimit();
     replay = stage === "replay";
   }
@@ -1117,7 +1121,7 @@ async function upload(
   }
   let recorded: "ok" | "count" | "quota";
   try {
-    recorded = await backend.recordUpload(record, maxTotalBytes);
+    recorded = await backend.recordUpload(record, maxTotalBytes, visitorOf(request, site));
   } catch (error) {
     // A lost acknowledgement can mean the row committed. Never discard its object here.
     console.error(`v3 site upload of ${site.cardId} not recorded`, error);
@@ -1195,7 +1199,12 @@ async function uploads(
   const bucket = runtime.bucket;
   if (backend === null || bucket === null)
     return fail(503, "internal", "This kitshn has no SITE_DO or BUCKET binding for uploads.");
-  if (method === "POST") return upload(request, url, site, backend, bucket);
+  if (method === "POST") {
+    // A client that drops mid-body must still release its staged slot, finish a stored file or remove its object.
+    const work = upload(request, url, site, backend, bucket);
+    runtime.waitUntil?.(work.catch(() => {}));
+    return work;
+  }
   const rules = uploadRulesOf(config);
   if (method === "DELETE") {
     let result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));

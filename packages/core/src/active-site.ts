@@ -1697,7 +1697,7 @@ export interface SiteUpload {
 }
 
 export type UploadCommit = SiteUpload | "count" | "quota" | "invalid" | "removed";
-export type UploadStage = "full" | "invalid" | "ready" | "replay" | "recovery-limit";
+export type UploadStage = "full" | "busy" | "invalid" | "ready" | "replay" | "recovery-limit";
 export type UploadDeleteResult =
   | { readonly ok: true; readonly upload: SiteUpload }
   | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" | "full" };
@@ -1995,7 +1995,7 @@ export interface ActiveSiteBackend {
     params: Readonly<Record<string, SqlParam>>,
   ): Promise<QueryResult | { readonly problem: string }>;
   /** Records an upload; returns `"count"` or `"quota"` when the site hits its count or byte cap. */
-  recordUpload(upload: SiteUpload, maxTotalBytes?: number): Promise<"ok" | "count" | "quota">;
+  recordUpload(upload: SiteUpload, maxTotalBytes?: number, quota?: string): Promise<"ok" | "count" | "quota">;
   getUpload(id: string): Promise<SiteUpload | null>;
   /** Checks the rule against the stored upload and removes its row; the caller deletes the R2 object. */
   deleteUpload(id: string, rule: RowRule, caller: RuleCaller): Promise<UploadDeleteResult>;

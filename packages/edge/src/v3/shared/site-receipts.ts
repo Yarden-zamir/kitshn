@@ -37,6 +37,12 @@ const signature = (key: string, scope: ReceiptScope, token: string) =>
 const state = (sql: SiteSql) =>
   sql.all<State>("SELECT signing_key,items FROM site_receipt_state WHERE id=1")[0];
 
+/** Key a visitor with the Site secret, so storage never holds an address or principal. Null before any issue. */
+export function actorKey(sql: SiteSql, quota: string) {
+  const current = state(sql);
+  return current ? digest(current.signing_key, ["actor", quota]) : null;
+}
+
 /** Issue the ID before sending intent. No receipt is allocated until commit. */
 export function issueRequest(sql: SiteSql, scope: ReceiptScope, now: number) {
   let current = state(sql);
@@ -88,8 +94,7 @@ export function checkRequest(
     PRUNE_BATCH,
   );
   if (removed.length) sql.all("UPDATE site_receipt_state SET items=items-? WHERE id=1", removed.length);
-  // Key the actor with the Site secret, so storage never holds an address or principal.
-  const actor = quota === undefined ? undefined : digest(current.signing_key, ["actor", quota]);
+  const actor = quota === undefined ? undefined : actorKey(sql, quota)!;
   if (actor !== undefined) {
     const [held] = sql.all<{ items: number }>("SELECT items FROM site_receipts_actors WHERE actor=?", actor);
     if ((held?.items ?? 0) >= RECEIPT_ACTOR_LIMIT) return { status: "limit" };
