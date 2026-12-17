@@ -100,6 +100,10 @@ export class SiteAction {
   started(askId?: string) {
     this.write({ status: "started", ...(askId ? { askId } : {}) });
   }
+  trackJob(jobId: string) {
+    const record = this.read();
+    if (record?.status === "started") this.write({ ...record, jobId });
+  }
   finish(status: "completed" | "failed" | "unknown", jobId?: string) {
     const record = this.read();
     if (record && record.status !== "ask") this.write({ ...record, status, ...(jobId ? { jobId } : {}) });

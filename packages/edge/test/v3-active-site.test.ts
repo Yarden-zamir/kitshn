@@ -7,7 +7,8 @@ import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
+import { SiteAction } from "../src/v3/kernel/site-actions.ts";
+import { getCard, putCard, putMeta, putJob } from "../src/v3/db/store.ts";
 import { claimSitePurge } from "../src/v3/kernel/site-retention.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
@@ -2724,6 +2725,41 @@ describe("an Active Site op button", () => {
       expect(await (await submit("blue")).json()).toEqual(expected);
       expect(await targetKey(target, "status")).toBe("amber");
     }
+  });
+
+  it("reopens an interrupted button claim and follows its Job without dispatching twice", async () => {
+    await dev("/");
+    await runInDurableObject(kernel(), (_, state) => {
+      const sql = state.storage.sql;
+      const open = () =>
+        new SiteAction(sql, "attempt", "owner" as import("@kitshn/core").MemberId, "board", "restart", null);
+      expect(open().claim()).toBeNull();
+      expect(open().claim()).toBe(false);
+      expect(open().progress()).toEqual({ status: "checking" });
+      open().started();
+      const job = {
+        id: "job",
+        placeId: null,
+        cardId: null,
+        kind: "restart",
+        caller: "owner",
+        progress: null,
+        summary: null,
+        createdAt: Date.now(),
+      } as const;
+      putJob(sql, { ...job, state: "running" });
+      open().trackJob(job.id);
+      for (const [state, status] of [
+        ["running", "started"],
+        ["lost", "unknown"],
+        ["failed", "failed"],
+        ["succeeded", "completed"],
+      ] as const) {
+        putJob(sql, { ...job, state });
+        expect(open().progress()).toEqual({ status });
+        expect(open().claim()).toBe(false);
+      }
+    });
   });
 
   it("checks op button configs: the card exists and the configurer uses it", async () => {

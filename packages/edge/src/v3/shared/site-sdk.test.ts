@@ -80,6 +80,43 @@ describe("the Active Site client module", () => {
     expect(headersOf(1)["x-kitshn-request-id"]).toBe("action");
     expect(calls[2]!.init.body).toBe(JSON.stringify({ collection: "tasks", id: "action" }));
   });
+  it("keeps handles on dedicated routes and binds edits to the original revision", async () => {
+    const handle = { action: "patch", id: "action", name: "tasks", expires: 123 };
+    answer = () => Response.json(handle);
+    expect(await sdk.prepare!("patch", "tasks")).toEqual(handle);
+    const collection = sdk.default.collection as (
+      name: string,
+    ) => Record<string, (...args: unknown[]) => unknown>;
+    const tasks = collection("tasks"),
+      ifRevision = "r" + "1".repeat(32);
+    await tasks.submitPatch!("row", {}, handle, { ifRevision });
+    await tasks.submitDelete!("row", { ...handle, action: "delete" }, { ifRevision });
+    await sdk.status!(handle);
+    await sdk.submitUpload!(
+      new Blob(["bytes"]),
+      { ...handle, action: "upload", name: "" },
+      { filename: "test" },
+    );
+    await sdk.cleanupUpload!("file");
+    await sdk.submitOp!("restart", {}, { ...handle, action: "op", name: "restart" });
+    await sdk.submitHook!("send", {}, { ...handle, action: "hook", name: "send" });
+    await sdk.deliveryStatus!("one");
+    expect(() => tasks.submitDelete!("row", handle, { ifRevision })).toThrow("Prepare");
+    expect(calls.map(({ url }) => url.slice("/_kitshn/".length))).toEqual([
+      "recovery/prepare",
+      "recovery/edit/tasks/row",
+      "recovery/edit/tasks/row",
+      "recovery/check",
+      "recovery/upload",
+      "recovery/cleanup/file",
+      "recovery/op/restart",
+      "recovery/hook/send",
+      "delivery/one",
+    ]);
+    for (const i of [1, 2, 4, 6, 7]) expect(headersOf(i)["x-kitshn-request-id"]).toBe(handle.id);
+    for (const i of [1, 2]) expect(headersOf(i)["if-match"]).toBe(JSON.stringify(ifRevision));
+    expect(calls[3]?.init.body).toBe(JSON.stringify(handle));
+  });
   it("runs the documented lost-reply example across a refusal, uncertainty and retry", async () => {
     const guide = readFileSync(join(import.meta.dirname, "../../../../../docs/user/active-sites.md"), "utf8");
     const example = guide
@@ -150,6 +187,14 @@ describe("the Active Site client module", () => {
 
   it("exports every helper on its default object", () => {
     for (const name of [
+      "watchRelease",
+      "submitOp",
+      "submitHook",
+      "deliveryStatus",
+      "submitUpload",
+      "cleanupUpload",
+      "prepare",
+      "status",
       "me",
       "login",
       "state",

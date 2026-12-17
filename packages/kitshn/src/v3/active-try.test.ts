@@ -125,6 +125,18 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(await sdk.text()).toBe(SDK_SOURCE);
   });
 
+  it("advertises only actions preview can recover", async () => {
+    expect(await (await call("GET", "me")).json()).toMatchObject({
+      recovery: { actions: ["row.create", "patch", "delete", "upload"] },
+    });
+    for (const action of [
+      { action: "hook", name: "agent" },
+      { action: "op", name: "restart" },
+    ]) {
+      for (const path of ["prepare", "check"])
+        expect((await call("POST", "recovery/" + path, action)).status).toBe(501);
+    }
+  });
   it("keeps the state document and KV keys with versions, merge patches and If-Match", async () => {
     expect(await (await call("GET", "state")).json()).toMatchObject({ value: null, version: 0 });
     const csrf = await fetch(`${base}/_kitshn/state`, { method: "PUT", body: "{}" });

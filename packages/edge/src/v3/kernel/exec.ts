@@ -1005,6 +1005,7 @@ export async function startHttpAction(input: {
   });
   const job: store.Job = { ...queued, state: "running" };
   store.putJob(sql, job);
+  caller.siteAction?.action.trackJob(job.id);
   if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
   input.onJob?.(job.id as JobId);
   input.publish([jobEvent(job)]);
@@ -1162,7 +1163,9 @@ const newJob = (input: {
 });
 
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
-type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview" | "cause"> & { readonly commandId?: string };
+type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview" | "cause" | "siteAction"> & {
+  readonly commandId?: string;
+};
 
 /** Recheck the actual Action and authority after any key reads, just before dispatch. */
 function dispatchAllowed(
@@ -1330,6 +1333,7 @@ function launchPlan(input: LaunchInput): Plan {
     write: (_pass, usedApproval = false) => {
       approved = usedApproval;
       store.putJob(sql, job);
+      caller.siteAction?.action.trackJob(job.id);
       if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       input.onJob?.(jobId);
     },
@@ -1473,6 +1477,7 @@ function sessionPlan(input: SessionInput): Plan {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
       if (input.job === null) {
         store.putJob(sql, job);
+        caller.siteAction?.action.trackJob(job.id);
         if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       }
       ({ grant, ended } = storePass(

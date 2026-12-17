@@ -5,7 +5,7 @@ import { SDK_SOURCE } from "../../edge/src/v3/shared/site-sdk.ts";
 
 const browser = await chromium.launch();
 try {
-  for (const scenario of ["save", "conflict", "external"]) {
+  for (const scenario of ["save", "conflict", "external", "edit"]) {
     const page = await browser.newPage();
     const operations: string[] = [];
     let revision = "one";
@@ -18,6 +18,7 @@ try {
       if (path === "/_kitshn/autosave/state") {
         operations.push("save");
         assert.deepEqual(request.postDataJSON(), { text: "keep this" });
+        if (scenario === "edit") await page.locator("input").fill("changed again");
         return route.fulfill(
           scenario === "conflict"
             ? { status: 409, json: { error: { code: "conflict" } } }
@@ -64,7 +65,10 @@ try {
       assert.deepEqual(operations, ["load one", "save", "load two"]);
     } else {
       await page.getByText("Kept open").waitFor();
-      assert.equal(await page.locator("input").inputValue(), "keep this");
+      assert.equal(
+        await page.locator("input").inputValue(),
+        scenario === "edit" ? "changed again" : "keep this",
+      );
       assert.deepEqual(operations, ["load one", "save"]);
     }
     await page.close();

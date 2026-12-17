@@ -1607,6 +1607,7 @@ async function withJob(
   };
   const save = (next: store.Job) => {
     store.putJob(storage.sql, next);
+    if (next.state === "running") caller.siteAction?.action.trackJob(next.id);
     const { id: jobId, state, cardId, kind, progress } = next;
     const line = typeof progress === "string" ? progress : null;
     publish([

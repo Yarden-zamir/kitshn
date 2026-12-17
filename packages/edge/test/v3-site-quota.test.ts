@@ -384,3 +384,56 @@ it("bounds compound index maintenance and uses the installed plan without changi
     expect(plans.at(-1)).not.toContain("site_compound_");
   });
 });
+
+it("keeps exact authorized pages and totals when index installation fails or text prefixes collide", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("index-fallback"), (_, { storage }) => {
+    const { data } = measured(storage);
+    const prefix = "🍎".repeat(20);
+    for (const [i, priority] of [1, true, 1, "1", null, 1, 1].entries()) {
+      storage.sql.exec(
+        "INSERT INTO rows(collection,id,data_json,version,created_by,created_at,updated_at) VALUES ('tasks',?,?,1,?,?,?)",
+        String(i),
+        JSON.stringify({ status: prefix + (i === 5 ? "b" : "a"), priority }),
+        i === 6 ? "other" : "writer",
+        i,
+        i,
+      );
+    }
+    const index = { collection: "tasks", where: ["status", "priority"], sort: "updatedAt" } as const;
+    const pages = (priority: string | boolean | number | null) => {
+      const query = {
+        collection: "tasks",
+        where: [
+          { field: "status", value: prefix + "a" },
+          { field: "priority", value: priority },
+        ],
+        scope: "own",
+        principalId: "writer",
+        sort: { by: "updatedAt", dir: "desc" },
+        limit: 2,
+        includeTotal: true,
+        indexes: [],
+        compoundIndexes: [index],
+      } as const;
+      const first = data.listRows({ ...query, cursor: null });
+      if ("problem" in first) throw Error(first.problem);
+      return [first, first.cursor ? data.listRows({ ...query, cursor: first.cursor }) : null];
+    };
+    const read = () => [1, true, "1", null].map(pages);
+    const expected = read();
+    expect(expected[0]).toMatchObject([
+      { rows: [{ id: "2" }, { id: "1" }], total: 3 },
+      { rows: [{ id: "0" }], total: 3, cursor: null },
+    ]);
+    const all = data.sql.all.bind(data.sql);
+    data.sql.all = (text, ...params) => {
+      if (text.startsWith("CREATE INDEX")) throw Error("disk full");
+      return all(text, ...params) as never;
+    };
+    expect(data.syncIndexes([index])).toBe(false);
+    expect(read()).toEqual(expected);
+    data.sql.all = all;
+    expect(data.syncIndexes([index])).toBe(true);
+    expect(read()).toEqual(expected);
+  });
+});

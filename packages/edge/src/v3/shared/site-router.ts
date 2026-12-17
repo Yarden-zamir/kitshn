@@ -211,13 +211,13 @@ function saveScope(site: Site) {
     .update(JSON.stringify([site.cardId, leafId, principalId, signedIn]))
     .digest("base64url");
 }
-function me(site: Site, url: URL): Response {
+function me(site: Site, url: URL, edge: boolean): Response {
   const { caller, config } = site;
   const actions = [
     ...(Object.keys(config.collections ?? {}).length ? ["row.create", "patch", "delete"] : []),
     ...(config.uploads?.enabled ? ["upload"] : []),
-    ...(Object.values(config.hooks ?? {}).some((h) => h.delivery === "queue") ? ["hook"] : []),
-    ...(caller.signedIn && Object.keys(config.ops ?? {}).length ? ["op"] : []),
+    ...(edge && Object.values(config.hooks ?? {}).some((h) => h.delivery === "queue") ? ["hook"] : []),
+    ...(edge && caller.signedIn && Object.keys(config.ops ?? {}).length ? ["op"] : []),
   ];
   return json({
     ...((site.caller.signedIn || url.protocol === "https:") && actions.length
@@ -647,6 +647,8 @@ async function recovery(
   const action = legacy ? "create" : body.value["action"];
   const name = body.value[legacy ? "collection" : "name"];
   if (typeof action !== "string" || typeof name !== "string") return fail(400, "invalid", "Name the action.");
+  if ((action === "hook" || action === "op") && "unavailable" in runtime)
+    return unsupported(runtime.unavailable);
   const denied = actionAccess(site, action, name);
   if (denied) return denied;
   if (!site.caller.signedIn && url.protocol !== "https:")
@@ -1478,7 +1480,10 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const url = new URL(request.url);
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
   const { config } = site;
-  if (path === "me") return request.method === "GET" ? me(site, url) : fail(405, "invalid", "Use GET.");
+  if (path === "me")
+    return request.method === "GET"
+      ? me(site, url, !("unavailable" in runtime))
+      : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
   if (path === "recovery/init" || path === "recovery/status")
     return recovery(request, url, site, runtime, path === "recovery/init", true);
