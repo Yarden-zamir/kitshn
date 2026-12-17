@@ -18,6 +18,7 @@
 # second run keeps the value of the Worker), KITSHN_V3_BACKUP (0 or 1: backups, which also need KITSHN_BACKUP_KEY, K-1815;
 # off unless set to 1, and a second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of the secrets of cards, at least 32
 # characters; without it the script makes one, and a second run keeps the stored key unless KITSHN_SET_STORES_KEY=1).
+set +x
 set -eu
 
 API=https://api.cloudflare.com/client/v4
@@ -150,6 +151,7 @@ api() {
   # repeat tries again: the asset upload session, which makes nothing and fails for minutes at a time, after 5 s and
   # 15 s; GET, PUT, PATCH and DELETE once after 2 s. A POST that makes something could land twice, so it does not repeat.
   case "$method $path" in
+  PUT*/access/apps/* | DELETE*/access/apps/*) pauses="" ;;
   POST*/assets-upload-session) pauses="5 15" ;;
   GET* | PUT* | PATCH* | DELETE*) pauses="2" ;;
   *) pauses="" ;;
@@ -169,6 +171,7 @@ api() {
   done
   if [ "$(jq -r '.success // false' "$WORK/out" 2>/dev/null)" != "true" ]; then
     errors=$(jq -r '[.errors[]? | "\(.code): \(.message)" + ([.error_chain[]?.message] | if length > 0 then " (" + join("; ") + ")" else "" end)] | join("; ")' "$WORK/out" 2>/dev/null || head -c 300 "$WORK/out")
+    case "$path" in */identity_providers*) errors="Cannot access identity providers" ;; esac
     hint=""
     # Only a 401 or a 403 says that the token lacks a permission.
     case "$http_status" in 401 | 403) if [ -n "$NEED" ]; then hint=" The token needs $NEED. Edit the token at ${TOKEN_PAGE:-the Cloudflare dashboard}, or make a new token with this link: $TOKEN_LINK"; fi ;; esac
@@ -186,16 +189,34 @@ try() {
 list_all() {
   : >"$WORK/list"
   page_number=1
+  total=""
+  size=""
   separator='?'
   case "$1" in *\?*) separator='&' ;; esac
   while :; do
     batch=$(api GET "$1${separator}per_page=50&page=$page_number") || exit 1
+    if [ "${2:-}" = complete ]; then
+      total=$(jq -er --argjson page "$page_number" --arg previous "$total" --arg size "$size" '
+        .result as $rows | .result_info |
+        select(.page == $page and (.per_page | type == "number" and . > 0 and floor == .) and
+          (.total_count | type == "number" and . >= 0 and floor == .) and .count == ($rows | length) and
+          ($size == "" or .per_page == ($size | tonumber)) and
+          ($previous == "" or .total_count == ($previous | tonumber)) and
+          .count == ([.per_page, .total_count - (.page - 1) * .per_page] | min) and
+          (.total_pages == null or .total_pages == (.total_count / .per_page | ceil) or
+            (.total_count == 0 and .total_pages == 1))) | .total_count' "$WORK/out") ||
+        die "Incomplete Access inventory. Check pagination and token permissions."
+      size=$(jq -r .result_info.per_page "$WORK/out")
+    fi
     printf '%s\n' "$batch" >>"$WORK/list"
     pages=$(jq -r '.result_info | .total_pages // (((.total_count // 0) / ((.per_page | select(type == "number" and . > 0)) // 50)) | ceil)' "$WORK/out")
     [ "$page_number" -lt "$pages" ] || break
     page_number=$((page_number + 1))
   done
-  jq -cs 'if all(.[]; type == "array") then add else error("expected a list") end' "$WORK/list"
+  jq -cs --arg count "$total" '
+    if all(.[]; type == "array") then add else error("expected a list") end |
+    if $count == "" or (length == ($count | tonumber) and length == (map(.id) | unique | length))
+    then . else error("inconsistent Access inventory") end' "$WORK/list"
 }
 
 say "kitshn bootstrap"
@@ -231,19 +252,20 @@ if [ "$TOKEN_KIND" = account ]; then
 fi
 [ "$TOKEN_STATUS" = active ] || die "the API token is $TOKEN_STATUS, not active."
 # K-1806: Worker log search is optional, so a token without it gets a warning, not a stop.
-now=$(($(date +%s) * 1000))
-status=$(curl -sS -o "$WORK/out" -w '%{http_code}' -X POST "$API/accounts/$ACCOUNT/workers/observability/telemetry/query" \
-  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "content-type: application/json" \
-  -d "{\"queryId\":\"kitshn-logs\",\"view\":\"events\",\"limit\":1,\"dry\":true,\"timeframe\":{\"from\":$((now - 60000)),\"to\":$now},\"parameters\":{}}" 2>&1) || status="no answer"
-case "$status" in
-200) kept "Worker log search (K-1806)" ;;
-403)
-  say "  warning: the token has no \"Account > Workers Observability > Edit\", so search in Worker logs is off (K-1806)."
-  say "           Live in Worker logs still works. To add it, edit the token at $TOKEN_PAGE, then Update token."
-  ;;
-*) say "  warning: the check of Worker log search failed ($status): $(jq -r '[.errors[]?.message] | join("; ")' "$WORK/out" 2>/dev/null || head -c 200 "$WORK/out")" ;;
-esac
-
+if [ "${1:-}" != --google-login ]; then
+  now=$(($(date +%s) * 1000))
+  status=$(curl -sS -o "$WORK/out" -w '%{http_code}' -X POST "$API/accounts/$ACCOUNT/workers/observability/telemetry/query" \
+    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "content-type: application/json" \
+    -d "{\"queryId\":\"kitshn-logs\",\"view\":\"events\",\"limit\":1,\"dry\":true,\"timeframe\":{\"from\":$((now - 60000)),\"to\":$now},\"parameters\":{}}" 2>&1) || status="no answer"
+  case "$status" in
+  200) kept "Worker log search (K-1806)" ;;
+  403)
+    say "  warning: the token has no \"Account > Workers Observability > Edit\", so search in Worker logs is off (K-1806)."
+    say "           Live in Worker logs still works. To add it, edit the token at $TOKEN_PAGE, then Update token."
+    ;;
+  *) say "  warning: the check of Worker log search failed ($status): $(jq -r '[.errors[]?.message] | join("; ")' "$WORK/out" 2>/dev/null || head -c 200 "$WORK/out")" ;;
+  esac
+fi
 say "2. Zero Trust organization (K-1207)"
 NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
 if ! try GET "/accounts/$ACCOUNT/access/organizations"; then
@@ -342,7 +364,7 @@ check_worker() {
 }
 # K-811: the GitHub owners that may deploy, as account ids, which never change hands like a name can.
 DEPLOY_OWNER_IDS=$(printf "%s" "$settings" | jq -r '[.bindings[]? | select(.name == "DEPLOY_OWNER_IDS") | .text][0] // ""')
-if [ -n "${KITSHN_DEPLOY_OWNERS:-}" ]; then
+if [ "${1:-}" != --google-login ] && [ -n "${KITSHN_DEPLOY_OWNERS:-}" ]; then
   DEPLOY_OWNER_IDS=""
   for login in $(printf '%s' "$KITSHN_DEPLOY_OWNERS" | tr ',' ' '); do
     # K-811: a user or an organization; each new repo of it still waits for its own Allow (K-819).
@@ -391,6 +413,178 @@ check_passkey() {
         ($fresh | length) == 1 and (.policies | type == "array" and length == 1 and .[0].id == $fresh[0].id)))' >/dev/null ||
     die "Check kitshn passkey in Cloudflare Access. It must use only kitshn fresh passkey with a 10-minute application and MFA session and only biometrics or security keys."
 }
+
+# Identity providers belong to the entire account. Keep secrets out of the inventory and diagnostics.
+providers() {
+  list_all "/accounts/$ACCOUNT/access/identity_providers" complete >"$WORK/idps" || exit 1
+  jq -ce 'map({id,name,type,client_id:.config.client_id,updated_at}) | select(all(.[];
+    (.id | type == "string" and test("^[A-Za-z0-9_-]+$")) and (.type | type == "string" and length > 0))
+    and (length == (map(.id) | unique | length)))' "$WORK/idps" ||
+    die "Cannot verify the Access identity provider inventory."
+}
+
+# APP_BODY: a jq filter that turns an application of the list into the body of a PUT.
+APP_BODY='del(.id, .uid, .aud, .created_at, .updated_at, .scim_config)
+  | .policies = [(.policies // [])[] | {id} + (if .precedence == null then {} else {precedence} end)]'
+
+# An opt-in, post-install operation. No bundle upload, account credentials, organization or policy writes.
+google_snapshot() {
+  NEED='"Account > Access: Organizations, Identity Providers, and Groups > Read"'
+  IDPS=$(providers)
+  NEED='"Account > Access: Apps and Policies > Edit"'
+  APPS=$(list_all "$apps_path" complete)
+  POLICIES=$(list_all "/accounts/$ACCOUNT/access/policies" complete)
+  # Migrated Workers hide ACCESS_PASSKEY_AUD. The exact host, unique application and K-1723 policy
+  # still identify the route. Never replace that secret or accept a different visible audience.
+  check_passkey
+  printf '%s\n' "$APPS" "$POLICIES" "$settings" "$IDPS" | jq -cesS --arg host "$saved_host" --arg owner "$KITSHN_OWNER_EMAILS" --arg team "$TEAM" '
+    .[0] as $apps | .[1] as $policies | .[3] as $providers |
+    (.[2].bindings | map({key:.name,value:.text}) | from_entries) as $worker |
+    (.[2].bindings | any(.[]; .name == "ACCESS_PASSKEY_AUD" and .type == "secret_text")) as $hiddenPasskeyAud |
+    def admits: .decision == "allow" and .require == [] and .exclude == [] and
+      any(.include[]?; (.email.email? | strings | ascii_downcase) == $owner);
+    [$apps[] | select(.domain == $host)] | select(length == 1) | .[0] as $admin |
+    [$apps[] | select(.domain == ($host+"/op/passkey"))] | select(length == 1) | .[0] as $passkey |
+    select($worker.ACCESS_TEAM_DOMAIN == $team and
+      ($passkey.aud | type == "string" and length > 0) and
+      ($hiddenPasskeyAud or ($worker.ACCESS_PASSKEY_AUD | split(",") | index($passkey.aud) != null)) and
+      all(($passkey.self_hosted_domains[]?,$passkey.destinations[]?.uri); . == $passkey.domain) and
+      ($worker.OWNER_EMAILS | ascii_downcase | split(",") | any(.[]; gsub("^\\s+|\\s+$"; "") == $owner)) and
+      $admin.type == "self_hosted" and $admin.name == "kitshn admin" and
+      all(($admin.self_hosted_domains[]?,$admin.destinations[]?.uri); . == $host) and
+      ($admin.aud | type == "string" and length > 0) and
+      ($worker.ACCESS_ADMIN_AUD | split(",") | index($admin.aud) != null) and
+      all($apps[]; (.id | type == "string" and test("^[A-Za-z0-9_-]+$")) and
+        (.allowed_idps == null or (.allowed_idps | type == "array" and all(.[]; type == "string")))) and
+      ($apps | length == (map(.id) | unique | length)) and
+      ($policies | length == (map(.id) | unique | length)) and
+      all($admin.policies[]; .id as $id | [$policies[] | select(.id == $id)] |
+        length == 1 and (.[0].decision == "allow" or .[0].decision == "non_identity")) and
+      any($admin.policies[]; .id as $id | any($policies[]; .id == $id and admits)) and
+      any($providers[]; .type == "onetimepin" and (.id as $id |
+        all(($admin,$passkey); .allowed_idps | length == 0 or index($id) != null)))) |
+    [$policies[] | select(.name == "kitshn fresh passkey" and admits)] | select(length == 1) |
+    {admin:$admin,passkey:$passkey,fresh:.[0],providers:$providers,policies:$policies}' >"$WORK/snapshot" ||
+    die "Cannot verify the installed admin app, owner email, PIN fallback and fresh passkey policy."
+}
+
+# Check the live object again before replacing it. A lost reply is resolved by a new inventory on rerun.
+select_logins() {
+  id=$(printf '%s' "$1" | jq -r .id)
+  live=$(api GET "$apps_path/$id")
+  printf '%s\n' "$1" "$live" | jq -se '.[0] == .[1] and (.[1].name | startswith("kitshn "))' >/dev/null ||
+    die "Access application changed. Review its settings and run setup again."
+  replacement=$(printf '%s' "$live" | jq -ce --argjson choices "$2" "$APP_BODY"' | .allowed_idps = $choices |
+    if (.auto_redirect_to_identity == true and ($choices | length) > 1) then .auto_redirect_to_identity = false else . end')
+  api PUT "$apps_path/$id" "$replacement" >/dev/null
+  observed=$(api GET "$apps_path/$id")
+  printf '%s' "$observed" | jq -e --argjson wanted "$replacement" "$APP_BODY"' |
+    (.allowed_idps | sort) == ($wanted.allowed_idps | sort) and .name == $wanted.name and
+    .domain == $wanted.domain and .policies == $wanted.policies and .auto_redirect_to_identity == $wanted.auto_redirect_to_identity' >/dev/null ||
+    die "Access has not confirmed the login settings. Check the application before retrying."
+}
+
+google_setup() {
+  [ -n "$saved_host" ] && [ "$saved_host" = "$KITSHN_HOST" ] || die "Install kitshn first, then use the installed map address."
+  printf '%s' "$TEAM" | jq -Rse 'test("^[a-z0-9-]+[.]cloudflareaccess[.]com$")' >/dev/null || die "Check the Access team domain."
+  exec 3</dev/tty
+  apps_path="/accounts/$ACCOUNT/access/apps"
+  test_domain="$saved_host/kitshn-google-check"
+  google_snapshot
+  fresh=$(jq -r .fresh.id "$WORK/snapshot")
+  cp "$WORK/snapshot" "$WORK/approved"
+  if ! printf '%s' "$IDPS" | jq -e 'any(.[]; .type == "google" or .type == "google-apps")' >/dev/null; then
+    # Only an exact installation route can be pinned. Never infer ownership from a name prefix alone.
+    inherited=$(printf '%s' "$APPS" | jq -c 'map(select(.allowed_idps | length == 0))')
+    printf '%s' "$inherited" | jq -e --arg host "$saved_host" --arg zone "$saved_zone" '
+      all(.[]; .type == "self_hosted" and (.name | startswith("kitshn ")) and
+        (.domain as $d | ([$host, $host+"/install", $host+"/join", $host+"/deploy", $host+"/connect",
+          $host+"/agent", $host+"/device", $host+"/op/passkey"] +
+          (if $zone == "" then [] else ["pages.","files."] | map(.+$zone) | map(.+"/login", .+"/login/passkey") end) | index($d) != null)
+        and all((.self_hosted_domains[]?,.destinations[]?.uri); . == $d)))' >/dev/null ||
+      {
+        say "Applications inheriting all login methods:"
+        printf '%s' "$inherited" | jq -c '.[] | {name,domain}'
+        die "Another Access application inherits all providers. Have its owner pin its current methods before adding Google. No provider created."
+      }
+    if [ "$inherited" != '[]' ]; then
+      say "Pin the current login methods on these applications before adding a provider?"
+      printf '%s' "$inherited" | jq -r '.[].domain'
+      printf 'Type pin to continue: ' >&2
+      read -r answer <&3 && [ "$answer" = pin ] || die "Cancelled."
+      check_worker
+      google_snapshot
+      [ "$(cat "$WORK/approved")" = "$(cat "$WORK/snapshot")" ] || die "Access changed before pinning. Review it and retry."
+      NEED='"Account > Access: Apps and Policies > Edit"'
+      choices=$(printf '%s' "$IDPS" | jq -c 'map(.id)')
+      printf '%s' "$inherited" | jq -c '.[]' >"$WORK/pin"
+      while IFS= read -r app_record; do select_logins "$app_record" "$choices"; done <"$WORK/pin"
+      google_snapshot
+      printf '%s' "$APPS" | jq -e 'all(.[]; (.allowed_idps | length) > 0)' >/dev/null || die "Some applications still inherit all login methods."
+    fi
+    say "Check that no other Access application inherits account logins before saving the provider."
+    say "Google is missing. In Google Cloud create a web OAuth client with redirect URI https://$TEAM/cdn-cgi/access/callback"
+    say "In Zero Trust, add Google as kitshn Google under Login methods. Enter credentials there, then rerun --google-login."
+    exit 0
+  fi
+  say "Google can sign in as any existing person with the same email, including an owner. Access does not reliably distinguish the provider."
+  say "This affects $saved_host and $saved_host/op/passkey. Independent passkey checks still apply."
+  say "This test uses a separate application with the existing 10-minute passkey policy. Press Enter to cancel."
+  printf '%s' "$IDPS" | jq -r '.[] | select(.type=="google" or .type=="google-apps") | [.id,.name] | @json'
+  printf 'Enter the Google provider ID to test on %s for %s: ' "$test_domain" "$KITSHN_OWNER_EMAILS" >&2
+  read -r provider <&3 || die "Cancelled."
+  printf '%s' "$IDPS" | jq -e --arg id "$provider" 'any(.[]; (.type == "google" or .type == "google-apps") and .id == $id)' >/dev/null ||
+    die "Choose a listed Google provider."
+  jq -c --arg id "$provider" '(.passkey,.admin) | select(.allowed_idps | length > 0 and index($id) == null)' "$WORK/approved" >"$WORK/targets"
+  if [ ! -s "$WORK/targets" ]; then
+    kept "Access already allows this provider on the map and passkey path. Login was not tested."
+    exit 0
+  fi
+  printf '%s' "$APPS" | jq -e --arg d "$test_domain" '
+    all(.[] | select(.domain != $d); all((.self_hosted_domains[]?,.destinations[]?.uri); . != $d))' >/dev/null ||
+    die "Another Access application uses the test route."
+  trial=$(printf '%s' "$APPS" | jq -ce --arg d "$test_domain" 'map(select(.domain == $d)) | select(length <= 1) | .[0] // {}') ||
+    die "Multiple applications cover the test path."
+  body=$(jq -nc --arg d "$test_domain" --arg id "$provider" --arg p "$fresh" '
+    {name:"kitshn Google check",type:"self_hosted",domain:$d,allowed_idps:[$id],session_duration:"10m",
+      path_cookie_attribute:true,policies:[{id:$p,precedence:1}]}')
+  if [ "$trial" = '{}' ]; then
+    trial=$(api POST "$apps_path" "$body")
+  fi
+  trial_id=$(printf '%s' "$trial" | jq -er '.id | strings | select(test("^[A-Za-z0-9_-]+$"))') || die "Cannot verify the test application."
+  verify_trial() {
+    test_live=$(api GET "$apps_path/$trial_id")
+    printf '%s' "$test_live" | jq -e --argjson wanted "$body" --arg id "$trial_id" '
+      .id == $id and .name == $wanted.name and .domain == $wanted.domain and .type == $wanted.type and
+      .session_duration == "10m" and .path_cookie_attribute == true and .allowed_idps == $wanted.allowed_idps and
+      .allow_authenticate_via_warp != true and [.policies[].id] == [$wanted.policies[0].id] and
+      all((.self_hosted_domains[]?,.destinations[]?.uri); . == $wanted.domain)' >/dev/null ||
+      die "Unexpected test application. Check kitshn Google check in Access before retrying."
+  }
+  verify_trial
+  say "Open https://$test_domain in a new private window. Sign in with Google and complete the passkey check."
+  say "Only after Access returns to that path, enter your owner email to enable $provider on the map and passkey path. Press Enter to cancel."
+  read -r answer <&3 || answer=""
+  verify_trial
+  api DELETE "$apps_path/$trial_id" >/dev/null
+  [ "$answer" = "$KITSHN_OWNER_EMAILS" ] || die "Cancelled. Admin login is unchanged."
+  check_worker
+  google_snapshot
+  [ "$(cat "$WORK/approved")" = "$(cat "$WORK/snapshot")" ] || die "Access changed during the test. Review it and retry."
+  printf '%s' "$APPS" | jq -e --arg id "$trial_id" 'all(.[]; .id != $id)' >/dev/null || die "Test application removal is not confirmed. Retry setup."
+  # Verify the passkey application first so the map never offers a new method before its verification path.
+  while IFS= read -r target; do
+    choices=$(printf '%s' "$target" | jq -c --arg id "$provider" '.allowed_idps + [$id]')
+    select_logins "$target" "$choices"
+    changed "Access now allows Google on $(printf '%s' "$target" | jq -r .domain)"
+  done <"$WORK/targets"
+  say "Verify map sign-in and the passkey check in a new private window."
+}
+
+if [ "${1:-}" = --google-login ]; then
+  google_setup
+  exit 0
+fi
 
 read_access() {
   NEED='"Account > Access: Apps and Policies > Edit"'
@@ -513,19 +707,31 @@ check_worker
 
 say "3. One-time PIN login (K-102) and GitHub login"
 NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
-IDPS=$(api GET "/accounts/$ACCOUNT/access/identity_providers")
+IDPS=$(providers)
+provider_added=false
+safe_to_add() {
+  NEED='"Account > Access: Apps and Policies > Read"'
+  impact=$(list_all "/accounts/$ACCOUNT/access/apps" complete)
+  NEED='"Account > Access: Organizations, Identity Providers, and Groups > Edit"'
+  printf '%s' "$impact" | jq -e 'all(.[]; (.allowed_idps | type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))' >/dev/null ||
+    die "An Access application inherits all providers. Pin its current methods before adding a new account login."
+}
 if printf '%s' "$IDPS" | jq -e 'any(.[]; .type == "onetimepin")' >/dev/null; then
   kept "One-time PIN login"
 else
-  api POST "/accounts/$ACCOUNT/access/identity_providers" '{"name":"Email one-time code","type":"onetimepin","config":{}}' >/dev/null
+  safe_to_add
+  provider_added=true
+  api POST "/accounts/$ACCOUNT/access/identity_providers" '{"name":"kitshn Email one-time code","type":"onetimepin","config":{}}' >/dev/null
   changed "added the One-time PIN login"
 fi
 if [ -n "${KITSHN_GITHUB_CLIENT_ID:-}" ] && [ -n "${KITSHN_GITHUB_CLIENT_SECRET:-}" ]; then
   if printf '%s' "$IDPS" | jq -e 'any(.[]; .type == "github")' >/dev/null; then
     kept "GitHub login"
   else
-    body=$(jq -nc --arg id "$KITSHN_GITHUB_CLIENT_ID" --arg secret "$KITSHN_GITHUB_CLIENT_SECRET" \
-      '{name:"GitHub",type:"github",config:{client_id:$id,client_secret:$secret}}')
+    safe_to_add
+    provider_added=true
+    body=$(printf '%s' "$KITSHN_GITHUB_CLIENT_SECRET" | jq -Rsc --arg id "$KITSHN_GITHUB_CLIENT_ID" \
+      '{name:"kitshn GitHub",type:"github",config:{client_id:$id,client_secret:.}}')
     api POST "/accounts/$ACCOUNT/access/identity_providers" "$body" >/dev/null
     changed "added the GitHub login"
   fi
@@ -533,6 +739,10 @@ else
   say "  later:   GitHub login. Make a GitHub OAuth app with the callback https://$TEAM/cdn-cgi/access/callback,"
   say "           then run this script again with KITSHN_GITHUB_CLIENT_ID and KITSHN_GITHUB_CLIENT_SECRET."
 fi
+
+if [ "$provider_added" = true ]; then IDPS=$(providers); fi
+LOGIN_IDS=$(printf '%s' "$IDPS" | jq -ce 'select(any(.[]; .type == "onetimepin")) |
+  map(select(.type != "google" and .type != "google-apps") | .id)') || die "Cannot confirm PIN login. Check Access and rerun setup."
 
 say "4. Passkeys (K-103) and seat expiration (K-111)"
 # The API refuses its own empty service_token_inactivity block in a PUT, so the script drops it.
@@ -566,9 +776,6 @@ policy() {
   fi
   printf '%s' "$id"
 }
-# APP_BODY: a jq filter that turns an application of the list into the body of a PUT.
-APP_BODY='del(.id, .uid, .aud, .created_at, .updated_at, .scim_config)
-  | .policies = [(.policies // [])[] | {id} + (if .precedence == null then {} else {precedence} end)]'
 # with_page APP_JSON PAGE: the application with the kitshn login page PAGE (K-1130), as the body of a PUT.
 with_page() {
   printf '%s' "$1" | jq -c --arg page "$2" "$APP_BODY"' | .custom_pages = [$page]'
@@ -606,8 +813,8 @@ app() {
   fields=${6:-}
   [ -n "$fields" ] || fields='{}'
   body=$(jq -nc --arg domain "$1" --arg name "$2" --arg session "$3" --arg policies "$4" \
-    --arg page "${5:-}" --argjson fields "$fields" \
-    '{name:$name,type:"self_hosted",domain:$domain,session_duration:$session,same_site_cookie_attribute:"lax"}
+    --arg page "${5:-}" --argjson fields "$fields" --argjson logins "$LOGIN_IDS" \
+    '{name:$name,allowed_idps:$logins,type:"self_hosted",domain:$domain,session_duration:$session,same_site_cookie_attribute:"lax"}
       + (if $policies == "" then {} else {policies: ($policies | split(" ") | to_entries | map({id: .value, precedence: (.key + 1)}))} end)
       + (if $page == "" then {} else {custom_pages:[$page]} end) + $fields')
   created=$(api POST "/accounts/$ACCOUNT/access/apps" "$body")

@@ -1,19 +1,28 @@
 // The real `CfApiClient` on the Cloudflare REST API, and the `cf_objects` store on the Durable Object SQLite.
 import { cfObjectsOfKind, deleteCfObject, getCfObject, putCfObject, type Json } from "../db/store.ts";
-import { cloudflare, CloudflareError } from "../plugins/cloudflare.ts";
+import { cloudflare, cloudflarePage, CloudflareError } from "../plugins/cloudflare.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
+import { loginMethods } from "./login-methods.ts";
 import type { AccessPolicyListing } from "./plan.ts";
 import type { AccessAppListing, CfKind } from "./plan.ts";
 
-export type Api = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;
+export type Api = <T>(
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  path: string,
+  body?: unknown,
+  page?: boolean,
+) => Promise<T>;
 
 /** The Cloudflare API with an API token. A `CloudflareError` becomes a `CfApiError` with its status. */
 export const tokenApi =
   (token: string): Api =>
-  async (method, path, body) => {
+  async <T>(method: Parameters<Api>[0], path: string, body?: unknown, page?: boolean) => {
     try {
-      return await cloudflare(token, method, path, body);
+      if (page) return (await cloudflarePage(token, path)) as T;
+      return await cloudflare<T>(token, method, path, body);
     } catch (error) {
+      if (error instanceof CloudflareError && path.includes("/identity_providers"))
+        throw new CfApiError(error.status, "Cannot read Access identity providers. Check token permissions.");
       if (error instanceof CloudflareError) throw new CfApiError(error.status, error.message);
       throw error;
     }
@@ -46,12 +55,18 @@ export function cloudflareClient(api: Api, accountId: string): CfApiClient {
     });
 
   return {
-    async put(request: CfRequest, id: string | null) {
+    prepareLogin: (id, read) => loginMethods(api, account, id, read),
+    async put(request: CfRequest, id: string | null, login) {
       switch (request.kind) {
         case "access_policy":
           return upsert(`${account}/access/policies`, id, request.body);
-        case "access_app":
-          return upsert(`${account}/access/apps`, id, request.body);
+        case "access_app": {
+          const methods = login ?? (await loginMethods(api, account, id, (run) => run()));
+          const body = { ...request.body } as Record<string, unknown>;
+          for (const field of ["allowed_idps", "auto_redirect_to_identity", "allow_authenticate_via_warp"])
+            delete body[field];
+          return upsert(`${account}/access/apps`, id, { ...body, ...methods });
+        }
         case "dns": {
           const { zoneId, ...record } = request.body;
           const path = `/zones/${zoneId}/dns_records`;

@@ -4,6 +4,7 @@
 import { cardTarget, inheritanceChain, type Graph } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
+import type { LoginMethods } from "./login-methods.ts";
 import type { AccessPolicyListing } from "./plan.ts";
 import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../kernel/kinds.ts";
 import {
@@ -43,8 +44,14 @@ export type CfRequest =
 
 /** The Cloudflare API, injected so the engine runs without real calls. Each method is one API call (K-406). */
 export interface CfApiClient {
+  /** Read account defaults or live settings through the run budget before an app write. */
+  prepareLogin?(id: string | null, read: <T>(run: () => Promise<T>) => Promise<T>): Promise<LoginMethods>;
   /** Creates the object when `id` is null, else replaces it in place. `aud` is "" for anything but an app. */
-  put(request: CfRequest, id: string | null): Promise<{ readonly id: string; readonly aud: string }>;
+  put(
+    request: CfRequest,
+    id: string | null,
+    login?: LoginMethods,
+  ): Promise<{ readonly id: string; readonly aud: string }>;
   /** `applied` is the last body that Cloudflare accepted; it names the zone or tunnel of the object. */
   remove(kind: CfKind, id: string, applied: Json | null): Promise<void>;
   /** K-409: ends every session of one Access application. */
@@ -199,6 +206,8 @@ export interface ReconcileInput {
   readonly client: CfApiClient;
   readonly now: number;
   readonly maxCalls?: number;
+  /** A single-effect checkpoint may also spend the remaining run budget on prerequisite reads. */
+  readonly maxWithReads?: number;
   /** Only for single-call runs. A 404 must trigger replanning before any replacement create. */
   readonly beforeCreate?: (request: CfRequest) => void;
   /** Card ids whose Access applications must end their sessions (K-409 on Wire expiry). */
@@ -233,6 +242,7 @@ export async function reconcile({
   client,
   now,
   maxCalls = CALLS_PER_RUN,
+  maxWithReads = maxCalls,
   beforeCreate,
   revokeCards = [],
   heldTunnels = [],
@@ -345,8 +355,10 @@ export async function reconcile({
 
   let calls = 0;
   let outOfCalls = false;
-  const call = async <T>(run: () => Promise<T>): Promise<T> => {
-    if (calls >= maxCalls) throw new OutOfCalls();
+  let effects = 0;
+  const call = async <T>(run: () => Promise<T>, read = false): Promise<T> => {
+    if (effects >= maxCalls || calls >= Math.min(maxWithReads, CALLS_PER_RUN)) throw new OutOfCalls();
+    if (!read) effects++;
     calls += 1;
     return run();
   };
@@ -393,17 +405,23 @@ export async function reconcile({
   };
   /** Replaces in place; an object that is gone from Cloudflare (404) is made again. */
   const put = async (request: CfRequest, id: string | null) => {
-    const create = () =>
-      call(() => {
-        beforeCreate?.(request);
-        return client.put(request, null);
+    const write = async (target: string | null) => {
+      const login =
+        request.kind === "access_app"
+          ? await client.prepareLogin?.(target, (run) => call(run, true))
+          : undefined;
+      return call(() => {
+        if (target === null) beforeCreate?.(request);
+        return client.put(request, target, login);
       });
-    if (id === null) return create();
+    };
+    if (id === null) return write(null);
     try {
-      return await call(() => client.put(request, id));
+      return await write(id);
     } catch (error) {
       if (!(error instanceof CfApiError) || error.status !== 404) throw error;
-      return create();
+      if (beforeCreate) throw new OutOfCalls();
+      return write(null);
     }
   };
   const remove = async (row: Row, applied: Applied) => {
