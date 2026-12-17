@@ -438,6 +438,7 @@ it("still settles an identity check when a listener throws during the reset", as
     await expect(site.me()).rejects.toMatchObject({ status: 401 });
     await act(async () => {});
     expect(view.result.current.data).toBeUndefined();
+    await waitFor(() => expect(thrown).toHaveLength(1));
   } finally {
     unwatch();
     process.off("uncaughtException", report);
@@ -614,6 +615,8 @@ it.each([true, false])("settles fetchQuery under continuous events with observer
     }
     expect(result).toHaveBeenCalledWith({ cursor: "2" });
     await loader;
+    // Edits arrived after the last read: the cached answer is stale even when no reader is mounted.
+    if (!observed) await waitFor(() => expect(client.getQueryState(list.queryKey)?.isInvalidated).toBe(true));
   } finally {
     off?.();
     stop();
@@ -635,4 +638,48 @@ it("shows progress during continuous live edits and catches up after the burst",
   await waitFor(() => expect(requests[3]).toBeDefined());
   await act(async () => requests[3]!.answer({ cursor: "latest" }));
   expect(view.result.current.data?.cursor).toBe("latest");
+});
+
+it("delivers a reset missed while nothing watched once TanStack connects", async () => {
+  const { site, switchUser, visitor } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const draft = api.kv("draft", "me");
+  await site.me();
+  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
+  switchUser();
+  // Another unwatched check sees bob first, so the reset happens with no listener.
+  await site.me();
+  const calls = visitor.mock.calls.length;
+  const stop = api.connect(client);
+  const observer = new QueryObserver(client, { ...draft, staleTime: 60_000 });
+  const off = observer.subscribe(() => {});
+  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
+  expect(visitor.mock.calls.length - calls).toBeLessThanOrEqual(1);
+  off();
+  stop();
+  client.clear();
+});
+
+it("keeps the connect check alive when the reader that started it leaves", async () => {
+  const { site, switchUser, visitor } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const draft = api.kv("draft", "me");
+  await site.me();
+  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
+  switchUser();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockImplementationOnce(() => gate.promise);
+  const reader = new AbortController();
+  const pending = site.me(reader.signal).catch(() => {});
+  const stop = api.connect(client);
+  reader.abort();
+  gate.resolve(Response.json({ signedIn: true, principalId: "bob", level: "use" }));
+  await pending;
+  const off = new QueryObserver(client, { ...draft, staleTime: 60_000 }).subscribe(() => {});
+  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
+  off();
+  stop();
+  client.clear();
 });

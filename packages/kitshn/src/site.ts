@@ -237,9 +237,12 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     if (changed) {
       generation++;
       connect();
+      // With no listener, keep the reset for the next watcher: it may hold data cached under the old account.
+      if (!listeners.size) missedReset = true;
       emit({ type: "reset" });
     }
   }
+  let missedReset = false;
   let checking: ReturnType<typeof checkVisitor> | undefined;
   function checkVisitor() {
     // Keep one promise for every consumer, but replace the network request on return.
@@ -315,8 +318,13 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
       events.addEventListener?.("pageshow", restore);
       connect();
       // Data cached while nothing watched (a loader, a restored cache) may belong to an earlier account.
+      if (missedReset) {
+        missedReset = false;
+        listener({ type: "reset" });
+      }
+      // Join any check in flight, so a reader that leaves cannot cancel it before the visitor is known.
       watching = new AbortController();
-      if (!checking) void me(watching.signal).catch(() => {});
+      void me(watching.signal).catch(() => {});
     }
     return () => {
       listeners.delete(listener);
