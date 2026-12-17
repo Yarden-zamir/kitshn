@@ -187,6 +187,7 @@ describe("CHANGE_WORDS", () => {
       "member.attest": "member.attest Project Atlas · T3 on Studio",
       "place.set_ingress": "place.set_ingress studio lan",
       "place.set_mesh": "place.set_mesh studio off",
+      "routes.configure": "routes.configure app studio",
       "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",
       "organize.createRoomAndMove": "organize.createRoomAndMove games 2 1",
