@@ -87,6 +87,16 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ plugin: { config: {} } }))).toEqual(["app.plugin.kind"]);
   });
 
+  it("accepts large recipes and dependencies across folders", () => {
+    const keys = Array.from({ length: 500 }, (_, i) => `page-${i}`);
+    const pages = Object.fromEntries(keys.map((key) => [key, { site: { output: key } }]));
+    expect(validateRecipe({ ...pages, index: { site: { output: "dist" }, needs: { apps: keys } } })).toEqual(
+      [],
+    );
+    for (const key of ["-page", "page-", "page/one", "a".repeat(21)])
+      expect(issuesOf({ [key]: valid.docs })).toEqual([key]);
+  });
+
   it("refuses bad app keys, card ids, unknown keys and an empty recipe", () => {
     expect(issuesOf({ Web: valid.docs })).toEqual(["Web"]);
     expect(issuesOf(withApp({ ...valid.docs, card: "no spaces" }))).toEqual(["app.card"]);

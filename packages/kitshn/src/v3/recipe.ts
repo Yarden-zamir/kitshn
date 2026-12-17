@@ -799,9 +799,7 @@ const App = Schema.Struct({
   /** Branch that `push` deploys from (defaults to the repo's default branch in GitHub Actions). */
   branch: Schema.optionalKey(Text),
   /** K-820: the apps that deploy first. */
-  needs: Schema.optionalKey(
-    Schema.Struct({ apps: Schema.optionalKey(Schema.Array(AppKey).check(Schema.isMaxLength(9))) }),
-  ),
+  needs: Schema.optionalKey(Schema.Struct({ apps: Schema.optionalKey(Schema.Array(AppKey)) })),
   /** The typed env of the app: secrets, values and constants (K-808). */
   env: Schema.optionalKey(EnvSchema),
   /** Store cards whose every key the app takes, besides `env`. */
@@ -843,7 +841,7 @@ export type App = typeof App.Encoded;
 export const APP_FIELD_NAMES: readonly string[] = Object.keys(App.fields);
 export type Apps = { readonly [key: string]: App };
 
-const AppsSchema = Schema.Record(AppKey, App).check(Schema.isMinProperties(1), Schema.isMaxProperties(10));
+const AppsSchema = Schema.Record(AppKey, App).check(Schema.isMinProperties(1));
 
 export interface RecipeIssue {
   /** Dot path, such as `web.compose.file`. Empty for the whole recipe. */

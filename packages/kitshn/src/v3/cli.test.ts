@@ -491,6 +491,29 @@ describe("kitshn deploy", () => {
     expect(op("service.apply")?.input).toMatchObject({ env: { TOKEN: "fixture" }, secretKeys: ["TOKEN"] });
   });
 
+  it("deploys only the named folder and saves only its card mapping", async () => {
+    const keys = Array.from({ length: 100 }, (_, i) => `page-${i}`);
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ ${keys.map((key) => `"${key}": site({ card: "${key}", output: "${key}" })`).join(",")} }`,
+      ),
+      "page-42/index.html": "selected",
+    });
+    expect(await cli(["deploy", "--app", "page-42"], answer, { GITHUB_ACTIONS: "true" })).toBe(EXIT.ok);
+    expect(
+      server.calls.filter((call) => call.path === "/op/release.deploy").map((call) => call.input),
+    ).toMatchObject([{ cardId: "page-42" }]);
+    expect(op("release.upload")?.body.toString()).toBe("selected");
+    expect((op("deploy.recipe_save")!.input as { cards: unknown }).cards).toEqual({ "page-42": "page-42" });
+    expect(op("deploy.ensure_card")).toBeUndefined();
+  });
+
+  it("refuses an unknown app without deploying siblings", async () => {
+    files(repo);
+    expect(await cli(["deploy", "--app", "missing-page"], answer)).not.toBe(EXIT.ok);
+    expect(server.calls.map((call) => call.path)).toEqual(["/op/deploy.context"]);
+  });
+
   it("dispatches each app to its plugin's deploy op, with its typed env, and stores the recipe", async () => {
     files(repo);
     expect(await cli(["deploy"], answer, { GITHUB_ACTIONS: "true", GITHUB_SHA: "abc" })).toBe(EXIT.ok);

@@ -61,7 +61,7 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 
 ### Connect apps and supply values
 
-Use `defineApps` for up to ten named apps. Start each key with a lowercase letter. Use lowercase letters and digits. Both constructors accept a function of `{ zone, zones, repo }`.
+Use `defineApps` for named apps. Start each key with a lowercase letter. Use up to 20 lowercase letters, digits and internal hyphens. Both constructors accept a function of `{ zone, zones, repo }`.
 
 ```ts
 import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";
@@ -144,6 +144,23 @@ jobs:
 3. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Check whether you can [propose the missing grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals). If only an owner can act, identify the required access. Verify the grant and check for an automatic restart before retrying.
 4. To deploy to one existing card, specify `card` in the recipe and give that repository `control` on the card. To create a card instead, omit `card` and authorize the repository to request `deploy.ensure_card` in a dedicated Room such as **Deployments**. Set the Wire to require owner approval. A missing Room grant can cause refusal before any Ask appears. Review the Room, machine, keys and each suggested Wire at the workflow’s `/ask` link. Creation grants the repository continuing `control` on the new card.
 5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+
+### Deploy one folder at a time
+
+Give each folder its own app key and output path. These sites each get a separate card.
+
+```ts
+import { defineApps, site } from "kitshn";
+
+export default defineApps({
+  "field-notes": site({ output: "field-notes" }),
+  "trip-map": site({ output: "trip-map" }),
+});
+```
+
+Set `app: field-notes` beside `server` under `with`. The workflow runs `kitshn deploy --app field-notes`. The CLI validates the whole recipe and deploys only that key. It skips even the apps in its `needs`. Use the same key for preview cleanup. Omit `app` to deploy all apps in dependency order. An empty or unknown key fails.
+
+Each app needs its own deployment authority. The stored recipe, including card mappings and metadata, must fit in 256 KiB.
 
 ### Deploy a Worker locally with approval
 
