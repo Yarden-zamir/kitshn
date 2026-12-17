@@ -1158,6 +1158,8 @@ export function gate(
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     oneTimeReview?: () => readonly string[];
+    /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
+    beforeAsk?: () => void;
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
@@ -1248,6 +1250,7 @@ export function gate(
     command?.requireExactAsk(undefined);
     return { kind: "run", approval: null };
   }
+  call.beforeAsk?.();
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
@@ -1468,6 +1471,7 @@ async function runPlugin(
           hash,
           requirements: call.requirements,
           ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
+          ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
           ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
         },
         paused,

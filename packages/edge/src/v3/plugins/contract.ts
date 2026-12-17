@@ -220,6 +220,12 @@ interface OpBase<I extends Schema.Top> {
    * its targets. Either way the approval binds the whole input (`askBinding`).
    */
   readonly ask?: AskTemplate;
+  /**
+   * When the one rule would make an Ask (or spend an approval) for this call, throw a `PluginError` first for what no
+   * approval of this call can grant, such as a borrowed grant that must be held outright. Never called when the rule
+   * lets the call run outright.
+   */
+  beforeAsk?(input: I["Type"], memberId: MemberId): void;
   /** After authorization and before any run or Ask, check readiness and return redacted effects for one-time consent. */
   oneTimeReview?(input: I["Type"], binding: string): readonly string[];
   /**

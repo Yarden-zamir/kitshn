@@ -1298,6 +1298,32 @@ describe("an Active Site hook", () => {
     const input = { cardId: siteId, active: { hooks: { ping: toApp("app-config") } } };
     const denied = await asBob("site.configure", input);
     expect(denied.error?.message).toContain("site.hook");
+    // An Ask could only lend `use` on the target for this call, never to the unattended hook: refuse before asking.
+    await appCard("app-asked");
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: "app-asked",
+        who: leaves.bob,
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: "owner",
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const asked = await asBob("site.configure", {
+      cardId: siteId,
+      active: { hooks: { ping: toApp("app-asked") } },
+    });
+    expect([asked.error?.code, asked.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("without an Ask or passkey"),
+    ]);
+    expect(asked).not.toHaveProperty("askId");
     await wire("app-config", leaves.bob, "use");
     expect((await asBob("site.configure", input)).ok).toBe(true);
     expect(

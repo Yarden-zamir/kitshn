@@ -262,6 +262,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
         requires: configureNeeds,
         requirementOps: ["secrets.read"],
         ask: { text: "set the Active Site features of {card} to {active}" },
+        // An approval can let the caller configure the site, never lend the outright grants that unattended hooks
+        // borrow, so refuse those before asking anyone.
+        beforeAsk(input, memberId) {
+          withGrants(input.cardId, input.active, memberId);
+        },
         async run(context, input) {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
           const active = withGrants(input.cardId, input.active, context.caller.memberId);
