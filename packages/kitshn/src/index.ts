@@ -772,6 +772,27 @@ interface ComposePreviews extends Previews {
   readonly limits?: PreviewLimits;
 }
 
+/** The gateway owner chooses listeners, certificates and upstream addresses. */
+export interface Gateway {
+  readonly gatewayId: string;
+  /** Only anonymous LAN routes can outlive the control connection. Revocation can be delayed until reconnect. */
+  readonly serveOffline?: boolean;
+  /** An empty list removes this Card's routes. */
+  readonly routes: readonly (
+    | {
+        readonly kind: "http";
+        readonly hostname: string;
+        readonly protocols: readonly ("http" | "https")[];
+        readonly pathPrefix?: string;
+        readonly stripPrefix?: boolean;
+        readonly streaming?: boolean;
+      }
+    | { readonly kind: "tcp"; readonly port: number }
+  )[];
+}
+interface Routed {
+  readonly gateway?: Gateway;
+}
 interface AppCommon {
   /** The card id. Leave it out: kitshn then finds or creates the card of this repo and key. */
   readonly card?: string;
@@ -807,6 +828,7 @@ const app = (field: RecipeField, options: object): AppSpec => ({ [APP]: { field,
 /** A Docker Compose app on a machine of the set Deploy machines that `runsOn` names. */
 export const compose = (
   options: AppCommon &
+    Routed &
     WithEnv &
     CardSecrets &
     Omit<Placed, "previews"> & {
@@ -886,6 +908,7 @@ export type SiteHook = NonNullable<ActiveSite["hooks"]>[string];
  */
 export const site = (
   options: AppCommon &
+    Routed &
     Placed &
     ActiveSite & {
       readonly output: string;
@@ -934,6 +957,7 @@ export const ports = (
  */
 export const service = (
   options: AppCommon &
+    Routed &
     WithEnv & {
       readonly command: readonly [string, ...string[]];
       readonly cwd?: string;
@@ -1035,6 +1059,7 @@ function compileApps(
       previews,
       backup,
       actions,
+      gateway,
       ...config
     } = options as Record<string, unknown>;
     const out: Record<string, unknown> = {};
@@ -1109,6 +1134,7 @@ function compileApps(
       default:
         out[field] = config;
     }
+    if (gateway !== undefined) out["gateway"] = gateway;
     if (card !== undefined) out["card"] = card;
     if (branch !== undefined) out["branch"] = branch;
     if (needs !== undefined) {

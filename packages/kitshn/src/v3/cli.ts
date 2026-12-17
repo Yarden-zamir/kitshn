@@ -831,6 +831,11 @@ async function deployApp(
         : fail(`unreachable: ${key} has no card.`)
       : { cardId: ownCardId, pendingMove: null };
   const prodCardId = prod.cardId;
+  // Refuse an unsupported or unauthorized gateway before sending source, secrets or starting the app.
+  if (!preview && app.gateway) {
+    await callData(client, "routes.configure", { ...app.gateway, cardId: prodCardId });
+    io.out(`kitshn: ${label}gateway configuration accepted. Route availability is unconfirmed.`);
+  }
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
   let environment = "prod";

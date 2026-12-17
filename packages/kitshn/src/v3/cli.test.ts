@@ -491,6 +491,30 @@ describe("kitshn deploy", () => {
     expect(op("service.apply")?.input).toMatchObject({ env: { TOKEN: "fixture" }, secretKeys: ["TOKEN"] });
   });
 
+  it("checks a LAN gateway before deploying the app and stops on an Ask", async () => {
+    const gateway = {
+      gatewayId: "front",
+      serveOffline: true,
+      routes: [
+        { kind: "http", hostname: "docs.example.test", protocols: ["http", "https"] },
+        { kind: "tcp", port: 9494 },
+      ],
+    };
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ docs: site({ card:"docs", output:"dist", gateway:${JSON.stringify(gateway)} }) }`,
+      ),
+      "dist/index.html": "hello",
+    });
+    expect(
+      await cli(["deploy"], (call) =>
+        call.path === "/op/routes.configure" ? ask("route-approval") : answer(call),
+      ),
+    ).toBe(EXIT.asked);
+    expect(op("routes.configure")?.input).toEqual({ cardId: "docs", ...gateway });
+    expect(op("release.deploy")).toBeUndefined();
+  });
+
   it("deploys only the named folder and saves only its card mapping", async () => {
     const keys = Array.from({ length: 100 }, (_, i) => `page-${i}`);
     files({

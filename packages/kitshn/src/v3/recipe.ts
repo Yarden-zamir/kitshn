@@ -3,6 +3,7 @@
 // plugin field: a typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one.
 import {
   ACTION_NAME,
+  validateGatewayRoute,
   DeployStrategySchema,
   ExecStores,
   HealthcheckSchema,
@@ -787,7 +788,34 @@ export const CARD_SECRETS_MAX = 10;
 export const secretsCardsOf = (app: { readonly secrets?: true | readonly string[] }): readonly string[] =>
   app.secrets === undefined || app.secrets === true ? [] : app.secrets;
 
+const Route = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("tcp"), port: Port }),
+  Schema.Struct({
+    kind: Schema.Literal("http"),
+    hostname: Schema.String,
+    protocols: Schema.Array(Schema.Literals(["http", "https"])),
+    pathPrefix: Schema.optionalKey(Schema.String),
+    stripPrefix: Schema.optionalKey(Schema.Boolean),
+    streaming: Schema.optionalKey(Schema.Boolean),
+  }),
+]).check(
+  Schema.makeFilter((route) => {
+    try {
+      validateGatewayRoute(route);
+      return true;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Invalid gateway route";
+    }
+  }),
+);
 const App = Schema.Struct({
+  gateway: Schema.optionalKey(
+    Schema.Struct({
+      gatewayId: CardId,
+      routes: Schema.Array(Route),
+      serveOffline: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   ...optionalPluginFields,
   /**
    * The card that the app deploys to. Without it, a `compose` or `cf-app` app asks kitshn for its card on deploy
@@ -960,6 +988,13 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   if (field === undefined || fields.length > 1) {
     issue("", `Set exactly one of ${PLUGIN_FIELDS.join(", ")}; this app sets ${fields.length}.`);
     return issues;
+  }
+  if (app.gateway) {
+    if (field !== "compose" && field !== "site" && field !== "service")
+      issue("gateway", "Only machine workloads can use a LAN gateway.");
+    if (field === "site" && !app.card && app.site?.runsOn === undefined)
+      issue("site.runsOn", "Choose a LAN machine for this Site.");
+    if (app.previews) issue("previews", "Deploy previews separately from a LAN gateway.");
   }
   const target = field === "plugin" ? { env: true, backup: true } : FIELD_TARGETS[field];
   // Docker takes only lowercase project names, and the daemon names the project after the card.
