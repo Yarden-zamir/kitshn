@@ -4,6 +4,8 @@ import type { Graph, GraphInput } from "@kitshn/core/client";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
+import { WebInbox } from "../ask/WebInbox.tsx";
+import type { IdentityState } from "../ask/use-identity.ts";
 import { RequestInbox } from "../ask/RequestInbox.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
 import { targetName, type AskView } from "../ask/model.ts";
@@ -12,6 +14,7 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Toast } from "../primitives/Toast.tsx";
 
 export interface InboxPanelProps {
+  readonly identity?: IdentityState | null;
   readonly asks: readonly AskView[];
   readonly source: AskSource;
   /** The map, for the matrix diff of an Ask that moves a card or Folder. */
@@ -23,13 +26,17 @@ export interface InboxPanelProps {
   readonly onClose: () => void;
 }
 
-export function InboxPanel({ asks, source, onClose }: InboxPanelProps) {
+export function InboxPanel({ asks, source, onClose, identity }: InboxPanelProps) {
   const [initial] = useState(asks[0]?.id);
   const first = initial ?? asks[0]?.id;
 
   return (
     <OverlayPanel heading="Inbox" onClose={onClose}>
-      {source.requests && <RequestInbox source={source.requests} />}
+      {identity ? (
+        <WebInbox connection={identity} />
+      ) : (
+        source.requests && <RequestInbox source={source.requests} />
+      )}
       {first ? (
         <div className="inbox">
           <AskApp
@@ -40,7 +47,7 @@ export function InboxPanel({ asks, source, onClose }: InboxPanelProps) {
             deployOf={(props) => <DeployAsk {...props} />}
           />
         </div>
-      ) : source.requests ? null : (
+      ) : identity || source.requests ? null : (
         <p className="muted">No asks wait for you.</p>
       )}
     </OverlayPanel>
@@ -54,14 +61,20 @@ export function AskToast({
   onOpen,
   onDismiss,
 }: {
-  readonly ask: AskView;
+  readonly ask?: AskView;
   readonly onOpen: () => void;
   readonly onDismiss: () => void;
 }) {
   return createPortal(
     <div className="ask-toasts" aria-live="polite">
       <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
-        <span className="label">New ask</span> {askLine(ask)}
+        {ask ? (
+          <>
+            <span className="label">New ask</span> {askLine(ask)}
+          </>
+        ) : (
+          "A request needs your review."
+        )}
       </Toast>
     </div>,
     document.body,

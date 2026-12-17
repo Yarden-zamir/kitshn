@@ -1,0 +1,131 @@
+import { useState, useEffect, useRef } from "react";
+import { identityLogin } from "../lib/op.ts";
+import { Identity, identityEnabled } from "./identity.ts";
+
+type State = "loading" | "offline" | "signed-out" | "unknown" | Identity;
+// A push opens a route, never an action. Only dismiss Kitshn request notifications after an
+// authenticated full inbox read. Other site and legacy Ask notifications belong to their owners.
+async function dismissResolved(live: Set<string>) {
+  const registration = await navigator.serviceWorker?.getRegistration();
+  if (!registration?.getNotifications) return;
+  for (const item of await registration.getNotifications()) {
+    const path: unknown = item.data?.path;
+    if (typeof path !== "string") continue;
+    const id = /^\/ask\/([^/?]+)\?request=1$/.exec(path)?.[1];
+    if (id && !live.has(decodeURIComponent(id))) item.close();
+  }
+}
+
+export function useIdentity(enabled: boolean, viewer?: string, visible = false) {
+  const active = enabled && identityEnabled();
+  const [state, setState] = useState<State>("loading");
+  const pin = useRef<Identity["account"] | undefined>(undefined);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const pending = new AbortController();
+    let client: Identity | undefined;
+    const lost = () => setState("offline");
+    // StrictMode can dispose the first mount before it needs a login.
+    void Promise.resolve()
+      .then(async () => {
+        const result = await Identity.connect(pending.signal, lost, pin.current, viewer);
+        if (pending.signal.aborted) return;
+        pin.current = result.account;
+        client = result;
+        result.start();
+        setState(result);
+      })
+      .catch(() => {
+        if (!pending.signal.aborted) lost();
+      });
+    return () => {
+      pending.abort();
+      client?.close();
+    };
+  }, [active, viewer, attempt]);
+
+  const current =
+    state instanceof Identity && (!active || (viewer && state.account.member !== viewer)) ? "offline" : state;
+  const [badge, setBadge] = useState<{ client: Identity; ids: string[] } | null>(null);
+  const pending = badge?.client === current ? badge.ids : [];
+  const [dismissed, dismiss] = useState<string[]>([]);
+  useEffect(() => {
+    if (!(current instanceof Identity) || !viewer) return;
+    let version = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const clear = () => {
+      version++;
+      clearTimeout(timer);
+      setBadge(null);
+    };
+    const update = async () => {
+      const token = ++version;
+      try {
+        const { requests } = await current.load();
+        if (token !== version) return;
+        const now = Date.now();
+        const live = requests.filter(
+          (item) =>
+            item.state === "pending" &&
+            item.expiresAt > now &&
+            item.rows.some((row) => row.actions.length && !row.answered),
+        );
+        const ids = live.map((item) => item.id);
+        setBadge({ client: current, ids });
+        void dismissResolved(new Set(ids)).catch(() => {});
+        dismiss((ids) => ids.filter((id) => live.some((item) => item.id === id)));
+        clearTimeout(timer);
+        if (live.length) timer = setTimeout(update, Math.min(...live.map((item) => item.expiresAt - now)));
+      } catch {
+        if (token === version) clear();
+      }
+    };
+    const stop = current.subscribe(update);
+    window.addEventListener("focus", update);
+    window.addEventListener("pageshow", update);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", clear);
+    void update();
+    return () => {
+      version++;
+      clearTimeout(timer);
+      stop();
+      window.removeEventListener("focus", update);
+      window.removeEventListener("pageshow", update);
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", clear);
+    };
+  }, [current, viewer]);
+  useEffect(() => {
+    if (visible && badge) dismiss(badge.ids);
+  }, [visible, badge]);
+  if (!active) return null;
+  return {
+    state: current,
+    count: current instanceof Identity ? pending.length : 0,
+    announce: current instanceof Identity && pending.some((id) => !dismissed.includes(id)),
+    dismiss: () => dismiss(pending),
+    reconnect: async () => {
+      setState("loading");
+      try {
+        await identityLogin("session");
+        retry((value) => value + 1);
+      } catch {
+        setState("offline");
+      }
+    },
+    signOut: async () => {
+      if (!(current instanceof Identity)) return;
+      setState("loading");
+      setBadge(null);
+      try {
+        await current.logout(new AbortController().signal);
+        setState("signed-out");
+      } catch {
+        setState("unknown");
+      }
+    },
+  };
+}
+export type IdentityState = NonNullable<ReturnType<typeof useIdentity>>;

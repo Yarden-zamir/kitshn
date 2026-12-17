@@ -41,6 +41,7 @@ import {
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
+import { useIdentity } from "../ask/use-identity.ts";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
@@ -540,6 +541,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
     [],
   );
+  const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen);
   const openInbox = () => {
     go({ view: "inbox", cardId: null });
     closePanel();
@@ -994,7 +996,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <ViewNav
             current={route.view}
             onSelect={selectView}
-            inbox={asks.length}
+            inbox={asks.length + (identity?.count ?? 0)}
             health={criticalCount}
             disabled={ready === null}
           />
@@ -1319,6 +1321,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {inboxOpen && (
               <InboxPanel
+                identity={identity}
                 asks={asks}
                 source={source.asks}
                 graph={ready}
@@ -1546,6 +1549,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           />
         )}
 
+        {identity?.announce && !askToast && !inboxOpen && (
+          <AskToast onOpen={openInbox} onDismiss={identity.dismiss} />
+        )}
         {askToast && !inboxOpen && (
           <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}

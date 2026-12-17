@@ -154,6 +154,20 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
   });
 }
 
+/** Open from a direct gesture. Closing the review cancels its outstanding handshake. */
+export async function identityLogin(kind: LoginPromptKind, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  let cancel: (() => void) | undefined;
+  try {
+    await openLoginPopup(kind, (close) => {
+      cancel = close;
+      signal?.addEventListener("abort", close, { once: true });
+    });
+  } finally {
+    if (cancel) signal?.removeEventListener("abort", cancel);
+  }
+}
+
 /** A direct click joins the same cancellable login as requests that reached Access first. */
 export const promptPasskeyLogin = () =>
   listeners.size ? waitForLogin("passkey", null, "click") : openLoginPopup("passkey");

@@ -13,7 +13,7 @@ interface Account {
 export interface RequestSource extends Account {
   readonly load: (opened?: string) => Promise<Account & { readonly requests: readonly RequestView[] }>;
   readonly subscribe: (invalidate: () => void) => () => void;
-  readonly respond: (response: RequestResponse) => Promise<void>;
+  readonly respond: (response: RequestResponse) => Promise<void | "verified">;
   /** Complete any device code match and proof exchange here before recording verification.
    * Reject on cancellation or mismatch. Never resolve on a local biometric result alone. */
   readonly verify: (response: RequestResponse) => Promise<void>;
@@ -134,9 +134,13 @@ function Inbox({ source, opened }: Props) {
         return;
       }
       attempted = true;
-      if (response.action === "verify") await source.verify(response);
-      else await source.respond(response);
-      setNotice("Response sent.");
+      const result =
+        response.action === "verify" ? await source.verify(response) : await source.respond(response);
+      setNotice(
+        result === "verified"
+          ? "Verification recorded. Review the request again before answering."
+          : "Response sent.",
+      );
     } catch {
       setNotice("Response unconfirmed. Review the latest status before trying again.");
     } finally {
