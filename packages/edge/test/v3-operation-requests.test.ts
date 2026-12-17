@@ -1,0 +1,423 @@
+import { KITSHN_ROOM_ID, type MemberId, type RequestAction, type WireRequirement } from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { SignJWT, generateKeyPair } from "jose";
+import { expect, it } from "vitest";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import * as store from "../src/v3/db/store.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { Sessions } from "../src/v3/identity/session.ts";
+import { NO_ASK_HINT, runOp, type Caller, type PluginRun, type OpOutcome } from "../src/v3/kernel/op.ts";
+import { operationKernel, type OperationRequest } from "../src/v3/kernel/operation-requests.ts";
+import { operationReferenceSchema } from "../src/v3/kernel/operation-references.ts";
+import { createRegistry } from "../src/v3/plugins/registry.ts";
+import { requestAdapter } from "../src/v3/requests/adapter.ts";
+import type { V3Env } from "../src/v3/worker.ts";
+
+const member = (id: string) => id as MemberId;
+const approval = { kind: "approval", memberId: member("reviewers") } as const;
+const verification = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
+const input = { roomId: "garden", name: "Orchard" };
+const now = 1800000000000;
+
+async function setup(storage: DurableObjectStorage) {
+  const { sql } = storage;
+  migrateV3(storage, "activate-identity");
+  if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name='request_operation_refs'").toArray().length)
+    sql.exec(operationReferenceSchema);
+  sql.exec("CREATE TABLE prompts(body TEXT)");
+  for (const id of ["owner", "sam", "svc", "repo"])
+    store.putMember(sql, {
+      id,
+      kind: "leaf",
+      verifier: id === "svc" ? "token" : id === "repo" ? "repo" : "person",
+      externalId: id + "@example.com",
+      body: id === "repo" ? { repoId: "123" } : {},
+    });
+  store.putMember(sql, { kind: "set", id: "reviewers", body: {} });
+  store.addMemberEdge(sql, "reviewers", "owner");
+  store.putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+  store.putCard(sql, {
+    id: "apple",
+    name: "Apple",
+    roomId: "garden",
+    placeId: null,
+    icon: null,
+    notes: "",
+    links: [],
+    tags: [],
+    capabilities: {},
+  });
+  const grant = {
+    targetKind: "room",
+    targetId: "garden",
+    level: "control",
+    ops: null,
+    endsAt: null,
+  } as const;
+  store.putWire(sql, {
+    ...grant,
+    id: "admin",
+    who: "owner",
+    targetId: KITSHN_ROOM_ID,
+    asks: null,
+    needsPasskey: false,
+  });
+  const allow = (who: string, ...requirements: WireRequirement[]) =>
+    changeIdentity(
+      storage,
+      { revision: identitySnapshot(sql).revision, wires: [{ ...grant, id: "grant", who, requirements }] },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  const keys = await generateKeyPair("RS256");
+  const s = new Sessions(
+    storage,
+    {
+      installation: "home",
+      origin: "https://home.example.com",
+      issuer: "https://team.example.com",
+      adminAudience: "admin",
+      passkeyAudience: "step",
+      keys: async () => keys.publicKey,
+      person: (email) => ({ member: email.split("@")[0]!, generation: "1" }),
+      trustVersion: () => "1",
+      passkeyPolicyConfirmed: () => true,
+    },
+    () => now,
+  );
+  const token = (aud: string) =>
+    new SignJWT({ email: "sam@example.com" })
+      .setProtectedHeader({ alg: "RS256" })
+      .setAudience(aud)
+      .setIssuer(s.auth.issuer)
+      .setIssuedAt(now / 1000)
+      .setExpirationTime(now / 1000 + 600)
+      .setJti(crypto.randomUUID())
+      .sign(keys.privateKey);
+  const login = async () => ({
+    sessionRef: (await s.authenticate(await token("admin"))).session.id,
+    device: "CLI",
+  });
+  const state = { fail: false, enabled: true };
+  const hooks: OperationRequest = {
+    sessions: s,
+    enabled: () => state.enabled,
+    login: null,
+    stage: (change) => {
+      sql.exec("INSERT INTO prompts VALUES(?)", JSON.stringify(change));
+      if (state.fail) throw Error("outbox interrupted");
+      return undefined;
+    },
+  };
+  const caller = (id: string): Caller => ({
+    memberId: member(id),
+    plugin: null,
+    preview: false,
+    ask: NO_ASK_HINT,
+    passkey: false,
+    ...(id === "repo" ? { oidcRepoId: "123", oidcRunId: "1" } : {}),
+  });
+  const plugins: PluginRun = {
+    requestId: "first",
+    askKey: new Uint8Array(32),
+    registry: createRegistry([]),
+    body: null,
+    publish: () => {},
+    identityRequest: hooks,
+  };
+  const run = async (
+    id: string,
+    options: Partial<PluginRun> = {},
+    person: Partial<Caller> = {},
+    op = "room.rename",
+    args: unknown = input,
+  ) => (await runOp(storage, { ...caller(id), ...person }, op, args, now, { ...plugins, ...options })).result;
+  function action(
+    name: string,
+    id: string,
+    action: RequestAction,
+    session: OperationRequest["login"] = null,
+  ) {
+    const api = requestAdapter(s, operationKernel(hooks), { identity: caller(name), login: session });
+    const row = api.read(id)!.rows.find((r) => r.actions.includes(action))!;
+    return { api, response: { requestId: id, rowId: row.id, nonce: row.nonce!, action } };
+  }
+  const approve = (id: string) => {
+    const { api, response } = action("owner", id, "approve");
+    return api.answer(response);
+  };
+  const room = () => store.getRoom(sql, "garden")!.name;
+  const count = (table: string) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
+  return { sql, hooks, allow, login, token, run, action, approve, room, count, state, grant };
+}
+function test(name: string, body: (f: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
+  it(name, async () => {
+    const stub = (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (_, state) => body(await setup(state.storage)));
+  });
+}
+function pending(result: OpOutcome["result"]) {
+  if (!("askId" in result)) throw Error(JSON.stringify(result));
+  return result.askId;
+}
+
+test("real approval and signed verification wait for origin retry and atomically record one change", async ({
+  hooks,
+  allow,
+  login,
+  token,
+  run,
+  action,
+  approve,
+  room,
+  count,
+  state,
+  sql,
+}) => {
+  allow("sam", approval, verification);
+  const origin = await login();
+  const options = { identityRequest: { ...hooks, login: origin } };
+  const first = await run("sam", options);
+  expect(first).toMatchObject({ identityRequest: true });
+  const id = pending(first);
+  expect(count("asks")).toBe(0);
+  expect(count("request_operation_refs")).toBe(1);
+  approve(id);
+  const { api, response } = action("sam", id, "verify", origin);
+  const { nonce } = api.issueProof(response, "access");
+  await api.submitProof(response, nonce, { method: "access", token: await token("step") });
+  expect(room()).toBe("Garden");
+  expect(pending(await run("sam", { identityRequest: { ...hooks, login: await login() } }))).toBe(id);
+  expect(await run("sam", options, {}, "room.rename", { ...input, name: "Changed" })).toMatchObject({
+    error: { code: "invalid" },
+  });
+  state.fail = true;
+  expect(await run("sam", options)).toMatchObject({ ok: false });
+  expect(room()).toBe("Garden");
+  expect(count("request_receipts")).toBe(0);
+  state.fail = false;
+  expect(await run("sam", options)).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
+  expect(room()).toBe("Orchard");
+  expect(await run("sam", options)).toMatchObject({
+    ok: false,
+    receipt: { requestId: id, outcome: "confirmed" },
+    error: { code: "refused" },
+  });
+  expect(await run("sam", options, {}, "command.status", { requestId: "first" })).toMatchObject({
+    ok: true,
+    data: { outcome: "confirmed", result: null },
+  });
+  expect(count("request_receipts")).toBe(1);
+  sql.exec("DELETE FROM request_parents");
+  expect(count("request_operation_refs")).toBe(0);
+});
+
+for (const who of ["svc", "repo"])
+  test(
+    who + " consumes without a human login under its original workflow only",
+    async ({ run, allow, approve, room }) => {
+      allow(who, approval);
+      const id = pending(await run(who));
+      approve(id);
+      if (who === "repo") {
+        expect(await run(who, {}, { oidcRunId: "2" })).toMatchObject({ ok: false });
+        expect(
+          await run(who, {}, { oidcRunId: "2" }, "command.status", { requestId: "first" }),
+        ).toMatchObject({ error: { code: "not-found" } });
+      }
+      expect(await run(who, {}, { ask: { ...NO_ASK_HINT, noAsk: true } })).toMatchObject({ ok: false });
+      expect(room()).toBe("Garden");
+      expect(await run(who)).toMatchObject({ ok: true });
+      expect(room()).toBe("Orchard");
+    },
+  );
+
+test("untracked pending retry never falls through to a new direct grant", async ({
+  run,
+  allow,
+  approve,
+  room,
+  count,
+}) => {
+  allow("sam", approval);
+  const opts = { requestId: undefined };
+  const id = pending(await run("sam", opts));
+  approve(id);
+  allow("sam");
+  expect(await run("sam", opts)).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(room()).toBe("Garden");
+  expect(count("request_parents")).toBe(1);
+});
+
+test("Pause, stale effects, disabled routes and noAsk prevent writes", async ({
+  sql,
+  run,
+  allow,
+  hooks,
+  approve,
+  state,
+  count,
+}) => {
+  allow("sam", approval);
+  state.enabled = false;
+  expect(await run("sam")).toMatchObject({ error: { code: "refused" } });
+  state.enabled = true;
+  expect(await run("sam", {}, { ask: { ...NO_ASK_HINT, noAsk: true } })).toMatchObject({
+    error: { code: "refused" },
+  });
+  expect(await run("sam", {}, {}, "room.delete", { roomId: "garden" })).toMatchObject({
+    error: { code: "refused" },
+  });
+  expect(count("request_parents")).toBe(0);
+  const id = pending(await run("sam"));
+  approve(id);
+  store.putMeta(sql, "pause_mode", "pause");
+  expect(await run("sam")).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  store.putMeta(sql, "pause_mode", "off");
+  const opts = { requestId: "second", identityRequest: hooks };
+  approve(pending(await run("sam", opts)));
+  store.putRoom(sql, { id: "garden", parentRoomId: null, name: "Other" });
+  expect(await run("sam", opts)).toMatchObject({ error: { message: expect.stringContaining("stale") } });
+  expect(count("request_receipts")).toBe(0);
+});
+
+test("a verification floor cannot be discharged by caller.passkey and review stores no note or intent", async ({
+  run,
+  allow,
+  hooks,
+  login,
+  sql,
+}) => {
+  allow("sam");
+  const options = { identityRequest: { ...hooks, login: await login(), floors: () => [verification] } };
+  pending(
+    await run(
+      "sam",
+      options,
+      { passkey: true, ask: { ...NO_ASK_HINT, intent: "sensitive" } },
+      "card.set_data",
+      { cardId: "apple", notes: "private note" },
+    ),
+  );
+  for (const table of ["request_operation_refs", "request_parents", "prompts"])
+    expect(JSON.stringify(sql.exec(`SELECT * FROM ${table}`).toArray())).not.toMatch(
+      /private note|sensitive/,
+    );
+});
+test("a legacy plain approval retains its duration gate", async ({ sql, run, grant, count }) => {
+  store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: false });
+  const id = pending(await run("sam", {}, { ask: { ...NO_ASK_HINT, requestedDuration: "1h" } }));
+  expect(store.getAsk(sql, id)?.spec).toMatchObject({ requestedDuration: "1h" });
+  expect(count("request_parents")).toBe(0);
+});
+
+test("anonymous retry needs its own continuation even with the exact parent", async ({
+  run,
+  allow,
+  approve,
+  hooks,
+  sql,
+  room,
+}) => {
+  allow("everyone", approval);
+  const result = await run("everyone");
+  const id = pending(result);
+  if (!("continuation" in result) || !result.continuation) throw Error("Missing continuation");
+  const { continuation } = result;
+  const options = { identityRequest: { ...hooks, parentId: id } };
+  expect(
+    JSON.stringify(
+      sql.exec("SELECT * FROM request_operation_refs JOIN request_parents ON id=parent").toArray(),
+    ),
+  ).not.toContain(continuation);
+  approve(id);
+  expect(await run("everyone", options)).toMatchObject({ ok: false });
+  expect(room()).toBe("Garden");
+  expect(
+    await run("everyone", options, {}, "room.rename", { ...input, _continuation: continuation }),
+  ).toMatchObject({ ok: true });
+  expect(room()).toBe("Orchard");
+});
+
+test("direct tags record a single change, a parent cannot start another, and denied notes never run", async ({
+  run,
+  allow,
+  sql,
+  hooks,
+  action,
+  count,
+}) => {
+  allow("sam");
+  const args = { cardId: "apple", tags: ["disabled"] };
+  const tags = () => run("sam", {}, {}, "card.set_tags", args);
+  expect(
+    await run(
+      "sam",
+      { identityRequest: { ...hooks, parentId: crypto.randomUUID() } },
+      {},
+      "card.set_tags",
+      args,
+    ),
+  ).toMatchObject({ ok: false });
+  const before = count("changes");
+  const original = await tags();
+  expect(original).toMatchObject({ ok: true });
+  expect(await tags()).toEqual(original);
+  expect(count("changes")).toBe(before + 1);
+  expect(store.getCard(sql, "apple")?.tags).toEqual(["disabled"]);
+  allow("sam", approval);
+  const notes = () =>
+    run("sam", { requestId: "notes" }, {}, "card.set_data", { cardId: "apple", notes: "private" });
+  const id = pending(await notes());
+  const { api, response } = action("owner", id, "deny");
+  expect(api.answer(response)).toBe(true);
+  expect(await notes()).toMatchObject({ error: { message: expect.stringContaining("denied") } });
+  expect(store.getCard(sql, "apple")?.notes).toBe("");
+});
+
+test("approved upload rechecks the same bytes and stores no image in the review", async ({
+  run,
+  allow,
+  sql,
+  approve,
+  count,
+}) => {
+  allow("svc", approval);
+  const base64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
+  const stage = (bytes: string) =>
+    run("svc", {}, {}, "card.stage_icon", { cardId: "apple", contentType: "image/png", base64: bytes });
+  const id = pending(await stage(base64));
+  expect(
+    JSON.stringify(
+      sql.exec("SELECT * FROM request_operation_refs JOIN request_parents ON id=parent").toArray(),
+    ),
+  ).not.toContain(base64);
+  approve(id);
+  expect(await stage(base64.replace("VEX/", "VEUA"))).toMatchObject({ ok: false });
+  expect(count("card_icons")).toBe(0);
+  expect(await stage(base64)).toMatchObject({ ok: true, data: { icon: expect.stringMatching(/^image:/) } });
+  expect(count("card_icons")).toBe(1);
+});
+
+test("legacy verification with approval becomes a single extended request, even on a passkey route", async ({
+  run,
+  sql,
+  grant,
+  hooks,
+  login,
+  count,
+  approve,
+}) => {
+  store.putWire(sql, { ...grant, id: "legacy", who: "sam", asks: "owner", needsPasskey: true });
+  const options = { identityRequest: { ...hooks, login: await login() } };
+  const id = pending(await run("sam", options, { passkey: true }));
+  expect(count("asks")).toBe(0);
+  expect(count("request_rows")).toBe(2);
+  approve(id);
+  expect(await run("sam", options)).toMatchObject({
+    identityRequest: true,
+    askId: id,
+    code: expect.stringMatching(/^[0-9a-f]{8}$/),
+  });
+});

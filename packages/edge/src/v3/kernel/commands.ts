@@ -1,6 +1,7 @@
 import {
   EVERYONE_MEMBER_ID,
   RECEIPT_TTL,
+  canonicalJson,
   REQUEST_ID,
   askBinding,
   requestIdOf,
@@ -13,6 +14,12 @@ import {
   type OpError,
 } from "@kitshn/core";
 import { getAsk, getMember, identityEnabled } from "../db/store.ts";
+import {
+  currentIdentity,
+  operationReference,
+  projectIdentity,
+  supportsOperation,
+} from "./operation-references.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
 export class CommandError extends Error {
@@ -86,6 +93,16 @@ export async function commandStatus(
         )
         .toArray()[0];
       if (request) {
+        if (supportsOperation(link.op)) {
+          const reference = operationReference(sql, link.id);
+          if (
+            !reference ||
+            caller.cause ||
+            !currentIdentity(sql, reference.identity) ||
+            canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller))
+          )
+            throw new CommandError("not-found", "No receipt for this request.");
+        }
         const data =
           request.closed === "consumed" && request.outcome
             ? {
@@ -184,6 +201,10 @@ export class Command {
         "refused",
         "This request already has an Ask. Read it before taking further action.",
       );
+  }
+
+  legacyAsk() {
+    return this.linkedAsk !== undefined && getAsk(this.sql, this.linkedAsk) !== null;
   }
 
   // requestAdapter.start reserves this exact reference inside its creation transaction.
