@@ -326,6 +326,45 @@ it("retains the visitor, data, socket and pending write on a transient identity 
   expect(close).not.toHaveBeenCalled();
 });
 
+it.each([404, 405, 408, 429])("keeps private data and writes on a %i identity check", async (status) => {
+  const { hooks, site, requests, visitor, close } = fixture();
+  const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  await act(async () => requests[0]!.answer({ value: "private" }));
+  visitor.mockResolvedValueOnce(Response.json({}, { status }));
+  const calls = visitor.mock.calls.length;
+  act(() => view.result.current.me.refresh());
+  await waitFor(() => expect(visitor.mock.calls.length).toBeGreaterThan(calls));
+  await act(async () => {});
+  expect(view.result.current.note.data?.value).toBe("private");
+  expect(close).not.toHaveBeenCalled();
+  // The next check answers again and the earlier session goes on, with no reset.
+  await expect(site.hook("send", {})).resolves.toMatchObject({ status: "delivered" });
+  expect(view.result.current.note.data?.value).toBe("private");
+});
+
+it("checks the visitor when TanStack connects, so a prefetch from another account never shows", async () => {
+  const { site, switchUser, visitor } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const draft = api.kv("draft", "me");
+  // A router loader cached alice's entry before the app connected the adapter.
+  await site.me();
+  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
+  switchUser();
+  const before = visitor.mock.calls.length;
+  const stop = api.connect(client);
+  const observer = new QueryObserver(client, { ...draft, staleTime: 60_000 });
+  const seen: unknown[] = [];
+  const off = observer.subscribe((result) => seen.push(result.data?.value));
+  await waitFor(() => expect(visitor.mock.calls.length).toBeGreaterThan(before));
+  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
+  expect(seen).not.toContain("alice");
+  off();
+  stop();
+  client.clear();
+});
+
 it.each([401, 403])("clears private data on a refused identity check (%i)", async (status) => {
   const { hooks, requests, visitor, close } = fixture();
   const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
@@ -350,6 +389,59 @@ it("aborts an identity request once all its readers have left", () => {
   page.unmount();
   expect(signal.aborted).toBe(true);
   gate.resolve(Response.json({ signedIn: true }));
+});
+
+it("gives a replaced identity request its own time window, within an overall cap", async () => {
+  const { site, visitor } = fixture();
+  vi.useFakeTimers();
+  try {
+    // Every identity request hangs until it is aborted.
+    visitor.mockImplementation(
+      (signal) =>
+        new Promise<Response>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        ),
+    );
+    const outcome = site.me().then(
+      () => "answered",
+      (error: DOMException) => error.name,
+    );
+    await vi.advanceTimersByTimeAsync(9_000);
+    // A focus replaces the request at 9 s; it must not die at 10 s with the first one's timer.
+    (globalThis as unknown as EventTarget).dispatchEvent(new Event("focus"));
+    const unwatch = site.watch(() => {});
+    (globalThis as unknown as EventTarget).dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.race([outcome, Promise.resolve("pending")])).toBe("pending");
+    // The shared check still ends: at most 30 s in all.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await outcome).toBe("TimeoutError");
+    unwatch();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("still settles an identity check when a listener throws during the reset", async () => {
+  const { site, hooks, visitor } = fixture();
+  const view = renderHook(() => hooks.useKv("draft", "me"));
+  await act(async () => {});
+  const unwatch = site.watch((event) => {
+    if (event.type === "reset") throw new Error("broken listener");
+  });
+  const thrown: unknown[] = [];
+  const report = (error: unknown) => thrown.push(error);
+  process.on("uncaughtException", report);
+  try {
+    await site.me();
+    visitor.mockResolvedValue(Response.json({}, { status: 401 }));
+    await expect(site.me()).rejects.toMatchObject({ status: 401 });
+    await act(async () => {});
+    expect(view.result.current.data).toBeUndefined();
+  } finally {
+    unwatch();
+    process.off("uncaughtException", report);
+  }
 });
 
 it("falls back to HTTP while the first socket stalls and refreshes on late open", async () => {

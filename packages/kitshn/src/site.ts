@@ -181,7 +181,15 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
       checking?.refresh();
       void me().catch(() => {});
     }
-    for (const listener of listeners) listener(event);
+    for (const listener of listeners)
+      try {
+        listener(event);
+      } catch (error) {
+        // One broken listener must not stall an identity check or the others; report it without blocking.
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
   };
   // undefined before the first check, null after an identity loss. A subsequent login needs a new socket.
   let identity: string | null | undefined;
@@ -236,16 +244,24 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
   function checkVisitor() {
     // Keep one promise for every consumer, but replace the network request on return.
     // A late reply from the previous account cannot release a pending write.
-    const answer = Promise.withResolvers<Me>();
+    const answer = deferred<Me>();
     let request: AbortController | undefined;
     function cancel(reason?: DOMException) {
       request?.abort(reason);
       answer.reject(request?.signal.reason);
     }
+    // Each replacement request gets its own window, within an overall cap for the shared check.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = () => {
+      verified = false;
+      cancel(new DOMException("Checking the Site visitor timed out.", "TimeoutError"));
+    };
     async function refresh() {
       request?.abort();
       request = new AbortController();
       const { signal } = request;
+      clearTimeout(timer);
+      timer = setTimeout(timeout, 10_000);
       try {
         const value = await read<Me>("me", signal);
         if (signal.aborted) return;
@@ -258,16 +274,15 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
       } catch (error) {
         if (signal.aborted) return;
         verified = false;
-        if (error instanceof SiteError && error.status < 500) identify(null);
+        // Only a refusal or a sign-in answer means the visitor is gone. 408, 429, other 4xx and 5xx are transient.
+        if (error instanceof SiteError && (error.status === 401 || error.status === 403)) identify(null);
         answer.reject(error);
       }
     }
-    const timer = setTimeout(() => {
-      verified = false;
-      cancel(new DOMException("Checking the Site visitor timed out.", "TimeoutError"));
-    }, 10_000);
+    const cap = setTimeout(timeout, 30_000);
     const promise = answer.promise.finally(() => {
       clearTimeout(timer);
+      clearTimeout(cap);
       if (checking?.promise === promise) checking = undefined;
     });
     void refresh();
@@ -288,6 +303,7 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     signal.addEventListener("abort", cancel, { once: true });
     return check.promise.finally(() => signal.removeEventListener("abort", cancel));
   }
+  let watching: AbortController | undefined;
   const focus = () => emit({ type: "connected" });
   const restore = (event: Event) => {
     if ("persisted" in event && event.persisted) focus();
@@ -298,11 +314,16 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
       events.addEventListener?.("focus", focus);
       events.addEventListener?.("pageshow", restore);
       connect();
+      // Data cached while nothing watched (a loader, a restored cache) may belong to an earlier account.
+      watching = new AbortController();
+      if (!checking) void me(watching.signal).catch(() => {});
     }
     return () => {
       listeners.delete(listener);
       if (!listeners.size) {
         events.removeEventListener?.("focus", focus);
+        watching?.abort();
+        watching = undefined;
         events.removeEventListener?.("pageshow", restore);
         verified = false;
         connect();
@@ -424,4 +445,15 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     login: async (next?: string) => (await sdk()).login(next),
     logout: async () => (await sdk()).logout(),
   };
+}
+
+/** `Promise.withResolvers`, for browsers before Safari 17.4. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
 }

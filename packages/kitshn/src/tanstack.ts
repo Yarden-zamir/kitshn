@@ -30,8 +30,13 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
             dirty = false;
             attempt = new AbortController();
             try {
-              const value = await read.fetch(AbortSignal.any([signal, attempt.signal]));
-              if (!dirty) return value;
+              const both = eitherSignal(signal, attempt.signal);
+              try {
+                const value = await read.fetch(both.signal);
+                if (!dirty) return value;
+              } finally {
+                both.dispose();
+              }
             } catch (error) {
               if (!attempt.signal.aborted || signal.aborted) throw error;
             }
@@ -40,9 +45,10 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
           attempt = undefined;
           dirty = false;
           const value = await read.fetch(signal);
-          if (dirty && query?.isActive())
+          // Mark the settled answer stale even with no reader mounted, so a later mount with staleTime refetches it.
+          if (dirty)
             setTimeout(() => {
-              if (!signal.aborted && query.isActive())
+              if (!signal.aborted)
                 void client.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
             }, 0);
           return value;
@@ -114,5 +120,26 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
       mutation("hook", name, (input: C["hooks"][N]) => site.hook(name, input)),
     op: <N extends Name<C["ops"]>>(name: N) =>
       mutation("op", name, (input: C["ops"][N]) => site.op(name, input)),
+  };
+}
+
+/** `AbortSignal.any` for two signals, for browsers before Safari 17.4. `dispose` drops the listeners. */
+function eitherSignal(a: AbortSignal, b: AbortSignal) {
+  const controller = new AbortController();
+  const abort = (source: AbortSignal) => () => controller.abort(source.reason);
+  const onA = abort(a);
+  const onB = abort(b);
+  if (a.aborted) onA();
+  else if (b.aborted) onB();
+  else {
+    a.addEventListener("abort", onA, { once: true });
+    b.addEventListener("abort", onB, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    dispose() {
+      a.removeEventListener("abort", onA);
+      b.removeEventListener("abort", onB);
+    },
   };
 }
