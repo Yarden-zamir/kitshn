@@ -1,3 +1,5 @@
+import { identityHttp, operationSession } from "../identity/http.ts";
+import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -340,6 +342,8 @@ import {
   PASSKEY_CLI_PATH,
   PASSKEY_CLI_POLL_PATH,
   PASSKEY_PREFIX,
+  identityPath,
+  PROOF_PREFIX,
   PLUGINS_PATH,
   STATE_PATH,
   error,
@@ -523,6 +527,15 @@ export type WebhookAnswer = {
 };
 
 export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
+  protected identityBindings(): IdentityBindings | null {
+    return null;
+  }
+  private identityRuntime() {
+    const bindings = this.identityBindings();
+    return bindings && store.identityEnabled(this.ctx.storage.sql)
+      ? transport(this.ctx.storage, bindings)
+      : null;
+  }
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
   private readonly infrastructure = new InfrastructureManager();
@@ -3388,6 +3401,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
     const url = new URL(request.url);
+    if (identityPath(url.pathname)) {
+      const runtime = this.identityRuntime();
+      if (!runtime) return error(404, "not-found", "Identity is unavailable.");
+      const proof = url.pathname.startsWith(PROOF_PREFIX);
+      if (forwarded.value.verifier !== "person" || forwarded.value.passkey !== proof)
+        return error(403, "refused", "Sign in first.");
+      let changed = false;
+      try {
+        return await identityHttp(this.ctx, runtime, request, proof, () => {
+          changed = true;
+        });
+      } finally {
+        if (changed) invalidate(this.ctx, runtime);
+        await this.scheduleAlarm(null);
+      }
+    }
     const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
@@ -3564,6 +3593,36 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
       }
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      if (request.headers.has("Kitshn-Identity")) {
+        const runtime = this.identityRuntime();
+        if (
+          request.headers.get("Kitshn-Identity") !== "1" ||
+          !runtime?.bindings.dispatch ||
+          forwardedCaller.verifier !== "person" ||
+          forwardedCaller.passkey ||
+          plugin !== null
+        )
+          return error(403, "refused", "Verified dispatch unavailable.");
+        try {
+          const actor = await operationSession(request, runtime, memberId);
+          return answer(
+            await runtime.bindings.dispatch(
+              runtime.sessions,
+              actor,
+              caller,
+              opName,
+              input.value,
+              bytes ? request.body : null,
+              request.headers.get(REQUEST_HEADER) ?? undefined,
+            ),
+          );
+        } catch {
+          return error(403, "refused", "Could not confirm this operation.");
+        } finally {
+          invalidate(this.ctx, runtime);
+          await this.scheduleAlarm(null);
+        }
+      }
       const outcome = await this.op(
         caller,
         opName,
@@ -3661,7 +3720,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
-        signedOut: () => this.pushGrants(),
+        signedOut: () => {
+          this.pushGrants();
+          invalidate(this.ctx, this.identityRuntime());
+        },
         sql,
         graph,
         viewer: memberId,
@@ -4114,6 +4176,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       event.type === "graph.changed" ? [event.changeId] : [],
     );
     if (changes.length) {
+      invalidate(this.ctx, this.identityRuntime());
       const sql = this.ctx.storage.sql;
       const impact = changes.length === 1 ? projectionImpact(sql, changes[0] ?? null) : null;
       if (!impact) this.eventsOnce?.invalidate();
@@ -4313,7 +4376,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
     const delivery = this.events().nextDue(now);
+    const identity = this.identityRuntime();
+    const sessionDue = identity?.sessions.nextExpiry() ?? null;
+    const requestDue = identity?.requests?.nextDue() ?? null;
     const times = [
+      sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
+      requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
       nextReceiptSweep(sql, now),
       delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
@@ -4420,6 +4488,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
       }
       try {
+        const identity = this.identityRuntime();
+        if (identity) {
+          identity.sessions.sweep();
+          const due = identity.requests?.nextDue();
+          if (due != null && due <= now) identity.requests?.sweep();
+          invalidate(this.ctx, identity, due != null && due <= now);
+        }
+      } catch {
+        console.error("v3 identity expiry unavailable");
+      }
+      try {
         const sql = this.ctx.storage.sql;
         const ended = this.ctx.storage.transactionSync(() => prunePasses(sql, now));
         if (ended.length > 0) this.publish(ended.map(jobEvent));
@@ -4500,7 +4579,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
-    if (this.isDaemon(socket)) this.bridge()?.closed(socket);
+    // A server-closed identity socket may have lost its tags before this callback.
+    if (typeof socket.deserializeAttachment() !== "string" && this.isDaemon(socket))
+      this.bridge()?.closed(socket);
     // 1005 and 1006 only report how a socket closed; they cannot be sent back.
     socket.close(code === 1005 || code === 1006 ? 1000 : code, reason);
   }

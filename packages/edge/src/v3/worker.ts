@@ -1,3 +1,4 @@
+import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
 import { siteNavigation } from "@kitshn/core/paths";
@@ -239,7 +240,29 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
     : [env.KITSHN_HOST];
 }
 
+type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
+  // Keep disabled until schema, membership generations, policy and dispatch are integrated.
+  protected identityActivation(): Activation | null {
+    return null;
+  }
+  private identityKeys?: ReturnType<typeof accessKeys>;
+  protected override identityBindings(): IdentityBindings | null {
+    const activation = this.identityActivation();
+    if (!activation) return null;
+    const { ACCESS_TEAM_DOMAIN: team, KITSHN_HOST: host } = this.env;
+    const admin = audTags(this.env.ACCESS_ADMIN_AUD),
+      proof = audTags(this.env.ACCESS_PASSKEY_AUD);
+    if (!team || !host || admin.length !== 1 || proof.length !== 1 || admin[0] === proof[0]) return null;
+    return {
+      ...activation,
+      origin: "https://" + host,
+      issuer: "https://" + team,
+      adminAudience: admin[0]!,
+      passkeyAudience: proof[0]!,
+      keys: (this.identityKeys ??= accessKeys(team)),
+    };
+  }
   /**
    * Each built-in edge plugin: on when its bindings are set, else off with the binding that it misses. A plugin without
    * its secret stays off, so its ops are unknown (fail closed).
