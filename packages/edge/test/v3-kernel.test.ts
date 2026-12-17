@@ -16,7 +16,7 @@ import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { isMachineCard, type JsonObject } from "@kitshn/core";
+import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -103,6 +103,8 @@ import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
 import { reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
+import { lanCardsOf } from "../src/v3/reconcile/plan.ts";
+import { observeSiteRoutes, pendingSiteRoutes, routeEvidence } from "../src/v3/kernel/release-store.ts";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
@@ -7435,6 +7437,269 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       expect((await op(object, "ana", "place.set_ingress", { placeId, ingress: "lan" })).body.ok).toBe(true);
       expect(await read()).toEqual([]);
     }
+  });
+
+  /** Machines finish their join: a client and a place leaf. `m-a` keeps tunnel ingress, so it is a shared host. */
+  async function joinMachines(object: string, ids: readonly string[] = ["m-a", "m-b"]) {
+    await inDb(object, (sql) => {
+      for (const id of ids)
+        store.patchCapabilityConfig(sql, id, "place", (config) => ({
+          ...config,
+          machine: { ...(config["machine"] as JsonObject), clientId: id },
+        }));
+    });
+  }
+  const workloadOf = (object: string, id: string) =>
+    inDb(object, (sql) => getCard(sql, id)?.capabilities.workload?.config ?? null);
+  const lanInput = {
+    ...composeInput,
+    cardId: "nas",
+    hostnames: ["nas.home.arpa"],
+    ingress: "lan",
+  };
+
+  it("creates a LAN workload on a joined shared machine with an external hostname, and refuses the edge", async () => {
+    const object = await seedDeploy();
+    // Not joined yet: no card.
+    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body.error?.code).toBe("refused");
+    expect(await workloadOf(object, "nas")).toBeNull();
+    await joinMachines(object);
+    // A LAN app may name a host with DNS and TLS outside the managed zones.
+    const made = await op(object, "agent", "deploy.ensure_card", lanInput);
+    expect(made.body).toMatchObject({ ok: true, data: { cardId: "nas", created: true, placeId: "m-a" } });
+    expect(await workloadOf(object, "nas")).toMatchObject({ driver: "compose", ingress: "lan" });
+    // Edge placements and Workers take no LAN ingress.
+    for (const input of [
+      { ...lanInput, cardId: "edge-site", driver: "site", runsOn: undefined },
+      { ...lanInput, cardId: "edge-worker", driver: "cf-worker", runsOn: undefined },
+    ]) {
+      const refused = await op(object, "agent", "deploy.ensure_card", JSON.parse(JSON.stringify(input)));
+      expect(refused.body.error?.code).toBe("invalid");
+      expect(refused.body.error?.message).toContain("LAN workload runs only on a machine");
+    }
+    // The workload is LAN, its neighbour on the same machine stays tunnel, and nothing reaches Cloudflare for it.
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        fixture("neighbour", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+        }),
+      ),
+    );
+    const graph = await inDb(object, (sql) => loadGraph(sql));
+    expect(workloadIngress(graph, graph.cards.get("nas" as CardId)!)).toBe("lan");
+    expect(workloadIngress(graph, graph.cards.get("neighbour" as CardId)!)).toBe("tunnel");
+    expect([...lanCardsOf(graph)]).toEqual(["nas"]);
+    // A redeploy that omits ingress keeps it.
+    expect(
+      (await op(object, "agent", "deploy.ensure_card", { ...lanInput, ingress: undefined })).body,
+    ).toMatchObject({ ok: true, data: { created: false } });
+    expect(await workloadOf(object, "nas")).toMatchObject({ ingress: "lan" });
+  });
+
+  it("binds a first LAN deploy's approval to its ingress", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE id='w-agent-m-a'"));
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-agent-m-a-ask", { targetKind: "card", targetId: "m-a", who: "agent", asks: "ana" }),
+      ),
+    );
+    const asked = await op(object, "agent", "deploy.ensure_card", lanInput);
+    expect(asked.status).toBe(202);
+    expect(JSON.stringify(await askOf(object, "ana", asked.body.askId))).toContain("ingress: lan");
+    const answered = await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"));
+    expect(answered.body.error?.message ?? "ok").toBe("ok");
+    // The approval covers the LAN card only: a tunnel deploy of the same app asks again.
+    const tunnel = { ...lanInput, hostnames: ["nas.example.com"], ingress: undefined };
+    expect((await op(object, "agent", "deploy.ensure_card", JSON.parse(JSON.stringify(tunnel)))).status).toBe(
+      202,
+    );
+    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body).toMatchObject({
+      ok: true,
+      data: { created: true, placeId: "m-a" },
+    });
+    expect(await workloadOf(object, "nas")).toMatchObject({ ingress: "lan" });
+  });
+
+  it("opts an existing app in to LAN ingress with authority over its card and machine, and never drops it", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    const created = await op(object, "agent", "deploy.ensure_card", { ...composeInput, cardId: "web" });
+    expect(created.body.ok).toBe(true);
+    const optIn = { ...composeInput, cardId: "web", ingress: "lan" };
+    // Control of the card alone cannot open a LAN door on a shared machine.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob" })),
+    );
+    expect((await op(object, "bob", "deploy.ensure_card", optIn)).body.ok).toBe(false);
+    // A pull request run never changes it.
+    const preview = { ...people.agent, preview: true, oidcPr: 3 };
+    expect((await op(object, preview, "deploy.ensure_card", optIn)).body.error?.code).toBe("refused");
+    expect(await workloadOf(object, "web")).not.toHaveProperty("ingress");
+    const opted = await op(object, "agent", "deploy.ensure_card", optIn);
+    expect(opted.body).toMatchObject({ ok: true, data: { cardId: "web", created: false, placeId: "m-a" } });
+    expect(await workloadOf(object, "web")).toMatchObject({ ingress: "lan" });
+    const changeId = String(await inDb(object, (sql) => store.recentChanges(sql, 1)[0]?.id));
+    // Undo, generic edits and placement on the edge never drop it.
+    const undo = await op(object, "ana", "change.undo", { changeId });
+    expect(undo.body.ok).toBe(false);
+    expect(undo.body.error?.message).toContain("LAN ingress");
+    const config = (await workloadOf(object, "web")) as JsonObject;
+    const { ingress: _ingress, ...tunnel } = config;
+    const edit = await op(object, "ana", "card.set_capability", {
+      cardId: "web",
+      capability: "workload",
+      config: tunnel,
+    });
+    expect(edit.body.error?.code).toBe("refused");
+    expect(
+      (await op(object, "ana", "card.set_capability", { cardId: "web", capability: "workload", config })).body
+        .ok,
+    ).toBe(true);
+    expect(
+      (
+        await op(object, "ana", "card.create", {
+          name: "lan by hand",
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose", ingress: "lan" } },
+        })
+      ).body.error?.code,
+    ).toBe("invalid");
+    // The database refuses a write that would drop it or put it on the edge.
+    await expect(
+      inDb(object, (sql) =>
+        sql.exec(
+          "UPDATE card_capabilities SET config=json_remove(config,'$.ingress') WHERE card_id='web' AND capability='workload'",
+        ),
+      ),
+    ).rejects.toThrow(/keeps its LAN ingress/);
+    await expect(
+      inDb(object, (sql) => sql.exec("UPDATE cards SET place_id='place-edge' WHERE id='web'")),
+    ).rejects.toThrow(/only on a machine/);
+    expect(await workloadOf(object, "web")).toMatchObject({ ingress: "lan" });
+  });
+
+  it("records LAN route evidence and confirms a LAN Site route without Cloudflare, but never a tunnel neighbour", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    for (const [cardId, ingress] of [
+      ["lan-site", "lan"],
+      ["tunnel-site", undefined],
+    ] as const) {
+      const input = { ...lanInput, cardId, driver: "site", hostnames: [`${cardId}.example.com`], ingress };
+      expect(
+        (await op(object, "agent", "deploy.ensure_card", JSON.parse(JSON.stringify(input)))).body.ok,
+      ).toBe(true);
+    }
+    const now = Date.now();
+    const routed = await inDb(object, (sql) => {
+      const graph = loadGraph(sql);
+      for (const cardId of ["lan-site", "tunnel-site"])
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan,activated,data_ready) VALUES (?,?,?,?,?,'routing',1,?,?,1)",
+          `r-${cardId}`,
+          cardId,
+          "agent",
+          `q-${cardId}`,
+          "m",
+          JSON.stringify({
+            hostnames: [`${cardId}.example.com`],
+            placeId: "m-a",
+            managesData: false,
+            retire: null,
+            tunnelId: null,
+          }),
+          routeEvidence(graph, cardId as CardId, now),
+        );
+      const empty = {
+        objects: [],
+        heldCards: new Map(),
+        missingTokens: [],
+        heldTunnels: [],
+        keptHostnames: [],
+        conflicts: [],
+      };
+      observeSiteRoutes(sql, pendingSiteRoutes(sql), [], graph, empty, "edge", now, () => true);
+      return {
+        rows: sql
+          .exec<{ card_id: string; routed_at: number | null }>(
+            "SELECT card_id,routed_at FROM site_releases ORDER BY card_id",
+          )
+          .toArray(),
+        lan: JSON.parse(routeEvidence(graph, "lan-site" as CardId, now)).ingress,
+        tunnel: JSON.parse(routeEvidence(graph, "tunnel-site" as CardId, now)).ingress,
+      };
+    });
+    expect([routed.lan, routed.tunnel]).toEqual(["lan", "tunnel"]);
+    expect(routed.rows).toEqual([
+      { card_id: "lan-site", routed_at: now },
+      { card_id: "tunnel-site", routed_at: null },
+    ]);
+  });
+
+  it("refuses to move a LAN Site to the edge", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    const made = await op(object, "agent", "deploy.ensure_card", {
+      ...lanInput,
+      cardId: "lan-site",
+      driver: "site",
+    });
+    expect(made.body).toMatchObject({ ok: true, data: { placeId: "m-a" } });
+    const move = await op(object, "ana", "card.set_place", { cardId: "lan-site", placeId: "place-edge" });
+    expect(move.body.error?.message).toContain("LAN workload runs only on a machine");
+    expect(await inDb(object, (sql) => getCard(sql, "lan-site")?.placeId)).toBe("m-a");
+  });
+
+  it("serves a LAN-only workload of a shared machine through a joined LAN gateway, and only that workload", async () => {
+    const object = await seedRoutes();
+    // m-a serves tunnel cards too; only its LAN workload may use the gateway.
+    expect(
+      (await op(object, "ana", "place.set_ingress", { placeId: "m-a", ingress: "tunnel" })).body.ok,
+    ).toBe(true);
+    await inDb(object, (sql) => {
+      store.patchCapabilityConfig(sql, "lan-app", "workload", (config) => ({ ...config, ingress: "lan" }));
+      putCard(
+        sql,
+        fixture("tunnel-app", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+        }),
+      );
+    });
+    const run = (input: unknown) => op(object, "ana", "routes.configure", input);
+    expect((await run({ ...routesInput, cardId: "tunnel-app" })).body.error?.code).toBe("invalid");
+    expect((await run(routesInput)).body.ok).toBe(true);
+    const read = () => inDb(object, (sql) => readRoutes(sql, "m-b" as CardId));
+    expect(await read()).toHaveLength(1);
+    // A config change of the shared machine keeps the binding; a new client or a gateway leaving LAN drops it.
+    expect((await op(object, "ana", "place.set_mesh", { placeId: "m-a", mesh: "off" })).body.ok).toBe(true);
+    expect(await read()).toHaveLength(1);
+    const now = Date.now();
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("public", { targetKind: "card", targetId: "lan-app", level: "view", who: "everyone" }),
+      ),
+    );
+    expect(
+      await inDb(object, (sql) =>
+        gatewayRoutes(loadGraph(sql), readRoutes(sql, "m-b" as CardId), now, "off"),
+      ),
+    ).toHaveLength(1);
+    // The gateway itself must stay a joined LAN machine.
+    expect(
+      (await op(object, "ana", "place.set_ingress", { placeId: "m-b", ingress: "tunnel" })).body.ok,
+    ).toBe(true);
+    expect(await read()).toEqual([]);
+    expect((await run(routesInput)).body.error?.code).toBe("invalid");
   });
 
   it("sets the ingress of a machine with place.set_ingress, and keeps place-edge on tunnel", async () => {

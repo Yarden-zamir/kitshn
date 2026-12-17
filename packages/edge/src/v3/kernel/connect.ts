@@ -103,7 +103,7 @@ import { signedOutAt } from "./content.ts";
 import { MachineAccess } from "./machine-access.ts";
 import { clientGrants } from "./client-grants.ts";
 import { ACCESS_KIND } from "./kinds.ts";
-import { appKey } from "../reconcile/plan.ts";
+import { appKey, lanCardsOf } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
@@ -1556,8 +1556,11 @@ export class ConnectBridge {
       adminHost,
     };
     const hosts = new Map<CardId, string[]>();
+    // A `lan` card gets no tunnel host: the shared machine's tunnel gate never serves it.
+    const lanCards = lanCardsOf(graph);
     for (const [hostname, id] of rules.claimed) {
       if (
+        (lanCards.has(id) && id !== placeId) ||
         !runsOn(graph, id, placeId) ||
         tunnelHostProblem(hostname, rules.zone, rules.reserved, rules.extraZones) !== null
       )

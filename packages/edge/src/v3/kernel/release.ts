@@ -19,7 +19,8 @@ import {
   evaluateRule,
   jobSpecHash,
   machinePlace,
-  placeIngress,
+  ownWorkloadIngress,
+  workloadIngress,
   previewLink,
   previewOf,
   roomTarget,
@@ -274,11 +275,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         "Finish the current Site move with release.activate before another release.",
       );
   }
-  function tunnelOf(graph: Graph, placeId: CardId) {
+  /** The tunnel that serves the card on `placeId`; null on the edge and for a `lan` card (`workloadIngress`). */
+  function tunnelOf(graph: Graph, placeId: CardId, card: Card) {
     if (placeId === PLACE_EDGE_ID) return null;
     const place = graph.cards.get(placeId);
     if (!place?.capabilities.place) changed();
-    return placeIngress(place) === "lan" ? null : config.tunnelOf(placeId);
+    return workloadIngress(graph, { ...card, placeId }) === "lan" ? null : config.tunnelOf(placeId);
   }
   const grants = siteGrants({
     cards: sqlCards(sql),
@@ -320,7 +322,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const machine = machinePlace(card);
     return canonicalJson({
       place: card.placeId,
-      ingress: machine ? placeIngress(graph.cards.get(machine)!) : null,
+      ingress: machine ? workloadIngress(graph, card) : null,
       room: card.roomId,
       workload: card.capabilities.workload,
       data: card.capabilities.data,
@@ -343,7 +345,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         plan.principal !== releasePrincipal(graph, caller.memberId, row.manifest)) ||
       caller.preview !== plan.preview ||
       (caller.oidcRepoId ?? null) !== plan.repoId ||
-      tunnelOf(graph, plan.placeId) !== plan.tunnelId ||
+      tunnelOf(graph, plan.placeId, card) !== plan.tunnelId ||
       (plan.runsOn !== undefined &&
         !matchingPlaces(graph, plan.runsOn, config.machineStatus).some(
           (place) => place.id === plan.placeId,
@@ -485,6 +487,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     requireNoRetirement(cardId);
     const placeId = target(config, graph, card, caller, manifest);
+    if (placeId === PLACE_EDGE_ID && ownWorkloadIngress(card) === "lan")
+      throw new PluginError("refused", "A LAN workload runs only on a machine. Add runsOn to its recipe.");
     const body = capabilityConfig(card, "workload");
     const hostnames = [
       ...new Set(
@@ -548,7 +552,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       previousMachineSite:
         placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null),
       before: beforeDigest,
-      tunnelId: tunnelOf(graph, placeId),
+      tunnelId: tunnelOf(graph, placeId, card),
       ...(retire && manifest.runsOn !== undefined ? { runsOn: manifest.runsOn } : {}),
       hostnames,
       placeId,
@@ -788,6 +792,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const active = manifest.active && grants(card.id, manifest.active, caller.memberId);
       const next: Record<string, JsonObject[string]> = {
         ...(plan.retire ? {} : old),
+        // A move keeps the LAN ingress of the card: it never opens the Site through Cloudflare.
+        ...(old["ingress"] === "lan" ? { ingress: "lan" } : {}),
         driver: "site",
         status: "online",
         appKey: old["appKey"] ?? manifest.key,

@@ -3136,7 +3136,10 @@ function execute(
     }
     case "routes.configure": {
       const placeId = routeSource(graph, call.input);
-      if (!placeId) throw invalid("Choose a non-preview workload and gateway on joined LAN machines.");
+      if (!placeId)
+        throw invalid(
+          "Choose a non-preview LAN workload on a joined machine and a gateway on a joined LAN machine.",
+        );
       writeRoutes(sql, call.input, placeId);
       if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
       return {
@@ -3191,6 +3194,10 @@ function execute(
         capabilities["workload"]["hostAccess"].length > 0
       )
         throw invalid("card.create sets no hostAccess: approve host access through deploy instead.");
+      if (capabilities["workload"]?.["ingress"] !== undefined)
+        throw invalid(
+          "card.create sets no ingress: opt in to LAN ingress through deploy.ensure_card instead.",
+        );
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
@@ -3267,6 +3274,12 @@ function execute(
           throw new OpFailure(
             "refused",
             "hostAccess changes only through deploy with full machine control (K-818).",
+          );
+        // A LAN opt-in binds its own consent, and leaving LAN would open the workload through Cloudflare.
+        if ((card?.capabilities.workload?.config["ingress"] ?? null) !== (config["ingress"] ?? null))
+          throw new OpFailure(
+            "refused",
+            "Workload ingress changes only through deploy.ensure_card with ingress lan. A LAN workload stays LAN.",
           );
       }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);

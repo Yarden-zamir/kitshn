@@ -13,6 +13,7 @@ import {
   placeIngress,
   previewLink,
   workloadDriver,
+  workloadIngress,
   type CardId,
   type DaemonGrants,
   type Graph,
@@ -24,20 +25,28 @@ import { findLeaf } from "./graph.ts";
 type Configuration = OpInput<"routes.configure">;
 type Binding = Configuration & { readonly placeId: CardId };
 
-function joinedLan(graph: Graph, id: CardId) {
+/** A machine that finished its join: it has a client and a place leaf. */
+export function joinedMachine(graph: Graph, id: CardId) {
   const card = graph.cards.get(id);
   const machine = card?.capabilities.place?.config["machine"];
-  return (
+  return Boolean(
     card &&
     isMachineCard(card) &&
-    placeIngress(card) === "lan" &&
     isJsonObject(machine) &&
     typeof machine["clientId"] === "string" &&
     machine["clientId"] !== "" &&
-    findLeaf(graph, "place", id) !== null
+    findLeaf(graph, "place", id) !== null,
   );
 }
 
+const joinedLan = (graph: Graph, id: CardId) =>
+  joinedMachine(graph, id) && placeIngress(graph.cards.get(id)!) === "lan";
+
+/**
+ * The machine of a workload that a gateway may serve, or null. The gateway must be a joined machine with LAN ingress.
+ * The workload must be `lan` (`workloadIngress`) on a joined machine: every workload of a LAN machine, or a LAN workload
+ * of a machine that also serves tunnel cards.
+ */
 export function routeSource(graph: Graph, { cardId, gatewayId }: Configuration) {
   const app = graph.cards.get(cardId);
   if (!app || isMachineCard(app) || previewLink(app)) return null;
@@ -46,7 +55,8 @@ export function routeSource(graph: Graph, { cardId, gatewayId }: Configuration) 
   return placeId &&
     driver &&
     driver !== "cf-worker" &&
-    joinedLan(graph, placeId) &&
+    joinedMachine(graph, placeId) &&
+    workloadIngress(graph, app) === "lan" &&
     joinedLan(graph, gatewayId)
     ? placeId
     : null;
@@ -55,7 +65,8 @@ export function routeSource(graph: Graph, { cardId, gatewayId }: Configuration) 
 /** Run only after the rule. A new listener must never displace another workload on the gateway. */
 export function routeReview(sql: SqlStorage, graph: Graph, input: Configuration) {
   const source = routeSource(graph, input);
-  if (!source) return "Choose a non-preview workload and gateway on joined LAN machines.";
+  if (!source)
+    return "Choose a non-preview LAN workload on a joined machine and a gateway on a joined LAN machine.";
   const bindings = readRoutes(sql, input.gatewayId);
   const taken = new Set(
     bindings.filter((b) => b.cardId !== input.cardId).flatMap((b) => b.routes.flatMap(gatewayRouteKeys)),

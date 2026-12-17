@@ -14,9 +14,9 @@ import {
   getLeaf,
   isActive,
   leavesOf,
-  machinePlace,
-  placeIngress,
+  cardHostnames,
   roomTarget,
+  workloadIngress,
   type AccessAllow,
   type AccessPolicy,
   type CardId,
@@ -550,19 +550,13 @@ function publicOpObjects(host: string): DesiredCfObject[] {
  * `compileAccess` lets through (full level, no ask, person, token or machine, or `everyone` as a Bypass) reach Access. A card with no such
  * Wire still gets an application with no policy, so its hostname fails closed.
  */
-/** The cards whose machine has `ingress: "lan"`: kitshn makes no Cloudflare object for them (section 2.2). */
+/**
+ * The cards that are `lan` (`workloadIngress`): every card of a machine with `ingress: "lan"`, and each LAN
+ * workload of a machine with tunnel ingress. kitshn makes no Cloudflare object for them (section 2.2).
+ */
 export function lanCardsOf(graph: Graph): ReadonlySet<CardId> {
-  const lanPlaces = new Set(
-    [...graph.cards.values()]
-      .filter((card) => card.capabilities.place !== undefined && placeIngress(card) === "lan")
-      .map((card) => card.id),
-  );
   const cards = new Set<CardId>();
-  if (lanPlaces.size === 0) return cards;
-  for (const card of graph.cards.values()) {
-    const place = machinePlace(card);
-    if (place !== null && lanPlaces.has(place)) cards.add(card.id);
-  }
+  for (const card of graph.cards.values()) if (workloadIngress(graph, card) === "lan") cards.add(card.id);
   return cards;
 }
 
@@ -598,6 +592,11 @@ function planCloudflare(
   ];
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const lanCards = lanCardsOf(graph);
+  /** The hostnames of `lan` cards: no hold keeps their DNS records or tunnel rules, whatever a tunnel still serves. */
+  const lanHosts = new Set<string>();
+  for (const card of graph.cards.values())
+    if (lanCards.has(card.id) && card.capabilities.place === undefined)
+      for (const host of cardHostnames(card)) lanHosts.add(host.toLowerCase());
   const missingTokens = new Set<string>();
   const heldCards = new Map<CardId, string>();
   const hookTargets = new Set<CardId>(hookTokenCards(graph, now, pauseMode));
@@ -677,8 +676,11 @@ function planCloudflare(
   };
 
   for (const { cardId, hostname, zoneId, target } of exposures) {
-    // A card on a `lan` place gets no DNS, Tunnel route or Access app; the session host of its machine stays.
-    if (lanCards.has(cardId) && !sessionHosts.has(hostname.toLowerCase())) continue;
+    // A `lan` card gets no DNS, Tunnel route or Access app; the session host of its machine stays.
+    if (lanCards.has(cardId) && !sessionHosts.has(hostname.toLowerCase())) {
+      lanHosts.add(hostname.toLowerCase());
+      continue;
+    }
     // H6: the first claim keeps a hostname; a later one stays out, so it can neither take the hostname nor stop the plan.
     if ([...hostnames].some((each) => each.toLowerCase() === hostname.toLowerCase())) {
       conflicts.push({ hostname, cardId, reason: "another exposure claims it first" });
@@ -767,16 +769,18 @@ function planCloudflare(
     /** #348: a held tunnel keeps the DNS records of every hostname that it serves now or that its cards name. */
     const hold = (reason: string) => {
       heldTunnels.push({ tunnelId, reason });
-      for (const cardId of placedTunnel?.placed.values() ?? []) heldCards.set(cardId, reason);
+      for (const cardId of placedTunnel?.placed.values() ?? [])
+        if (!lanCards.has(cardId)) heldCards.set(cardId, reason);
       for (const { cardId, target } of exposures)
-        if (target.kind === "tunnel" && target.tunnelId === tunnelId) heldCards.set(cardId, reason);
+        if (target.kind === "tunnel" && target.tunnelId === tunnelId && !lanCards.has(cardId))
+          heldCards.set(cardId, reason);
       for (const hostname of [
         ...(applied ?? []).map((rule) => rule.hostname.toLowerCase()),
         ...[...(placedTunnel?.placed ?? [])].flatMap(([host, cardId]) =>
           lanCards.has(cardId) ? [] : [host],
         ),
       ])
-        if (!exposed.has(hostname)) keptHostnames.add(hostname);
+        if (!exposed.has(hostname) && !lanHosts.has(hostname)) keptHostnames.add(hostname);
     };
     // K-1623: without the list, a write could drop the path rules of other applications.
     if (accessApps === null) {

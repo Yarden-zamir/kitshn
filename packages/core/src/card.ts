@@ -190,6 +190,28 @@ export function placeIngress(place: HasCapabilities): PlaceIngress {
 }
 
 /**
+ * The ingress a workload asks for itself (`workload.ingress`). Only `lan` exists: a LAN workload on a machine with
+ * tunnel ingress gets no Cloudflare object, as every card of a `lan` machine does. Missing: the workload follows its
+ * machine. `workloadIngress` (compile.ts) combines both; machine-wide `lan` stays the ceiling.
+ */
+export const WORKLOAD_INGRESSES = ["lan"] as const;
+export type WorkloadIngress = (typeof WORKLOAD_INGRESSES)[number];
+
+/** The ingress that the card's own workload asks for, or null when it follows its machine. */
+export function ownWorkloadIngress(card: HasCapabilities): WorkloadIngress | null {
+  return capabilityConfig(card, "workload")?.["ingress"] === "lan" ? "lan" : null;
+}
+
+/**
+ * Whether writing workload config `after` over `before` drops a LAN ingress, which would expose the workload through
+ * Cloudflare. Removing the workload (`after` null) drops none.
+ */
+export const dropsWorkloadLan = (
+  before: JsonObject | null | undefined,
+  after: JsonObject | null | undefined,
+): boolean => before?.["ingress"] === "lan" && after != null && after["ingress"] !== "lan";
+
+/**
  * Whether a machine's loopback mesh listener (`K-701`) is on (`loopback`, the default for existing machines) or `off`.
  * Local `KITSHN_MESH_PORT=off` always wins (fail closed).
  */

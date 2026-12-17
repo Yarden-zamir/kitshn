@@ -937,17 +937,40 @@ export function migrateV3(
         WHEN OLD.place_id IS NOT NEW.place_id BEGIN DELETE FROM gateway_routes WHERE card_id=OLD.id; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_preview AFTER INSERT ON card_links
         WHEN NEW.relation='preview_of' BEGIN DELETE FROM gateway_routes WHERE card_id=NEW.from_card_id; END`);
-      for (const action of ["DELETE", "UPDATE OF config"]) {
-        const changed =
-          action === "DELETE"
-            ? "1"
-            : `(OLD.capability='workload' AND json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver'))
-          OR (OLD.capability='place' AND (json_extract(NEW.config,'$.ingress') IS NOT 'lan'
-            OR json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')))`;
-        sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_${action.split(" ")[0]} AFTER ${action} ON card_capabilities
-          WHEN OLD.capability IN ('workload','place') AND (${changed})
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_DELETE AFTER DELETE ON card_capabilities
+          WHEN OLD.capability IN ('workload','place')
           BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id); END`);
-      }
+      // A LAN workload of a machine with tunnel ingress keeps its binding when that machine's config changes. A new
+      // client, or a gateway that leaves LAN ingress, drops every binding. `routeSource` still checks each delivery.
+      sql.exec("DROP TRIGGER IF EXISTS routes_UPDATE");
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_workload_config AFTER UPDATE OF config ON card_capabilities
+          WHEN OLD.capability='workload'
+            AND (json_extract(OLD.config,'$.driver') IS NOT json_extract(NEW.config,'$.driver')
+              OR (json_extract(OLD.config,'$.ingress') IS 'lan' AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'))
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,place_id,gateway_id); END`);
+      const newClient = `json_extract(OLD.config,'$.machine.clientId') IS NOT json_extract(NEW.config,'$.machine.clientId')`;
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_place_config AFTER UPDATE OF config ON card_capabilities
+          WHEN OLD.capability='place' AND (json_extract(NEW.config,'$.ingress') IS NOT 'lan' OR ${newClient})
+          BEGIN DELETE FROM gateway_routes WHERE OLD.card_id IN (card_id,gateway_id)
+            OR (place_id=OLD.card_id AND (${newClient} OR NOT EXISTS (SELECT 1 FROM card_capabilities w
+              WHERE w.card_id=gateway_routes.card_id AND w.capability='workload'
+                AND json_extract(w.config,'$.ingress') IS 'lan'))); END`);
+      // A LAN workload never loses its ingress by a write and never runs on the edge (`dropsWorkloadLan`, `moveProblem`).
+      const ownLan = (card: string) =>
+        `EXISTS (SELECT 1 FROM card_capabilities w WHERE w.card_id=${card} AND w.capability='workload'
+          AND json_extract(w.config,'$.ingress') IS 'lan')`;
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_kept BEFORE UPDATE OF config ON card_capabilities
+          WHEN OLD.capability='workload' AND json_extract(OLD.config,'$.ingress') IS 'lan'
+            AND json_extract(NEW.config,'$.ingress') IS NOT 'lan'
+          BEGIN ${fail("a LAN workload keeps its LAN ingress")}; END`);
+      for (const action of ["INSERT", "UPDATE OF config"])
+        sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_not_edge_${action.split(" ")[0]} BEFORE ${action} ON card_capabilities
+          WHEN NEW.capability='workload' AND json_extract(NEW.config,'$.ingress') IS 'lan'
+            AND (SELECT place_id FROM cards WHERE id=NEW.card_id) IS '${PLACE_EDGE_ID}'
+          BEGIN ${fail("a LAN workload runs only on a machine")}; END`);
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_move_edge BEFORE UPDATE OF place_id ON cards
+          WHEN NEW.place_id IS '${PLACE_EDGE_ID}' AND ${ownLan("NEW.id")}
+          BEGIN ${fail("a LAN workload runs only on a machine")}; END`);
     }
     sql.exec(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

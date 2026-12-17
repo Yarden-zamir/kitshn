@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { EVERYONE_MEMBER_ID, type CardId } from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, type CardId, type Graph } from "@kitshn/core/client";
 import {
   ACCESS_NAME_PREFIX,
   PUBLIC_OP_KEY,
   SESSIONS_APP_KEY,
   SESSION_STEP_MS,
   foreignPaths,
+  lanCardsOf,
   planDesired,
   routesSite,
   type AccessAppListing,
@@ -411,6 +412,75 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       },
     ]);
     expect(plan(graph, [...exposures].reverse(), T0, "off", { accessApps }).objects).toEqual(result.objects);
+  });
+
+  /** `graph` with the workload of `id` asking for LAN ingress on the shared machine `mac` (tunnel ingress). */
+  const withLan = (id: string): Graph => ({
+    ...graph,
+    cards: new Map(
+      [...graph.cards].map(([key, card]) => {
+        const workload = card.capabilities.workload;
+        return [
+          key,
+          key !== id || workload === undefined
+            ? card
+            : {
+                ...card,
+                capabilities: {
+                  ...card.capabilities,
+                  workload: { ...workload, config: { ...workload.config, ingress: "lan" } },
+                },
+              },
+        ];
+      }),
+    ),
+  });
+  const hostsOf = (objects: readonly DesiredCfObject[]) => [
+    ...ofKind(objects, "dns").map((item) => item.key),
+    ...ofKind(objects, "access_app").map((item) => item.body.domain),
+    ...ingressOf(objects).flatMap((item) => item.body.ingress.map((rule) => rule.hostname)),
+  ];
+
+  it("makes no Cloudflare object for a LAN workload of a shared machine, and keeps its neighbours", () => {
+    const lan = withLan("money");
+    expect([...lanCardsOf(lan)]).toEqual(["money"]);
+    expect([...lanCardsOf(graph)]).toEqual([]);
+    const result = plan(lan, exposures, T0, "off", { accessApps });
+    expect(hostsOf(result.objects)).not.toContain("money.example.com");
+    for (const host of ["tick3d.example.com", "t3-vps.example.com", "dev.example.com"])
+      expect(hostsOf(result.objects)).toContain(host);
+    expect(result.heldCards.has("money" as CardId)).toBe(false);
+    expect(result.keptHostnames).toEqual([]);
+  });
+
+  it("never keeps or holds a LAN workload when its shared tunnel holds or withdraws", () => {
+    const lan = withLan("money");
+    const applied = [
+      { hostname: "money.example.com", service: "unix:/s/money/app.sock" },
+      { hostname: "gone.example.com", service: "http://localhost:1" },
+    ];
+    // The Access list is unknown, so the tunnel holds: its other records stay, the LAN host goes.
+    const held = plan(lan, exposures, T0, "off", {
+      accessApps: null,
+      tunnels: placed(applied, { "money.example.com": "money", "t3-mac.example.com": "t3" }),
+    });
+    expect(held.heldTunnels.map((each) => each.tunnelId)).toEqual(["tun-1"]);
+    expect(held.keptHostnames).toEqual(["gone.example.com", "t3-mac.example.com"]);
+    expect(held.heldCards.has("money" as CardId)).toBe(false);
+    expect(held.heldCards.has("tick3d" as CardId)).toBe(true);
+    expect(hostsOf(held.objects)).not.toContain("money.example.com");
+    // A settled tunnel drops the old rule of the LAN host and serves the rest.
+    const settled = plan(lan, exposures, T0, "off", {
+      accessApps,
+      tunnels: placed(applied, { "money.example.com": "money" }),
+    });
+    expect(settled.heldTunnels).toEqual([]);
+    expect(hostsOf(settled.objects)).not.toContain("money.example.com");
+    expect(ingressOf(settled.objects)[0]?.body.ingress.map((rule) => rule.hostname)).toContain(
+      "tick3d.example.com",
+    );
+    // A Site route on a LAN host is never proved through Cloudflare.
+    expect(routesSite(settled, "money" as CardId, ["money.example.com"], EDGE_SCRIPT, null)).toBe(false);
   });
 
   it("keeps the applied rules of a placed card that no exposure reports", () => {
