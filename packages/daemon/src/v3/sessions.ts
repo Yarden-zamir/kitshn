@@ -65,6 +65,7 @@ export interface RedeemRequest {
 }
 
 export interface SessionDeps {
+  readonly serviceContext?: (cardId: CardId) => { cwd: string; env: Record<string, string> } | null;
   readonly generation?: () => string | null;
   readonly authorized?: (id: JobId | null) => boolean;
   readonly jobs: Jobs;
@@ -95,6 +96,7 @@ export function processOf(
   home: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
   project: (cardId: CardId) => string = projectOf,
+  serviceContext?: SessionDeps["serviceContext"],
 ): JobProcess {
   if (spec.kind === "action")
     for (const name of Object.keys(spec.env)) {
@@ -128,10 +130,13 @@ export function processOf(
       maskValues,
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
     };
+  const supervised = spec.kind === "action" && spec.supervised;
+  const service = supervised ? serviceContext?.(spec.cardId) : null;
+  if (supervised && !service) throw new Error("Deploy the service before running its Actions.");
   return {
     argv: [program, ...args],
-    cwd: spec.cwd ?? home,
-    env: all,
+    cwd: spec.cwd ?? service?.cwd ?? home,
+    env: service ? { ...all, ...service.env } : all,
     stdin: spec.stdin,
     maskValues,
     ...(spec.kind === "action" && spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
@@ -238,9 +243,15 @@ class Session {
     } catch (error) {
       return this.close(SESSION_CLOSE.pass, errorText(error));
     }
-    if (this.#phase === "closed") return;
-    if (this.deps.authorized?.(redeemed.jobId) === false)
+    const failBeforeStart = () => {
+      if (redeemed.spec.kind === "action" || redeemed.spec.kind === "run")
+        this.deps.jobs.failBeforeStart(redeemed.jobId);
+    };
+    if (this.#phase === "closed") return failBeforeStart();
+    if (this.deps.authorized?.(redeemed.jobId) === false) {
+      failBeforeStart();
       return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
+    }
     this.jobId = redeemed.jobId;
     this.#phase = "open";
     this.ws.sendText(JSON.stringify({ type: "ready" }));
@@ -248,6 +259,7 @@ class Session {
     try {
       this.#kind = this.#start(redeemed.jobId, redeemed.spec);
     } catch (error) {
+      failBeforeStart();
       if (this.ownStatus !== null) this.ownStatus = { code: null, signal: null };
       this.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
       this.close(SESSION_CLOSE.ended, "the Session could not start");
@@ -259,8 +271,19 @@ class Session {
     switch (spec.kind) {
       case "run":
       case "action": {
-        const process = processOf(spec, deps.home, deps.env, deps.projectOf);
-        return processSession(this, (sink) => deps.jobs.start(jobId, process, sink), true);
+        const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
+        return processSession(
+          this,
+          async (sink) => {
+            try {
+              return await deps.jobs.start(jobId, process, sink);
+            } catch (error) {
+              deps.jobs.failBeforeStart(jobId);
+              throw error;
+            }
+          },
+          true,
+        );
       }
       case "attach": {
         this.target = spec.jobId;
@@ -871,13 +894,13 @@ export async function waitFor(
 export function execPort(
   jobs: Jobs,
   sessions: SessionServer,
-  deps: Pick<SessionDeps, "home" | "env" | "projectOf">,
+  deps: Pick<SessionDeps, "home" | "env" | "projectOf" | "serviceContext">,
 ): ExecPort {
   return {
     async start(jobId, spec, wait) {
       if (spec.kind !== "run" && spec.kind !== "action")
         throw new Error(`job-start runs a process, not a ${spec.kind} Session`);
-      const process = processOf(spec, deps.home, deps.env, deps.projectOf);
+      const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
       if (wait === null) {
         await jobs.start(jobId, process);
         return {};

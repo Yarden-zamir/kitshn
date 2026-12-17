@@ -11,7 +11,13 @@ An Action is one of two kinds:
 
 ## Define Actions in a recipe
 
-A `compose` app takes `actions`. For a card that the recipe does not deploy, such as a machine, use `cardActions`:
+Both `compose` and `service` apps take `actions`. A supervised service runs host commands in its working directory by default. Each command shares `KITSHN_DATA_DIR` and `KITSHN_LOG_DIR`. Declare the Action’s own `secrets` to read stores. The service environment stays private to its process.
+
+Supervised Actions require daemon protocol 4.7 or later. Update the daemon if a tick reports `skipped:update-daemon`. To use another directory, set `cwd` in the Action definition. Callers cannot override the directory.
+
+A queued or running command on a supervised service blocks a second manual run of the same Action. A tick skips an active manual run. With `replace`, a tick can stop an earlier scheduled run and wait for its exit.
+
+For a card that the recipe does not deploy, such as a machine, use `cardActions`:
 
 ```ts
 import { action, cardActions, defineApps } from "kitshn";
@@ -196,7 +202,7 @@ The route sits below the public Access path `/join`: the token, not an Access lo
 kitshn op actions.schedules '{"cardId":"nas"}'
 ```
 
-Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
+Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:update-daemon` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
 
 On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, the method and host of an `http` call, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
 

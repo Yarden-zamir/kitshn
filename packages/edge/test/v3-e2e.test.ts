@@ -602,6 +602,7 @@ describe("/connect", () => {
           capability: { workload: ["service"] },
           ops: [
             { name: "service.apply", mode: "call", level: "control" },
+            { name: "service.publish", mode: "session", level: "control" },
             { name: "service.stop", mode: "call", level: "control", lowersAccess: true },
           ],
         },
@@ -618,6 +619,12 @@ describe("/connect", () => {
     try {
       const apply = { cardId: "bot", command: ["sh", "-c", "id"] };
       expect((await op("partner", "service.apply", apply)).status).toBe(403);
+      const publish = { ...apply, key: "a".repeat(43) };
+      expect((await op("partner", "service.publish", publish)).status).toBe(403);
+      expect(
+        (await op("owner", "service.publish", { ...publish, env: { TOKEN: "private" } })).status,
+      ).not.toBe(200);
+      expect((await op("owner", "service.publish", publish)).status).toBe(200);
       // Control on the card still stops it.
       expect((await op("partner", "service.stop", { cardId: "bot" })).status).toBe(200);
       expect(forwarded()).toEqual(["service.stop"]);

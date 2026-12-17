@@ -12,6 +12,7 @@ import type { CardId } from "@kitshn/core/client";
 import {
   closeSync,
   existsSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -19,7 +20,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { appEnv, appFolderOf, appSocketFolder, prepareAppFolders } from "../apphost.ts";
 import type { BackupHook } from "../backup.ts";
 import type { AccessTable } from "../grants.ts";
@@ -27,10 +28,16 @@ import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
 import { PIPE_GRACE_MS } from "../job-shim.ts";
 import { KILL_GRACE_MS } from "../run.ts";
+import { receiveBundle, validateTarGz } from "./compose.ts";
 import { withCardLock } from "./compose-release.ts";
 import { cardOf, decode, readJson, writeJson } from "./common.ts";
 
-import { RESTART_POLICIES, ApplyInput, ServiceLogsInput as LogsInput } from "../driver-contracts.ts";
+import {
+  RESTART_POLICIES,
+  ApplyInput,
+  ServicePublishInput,
+  ServiceLogsInput as LogsInput,
+} from "../driver-contracts.ts";
 export { RESTART_POLICIES } from "../driver-contracts.ts";
 export type RestartPolicy = (typeof RESTART_POLICIES)[number];
 
@@ -84,6 +91,25 @@ export const backoffMs = (streak: number) => Math.min(FIRST_BACKOFF_MS * 2 ** st
 
 const recordFileOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "service.json");
 
+function serviceDirectory(folder: string, cwd: string | null) {
+  return cwd === null ? join(folder, "data") : cwd.startsWith("/") ? cwd : join(folder, cwd);
+}
+
+/** Resolve the same generation as the supervisor without borrowing the service environment. */
+export function serviceActionContext(data: string, cardId: CardId) {
+  const service = readJson<ServiceRecord | null>(recordFileOf(data, cardId), null);
+  if (!service) return null;
+  const folder = appFolderOf(data, cardId);
+  return {
+    cwd: serviceDirectory(folder, service.cwd),
+    env: {
+      KITSHN_DATA_DIR: join(folder, "data"),
+      KITSHN_LOG_DIR: join(folder, "logs"),
+      KITSHN_DEPLOYMENT: cardId,
+    },
+  };
+}
+
 /** Cuts the spool to its last `SPOOL_KEEP_BYTES`, so a service that crashes in a loop cannot fill the disk. */
 function trimSpool(file: string) {
   if (!existsSync(file) || statSync(file).size <= SPOOL_KEEP_BYTES) return;
@@ -92,6 +118,7 @@ function trimSpool(file: string) {
 }
 
 export interface ServicePluginOptions {
+  readonly onPublished?: () => void;
   readonly data: string;
   readonly access?: AccessTable;
   readonly log?: (text: string) => void;
@@ -257,12 +284,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         ),
       };
       const child = Bun.spawn([...service.command], {
-        cwd:
-          service.cwd === null
-            ? folders.dataDir
-            : service.cwd.startsWith("/")
-              ? service.cwd
-              : join(folders.folder, service.cwd),
+        cwd: serviceDirectory(folders.folder, service.cwd),
         env,
         stdin: "ignore",
         stdout: "pipe",
@@ -361,6 +383,31 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
       restartAt: null,
     };
 
+  async function activate({ service, env }: ReturnType<typeof serviceOf>, upload?: AbortSignal) {
+    const { cardId } = service;
+    prepareAppFolders(data, cardId);
+    const previous = running.get(cardId);
+    const resume = previous && (previous.status.state === "running" || previous.status.state === "waiting");
+    await stop(cardId);
+    if (shuttingDown) throw new Error("The service supervisor stopped.");
+    try {
+      upload?.throwIfAborted();
+      // For an upload, keep the old record and env until the new process actually spawns.
+      if (upload) {
+        launch(service, env);
+        if (statusOf(cardId).state !== "running") throw new Error("Service did not start.");
+      }
+      writeJson(recordFileOf(data, cardId), service);
+      envs.set(cardId, env);
+      if (!upload) launch(service, env);
+    } catch (error) {
+      await stop(cardId);
+      if (resume && !shuttingDown) launch(previous.record, previous.env);
+      throw error;
+    }
+    return { status: statusOf(cardId) };
+  }
+
   return {
     name: "service",
     capability: { workload: ["service"] },
@@ -392,21 +439,64 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
       return { paths: [{ name: "data", folder: join(appFolderOf(data, cardId), "data") }] };
     },
     ops: {
+      "service.publish": {
+        mode: "session",
+        level: "control",
+        async open(context, io) {
+          const cardId = cardOf(context, "service.publish");
+          const settings = decode(ServicePublishInput, context.input);
+          return withCardLock(data, cardId, async () => {
+            const { folder } = prepareAppFolders(data, cardId);
+            const stage = mkdtempSync(join(folder, "source-"));
+            const archive = join(folder, basename(stage) + ".tar.gz");
+            let failure = "Service upload failed. Check the connection and the bundle header.";
+            try {
+              const { env, secretKeys } = await receiveBundle(io.stdin, archive, { requireSecretKeys: true });
+              failure = "Invalid service settings. Check the command and keep secret values in env.";
+              const candidate = serviceOf(cardId, { ...settings, env, secretKeys, cwd: basename(stage) });
+              failure = "Invalid service archive. Check the committed source and remove symbolic links.";
+              validateTarGz(readFileSync(archive), { symlinks: false });
+              failure =
+                "Cannot unpack the service archive. Check tar and available disk space on the machine.";
+              const tar = Bun.spawn(
+                process.platform === "linux"
+                  ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", stage]
+                  : ["tar", "-xzf", archive, "-C", stage],
+                { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+              );
+              if ((await tar.exited) !== 0 || io.signal.aborted)
+                throw new Error("Source upload interrupted.");
+              failure =
+                "Service activation failed. Check the command, executable permissions and service.status.";
+              await activate(candidate, io.signal);
+              failure =
+                "Service activated. Check service.status and the tunnel configuration before retrying.";
+              options.onPublished?.();
+              return { code: 0, signal: null };
+            } catch {
+              // Header errors can contain secrets. A committed generation may still be needed for restart.
+              if (record(cardId)?.cwd !== basename(stage)) rmSync(stage, { recursive: true, force: true });
+              await io.write(
+                new TextEncoder().encode(
+                  (io.signal.aborted
+                    ? "Service upload interrupted. Check service.status before retrying."
+                    : failure) + "\n",
+                ),
+                "stderr",
+              );
+              return { code: 1, signal: null };
+            } finally {
+              rmSync(archive, { force: true });
+            }
+          });
+        },
+      },
       "service.apply": {
         mode: "call",
         level: "control",
         async run(context) {
           const cardId = cardOf(context, "service.apply");
-          return withCardLock(data, cardId, async () => {
-            const { service, env } = serviceOf(cardId, context.input);
-            prepareAppFolders(data, cardId);
-            await stop(cardId);
-            if (shuttingDown) throw new Error("The service supervisor stopped.");
-            writeJson(recordFileOf(data, cardId), service);
-            envs.set(cardId, env);
-            launch(service, env);
-            return { status: statusOf(cardId) };
-          });
+          return withCardLock(data, cardId, () => activate(serviceOf(cardId, context.input)));
         },
       },
       "service.start": {

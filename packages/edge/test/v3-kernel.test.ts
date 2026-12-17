@@ -6709,6 +6709,25 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
   });
   const composeInput = { key: "app", driver: "compose", hostnames: ["shop.example.com"], runsOn: "Docker" };
 
+  it("places a service in the requested deploy set without granting host execution", async () => {
+    const object = await seedDeploy();
+    const input = { ...composeInput, cardId: "service-web", driver: "service", hostnames: [] };
+    const placed = await op(object, "agent", "deploy.ensure_card", input);
+    expect(placed.body).toMatchObject({ ok: true, data: { placeId: "m-a", created: true } });
+    expect(
+      await inDb(object, (sql) => getCard(sql, "service-web")?.capabilities.workload?.config),
+    ).toMatchObject({ driver: "service" });
+    expect(
+      (
+        await op(object, "agent", "deploy.ensure_card", {
+          ...input,
+          cardId: "other-service",
+          runsOn: "Missing",
+        })
+      ).body.ok,
+    ).toBe(false);
+  });
+
   it("keeps automated sets to their keeper, and knows place.set_labels no more", async () => {
     const object = await seedDeploy();
     expect(
