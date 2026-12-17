@@ -116,7 +116,7 @@ pub async fn post<T: serde::de::DeserializeOwned>(
         .build()
         .map_err(|_| OFFLINE)?;
     let mut request = client
-        .post(format!("{}/api/desktop/{op}", origin(site)?))
+        .post(format!("{}/api/identity/{op}", origin(site)?))
         .header("cf-access-token", token)
         .json(&body);
     if let Some(h) = handle {
@@ -253,8 +253,8 @@ pub async fn listen(login: &Login, app: &tauri::AppHandle, id: uuid::Uuid) {
     };
     let mut delay = 2;
     while login.expires_at > now() {
-        let Ok(mut request) =
-            format!("wss://{}/api/desktop/events", &login.person.origin[8..]).into_client_request()
+        let Ok(mut request) = format!("wss://{}/api/identity/events", &login.person.origin[8..])
+            .into_client_request()
         else {
             return;
         };

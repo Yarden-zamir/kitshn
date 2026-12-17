@@ -321,7 +321,7 @@ async fn act(
             }
             let review: Review = l.call("enroll", proof).await?;
             let mut url = reqwest::Url::parse(&l.person.origin).map_err(|_| INVALID)?;
-            url.set_path("/op/passkey/desktop");
+            url.set_path("/op/passkey/identity/desktop");
             url.query_pairs_mut().append_pair("review", &review.review);
             open::that(url.as_str()).map_err(|_| VERIFY)?;
         }
@@ -348,7 +348,8 @@ async fn act(
         }
         Action::Respond { reviewed, response } => {
             review(&inbox, &reviewed, &response)?;
-            if inbox.bound.is_none()
+            if response.action == "verify"
+                && inbox.bound.is_none()
                 && inbox
                     .devices
                     .iter()
