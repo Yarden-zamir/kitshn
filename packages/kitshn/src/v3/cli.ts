@@ -1811,6 +1811,8 @@ export const OPTIONS = {
   port: { type: "string" },
   env: { type: "string", multiple: true },
   check: { type: "boolean" },
+  upstream: { type: "string" },
+  sites: { type: "boolean" },
   "no-build": { type: "boolean" },
   cwd: { type: "string" },
   secrets: { type: "string", multiple: true },
@@ -2029,7 +2031,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     };
     if (command === "check") return (await check(dir, io, localClient())) ? EXIT.ok : EXIT.failed;
     if (command === "types") {
-      await types(dir, io, localClient());
+      await types(dir, io, localClient(), values.sites);
       return EXIT.ok;
     }
     if (command === "try") {
@@ -2047,6 +2049,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           env: values.env ?? [],
           check: values.check ?? false,
           build: !(values["no-build"] ?? false),
+          upstream: values.upstream,
         },
         io,
         io.tryDeps ?? nodeTryDeps(),

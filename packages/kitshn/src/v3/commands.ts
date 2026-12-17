@@ -305,9 +305,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "write kitshn-env.d.ts for the editor",
     server: false,
-    usage: ["types [--dir <app>] [--server <url>]"],
+    usage: ["types [--sites] [--dir <app>] [--server <url>]"],
     flags: [
       DIR,
+      { name: "sites", about: "evaluate the recipe and include Active Site browser types" },
       {
         name: "server",
         value: "url",
@@ -323,7 +324,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "run one app on 127.0.0.1 with env from .env.local",
     server: false,
     usage: [
-      "try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--server <url>]",
+      "try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--upstream <url>] [--server <url>]",
     ],
     flags: [
       DIR,
@@ -331,6 +332,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "port", value: "n", about: "the local port" },
       { name: "env", value: "KEY=VALUE", multiple: true, about: "an env value over .env.local (repeat)" },
       { name: "check", about: "stop after the route check" },
+      {
+        name: "upstream",
+        value: "url",
+        about: "serve an Active Site with a local HTTP dev server instead of its build",
+      },
       { name: "no-build", about: "skip the build command of a site or cf-app" },
       { name: "server", value: "url", about: "warn about values that the stored recipe does not trust" },
     ],

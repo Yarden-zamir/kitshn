@@ -620,3 +620,68 @@ describe("kitshn try: the CLI", () => {
     ).toBe(true);
   });
 });
+
+describe("try --upstream", () => {
+  const apps = { board: { site: { output: "missing", build: "exit 1", active: { live: true } } } };
+  it.each([
+    "https://example.com",
+    "http://localhost:4567/path",
+    "http://127.0.0.1:1234",
+    "http://user@localhost:4567",
+  ])("rejects %s before building", async (upstream) => {
+    const fake = fakeDeps();
+    await expect(tryApp(apps, options({ upstream, port: 1234 }), io, fake.deps)).rejects.toThrow(UsageError);
+    expect(fake.started).toHaveLength(0);
+  });
+  it("serves the local API, proxies HTTP and upgrades and stops without spawning a frontend", async () => {
+    const { createHash } = await import("node:crypto");
+    const server = createServer((req, res) => res.end("vite " + req.url));
+    server.on("upgrade", (req, socket) => {
+      const accept = createHash("sha1")
+        .update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+        .digest("base64");
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+          accept +
+          "\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n",
+      );
+      const data = Buffer.from(req.url!);
+      socket.write(Buffer.concat([Buffer.from([129, data.length]), data]));
+      socket.on("error", () => socket.destroy());
+      socket.on("end", () => socket.destroy());
+      socket.resume();
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const upstream = "http://127.0.0.1:" + (server.address() as import("node:net").AddressInfo).port;
+    const fake = fakeDeps();
+    const port = await freePort();
+    const base = "http://127.0.0.1:" + port;
+    try {
+      const result = await tryApp(apps, options({ upstream, port }), io, {
+        ...fake.deps,
+        fetch: async () => {
+          const asset = await fetch(base + "/@vite/client?v=1");
+          const me = await fetch(base + "/_kitshn/me");
+          out.push(await asset.text(), JSON.stringify(await me.json()));
+          const ws = new WebSocket(base.replace("http:", "ws:") + "/?token=local", "vite-hmr");
+          out.push(
+            await new Promise<string>((resolve, reject) => {
+              ws.onmessage = (e) => resolve(ws.protocol + " " + e.data);
+              ws.onerror = reject;
+            }),
+          );
+          return new Response("ok");
+        },
+      });
+      expect(result).toBe(true);
+      expect(out).toContain("vite /@vite/client?v=1");
+      expect(out).toContainEqual(expect.stringContaining('"principalId":"local-use"'));
+      expect(out).toContain("vite-hmr /?token=local");
+      expect(fake.started).toHaveLength(0);
+      await expect(fetch(base)).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});

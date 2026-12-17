@@ -2273,3 +2273,41 @@ describe("kitshn op", () => {
     expect(server.calls).toHaveLength(0);
   });
 });
+
+it("types --sites derives rows, SQLite columns, keys and callable inputs without exposing values", async () => {
+  files({
+    "kitshn.recipe.ts": recipe(`{ board:site({
+      output:"dist", kv:true,
+      collections:{tasks:{shape:{fields:{title:{type:"string"},done:{type:"boolean",optional:true,nullable:true}}}}, free:{}},
+      queries:{mine:{sql:"SELECT id, count(*) AS total FROM rows WHERE created_by = :me AND created_at > :since", params:["since"]}},
+      hooks:{ping:{target:{kind:"card",cardId:"target",path:"/private-path"}}},
+      ops:{restart:{cardId:"target",op:"compose.restart",fixedInput:{service:"internal-name"},allowInputKeys:["delay"]}},
+      inbound:{status:{auth:"wire",target:{kind:"kv",key:"health"}}}
+    }), other:site({output:"public", state:true}) }`),
+    "check.ts": `import type { KitshnSites } from "kitshn";
+    type B = KitshnSites["board"];
+    const a: B["collections"]["tasks"] = {title:"read",done:null};
+    const b: B["collections"]["tasks"] = {title:"read"};
+    // @ts-expect-error required title
+    const c: B["collections"]["tasks"] = {};
+    // @ts-expect-error other site
+    type Missing = KitshnSites["other"]["collections"]["tasks"];
+    const row: B["queries"]["mine"]["row"] = {id:"a", total:1};
+    // @ts-expect-error unknown column
+    row.created_by;
+    // @ts-expect-error server-owned parameter
+    const p: B["queries"]["mine"]["params"] = {since:1, me:"other"};
+    const key: B["keys"] = "health";
+    const payload: B["hooks"]["ping"] = {nested:[1]};
+    const op: B["ops"]["restart"] = {delay:2};
+    // @ts-expect-error fixed input
+    const invalid: B["ops"]["restart"] = {service:"db"};`,
+  });
+  expect(await cli(["types", "--sites"], () => run(null)), err.join("\n")).toBe(EXIT.ok);
+  expect(readFileSync(join(dir, "kitshn-env.d.ts"), "utf8")).not.toMatch(
+    /private-path|internal-name|SELECT id/,
+  );
+  execFileSync(TSC, ["--strict", "--noEmit", "--target", "es2024", "kitshn-env.d.ts", "check.ts"], {
+    cwd: dir,
+  });
+});
