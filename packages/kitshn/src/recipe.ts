@@ -72,7 +72,7 @@ export const workerBindingNames = (app: {
 /** K-806, K-815: how Cloudflare serves the assets folder of a Worker app. */
 export const WORKER_ASSETS = { html_handling: "auto-trailing-slash" } as const;
 /** K-804: app keys also form the end of default hostname labels. */
-export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0,18}[a-z0-9])?$/));
+export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/));
 
 /**
  * K-820: the keys in deploy order: each app after the apps that it names in `needs.apps`, ties by key. A key that no app

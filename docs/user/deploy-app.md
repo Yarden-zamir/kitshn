@@ -37,7 +37,7 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 
 ## Connect apps and supply values
 
-Use `defineApps` for named apps. Start each key with a lowercase letter. Use up to 20 lowercase letters, digits and internal hyphens. Both constructors accept a function of `{ zone, zones, repo }`.
+Use `defineApps` for named apps. Start each key with a lowercase letter. Use up to 32 lowercase letters, digits and internal hyphens. Both constructors accept a function of `{ zone, zones, repo }`.
 
 ```ts
 import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";

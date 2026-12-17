@@ -93,7 +93,8 @@ describe("validateRecipe", () => {
     expect(validateRecipe({ ...pages, index: { site: { output: "dist" }, needs: { apps: keys } } })).toEqual(
       [],
     );
-    for (const key of ["-page", "page-", "page/one", "a".repeat(21)])
+    expect(issuesOf({ ["a".repeat(32)]: valid.docs })).toEqual([]);
+    for (const key of ["-page", "page-", "page/one", "a".repeat(33)])
       expect(issuesOf({ [key]: valid.docs })).toEqual([key]);
   });
 
