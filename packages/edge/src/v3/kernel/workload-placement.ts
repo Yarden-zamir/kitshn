@@ -19,8 +19,10 @@ export function teardownProblem(sql: SqlStorage, id: string, place: string | nul
   const card = store.getCard(sql, id);
   if (!card || workloadDriver(card) !== "compose") return null;
   const evidence = placements(sql, [card], completing).get(id);
+  // Older deployments can predate the durable record and outlive Job retention. Allow an
+  // authorized removal at the configured place, but a no-op there cannot erase unknown evidence.
   if (evidence?.deployed && !evidence.lastDeploy)
-    return "Kitshn cannot verify which machine holds this deployment. Check the release on the machine before removing it.";
+    return completing === undefined ? null : "The removed machine could not be matched to this deployment.";
   if (evidence?.deployed && (!place || evidence.lastDeploy !== place))
     return "Cannot verify a Compose deployment on this machine. Restore the recorded place before removing it.";
   return null;

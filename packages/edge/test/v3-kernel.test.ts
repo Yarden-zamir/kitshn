@@ -1,4 +1,4 @@
-import { recordDeployment } from "../src/v3/kernel/workload-placement.ts";
+import { recordDeployment, teardownProblem } from "../src/v3/kernel/workload-placement.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { editRegistry, structuredEdit } from "./structured-edit.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
@@ -2043,6 +2043,7 @@ describe("card.set_place", () => {
         putPluginKv(sql, "deploy-env-fp", cardId, new TextEncoder().encode("fp").buffer);
         if (source === "retained") putJob(sql, job);
         if (source === "durable") recordDeployment(sql, job);
+        expect(teardownProblem(sql, cardId, "second") === null).toBe(source === "unknown");
         putJob(sql, remove);
         await instance.finishJob(remove);
         expect(getCard(sql, cardId)?.capabilities.workload?.config["deploy"]).toEqual({
@@ -2110,6 +2111,38 @@ describe("card.set_place", () => {
     expect(state.placements[cardId]).toEqual({ deployed: true, busy: false, lastDeploy: "first" });
     expect((await preview()).body.error?.message).toContain("cannot transfer");
     expect(await inDb(object, (sql) => getCard(sql, cardId)?.placeId)).toBe("first");
+  });
+
+  it("retains matching placement for viewers but hides a different invisible machine", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "owner", body: {} }));
+      for (const id of ["matching", "other"]) {
+        putCard(
+          sql,
+          legacyCard({
+            id,
+            kind: "compose-app",
+            placeId: "first",
+            roomId: "team",
+            body: { deploy: { activeRelease: "v1" } },
+          }),
+        );
+        putPluginKv(
+          sql,
+          "deploy-place",
+          id,
+          new TextEncoder().encode(id === "matching" ? "first" : "second").buffer,
+        );
+      }
+      putWire(sql, wire("web-view", { who: "bob", level: "view" }));
+    });
+    const state = (await (await request(object, "bob", "/api/state")).json()) as V3State;
+    expect(state.admin).toBe(false);
+    expect(state.cards.some((c) => c.id === "first" || c.id === "second")).toBe(false);
+    expect(state.placements["matching"]?.lastDeploy).toBe("first");
+    expect(state.placements["other"]?.lastDeploy).toBeNull();
   });
 
   it("protects recorded releases even without a recent Job", async () => {

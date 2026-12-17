@@ -360,7 +360,9 @@ export function readState(
     placements: Object.fromEntries(
       [...placements(sql, shownCards)].map(([id, placement]) => [
         id,
-        placement.lastDeploy && !cards.some((card) => card.id === placement.lastDeploy)
+        placement.lastDeploy &&
+        placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&
+        !cards.some((card) => card.id === placement.lastDeploy)
           ? { ...placement, lastDeploy: null }
           : placement,
       ]),
