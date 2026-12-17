@@ -44,6 +44,7 @@ function Connection({
   Prompt: Prompt | undefined;
 }) {
   const current = useRef(initial);
+  const connection = useRef<HTMLElement>(null);
   const [fallback, setFallback] = useState<string>();
   const alerts = useRef(new Alerts());
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -146,11 +147,15 @@ function Connection({
     );
     return () => clearTimeout(timer);
   }, [account.expiresAt, snapshot, run]);
+  useEffect(() => {
+    // Keep the account and origin in view when opening a prompt lower down the inbox.
+    if (review) connection.current?.scrollIntoView({ block: "start" });
+  }, [review]);
   const pending = snapshot ? visible(snapshot, Date.now()) : [];
   const fp = account.fingerprint;
   const registered = snapshot?.devices.some((d) => d.id === fp);
   return (
-    <section aria-label={account.email} aria-busy={busy}>
+    <section ref={connection} aria-label={account.email} aria-busy={busy}>
       <div className="line">
         <strong>{account.email}</strong>
         <Tag tone={pending.length ? "accent" : "stone"}>

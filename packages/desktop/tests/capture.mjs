@@ -32,6 +32,7 @@ try {
         expiresAt: Date.now() + 7200000,
       }));
       window.sent = 0;
+      const deadline = Date.now() + 180000;
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
 
       window.mode = "pending";
@@ -65,8 +66,21 @@ try {
                         id: "abc",
                         text: "Publish the garden notes",
                         state: "pending",
-                        expiresAt: Date.now() + 180000,
-                        rows: [{ actions: ["approve"], answered: false }],
+                        expiresAt: deadline,
+                        op: "Publish",
+                        target: "Garden notes",
+                        effects: ["Replace the public site with revision 18ab92."],
+                        rows: [
+                          {
+                            id: "owner",
+                            kind: "approval",
+                            label: "One approval from Maintainers",
+                            nonce: "demo",
+                            validUntil: null,
+                            actions: ["approve", "deny"],
+                            answered: false,
+                          },
+                        ],
                       },
                     ]
                   : [],
@@ -84,6 +98,25 @@ try {
     await first.getByText("Publish the garden notes").waitFor();
     await page.getByText("All caught up.").waitFor();
     await page.screenshot({ path: out + "/inbox-" + colorScheme + ".png", fullPage: true });
+    await first.getByRole("button", { name: "Review", exact: true }).click();
+    const approve = first.getByRole("button", { name: "Approve once" });
+    await approve.waitFor();
+    await page.waitForFunction(() => document.querySelector(".review")?.getBoundingClientRect().top < 110);
+    const bounds = await approve.boundingBox();
+    assert.ok(bounds && bounds.y + bounds.height <= 620);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
+    await page.screenshot({ path: out + "/prompt-" + colorScheme + ".png", fullPage: true });
+    await page.evaluate(() => {
+      window.mode = "resolved";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByText("All caught up.").waitFor();
+    assert.equal(await approve.count(), 0);
+    await page.evaluate(() => {
+      window.mode = "pending";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByText("Publish the garden notes").waitFor();
     await first.getByText("Manage access").click();
     await first.getByText("Garden · edit").waitFor();
     await page.setViewportSize({ width: 340, height: 620 });

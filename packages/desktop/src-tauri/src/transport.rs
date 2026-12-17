@@ -30,6 +30,7 @@ pub fn browse(site: &str, request: Option<&str>) -> Result<()> {
             .map_err(|_| INVALID)?
             .push("ask")
             .push(id);
+        url.query_pairs_mut().append_pair("request", "1");
     }
     open::that(url.as_str()).map_err(|_| "Could not open the system browser.")
 }
