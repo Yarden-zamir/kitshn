@@ -9,7 +9,7 @@ Load your Cloudflare token from your password manager into `CLOUDFLARE_API_TOKEN
 The token needs read access to Workers scripts, zones, the Access organization and identity providers.
 It needs **Access Apps and Policies Edit** to create and remove the test application and update login methods.
 
-Run the installer from the same release as your installation. Replace the address and email with your map and one installed owner.
+Use the [shell installer](https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn-install.sh) from the same release as your installation. Save it as `kitshn-install.sh`. Replace the address and email with your map and one installed owner. If your token can see several accounts, set `KITSHN_ACCOUNT_ID` to the account that owns the map.
 
 ```sh
 KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=owner@example.com \
@@ -18,7 +18,7 @@ KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=owner@example.com \
 
 ## When Google is missing
 
-1. Review the applications that inherit every account login method. Type `pin` to keep their current choices as an explicit list.
+1. Review the applications that inherit every account login method. If prompted, type `pin` to preserve their current choices. Future account login methods will need to be enabled separately for those applications.
 2. If setup stops at another application, ask its owner to select its current login methods in Access. Rerun setup.
 3. In Google Cloud, create a web OAuth client. Use the exact redirect URI printed by setup.
 4. Before saving a provider, check that no application now inherits every account login method. New providers become available on all such applications.
