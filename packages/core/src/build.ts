@@ -109,6 +109,7 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
 
   const wiresOn = new Map<string, Wire[]>();
   for (const wire of wires.values()) {
+    if ("requirements" in wire) issues.push({ issue: "unsupported-requirements", wireId: wire.id });
     const targetExists = wire.targetKind === "room" ? rooms.has(wire.targetId) : cards.has(wire.targetId);
     if (!targetExists) missing("wire", wire.id, "targetId", wire.targetId);
     if (!members.has(wire.who)) missing("wire", wire.id, "who", wire.who);

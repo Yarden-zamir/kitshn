@@ -72,7 +72,10 @@ const Ops = Schema.Array(OpPattern).check(Schema.isMinLength(1), Schema.isMaxLen
 
 const Changed = Schema.Struct({ changeId: ChangeId });
 
+// Legacy decoders must reject conditions they cannot enforce.
+const unsupportedRequirements = Schema.optionalKey(Schema.Never);
 const wireFields = {
+  requirements: unsupportedRequirements,
   who: MemberId,
   level: Level,
   ops: Schema.NullOr(Ops),
@@ -88,6 +91,7 @@ const wireId = Schema.NullOr(WireId);
  * a new `person` or `repo` leaf that the approval creates. `expiresIn` counts from the creation of the card.
  */
 export const ApprovedWireSchema = Schema.Struct({
+  requirements: unsupportedRequirements,
   who: Schema.Union([
     Schema.Struct({ memberId: MemberId }),
     Schema.Struct({

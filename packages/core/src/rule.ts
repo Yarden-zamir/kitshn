@@ -87,6 +87,7 @@ function audiences(graph: Graph, now: number) {
 
 /** The shape of a connection grant. Map reach and connection checks use the same scope. */
 export const isOAuthCardRead = (wire: Wire, now: number) =>
+  !("requirements" in wire) &&
   wire.targetKind === "card" &&
   wire.level === "view" &&
   wire.ops?.length === 1 &&
@@ -130,6 +131,7 @@ export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: numbe
 
 /** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
 export const isProxyTokenCallWire = (wire: Wire, now: number) =>
+  !("requirements" in wire) &&
   wire.targetKind === "card" &&
   wire.level === "use" &&
   wire.ops?.length === 1 &&
@@ -234,20 +236,42 @@ export function holdsGrant(
   grant: WireGrant,
   now: number,
 ): boolean {
+  if ("requirements" in grant) return false;
+  return coversGrant(
+    graph,
+    holder,
+    grant,
+    now,
+    (held) =>
+      (!held.needsPasskey || grant.needsPasskey || passkey) &&
+      (held.asks === null || held.asks === grant.asks),
+  );
+}
+
+/** Scope, operation patterns and lifetime are common to both condition formats. */
+export function coversGrant(
+  graph: Graph,
+  holder: MemberId,
+  grant: Target & Pick<Wire, "level" | "ops" | "endsAt">,
+  now: number,
+  accepts: (held: Grant) => boolean,
+) {
   const target = asTarget(grant);
   const leaves = callerLeaves(graph, holder);
   if (leaves.size === 0) return false;
   const mine = effectiveAudience(graph, target, now).grants.filter((held) => leaves.has(held.leafId));
   const ops: readonly (string | null)[] = grant.ops ?? [null];
-  return ops.every((op) =>
-    mine.some(
-      (held) =>
-        atLeast(held.level, grant.level) &&
-        opsCover(held.ops, op) &&
-        (!held.needsPasskey || grant.needsPasskey || passkey) &&
-        (held.asks === null || held.asks === grant.asks) &&
-        (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
-    ),
+  return (
+    ops.length > 0 &&
+    ops.every((op) =>
+      mine.some(
+        (held) =>
+          atLeast(held.level, grant.level) &&
+          opsCover(held.ops, op) &&
+          accepts(held) &&
+          (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
+      ),
+    )
   );
 }
 

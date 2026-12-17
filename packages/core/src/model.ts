@@ -266,6 +266,7 @@ export type GraphIssue =
     }
   | { readonly issue: "room-too-deep"; readonly roomId: RoomId; readonly parentRoomId: RoomId }
   | { readonly issue: "member-cycle"; readonly path: readonly MemberId[] }
+  | { readonly issue: "unsupported-requirements"; readonly wireId: WireId }
   | { readonly issue: "empty-ops"; readonly wireId: WireId }
   | { readonly issue: "bad-ends-at"; readonly wireId: WireId }
   | { readonly issue: "place-not-a-place"; readonly cardId: CardId; readonly placeId: CardId }
