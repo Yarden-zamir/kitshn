@@ -136,6 +136,14 @@ The typed client omits `upload`, `deleteUpload`, `notify` and the recovery helpe
 - `useHook(name)` and `useOp(name)` return a mutation with `mutate(input)`. Hooks take JSON. Op inputs expose the keys the browser can set. Recipe inbound targets suggest known KV keys. Other keys remain valid.
 - Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. A mutation rejects on error. Check uncertain outcomes before repeating a write.
 
+### Recover a mutation in React
+
+Prepare and save the handle before the first submission, as in [the recovery examples](#recover-an-edit-upload-queued-call-or-button-press). For a patch, call `const edit = useSubmitPatch("notes")` during render. In the event handler, prepare and save `await site.prepare("patch", "notes")` and call `edit.mutate({ id, patch, handle, ifRevision })`. Mount `useStatus(handle)` with the saved handle on return. It refreshes after submission, including a lost reply. Use `refresh()` to check an Ask again. Use `useDeliveryStatus(id)` to follow a queued delivery by ID.
+
+`useSubmitDelete(name)` takes `{ id, handle, ifRevision }`, `useSubmitUpload()` takes `{ file, handle, filename? }` and `useCleanupUpload()` takes an upload ID. Use `useSubmitHook(name)` with `{ payload, handle, headers? }` or `useSubmitOp(name)` with `{ input, handle }`. Generated `queuedHooks` limits recoverable calls to queue hooks. `KitshnSites["board"]["compoundIndexes"]["notes"]` describes the declared filter fields and sort keys.
+
+`useRelease(preserve)` returns `offer`, `error` and `check()`. Show a button for `offer.update()` when `offer` is present. The hook stops watching on unmount. [Confirm the draft is safe](#offer-an-update-to-a-stale-tab) in `preserve`.
+
 ## TanStack Query
 
 With an existing React Query v5 client, install `@tanstack/react-query` 5.108.7 or later in v5. Use the same `site` instance and connect once for the lifetime of the app's `queryClient`.
@@ -155,6 +163,8 @@ function useNotes() {
 ```
 
 Call `disconnect()` when disposing of that client. Query factories also cover `me`, `row`, `kv`, `state` and `query`. Use `api.hook(name)` and `api.op(name)` with `useMutation`. Live events invalidate matching reads. Each adapter uses a fresh key namespace so a restored cache cannot supply another visitor's results during startup. Account changes reset Site queries and remove Site mutations from the cache. Keep the `["kitshn", "site"]` key prefix out of persistence and use a principal key for forms that hold mutation results.
+
+Pass `api.status(handle)` or `api.deliveryStatus(id)` to `useQuery`. The `submitPatch`, `submitDelete`, `submitUpload`, `cleanupUpload`, `submitHook` and `submitOp` mutation factories take the same names and mutation arguments as their React hooks. Automatic mutation retries are off. Save handles separately from the query cache. Use `site.watchRelease(offer, preserve)` for updates and call `stop()` on the returned watcher after awaiting it.
 
 ## The client: `/_kitshn/sdk.js`
 
@@ -468,26 +478,51 @@ export default defineApp(
 
 ```html
 <!doctype html>
-<button id="restart">Restart the app service</button>
-<a id="approve" hidden>Approve the restart</a>
+<button id="restart" disabled>Restart the app service</button>
+<button id="check">Check status</button>
+<a id="approve" hidden>Review the Ask</a>
+<output></output>
 <script type="module">
   import kitshn from "/_kitshn/sdk.js";
 
-  document.querySelector("#restart").onclick = async () => {
-    const input = { service: "app" };
-    const result = await kitshn.op("restart", input);
-    if (result.status === "ask") {
-      const link = document.querySelector("#approve");
-      Object.assign(link, { href: result.url, hidden: false });
-      // After an approval, send the same op with the same input again: it runs once.
-      if ((await result.wait()) === "approved") await kitshn.op("restart", input);
+  const me = await kitshn.me();
+  const slot = `restart:app:${me.leafId}`;
+  const button = document.querySelector("#restart");
+  const link = document.querySelector("#approve");
+  const output = document.querySelector("output");
+  const read = () => JSON.parse(localStorage.getItem(slot));
+  async function refresh() {
+    const handle = read();
+    const result = handle && await kitshn.status(handle);
+    output.textContent = result?.status ?? "Ready";
+    link.hidden = result?.status !== "pending";
+    if (!link.hidden) link.href = result.url;
+    button.disabled = !me.signedIn || (handle && result.status !== "approved");
+    button.textContent = result?.status === "approved" ? "Continue approved restart" : "Restart the app service";
+  }
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await navigator.locks.request(slot, async () => {
+        let handle = read();
+        if (!handle) {
+          handle = await kitshn.prepare("op", "restart");
+          localStorage.setItem(slot, JSON.stringify(handle));
+        } else if ((await kitshn.status(handle)).status !== "approved") return;
+        await kitshn.submitOp("restart", { service: "app" }, handle);
+      });
+    } finally {
+      await refresh();
     }
   };
+  document.querySelector("#check").onclick = refresh;
+  await refresh();
 </script>
 ```
 
 - `compose.restart` needs `control` on `web`. The deploy identity (the Member who configures the button) must hold `compose.restart` outright on `web` with no Ask and no passkey. For an approval on each press by teammates, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
-- An Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
+- This example keeps one restart per signed-in account. The browser lock serializes presses across tabs. After confirming the result, clear the slot with `localStorage.removeItem(slot)` before offering a new restart. Keep the handle while the outcome is uncertain.
+- For the ordinary `kitshn.op` helper, an Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
 - An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export` and `site.sql`. The caller must be signed in.
 
