@@ -1288,7 +1288,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * K-414: the hook token client id of each card that a hook may call now. A token that kitshn keeps for a card that
-   * no hook calls any more is left out, so its receiver stops trusting the token at its next kitshn deploy (a container restart keeps its env). A client
+   * no hook calls any more is left out, so its receiver stops trusting the token at its next kitshn deploy or rollback (a container restart keeps its env). A client
    * id is no secret, so it lives in `meta` next to the sealed token (`ensureHookTokens`).
    */
   protected hookClientIds(graph: Graph, now: number): Map<CardId, string> {
