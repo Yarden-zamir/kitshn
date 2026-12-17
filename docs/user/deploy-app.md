@@ -2,6 +2,18 @@
 
 Each app has a card in a Room. Wires on the card or its Room give Members `view`, `use` or `control`. A `view` Wire for `everyone` makes the app public. Check inherited Wires before you publish. If the app needs a visitor identity, [verify the Access JWT](app-identity.md).
 
+## Trust one repository
+
+GitHub Actions can authenticate directly with OIDC. Give the workflow `id-token: write` and `contents: read` for checkout. The kitshn GitHub App is only needed for operations that call GitHub, such as dispatching a workflow from the map.
+
+To accept a repository without trusting its whole organization, set the Worker variable `DEPLOY_REPOSITORIES` to a JSON array like this one.
+
+```json
+[{"ownerId":"7","repoId":"42","repository":"example/site","ref":"refs/heads/main","environment":"prod"}]
+```
+
+Use numeric GitHub IDs as strings, a lowercase repository name, an exact branch ref and the job's GitHub environment. Protect the environment in GitHub. A malformed list grants no repository access. Only production events qualify. Existing owner-wide trust still applies independently. Check inherited Wires on **All repos** before adding trust. Authorize the repo Member for its Cards and destinations separately.
+
 ## Choose a recipe
 
 Put `kitshn.recipe.ts` at the repo root. For a static site, build the files into `dist` and publish that folder.
