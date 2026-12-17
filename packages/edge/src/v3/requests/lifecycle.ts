@@ -1,0 +1,546 @@
+import { EVERYONE_MEMBER_ID, RECEIPT_TTL } from "@kitshn/core/client";
+import { ASK_TTL_MS } from "../kernel/asks.ts";
+import type {
+  Actor,
+  Answer,
+  Attempt,
+  FrozenAsk,
+  Origin,
+  RequestAuthority,
+  Requirement,
+  Review,
+  Row,
+} from "./authority.ts";
+import type {
+  RequestAction,
+  RequestReceipt,
+  RequestRetry,
+  RequestResponse,
+  RequestState,
+  RequestView,
+} from "./contract.ts";
+
+type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
+type Closed = Exclude<RequestState, "pending" | "ready">;
+type Snapshot = { review: Review; closed: Closed | null; closedAt: number | null };
+type Login = Pick<Attempt, "sessionRef" | "device">;
+
+const complete = (row: Row) => row.answer !== null;
+const verifies = (row: Row) => row.kind === "verification";
+const state = ({ review, closed }: Snapshot) => closed ?? (review.rows.every(complete) ? "ready" : "pending");
+const prompts = (review: Review) =>
+  review.rows
+    .filter(
+      (row) =>
+        !complete(row) &&
+        (!verifies(row) ||
+          (review.attempt && review.rows.every((other) => verifies(other) || complete(other)))),
+    )
+    .map((row) => row.id);
+
+function sameOrigin(a: Origin, b: Origin) {
+  return (
+    a.installation === b.installation &&
+    a.caller === b.caller &&
+    a.principal === b.principal &&
+    a.identity === b.identity &&
+    a.argsHash === b.argsHash &&
+    a.reference.kind === b.reference.kind &&
+    a.reference.binding === b.reference.binding &&
+    (a.reference.kind !== "command" ||
+      (b.reference.kind === "command" && a.reference.scope === b.reference.scope))
+  );
+}
+
+function check(ok: boolean): asserts ok {
+  if (ok !== true) throw new Error("Request unavailable");
+}
+
+/** One synchronous SQLite transaction per transition. No network effects or secret results cross this boundary. */
+export class Requests {
+  private readonly sql: SqlStorage;
+  constructor(
+    private readonly storage: Storage,
+    private readonly authority: RequestAuthority,
+  ) {
+    this.sql = storage.sql;
+  }
+
+  private reserved(review: Review) {
+    const ref = review.origin.reference;
+    if (ref.kind !== "command") return true;
+    return (
+      this.sql
+        .exec(
+          "SELECT id FROM command_receipts WHERE scope=? AND id=? AND op=? AND binding=?",
+          "ask:" + ref.scope,
+          review.id,
+          review.op,
+          ref.binding,
+        )
+        .toArray().length === 1
+    );
+  }
+
+  /** Exact resends without a client request ID. Never infer a closed receipt from matching input. */
+  pending(op: string, origin: Origin): string | null {
+    const candidates = this.sql
+      .exec<{ id: string; source: string }>(
+        `SELECT id,json_extract(frozen,'$.origin') AS source FROM request_parents
+       WHERE closed IS NULL AND caller=? AND json_extract(frozen,'$.op')=?`,
+        origin.caller,
+        op,
+      )
+      .toArray();
+    return candidates.find((row) => sameOrigin(JSON.parse(row.source), origin))?.id ?? null;
+  }
+
+  create(ask: FrozenAsk, requirements: readonly Requirement[], login: Login | null, now: number) {
+    return this.storage.transactionSync(() => {
+      check(Number.isSafeInteger(ask.expiresAt) && ask.expiresAt > now && ask.expiresAt <= now + ASK_TTL_MS);
+      const { origin } = ask;
+      check((origin.caller === EVERYONE_MEMBER_ID) === (origin.reference.kind === "anonymous"));
+      check(origin.reference.kind !== "command" || !!origin.reference.scope);
+      check(ask.paths.length > 0);
+      check(
+        [
+          ask.id,
+          ask.op,
+          ask.scopeDigest,
+          origin.caller,
+          origin.installation,
+          origin.principal,
+          origin.identity,
+          origin.argsHash,
+          origin.reference.binding,
+        ].every(Boolean),
+      );
+      check(requirements.length > 0 && requirements.length <= 64 && requirements.every((r) => !!r.id));
+      check(
+        this.sql.exec("SELECT id FROM request_parents WHERE closed IS NULL LIMIT 1 OFFSET 255").toArray()
+          .length === 0,
+      );
+      check(
+        this.sql
+          .exec(
+            "SELECT id FROM request_parents WHERE closed IS NULL AND caller=? LIMIT 1 OFFSET 31",
+            origin.caller,
+          )
+          .toArray().length === 0,
+      );
+      const rows = requirements.map(({ id, kind, label }) => ({
+        id,
+        kind,
+        label,
+        nonce: crypto.randomUUID(),
+        answer: null,
+      }));
+      const attempt = login && rows.some(verifies) ? this.attempt(login) : null;
+      // Project explicitly. Kernel calls and credentials often carry additional private fields.
+      const { id, target, expiresAt, op, text, effects, scopeDigest, paths, completion } = ask;
+      const { installation, caller, principal, identity, argsHash, reference } = origin;
+      const frozen: FrozenAsk = {
+        id,
+        target,
+        expiresAt,
+        op,
+        text,
+        effects,
+        scopeDigest,
+        paths,
+        completion,
+        origin: {
+          installation,
+          caller,
+          principal,
+          identity,
+          argsHash,
+          reference:
+            reference.kind === "command"
+              ? { kind: "command", scope: reference.scope, binding: reference.binding }
+              : { kind: reference.kind, binding: reference.binding },
+        },
+      };
+      const review: Review = { ...frozen, rows, attempt, now };
+      check(
+        !rows.some(verifies) ||
+          (attempt !== null && this.authority.session(review, attempt.sessionRef) === "live"),
+      );
+      check(
+        this.reserved(review) &&
+          this.authority.origin(review) === true &&
+          this.authority.current(review) === true &&
+          this.authority.feasible(review) === true,
+      );
+      this.sql.exec(
+        "INSERT INTO request_parents(id,caller,frozen,attempt,expires_at) VALUES(?,?,?,?,?)",
+        ask.id,
+        origin.caller,
+        JSON.stringify({ ...frozen, rowCount: rows.length }),
+        attempt && JSON.stringify(attempt),
+        ask.expiresAt,
+      );
+      for (const { id, kind, label, nonce } of rows)
+        this.sql.exec(
+          "INSERT INTO request_rows(parent,id,requirement,nonce) VALUES(?,?,?,?)",
+          ask.id,
+          id,
+          JSON.stringify({ kind, label }),
+          nonce,
+        );
+      this.authority.stage({ requestId: ask.id, dismiss: [], prompt: prompts(review) });
+    });
+  }
+
+  private attempt({ sessionRef, device }: Login): Attempt {
+    check(!!sessionRef);
+    return { sessionRef, device, attemptId: crypto.randomUUID() };
+  }
+
+  private load(id: string, now: number): Snapshot {
+    const parent = this.sql
+      .exec<{ frozen: string; attempt: string | null; closed: Closed | null; closed_at: number | null }>(
+        "SELECT frozen,attempt,closed,closed_at FROM request_parents WHERE id=?",
+        id,
+      )
+      .toArray()[0];
+    check(!!parent);
+    const rows: Row[] = this.sql
+      .exec<{ id: string; requirement: string; nonce: string; decision: string | null }>(
+        `SELECT r.id,r.requirement,r.nonce,a.decision FROM request_rows r
+       LEFT JOIN request_answers a ON r.parent=a.parent AND r.id=a.row_id WHERE r.parent=? ORDER BY r.id`,
+        id,
+      )
+      .toArray()
+      .map((r) => ({
+        ...JSON.parse(r.requirement),
+        id: r.id,
+        nonce: r.nonce,
+        answer: r.decision && JSON.parse(r.decision),
+      }));
+    const frozen = JSON.parse(parent.frozen) as FrozenAsk & { rowCount: number };
+    check(frozen.id === id && rows.length > 0 && rows.length === frozen.rowCount);
+    check(["job", "client", "oauth", "retry"].includes(frozen.completion));
+    check(
+      rows.every((row) => !!row.nonce && ["approval", "verification", "signed-check"].includes(row.kind)),
+    );
+    return {
+      review: {
+        ...frozen,
+        rows,
+        now,
+        attempt: parent.attempt && JSON.parse(parent.attempt),
+      },
+      closed: parent.closed,
+      closedAt: parent.closed_at,
+    };
+  }
+
+  private close(review: Review, closed: Closed): Snapshot {
+    const { id, now, attempt } = review;
+    check(
+      this.sql.exec(
+        "UPDATE request_parents SET closed=?,closed_at=?,attempt=NULL WHERE id=? AND closed IS NULL",
+        closed,
+        now,
+        id,
+      ).rowsWritten > 0,
+    );
+    if (attempt) this.authority.invalidate(review, attempt);
+    this.authority.stage({ requestId: id, dismiss: review.rows.map((r) => r.id), prompt: [] });
+    return { review: { ...review, attempt: null }, closed, closedAt: now };
+  }
+
+  private setAttempt(review: Review, attempt: Attempt | null) {
+    if (review.attempt) this.authority.invalidate(review, review.attempt);
+    this.sql.exec(
+      "UPDATE request_parents SET attempt=? WHERE id=?",
+      attempt && JSON.stringify(attempt),
+      review.id,
+    );
+    return { ...review, attempt };
+  }
+
+  private changed(before: Review, after: Review, dismiss: string[]) {
+    const previous = new Set(prompts(before));
+    this.authority.stage({
+      requestId: after.id,
+      dismiss,
+      prompt: prompts(after).filter((id) => !previous.has(id) || dismiss.includes(id)),
+    });
+  }
+
+  // Lazy invalidation also covers a stopped alarm, session revocation and a lost rollover response.
+  private refresh(snapshot: Snapshot): Snapshot {
+    if (snapshot.closed) return snapshot;
+    const before = snapshot.review;
+    let review = before;
+    if (review.now >= review.expiresAt) return this.close(review, "expired");
+    if (
+      !this.reserved(review) ||
+      this.authority.origin(review) !== true ||
+      this.authority.current(review) !== true
+    )
+      return this.close(review, "stale");
+    const session = review.attempt && this.authority.session(review, review.attempt.sessionRef);
+    if (review.attempt && session !== "live" && session !== "ended") throw Error("Unknown session");
+    const reset: string[] = [];
+    for (const row of review.rows) {
+      const answer = row.answer;
+      if (verifies(row) && session === "ended") reset.push(row.id);
+      else if (
+        answer &&
+        (!(answer.validUntil > review.now) || this.authority.valid(review, row, answer) !== true)
+      ) {
+        if (!verifies(row)) return this.close(review, "stale");
+        reset.push(row.id);
+      }
+    }
+    if (reset.length) {
+      for (const rowId of reset) {
+        this.sql.exec("DELETE FROM request_answers WHERE parent=? AND row_id=?", review.id, rowId);
+        this.sql.exec(
+          "UPDATE request_rows SET nonce=? WHERE parent=? AND id=?",
+          crypto.randomUUID(),
+          review.id,
+          rowId,
+        );
+      }
+      if (session === "ended") this.setAttempt(review, null);
+      review = this.load(review.id, review.now).review;
+      this.changed(before, review, reset);
+    }
+    if (this.authority.feasible(review) !== true) return this.close(review, "stale");
+    return { ...snapshot, review };
+  }
+
+  private allowed(review: Review, row: Row, actor: Actor, action: RequestAction) {
+    if (!prompts(review).includes(row.id)) return false;
+    if (row.kind === "approval") {
+      if (action !== "approve" && action !== "deny") return false;
+      if (
+        action === "deny" &&
+        (actor.leaf === review.origin.caller || actor.principal === review.origin.principal)
+      )
+        return false;
+      if (action === "approve") {
+        if (review.rows.some((r) => r.kind === "approval" && r.answer?.principal === actor.principal))
+          return false;
+        const answer: Answer = { ...actor, action, evidenceRef: null, validUntil: review.expiresAt };
+        if (
+          this.authority.feasible({
+            ...review,
+            rows: review.rows.map((r) => (r === row ? { ...r, answer } : r)),
+          }) !== true
+        )
+          return false;
+      }
+    } else if (
+      verifies(row) ? action !== "verify" || actor.leaf !== review.origin.caller : action !== "attest"
+    )
+      return false;
+    return this.authority.eligible(review, row, actor, action) === true;
+  }
+
+  read(id: string, actor: Actor, now: number): RequestView | null {
+    return this.storage.transactionSync(() => {
+      const snapshot = this.refresh(this.load(id, now));
+      const { review, closed } = snapshot;
+      if (this.authority.visible(review, actor) !== true) return null;
+      const actions: RequestAction[] = ["approve", "deny", "verify", "attest"];
+      return {
+        id,
+        installation: review.origin.installation,
+        caller: review.origin.caller,
+        originDevice: review.attempt?.device ?? null,
+        op: review.op,
+        target: review.target,
+        text: review.text,
+        effects: review.effects,
+        expiresAt: review.expiresAt,
+        state: state(snapshot),
+        rows: review.rows.map((row) => {
+          const choices = closed ? [] : actions.filter((a) => this.allowed(review, row, actor, a));
+          return {
+            id: row.id,
+            kind: row.kind,
+            label: row.label,
+            answered: complete(row),
+            validUntil: row.answer?.validUntil ?? null,
+            actions: choices,
+            nonce: choices.length ? row.nonce : null,
+          };
+        }),
+      };
+    });
+  }
+
+  /** Only the sessions adapter receives the private attempt. It returns a public challenge. */
+  challenge<T>(
+    response: RequestResponse,
+    actor: Actor,
+    now: number,
+    issue: (review: Review, row: Row, attempt: Attempt) => T,
+  ): T | null {
+    return this.storage.transactionSync(() => {
+      const { review, closed } = this.refresh(this.load(response.requestId, now));
+      const row = review.rows.find((r) => r.id === response.rowId);
+      if (
+        closed ||
+        !review.attempt ||
+        !row ||
+        response.action !== "verify" ||
+        row.nonce !== response.nonce ||
+        this.authority.visible(review, actor) !== true ||
+        !this.allowed(review, row, actor, "verify")
+      )
+        return null;
+      return issue(review, row, review.attempt);
+    });
+  }
+
+  answer(
+    response: RequestResponse,
+    actor: Actor,
+    evidence: Pick<Answer, "evidenceRef" | "validUntil">,
+    now: number,
+  ): boolean {
+    return this.storage.transactionSync(() => {
+      const { requestId, rowId, nonce, action } = response;
+      const { review, closed } = this.refresh(this.load(requestId, now));
+      const row = review.rows.find((r) => r.id === rowId);
+      if (
+        closed ||
+        !row ||
+        row.nonce !== nonce ||
+        !actor.principal ||
+        !actor.leaf ||
+        this.authority.visible(review, actor) !== true ||
+        !this.allowed(review, row, actor, action)
+      )
+        return false;
+      const answer: Answer = {
+        leaf: actor.leaf,
+        principal: actor.principal,
+        action,
+        evidenceRef: evidence.evidenceRef,
+        validUntil: Math.min(review.expiresAt, evidence.validUntil),
+      };
+      if (
+        !(answer.validUntil > now) ||
+        (row.kind !== "approval" && !answer.evidenceRef) ||
+        this.authority.valid(review, row, answer) !== true
+      )
+        return false;
+      this.sql.exec(
+        "INSERT INTO request_answers(parent,row_id,principal,decision) VALUES(?,?,?,?)",
+        requestId,
+        rowId,
+        row.kind === "approval" ? actor.principal : null,
+        JSON.stringify(answer),
+      );
+      const next = this.load(requestId, now);
+      if (action === "deny") this.close(next.review, "denied");
+      else if (state(next) === "ready" && review.completion !== "retry") {
+        const current = this.refresh(next);
+        if (state(current) === "ready") this.consume(current.review);
+      } else this.changed(review, next.review, [rowId]);
+      return true;
+    });
+  }
+
+  private consume(review: Review): RequestReceipt {
+    check(review.rows.every(complete) && (!review.rows.some(verifies) || review.attempt !== null));
+    const outcome = this.authority.commit(review);
+    check(outcome === "confirmed" || outcome === "committed");
+    this.sql.exec("INSERT INTO request_receipts(parent,outcome) VALUES(?,?)", review.id, outcome);
+    this.close(review, "consumed");
+    return { requestId: review.id, acceptedAt: review.now, outcome };
+  }
+
+  retry(id: string, origin: Origin, login: Login | null, now: number): RequestRetry {
+    return this.storage.transactionSync(() => {
+      const stored = this.load(id, now);
+      check(sameOrigin(stored.review.origin, origin));
+      const snapshot = this.refresh(stored);
+      const { review, closedAt } = snapshot;
+      const status = state(snapshot);
+      if (status === "consumed") {
+        check(
+          closedAt !== null &&
+            now < closedAt + RECEIPT_TTL &&
+            this.reserved(review) &&
+            this.authority.origin(review) === true,
+        );
+        const receipt = this.sql
+          .exec<{ outcome: RequestReceipt["outcome"] }>(
+            "SELECT outcome FROM request_receipts WHERE parent=?",
+            id,
+          )
+          .one();
+        return { state: status, receipt: { requestId: id, acceptedAt: closedAt, outcome: receipt.outcome } };
+      }
+      if (snapshot.closed) return { state: status };
+      if (review.rows.some(verifies)) {
+        if (!login || this.authority.session(review, login.sessionRef) !== "live")
+          return { state: "pending" };
+        if (!review.attempt) {
+          const next = this.setAttempt(review, this.attempt(login));
+          this.changed(review, next, []);
+          return { state: "pending" };
+        }
+        if (review.attempt.sessionRef !== login.sessionRef) return { state: "pending" };
+      }
+      if (status === "ready" && review.completion === "retry")
+        return { state: "consumed", receipt: this.consume(review) };
+      return { state: status };
+    });
+  }
+
+  cancel(id: string, origin: Origin, now: number) {
+    return this.storage.transactionSync(() => {
+      const stored = this.load(id, now);
+      check(sameOrigin(stored.review.origin, origin));
+      const { review, closed } = this.refresh(stored);
+      if (closed) return false;
+      this.close(review, "cancelled");
+      return true;
+    });
+  }
+
+  /** Called by the owning reconciler after it observes the effect of the persisted intent. */
+  confirm(id: string) {
+    return (
+      this.sql.exec(
+        "UPDATE request_receipts SET outcome='confirmed' WHERE parent=? AND outcome='committed'",
+        id,
+      ).rowsWritten > 0
+    );
+  }
+
+  nextDue() {
+    return this.sql
+      .exec<{ at: number | null }>(
+        "SELECT min(at) AS at FROM (SELECT min(expires_at) AS at FROM request_parents WHERE closed IS NULL UNION ALL SELECT min(closed_at)+? AS at FROM request_parents WHERE closed_at IS NOT NULL)",
+        RECEIPT_TTL,
+      )
+      .one().at;
+  }
+
+  sweep(now: number) {
+    return this.storage.transactionSync(() => {
+      const due = this.sql
+        .exec<{ id: string }>(
+          "SELECT id FROM request_parents WHERE closed IS NULL AND expires_at<=? ORDER BY expires_at LIMIT 32",
+          now,
+        )
+        .toArray();
+      for (const { id } of due) this.close(this.load(id, now).review, "expired");
+      this.sql.exec(
+        `DELETE FROM request_parents WHERE id IN (SELECT id FROM request_parents
+        WHERE closed_at<=? ORDER BY closed_at LIMIT 32)`,
+        now - RECEIPT_TTL,
+      );
+    });
+  }
+}

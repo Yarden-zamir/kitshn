@@ -1,0 +1,75 @@
+import type { Ask } from "../db/store.ts";
+import type { AskSpec } from "../kernel/asks.ts";
+import type { RequestAction, RequestReceipt, RequestView } from "./contract.ts";
+
+// All digests and identities come from authenticated kernel context, never from the response body.
+export type Origin = {
+  readonly installation: string;
+  readonly caller: string;
+  readonly principal: string;
+  /** Keyed verifier/external identity, workflow, plugin, preview, site and cause binding. */
+  readonly identity: string;
+  /** Ask hash including the anonymous continuation, if any. */
+  readonly argsHash: string;
+  readonly reference:
+    | { readonly kind: "command"; readonly scope: string; readonly binding: string }
+    | { readonly kind: "exact" | "anonymous"; readonly binding: string };
+};
+
+export type FrozenAsk = Pick<Ask, "id" | "target" | "expiresAt"> &
+  Pick<AskSpec, "op" | "text"> & {
+    readonly origin: Origin;
+    readonly effects: readonly string[];
+    /** Extended reviewKey over selected paths, effects, policy, eligibility and trust. */
+    readonly scopeDigest: string;
+    readonly paths: readonly string[];
+    readonly completion: "retry" | "job" | "client" | "oauth";
+  };
+
+export type Requirement = Pick<RequestView["rows"][number], "id" | "kind" | "label">;
+export type Answer = {
+  readonly leaf: string;
+  readonly principal: string;
+  readonly action: RequestAction;
+  readonly evidenceRef: string | null;
+  readonly validUntil: number;
+};
+export type Row = Requirement & { readonly nonce: string; readonly answer: Answer | null };
+export type Attempt = {
+  readonly sessionRef: string;
+  readonly attemptId: string;
+  readonly device: string;
+};
+export type Review = FrozenAsk & {
+  readonly rows: readonly Row[];
+  readonly attempt: Attempt | null;
+  readonly now: number;
+};
+export type Actor = Pick<Answer, "leaf" | "principal">;
+export type Change = {
+  readonly requestId: string;
+  readonly dismiss: readonly string[];
+  readonly prompt: readonly string[];
+};
+
+/** Synchronous, transaction-local adapters. Throw on unavailable authority to roll back. */
+export interface RequestAuthority {
+  /** Include Pause, caller and verifier, selected paths, effects and current trust. */
+  current(review: Review): boolean;
+  /** Revalidate the original reservation or exact non-command origin, including repo constraints. */
+  origin(review: Review): boolean;
+  session(review: Review, sessionRef: string): "live" | "ended";
+  /** Check every held grant, proof, expiry and provider against the frozen row. */
+  valid(review: Review, row: Row, answer: Answer): boolean;
+  /** Match the remaining rows with the supplied reservations fixed. */
+  feasible(review: Review): boolean;
+  visible(review: Review, actor: Actor): boolean;
+  /** Independent immediate-run, self, restricted caller and denial rules. */
+  eligible(review: Review, row: Row, actor: Actor, action: RequestAction): boolean;
+  /** Invalidate all challenges and action-bound proofs for this attempt. */
+  invalidate(review: Review, attempt: Attempt): undefined;
+  /** Consume evidence and commit local work or durable idempotent intent keyed by review.id. */
+  commit(review: Review): RequestReceipt["outcome"];
+  /** Stage minimal socket invalidations and eligible prompt fan-out in the local outbox only. */
+  stage(change: Change): undefined;
+}
