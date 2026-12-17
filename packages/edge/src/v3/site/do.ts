@@ -387,7 +387,8 @@ export class SiteDO extends DurableObject {
       call.targetCard,
       call.targetPlace,
       call.body,
-      call.envelope,
+      // An older router names no kind during a rollout: store NULL, which goes out as raw.
+      call.envelope ?? null,
       call.createdBy,
       now,
       now,

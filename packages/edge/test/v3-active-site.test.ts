@@ -953,6 +953,39 @@ describe("an Active Site hook", () => {
     ]);
   });
 
+  it("keeps a queued kitshn envelope labeled kitshn after the hook turns raw (K-414)", async () => {
+    await appCard("app-kept");
+    await hookToken("app-kept");
+    let up = false;
+    const kinds: Array<string | null> = [];
+    targets(async (request) => {
+      kinds.push(request.headers.get("x-kitshn-envelope"));
+      return up ? new Response("ok") : new Response("down", { status: 503 });
+    });
+    const queued = { submit: toApp("app-kept", { delivery: "queue", maxAttempts: 5 }) };
+    const { host, cardId, emails } = await board("hook-kept", { hooks: queued as never });
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    expect(await json(await call(host, "submit", emails.ana, { n: 1 }))).toMatchObject({ status: 202 });
+    await runDurableObjectAlarm(site);
+    await made(
+      "site.configure",
+      {
+        cardId,
+        active: {
+          hooks: { submit: toApp("app-kept", { delivery: "queue", maxAttempts: 5, envelope: "raw" }) },
+        },
+      },
+      "changeId",
+    );
+    up = true;
+    await runInDurableObject(site, (_, state) =>
+      state.storage.sql.exec("UPDATE hook_deliveries SET next_retry_at = 0"),
+    );
+    await runDurableObjectAlarm(site);
+    // Strict receivers refuse raw bodies, so a call that holds the envelope must never lose its label.
+    expect(kinds).toEqual(["kitshn", "kitshn"]);
+  });
+
   it("names a queued call by the body it holds, not by the hook config at retry (K-414)", async () => {
     await appCard("app-kind");
     await hookToken("app-kind");
