@@ -2,22 +2,41 @@ import { mutationOptions, queryOptions, type QueryClient } from "@tanstack/react
 import { affected, type Site, type SiteContract, type Read, type Key, type List, type Name } from "./site.js";
 
 export function createQueries<C extends SiteContract>(site: Site<C>) {
-  const prefix = ["kitshn", "site"] as const;
+  // A persisted snapshot can hydrate even after connect(). Never look up another session's keys.
+  const root = ["kitshn", "site"] as const;
+  const prefix = [...root, crypto.getRandomValues(new Uint32Array(4)).join("-")] as const;
+  const pending = new Set<{ key: readonly unknown[]; dirty: boolean }>();
   function options<T>(read: Read<T>) {
     return queryOptions({
       queryKey: [...prefix, ...read.key] as const,
-      queryFn: ({ signal }) => read.fetch(signal),
+      queryFn: async ({ signal }) => {
+        // A router loader has no observer to restart a cancelled request. Re-read in the same promise.
+        const request = { key: read.key, dirty: false };
+        pending.add(request);
+        try {
+          for (;;) {
+            request.dirty = false;
+            const answer = await read.fetch(signal);
+            if (!request.dirty || signal.aborted) return answer;
+          }
+        } finally {
+          pending.delete(request);
+        }
+      },
+      refetchOnWindowFocus: false,
       retry: false,
     });
   }
   function connect(client: QueryClient) {
-    const clearMutations = () => {
+    const clearMutations = (key: readonly unknown[]) => {
       const mutations = client.getMutationCache();
-      for (const mutation of mutations.findAll({ mutationKey: prefix })) mutations.remove(mutation);
+      for (const mutation of mutations.findAll({ mutationKey: key })) mutations.remove(mutation);
     };
+    clearMutations(root);
+    client.removeQueries({ queryKey: root });
     const stop = site.watch((event) => {
       if (event.type === "reset") {
-        clearMutations();
+        clearMutations(prefix);
         void client.resetQueries({ queryKey: prefix });
         return;
       }
@@ -27,12 +46,13 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
           affected(queryKey.slice(prefix.length), event),
       };
       // Invalidation alone reuses a first fetch with no cached value. A late first page could hide the event.
-      void client.cancelQueries(filters);
+      for (const request of pending) if (affected(request.key, event)) request.dirty = true;
+      void client.cancelQueries({ ...filters, type: "active" });
       void client.invalidateQueries(filters);
     });
     return () => {
       stop();
-      clearMutations();
+      clearMutations(prefix);
       client.removeQueries({ queryKey: prefix });
     };
   }

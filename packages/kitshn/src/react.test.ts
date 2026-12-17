@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { dehydrate, hydrate, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSite, type Change, type loadSdk } from "./site.ts";
 import { createHooks } from "./react.ts";
@@ -11,23 +11,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function fixture() {
+function fixture(autoOpen = true) {
   const requests: { path: string; signal: AbortSignal; answer: (body: unknown, status?: number) => void }[] =
     [];
   let principal = "alice";
+  const visitor = vi.fn(async (_signal: AbortSignal): Promise<Response> =>
+    Response.json({ signedIn: true, principalId: principal, level: "use" }),
+  );
+  const send = vi.fn(async (): Promise<unknown> => ({ status: "delivered", body: "private" }));
   let listener: (event: Change) => void;
   const close = vi.fn();
   const sdk = async () =>
     ({
       onEvent(callback: (event: Change) => void) {
         listener = callback;
+        if (autoOpen) queueMicrotask(() => callback({ type: "connected" }));
         return close;
       },
-      hook: async () => ({ status: "delivered", body: "private" }),
+      hook: send,
     }) as unknown as Awaited<ReturnType<typeof loadSdk>>;
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
-    if (path === "/_kitshn/me")
-      return Response.json({ signedIn: true, principalId: principal, level: "use" });
+    if (path === "/_kitshn/me") return visitor(init.signal!);
     const pending = Promise.withResolvers<Response>();
     requests.push({
       path,
@@ -40,6 +44,8 @@ function fixture() {
   const hooks = createHooks(site);
   return {
     site,
+    visitor,
+    send,
     hooks,
     requests,
     close,
@@ -169,4 +175,180 @@ it("clears inactive TanStack data on return even without a mounted me query", as
   await waitFor(() => expect(client.getQueryData(key)).toBeUndefined());
   stop();
   client.clear();
+});
+
+it("never exposes a persisted visitor's answers before or after the first identity check", async () => {
+  const prior = new QueryClient();
+  const old = createQueries(fixture().site);
+  prior.setQueryData(old.kv("draft", "me").queryKey, {
+    value: "alice",
+    version: 1,
+    updatedAt: null,
+    updatedBy: null,
+  });
+  const saved = dehydrate(prior);
+  const { site, requests, switchUser, visitor } = fixture();
+  switchUser();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockReturnValueOnce(gate.promise);
+  const api = createQueries(site);
+  const client = new QueryClient();
+  hydrate(client, saved);
+  const stop = api.connect(client);
+  const draft = api.kv("draft", "me");
+  const observer = new QueryObserver(client, draft);
+  const values: unknown[] = [];
+  const off = observer.subscribe((result) => values.push(result.data?.value));
+  try {
+    expect(observer.getCurrentResult().data).toBeUndefined();
+    // Persistence can also finish restoring after startup.
+    hydrate(client, saved);
+    expect(client.getQueryData(draft.queryKey)).toBeUndefined();
+    gate.resolve(Response.json({ signedIn: true, principalId: "bob", level: "use" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(values).not.toContain("alice");
+    requests[0]!.answer({ value: "bob" });
+    await waitFor(() => expect(observer.getCurrentResult().data?.value).toBe("bob"));
+  } finally {
+    off();
+    stop();
+    client.clear();
+    prior.clear();
+  }
+});
+
+it.each(["ensureQueryData", "fetchQuery"] as const)(
+  "keeps an unobserved %s alive across open and row events",
+  async (method) => {
+    const { site, requests, emit } = fixture(false);
+    const api = createQueries(site);
+    const client = new QueryClient();
+    const stop = api.connect(client);
+    const list = api.collection("notes");
+    try {
+      const pending = (
+        method === "fetchQuery" ? client.fetchQuery(list) : client.ensureQueryData(list)
+      ).catch((error: unknown) => error);
+      await Promise.resolve();
+      await act(async () => emit({ type: "connected" }));
+      await waitFor(() => expect(requests).toHaveLength(1));
+      emit({ type: "row", collection: "notes" });
+      expect(requests[0]!.signal.aborted).toBe(false);
+      requests[0]!.answer({ cursor: "old" });
+      await waitFor(() => expect(requests).toHaveLength(2));
+      requests[1]!.answer({ cursor: "fresh" });
+      await expect(pending).resolves.toEqual({ cursor: "fresh" });
+      expect(client.getQueryData(list.queryKey)?.cursor).toBe("fresh");
+    } finally {
+      stop();
+      client.clear();
+    }
+  },
+);
+
+it("last hook cleanup leaves the identity check owned by direct reads and writes running", async () => {
+  const { site, hooks, visitor, requests, send } = fixture();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockReturnValueOnce(gate.promise);
+  const hook = renderHook(() => hooks.useMe());
+  const write = site.hook("send", {});
+  const read = site
+    .collection("notes")
+    .list()
+    .catch((error: unknown) => error);
+  hook.unmount();
+  gate.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+  await expect(write).resolves.toMatchObject({ status: "delivered" });
+  expect(send).toHaveBeenCalledOnce();
+  await waitFor(() => expect(requests).toHaveLength(1));
+  requests[0]!.answer({ cursor: null });
+  await expect(read).resolves.toEqual({ cursor: null });
+  expect(visitor).toHaveBeenCalledOnce();
+});
+
+it("waits for the socket before reading once, ignores ordinary pageshow, and refreshes on restore and reopen", async () => {
+  const { hooks, requests, visitor, emit } = fixture(false);
+  const me = renderHook(() => hooks.useMe());
+  await waitFor(() => expect(me.result.current.data).toBeDefined());
+  renderHook(() => hooks.useCollection("notes"));
+  const show = (persisted: boolean) =>
+    (globalThis as unknown as EventTarget).dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
+  await act(async () => {
+    show(false);
+  });
+  await act(async () => emit({ type: "connected" }));
+  expect(requests).toHaveLength(1);
+  expect(visitor).toHaveBeenCalledOnce();
+  await act(async () => {
+    show(true);
+  });
+  expect(requests).toHaveLength(2);
+  expect(visitor).toHaveBeenCalledTimes(2);
+  await act(async () => emit({ type: "connected" }));
+  expect(requests).toHaveLength(3);
+  expect(visitor).toHaveBeenCalledTimes(3);
+});
+
+it("uses one focus refresh path in TanStack", () => {
+  const { site } = fixture();
+  expect(createQueries(site).collection("notes").refetchOnWindowFocus).toBe(false);
+});
+
+it("retains the visitor, data, socket and pending write on a transient identity failure", async () => {
+  const { hooks, site, requests, visitor, send, close } = fixture();
+  const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  await act(async () => requests[0]!.answer({ value: "private" }));
+  const pending = Promise.withResolvers<unknown>();
+  send.mockReturnValueOnce(pending.promise);
+  const write = site.hook("send", {});
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  visitor.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await act(async () => view.result.current.me.refresh());
+  pending.resolve({ status: "delivered" });
+  await expect(write).resolves.toMatchObject({ status: "delivered" });
+  expect(view.result.current.me.data?.principalId).toBe("alice");
+  expect(view.result.current.me.error).toBeDefined();
+  expect(view.result.current.note.data?.value).toBe("private");
+  expect(close).not.toHaveBeenCalled();
+});
+
+it.each([401, 403])("clears private data on a refused identity check (%i)", async (status) => {
+  const { hooks, requests, visitor, close } = fixture();
+  const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  await act(async () => requests[0]!.answer({ value: "private" }));
+  visitor.mockResolvedValue(Response.json({}, { status }));
+  await act(async () => view.result.current.me.refresh());
+  expect(view.result.current.note.data).toBeUndefined();
+  expect(view.result.current.me.data).toBeUndefined();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("aborts an identity request once all its readers have left", () => {
+  const { hooks, visitor } = fixture();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockReturnValueOnce(gate.promise);
+  const me = renderHook(() => hooks.useMe());
+  const page = renderHook(() => hooks.useCollection("notes"));
+  const signal = visitor.mock.calls[0]![0];
+  me.unmount();
+  expect(signal.aborted).toBe(false);
+  page.unmount();
+  expect(signal.aborted).toBe(true);
+  gate.resolve(Response.json({ signedIn: true }));
+});
+
+it("falls back to HTTP while the first socket stalls and refreshes on late open", async () => {
+  const { hooks, requests, emit } = fixture(false);
+  vi.useFakeTimers();
+  try {
+    renderHook(() => hooks.useCollection("notes"));
+    await act(async () => vi.advanceTimersByTimeAsync(1000).then(() => {}));
+    expect(requests).toHaveLength(1);
+    await act(async () => emit({ type: "connected" }));
+    expect(requests).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

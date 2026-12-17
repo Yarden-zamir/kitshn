@@ -39,11 +39,31 @@ async function exercise(dev, identity) {
     assert.ok(origin);
     const first = await context.newPage();
     const sockets = [];
+    const reads = [];
+    first.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/_kitshn/me" || path === "/_kitshn/data/notes") reads.push(path);
+    });
     first.on("websocket", (ws) => sockets.push(ws.url()));
     first.on("pageerror", (error) => console.error(error));
     await first.goto(origin);
     await first.getByText("No notes yet.").waitFor();
     await first.getByText(identity, { exact: true }).waitFor();
+    // Wait for the actual SDK socket to open and for reads triggered by its first connected event.
+    await first.evaluate(async () => {
+      const { onEvent } = await import("/_kitshn/sdk.js");
+      await new Promise((resolve) => {
+        const stop = onEvent((event) => {
+          if (event.type === "connected") {
+            stop();
+            resolve();
+          }
+        });
+      });
+    });
+    await first.waitForLoadState("networkidle");
+    console.log("Initial reads", dev ? "Vite" : "dist", identity, JSON.stringify(reads));
+    assert.deepEqual(reads, ["/_kitshn/me", "/_kitshn/data/notes"]);
     if (identity === "view") {
       await first.getByText("Read only").waitFor();
       assert.equal(await first.getByRole("button", { name: "Add note" }).count(), 0);
@@ -77,6 +97,12 @@ async function exercise(dev, identity) {
         writeFileSync(root + "/Board.tsx", source.replace("House notes", "Kitchen notes"));
         await first.getByRole("heading", { name: "Kitchen notes" }).waitFor();
         assert.equal(await first.getByLabel("Note", { exact: true }).inputValue(), "unsent");
+        await first.route("**/_kitshn/me", (route) => route.fulfill({ status: 503, json: {} }), { times: 1 });
+        await first.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await first.getByRole("alert").first().waitFor();
+        assert.equal(await first.getByLabel("Note", { exact: true }).inputValue(), "unsent");
+        await first.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await first.getByRole("alert").first().waitFor({ state: "hidden" });
       }
     }
     if (!dev && process.env.CAPTURE_DIR) {

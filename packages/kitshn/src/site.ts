@@ -165,22 +165,40 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
   };
   let identity: string | undefined;
   let generation = 0;
+  let verified = false;
   let stop: (() => void) | undefined;
   let connection = 0;
+  let opening: Promise<void> | undefined;
+  let release: (() => void) | undefined;
   function connect() {
     const current = ++connection;
     stop?.();
     stop = undefined;
+    release?.();
     if (!live || !listeners.size) return;
+    // Subscribe before taking the first snapshot so no update can fall in the gap.
+    // If the socket stalls, allow HTTP reads and refresh when it eventually opens.
+    opening = new Promise<void>((resolve) => {
+      const timer = setTimeout(() => release?.(), 1000);
+      release = () => {
+        clearTimeout(timer);
+        opening = release = undefined;
+        resolve();
+      };
+    });
     void sdk()
       .then((client) => {
         if (current === connection)
           stop = client.onEvent((event) => {
-            if (current === connection) emit(event);
+            if (current !== connection) return;
+            if (event.type === "connected" && release) return release();
+            emit(event);
           });
       })
       .catch(() => {
-        if (current === connection) emit({ type: "unavailable" });
+        if (current !== connection) return;
+        release?.();
+        emit({ type: "unavailable" });
       });
   }
   function identify(next: string | undefined) {
@@ -193,45 +211,64 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
       emit({ type: "reset" });
     }
   }
-  let checking: Promise<Me> | undefined;
-  let controller: AbortController | undefined;
-  function me() {
-    if (checking) return checking;
+  let checking: ReturnType<typeof checkVisitor> | undefined;
+  function checkVisitor() {
     const request = new AbortController();
-    controller = request;
-    checking = read<Me>("me", request.signal)
+    const promise = read<Me>("me", request.signal)
       .then((value) => {
         request.signal.throwIfAborted();
         if (typeof value?.signedIn !== "boolean") throw new Error("The Site did not return a visitor.");
+        verified = listeners.size > 0;
         identify(
           JSON.stringify([value.principalId, value.leafId, value.signedIn, value.level, value.passkey]),
         );
         return value;
       })
       .catch((error) => {
-        if (!request.signal.aborted) identify(undefined);
+        if (!request.signal.aborted) {
+          verified = false;
+          if (error instanceof SiteError && (error.status === 401 || error.status === 403))
+            identify(undefined);
+        }
         throw error;
       })
       .finally(() => {
-        if (controller === request) checking = undefined;
+        if (checking?.request === request) checking = undefined;
       });
-    return checking;
+    return { request, promise, users: 0 };
+  }
+  // A mutation or an imperative read may share this check with a component that unmounts.
+  function me(signal?: AbortSignal): Promise<Me> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const check = (checking ??= checkVisitor());
+    check.users++;
+    if (!signal) return check.promise;
+    const cancel = () => {
+      if (--check.users === 0 && checking === check) {
+        checking = undefined;
+        check.request.abort();
+      }
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    return check.promise.finally(() => signal.removeEventListener("abort", cancel));
   }
   const focus = () => emit({ type: "connected" });
+  const restore = (event: Event) => {
+    if ("persisted" in event && event.persisted) focus();
+  };
   function watch(listener: (event: Change) => void) {
     listeners.add(listener);
     if (listeners.size === 1) {
       events.addEventListener?.("focus", focus);
-      events.addEventListener?.("pageshow", focus);
+      events.addEventListener?.("pageshow", restore);
       connect();
     }
     return () => {
       listeners.delete(listener);
       if (!listeners.size) {
         events.removeEventListener?.("focus", focus);
-        events.removeEventListener?.("pageshow", focus);
-        controller?.abort();
-        checking = undefined;
+        events.removeEventListener?.("pageshow", restore);
+        verified = false;
         connect();
       }
     };
@@ -240,7 +277,9 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     return {
       key,
       fetch: async (signal) => {
-        await me();
+        // While watched, focus, restoration and reconnect all start a fresh shared visitor check.
+        if (!verified || checking) await me(signal);
+        if (opening) await opening;
         signal?.throwIfAborted();
         const before = generation;
         try {

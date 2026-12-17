@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   affected,
+  SiteError,
   type Site,
   type SiteContract,
   type Read,
@@ -82,7 +83,10 @@ export function createHooks<C extends SiteContract>(site: Site<C>) {
                   if (!request.signal.aborted) notify({ data, error: null, loading: false });
                 },
                 (error) => {
-                  if (!request.signal.aborted) notify(failed(error));
+                  if (request.signal.aborted) return;
+                  // A failed refresh can be retried without throwing away a form or an existing snapshot.
+                  const keep = !(error instanceof SiteError) || error.status >= 500;
+                  notify({ ...failed(error), data: keep ? store.snapshot.data : undefined });
                 },
               );
             },
