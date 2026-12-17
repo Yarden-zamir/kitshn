@@ -67,7 +67,14 @@ import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { commit, spendApproval, recordApprovalGrants } from "./op.ts";
-import { recipeByCard, recipeByRepo, recipeByRepoId, saveRecipe, RECIPE_KIND } from "./recipes.ts";
+import {
+  checkRecipeSize,
+  recipeByCard,
+  recipeByRepo,
+  recipeByRepoId,
+  saveRecipe,
+  RECIPE_KIND,
+} from "./recipes.ts";
 import { cardRooms, defaultWires, resolveSuggest, wireGrant, writeRoom, writeWires } from "./suggest.ts";
 import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
@@ -451,8 +458,6 @@ export interface DeployPluginConfig {
   };
 }
 
-/** A stored recipe holds at most this much JSON. */
-const RECIPE_MAX_BYTES = 256 * 1024;
 const EnvSummary = Schema.Array(
   Schema.Struct({
     key: Schema.String,
@@ -1572,8 +1577,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         }),
         output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
         level: "control",
-        requires: (input) =>
-          Object.values(input.cards).map((cardId) => ({ ...cardTarget(cardId), level: "control" as const })),
+        requires: (input) => {
+          checkRecipeSize(input);
+          return [...new Set(Object.values(input.cards))].map((cardId) => ({
+            ...cardTarget(cardId),
+            level: "control" as const,
+          }));
+        },
         async run(context, input) {
           // A preview runs code of a pull request, so it never replaces what production declares.
           if (context.caller.preview)
@@ -1588,15 +1598,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "invalid",
               `The recipe has issues: ${issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
             );
-          if (new TextEncoder().encode(JSON.stringify(input)).byteLength > RECIPE_MAX_BYTES)
-            throw new PluginError("invalid", `A stored recipe holds at most ${RECIPE_MAX_BYTES} bytes.`);
-          const replaced = recipeByRepoId(sql, repoId) !== null;
-          saveRecipe(sql, repoId, repo, {
+          const stored = saveRecipe(storage, repoId, repo, {
             ...input,
             apps: withoutSubscriptions(input.apps),
             at: context.now,
           });
-          return { repoId, replaced };
+          return { repoId, replaced: stored.previous !== null };
         },
       }),
       recipe_read: callOp({

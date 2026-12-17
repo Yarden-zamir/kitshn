@@ -159,6 +159,7 @@ function workflow(name: string) {
     jobs: Record<
       string,
       {
+        concurrency?: { group: string; queue: string };
         permissions?: { contents: string };
         outputs?: Record<string, string>;
         steps: {
@@ -175,6 +176,10 @@ function workflow(name: string) {
 test("the reusable workflow forwards one app as one argument and rejects invalid selectors", () => {
   const reusable = workflow("kitshn-deploy");
   expect(reusable.on.workflow_call).toMatchObject({ inputs: { app: { type: "string", default: "*" } } });
+  expect(reusable.jobs.deploy!.concurrency).toEqual({
+    group: "kitshn-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}",
+    queue: "max",
+  });
   const step = reusable.jobs.deploy!.steps.find((step) => step.env?.APP)!;
   expect(step.env?.APP).toBe("${{ inputs.app }}");
   const invoke = (app: string) =>

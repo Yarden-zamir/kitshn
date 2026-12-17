@@ -148,6 +148,8 @@ export default defineApps({
 
 Set `app: field-notes` beside `server` under `with`. The workflow runs `kitshn deploy --app field-notes`. The CLI validates the whole recipe and deploys only that key. It skips even the apps in its `needs`. Use the same key for preview cleanup. Omit `app` to deploy all apps in dependency order. An empty or unknown key fails.
 
+Full and single-app deploys share a queue for each Git ref or pull request because they update the same subscriptions and recipe. GitHub allows up to 100 pending jobs per queue.
+
 Each app needs its own deployment authority. The stored recipe, including card mappings and metadata, must fit in 256 KiB.
 
 ### Deploy a Worker locally with approval
