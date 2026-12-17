@@ -71,6 +71,9 @@ it("nginx preserves wildcard Host and strips only the matched prefix", () => {
   expect(http).toContain("server_name ~^[a-z0-9-]+[.]example[.]test$;");
   expect(http).toContain("if ($http_host !~* ^api[.]example[.]test(:[0-9]+)?$) { return 404; }");
   expect(http).toContain("proxy_set_header Host $http_host;");
+  expect(http).toContain("map $http_upgrade $kitshn_connection_upgrade");
+  expect(http).toContain("proxy_set_header Upgrade $http_upgrade;");
+  expect(http).toContain("proxy_set_header Connection $kitshn_connection_upgrade;");
   expect(http).toContain("location = /v1 {");
   expect(http).toContain("location ^~ /v1/ {");
   expect(http).toContain("proxy_pass http://127.0.0.1:9000/;");

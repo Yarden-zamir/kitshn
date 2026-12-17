@@ -49,7 +49,12 @@ function nginxLocations(route: Web) {
       "    proxy_set_header Host $http_host;",
       "    proxy_set_header X-Forwarded-Proto $scheme;",
       "    proxy_set_header X-Forwarded-For $remote_addr;",
-      '    proxy_set_header Connection "";',
+      ...(route.streaming
+        ? [
+            "    proxy_set_header Upgrade $http_upgrade;",
+            "    proxy_set_header Connection $kitshn_connection_upgrade;",
+          ]
+        : ['    proxy_set_header Connection "";']),
       ...(route.streaming
         ? [
             "    proxy_buffering off;",
@@ -125,9 +130,13 @@ export const nginxRouting: LocalAdapter<"nginx"> = {
     if (config.provider !== "nginx") throw new Error("Expected nginx scope");
     validateGatewayClaims(config, claims);
     return {
-      http: listeners(config, claims)
-        .map((group) => nginxServer(config.bind, group))
-        .join("\n"),
+      http:
+        (claims.some((route) => route.kind === "http" && route.streaming)
+          ? `map $http_upgrade $kitshn_connection_upgrade { default upgrade; "" ""; }\n`
+          : "") +
+        listeners(config, claims)
+          .map((group) => nginxServer(config.bind, group))
+          .join("\n"),
       stream: claims
         .filter((route) => route.kind === "tcp")
         .sort((a, b) => a.port - b.port)
