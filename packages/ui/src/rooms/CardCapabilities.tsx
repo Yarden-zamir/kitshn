@@ -270,7 +270,7 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
   };
   const placeName = (id: string | null) => {
     const place = id && graph.cards.get(id as CardId);
-    return place ? cardFace(place).title : (id ?? "Unassigned");
+    return place ? cardFace(place).title : id ? "Place unknown" : "Unassigned";
   };
   const moves = allowed("card.set_place")
     ? moveTargets(card, graph).filter((place) => !placementProblem(placement, place.id))
@@ -336,7 +336,13 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                       {(workloadDriver(card) === "compose" || workloadDriver(card) === "site") && (
                         <div>
                           <dt>Last deployment</dt>
-                          <dd>{placement.lastDeploy ? placeName(placement.lastDeploy) : "Place unknown"}</dd>
+                          <dd>
+                            {!placement.deployed
+                              ? "No deployment recorded"
+                              : placement.lastDeploy
+                                ? placeName(placement.lastDeploy)
+                                : "Place unknown"}
+                          </dd>
                         </div>
                       )}
                     </dl>

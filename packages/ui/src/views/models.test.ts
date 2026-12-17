@@ -141,6 +141,17 @@ describe("recoveryOf", () => {
 });
 
 describe("releaseStanding", () => {
+  it.each([
+    ["pi", "placement"],
+    [null, "placement"],
+    ["studio", "active"],
+  ])("checks the reported place %s before claiming Active", (lastDeploy, kind) => {
+    const { graph } = demo();
+    const row = releaseRows(graph, [], {}, {}, { riffle: { busy: false, deployed: true, lastDeploy } }).find(
+      (r) => r.card.id === "riffle",
+    )!;
+    expect(releaseStanding({ ...row, drift: null }).kind).toBe(kind);
+  });
   it.each(SITE_RELEASE_STATES)("reports Site state %s independently of an old Compose deploy", (state) => {
     const { graph } = demo();
     const site = {

@@ -169,6 +169,17 @@ describe("card capabilities", () => {
     expect(within(section).queryByText("Change place")).toBeNull();
   });
 
+  it("distinguishes no deployment from a hidden deployment", () => {
+    const { section } = renderCard("handbook");
+    expect(section.textContent).toContain("Last deploymentNo deployment recorded");
+  });
+  it("never prints a hidden machine ID", () => {
+    const { section } = renderCard("riffle", {
+      placements: { riffle: { deployed: true, busy: false, lastDeploy: "private-machine" } },
+    });
+    expect(section.textContent).toContain("Last deploymentPlace unknown");
+    expect(section.textContent).not.toContain("private-machine");
+  });
   it("offers only the recorded machine for repair", async () => {
     const { section } = renderCard("riffle", {
       placements: { riffle: { deployed: true, busy: false, lastDeploy: "pi" } },
@@ -187,7 +198,11 @@ describe("card capabilities", () => {
   });
 
   it("keeps an Active Site where it runs", () => {
-    const { section } = renderCard("trek-site");
+    const { section } = renderCard("trek-site", {
+      placements: { "trek-site": { deployed: true, busy: false, lastDeploy: "pi" } },
+    });
+    expect(within(section).queryByText("Restore place")).toBeNull();
+    expect(section.textContent).toContain("Back up and remove the Active Site data");
     expect(within(section).queryByRole("button", { name: "Change place" })).toBeNull();
   });
 

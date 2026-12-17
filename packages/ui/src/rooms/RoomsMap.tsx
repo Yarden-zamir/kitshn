@@ -977,10 +977,22 @@ export function RoomsMap(props: RoomsMapProps) {
     [graph, spotlight, search],
   );
   const [checks, setChecks] = useState<ReadonlyMap<CardId, AppEnvCheck>>(NO_CHECKS);
-  const { recipeNeeds, cardHealth } = snapshot;
+  const { recipeNeeds, cardHealth, placements } = snapshot;
   const prepared = useMemo(
-    () => prepareLens({ graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity }),
-    [graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity],
+    () =>
+      prepareLens({
+        graph,
+        now,
+        lens,
+        overlays,
+        override,
+        recipeNeeds,
+        cardHealth,
+        placements,
+        checks,
+        activity,
+      }),
+    [graph, now, lens, overlays, override, recipeNeeds, cardHealth, placements, checks, activity],
   );
   /** What a hover changes the lens on: the ends of its edges and the cards they light, or the machines of Placement. */
   const hoverable = useMemo<ReadonlySet<EdgeEnd>>(() => {

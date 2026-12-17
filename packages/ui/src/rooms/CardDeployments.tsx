@@ -26,6 +26,7 @@ import {
 } from "./deployments.ts";
 import { cardFace, memberName } from "./face.ts";
 import { cardOpGate, type Gate, type GateOptions } from "./impact.ts";
+import { usePlacementWarning } from "./placement.ts";
 import { hasOutput } from "./jobs.ts";
 import "./deployments.css";
 
@@ -70,7 +71,8 @@ async function withPasskeyRetry(
 export function CardDeployments(props: CardDeploymentsProps) {
   const { card, graph, viewer, now, gateOptions, jobs, source, onOpen, onChanged } = props;
   const state = deployStateOf(card);
-  const rows = deploymentRows(jobs, state);
+  const warning = usePlacementWarning(card);
+  const rows = deploymentRows(jobs, warning ? null : state);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   /** The release that the viewer picked to roll back to, before the confirm. */
@@ -110,6 +112,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
   return (
     <section className="card-ops" aria-label="Deployments">
       <div className="label">Deployments</div>
+      {warning && <Tag tone="warning">{warning}</Tag>}
       <ul className="ops-list deploy-list">
         {rows.map(({ job, standing }) => (
           <DeploymentRow
@@ -143,7 +146,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
         </p>
       )}
       <Dialog
-        open={picked !== null}
+        open={!warning && picked !== null}
         onClose={() => setPicked(null)}
         heading={`Roll ${title} back?`}
         footer={

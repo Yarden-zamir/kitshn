@@ -308,7 +308,7 @@ describe("one machine view", () => {
         .map((item) => item.textContent),
     ).toEqual(["agents", "Deploy machines", "Docker", "Linux", "Machines"]);
     expect(within(sets).queryByRole("button")).toBeNull();
-    const cards = within(detail).getByRole("region", { name: "Cards on studio" });
+    const cards = within(detail).getByRole("region", { name: "Cards configured on studio" });
     expect(within(cards).getAllByRole("button").length).toBeGreaterThan(0);
     expect((within(detail).getByRole("button", { name: "Remove…" }) as HTMLButtonElement).disabled).toBe(
       true,
@@ -326,7 +326,7 @@ describe("one machine view", () => {
     expect(within(detail).getByRole("button", { name: "Reset key…" })).toBeTruthy();
     // The Access Matrix of the card stays under its machine view.
     expect(within(panel).getByRole("dialog", { name: "Access for studio" })).toBeTruthy();
-    const cards = within(detail).getByRole("region", { name: "Cards on studio" });
+    const cards = within(detail).getByRole("region", { name: "Cards configured on studio" });
     const [first] = within(cards).getAllByRole("button");
     if (!first) throw new Error("studio runs no card");
     const name = first.textContent ?? "";
