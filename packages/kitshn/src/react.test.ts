@@ -270,26 +270,35 @@ it("last hook cleanup leaves the identity check owned by direct reads and writes
 });
 
 it("waits for the socket before reading once, ignores ordinary pageshow, and refreshes on restore and reopen", async () => {
-  const { hooks, requests, visitor, emit } = fixture(false);
-  const me = renderHook(() => hooks.useMe());
-  await waitFor(() => expect(me.result.current.data).toBeDefined());
-  renderHook(() => hooks.useCollection("notes"));
-  const show = (persisted: boolean) =>
-    (globalThis as unknown as EventTarget).dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
-  await act(async () => {
-    show(false);
-  });
-  await act(async () => emit({ type: "connected" }));
-  expect(requests).toHaveLength(1);
-  expect(visitor).toHaveBeenCalledOnce();
-  await act(async () => {
-    show(true);
-  });
-  expect(requests).toHaveLength(2);
-  expect(visitor).toHaveBeenCalledTimes(2);
-  await act(async () => emit({ type: "connected" }));
-  expect(requests).toHaveLength(3);
-  expect(visitor).toHaveBeenCalledTimes(3);
+  vi.useFakeTimers();
+  try {
+    const { hooks, requests, visitor, emit } = fixture(false);
+    const me = renderHook(() => hooks.useMe());
+    await act(async () => {});
+    expect(me.result.current.data).toBeDefined();
+    renderHook(() => hooks.useCollection("notes"));
+    const show = (persisted: boolean) =>
+      (globalThis as unknown as EventTarget).dispatchEvent(
+        Object.assign(new Event("pageshow"), { persisted }),
+      );
+    await act(async () => {
+      show(false);
+    });
+    expect(requests).toHaveLength(0);
+    await act(async () => emit({ type: "connected" }));
+    expect(requests).toHaveLength(1);
+    expect(visitor).toHaveBeenCalledOnce();
+    await act(async () => {
+      show(true);
+    });
+    expect(requests).toHaveLength(2);
+    expect(visitor).toHaveBeenCalledTimes(2);
+    await act(async () => emit({ type: "connected" }));
+    expect(requests).toHaveLength(3);
+    expect(visitor).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("uses one focus refresh path in TanStack", () => {
@@ -428,3 +437,67 @@ it.each(["redirect", "login", "invalid JSON", "missing visitor"])(
     expect(close.mock.calls.length).toBeGreaterThan(before);
   },
 );
+
+it.each(["focus", "pageshow", "connected"])(
+  "replaces a pre-%s check before releasing a pending write",
+  async (event) => {
+    const { site, emit, visitor, send, switchUser } = fixture();
+    const stop = site.watch(() => {});
+    try {
+      await site.me();
+      const old = Promise.withResolvers<Response>();
+      visitor.mockReturnValueOnce(old.promise);
+      const result = site.hook("send", {}).catch((error: unknown) => error);
+      switchUser();
+      if (event === "connected") emit({ type: "connected" });
+      else
+        (globalThis as unknown as EventTarget).dispatchEvent(
+          Object.assign(new Event(event), { persisted: true }),
+        );
+      old.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+      expect(await result).toMatchObject({ message: expect.stringContaining("before sending") });
+      expect(send).not.toHaveBeenCalled();
+      expect(visitor.mock.calls[1]![0].aborted).toBe(true);
+      expect(visitor).toHaveBeenCalledTimes(3);
+    } finally {
+      stop();
+    }
+  },
+);
+
+it("keeps a pending write until the replacement check confirms the same visitor", async () => {
+  const { site, emit, visitor, send } = fixture();
+  const stop = site.watch(() => {});
+  try {
+    await site.me();
+    const old = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
+    visitor.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+    const result = site.hook("send", {});
+    emit({ type: "connected" });
+    old.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+    await act(async () => {});
+    expect(send).not.toHaveBeenCalled();
+    fresh.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+    await expect(result).resolves.toMatchObject({ status: "delivered" });
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+  }
+});
+
+it("times out a stalled visitor check and allows a fresh check", async () => {
+  vi.useFakeTimers();
+  try {
+    const { site, visitor, send } = fixture();
+    visitor.mockReturnValueOnce(new Promise(() => {}));
+    const result = site.hook("send", {}).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(visitor.mock.calls[0]![0].aborted).toBe(true);
+    expect(await result).toMatchObject({ name: "TimeoutError" });
+    expect(send).not.toHaveBeenCalled();
+    await expect(site.me()).resolves.toMatchObject({ principalId: "alice" });
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -177,7 +177,10 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
   const events = globalThis as unknown as EventTarget;
   const emit = (event: Change) => {
     // Even if only inactive TanStack entries or mutation results remain, verify the account on return.
-    if (event.type === "connected") void me().catch(() => {});
+    if (event.type === "connected") {
+      checking?.refresh();
+      void me().catch(() => {});
+    }
     for (const listener of listeners) listener(event);
   };
   // undefined before the first check, null after an identity loss. A subsequent login needs a new socket.
@@ -231,28 +234,44 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
   }
   let checking: ReturnType<typeof checkVisitor> | undefined;
   function checkVisitor() {
-    const request = new AbortController();
-    const promise = read<Me>("me", request.signal)
-      .then((value) => {
-        request.signal.throwIfAborted();
+    // Keep one promise for every consumer, but replace the network request on return.
+    // A late reply from the previous account cannot release a pending write.
+    const answer = Promise.withResolvers<Me>();
+    let request: AbortController | undefined;
+    function cancel(reason?: DOMException) {
+      request?.abort(reason);
+      answer.reject(request?.signal.reason);
+    }
+    async function refresh() {
+      request?.abort();
+      request = new AbortController();
+      const { signal } = request;
+      try {
+        const value = await read<Me>("me", signal);
+        if (signal.aborted) return;
         if (typeof value?.signedIn !== "boolean") throw visitorLost();
         verified = listeners.size > 0;
         identify(
           JSON.stringify([value.principalId, value.leafId, value.signedIn, value.level, value.passkey]),
         );
-        return value;
-      })
-      .catch((error) => {
-        if (!request.signal.aborted) {
-          verified = false;
-          if (error instanceof SiteError && error.status < 500) identify(null);
-        }
-        throw error;
-      })
-      .finally(() => {
-        if (checking?.request === request) checking = undefined;
-      });
-    return { request, promise, users: 0 };
+        answer.resolve(value);
+      } catch (error) {
+        if (signal.aborted) return;
+        verified = false;
+        if (error instanceof SiteError && error.status < 500) identify(null);
+        answer.reject(error);
+      }
+    }
+    const timer = setTimeout(() => {
+      verified = false;
+      cancel(new DOMException("Checking the Site visitor timed out.", "TimeoutError"));
+    }, 10_000);
+    const promise = answer.promise.finally(() => {
+      clearTimeout(timer);
+      if (checking?.promise === promise) checking = undefined;
+    });
+    void refresh();
+    return { cancel, refresh, promise, users: 0 };
   }
   // A mutation or an imperative read may share this check with a component that unmounts.
   function me(signal?: AbortSignal): Promise<Me> {
@@ -263,7 +282,7 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     const cancel = () => {
       if (--check.users === 0 && checking === check) {
         checking = undefined;
-        check.request.abort();
+        check.cancel();
       }
     };
     signal.addEventListener("abort", cancel, { once: true });
