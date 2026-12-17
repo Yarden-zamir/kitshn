@@ -16,6 +16,10 @@ Where kitshn sets the two variables (K-822):
 - A Compose app gets both in every service, with no line in the Compose file. This is true for an app with images only and for an app that kitshn builds from source. A value that a service sets itself wins.
 - kitshn reads the values when the deploy starts. When the Access application of the card does not exist yet, that deploy gets neither value. Deploy again to get them.
 
+## Know that a call came from your Site's hook
+
+When an Active Site hook may call the card, kitshn also sets `KITSHN_HOOK_CLIENT_ID`, the Access client ID of the card's hook token (`kitshn hook <cardId>`), in the same places as the two variables above. A request whose verified token has `common_name` equal to that value came from one of your Sites. The Site puts the visitor in the `kitshn` envelope of the body. A client ID is no secret. When no hook calls the card any more, or kitshn is paused, the next deploy leaves the variable out, so the receiver refuses hook calls again.
+
 A tag changes when kitshn makes the Access application again. A running app gets the new tag only with its next deploy.
 
 A card that the built-in Member `everyone` views (a full-level `view` Wire of `everyone` on the card or a Room above it) compiles to an Access Bypass policy, and Access sends no JWT for Bypass. On such a site, do not require the token. Treat a request without a token as a visitor with no identity.

@@ -92,6 +92,7 @@ export function workerMetadata(
   const access = {
     KITSHN_ACCESS_TEAM_DOMAIN: input.access.teamDomain,
     KITSHN_ACCESS_AUDIENCES: input.access.audiences.join(","),
+    ...(input.access.hookClientId === undefined ? {} : { KITSHN_HOOK_CLIENT_ID: input.access.hookClientId }),
   };
   for (const [name, text] of Object.entries(access))
     if (!names.includes(name) && !(name in input.secrets)) bindings.push({ type: "plain_text", name, text });

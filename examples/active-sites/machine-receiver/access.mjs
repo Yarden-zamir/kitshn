@@ -7,7 +7,7 @@ export function serviceVerifier(env, fetchKeys = fetch) {
   const domain = env.KITSHN_ACCESS_TEAM_DOMAIN;
   const issuer = `https://${domain}`;
   const audiences = env.KITSHN_ACCESS_AUDIENCES?.split(",").filter(Boolean);
-  const client = env.RECEIVER_HOOK_CLIENT_ID;
+  const client = env.KITSHN_HOOK_CLIENT_ID;
   let keys;
   let refreshAt = 0;
 

@@ -130,6 +130,11 @@ export interface AppAccess {
   readonly teamDomain: string;
   /** The AUD tags of kitshn's Access applications on the addresses of the card. */
   readonly audiences: ReadonlyArray<string>;
+  /**
+   * K-414: the Access client id of the hook token that kitshn's Sites use to call this card, while a hook may call it.
+   * A client id is no secret. A receiver compares it with `common_name` of a verified service token.
+   */
+  readonly hookClientId?: string;
 }
 
 /** K-1702: the private half of a machine key, as the daemon keeps it in `machine.key`. */

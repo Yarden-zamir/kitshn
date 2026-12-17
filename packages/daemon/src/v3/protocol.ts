@@ -293,6 +293,8 @@ export const CardAccess = Schema.Struct({
       passkeyBefore: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
   ),
+  /** K-414: the client id of the hook token of the card while a hook may call it (`KITSHN_HOOK_CLIENT_ID`). */
+  hookClientId: Schema.optionalKey(Text),
 });
 export type CardAccess = typeof CardAccess.Type;
 

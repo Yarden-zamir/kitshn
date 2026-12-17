@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
 import { claimSitePurge } from "../src/v3/kernel/site-retention.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
@@ -775,6 +776,36 @@ describe("an Active Site hook", () => {
       status: 200,
       body: { status: "delivered", upstreamStatus: 200, body: prefix, truncated: true },
     });
+  });
+
+  it("gives a hook target its token client id only while a hook may call it (KITSHN_HOOK_CLIENT_ID)", async () => {
+    await hookToken("app-client");
+    await appCard("app-client");
+    await board("hook-client", { hooks: { submit: toApp("app-client") as never } });
+    type Kernel = {
+      ensureHookTokens(graph: unknown, now: number): Promise<Map<string, string>>;
+      hookClientIds(graph: unknown, now: number): Map<string, string>;
+    };
+    const clientIds = () =>
+      runInDurableObject(kernel(), async (instance, state) => {
+        const kitshn = instance as unknown as Kernel;
+        const graph = loadGraph(state.storage.sql);
+        await kitshn.ensureHookTokens(graph, Date.now());
+        return Object.fromEntries(kitshn.hookClientIds(graph, Date.now()));
+      });
+    expect(await clientIds()).toMatchObject({ "app-client": tokenOf("app-client").clientId });
+    // The client id is no secret: it sits in `meta`, never next to the client secret.
+    const meta = await runInDurableObject(kernel(), (_, state) =>
+      state.storage.sql
+        .exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", "site-hook-client:app-client")
+        .toArray(),
+    );
+    expect(meta).toEqual([{ value: tokenOf("app-client").clientId }]);
+    expect(JSON.stringify(meta)).not.toContain(tokenOf("app-client").clientSecret);
+    // A paused kitshn calls no hook, so no receiver keeps trusting the token.
+    await setPause("pause");
+    expect(await clientIds()).not.toHaveProperty("app-client");
+    await setPause("off");
   });
 
   it("sends a private card only its own hook token, at its current address, and writes nothing", async () => {

@@ -66,7 +66,7 @@ const reference = randomUUID(),
   delivery = randomUUID();
 const options = {
   cwd: import.meta.dirname,
-  env: { ...process.env, KITSHN_SOCKET_DIR: "/unused", RECEIVER_HOOK_CLIENT_ID: "" },
+  env: { ...process.env, KITSHN_SOCKET_DIR: "/unused", KITSHN_HOOK_CLIENT_ID: "" },
   encoding: "utf8",
   timeout: 180000,
 };

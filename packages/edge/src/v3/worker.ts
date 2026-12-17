@@ -302,7 +302,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                     .map((row) => row.aud),
                 ),
               ].sort();
-              return { teamDomain: env.ACCESS_TEAM_DOMAIN, audiences };
+              const hookClientId = this.hookClientId(cardId);
+              return {
+                teamDomain: env.ACCESS_TEAM_DOMAIN,
+                audiences,
+                ...(hookClientId === null ? {} : { hookClientId }),
+              };
             },
             validateHostnames: (cardId, hostnames, claimant) =>
               this.validateDeployHostnames(cardId, hostnames, claimant),

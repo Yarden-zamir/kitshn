@@ -201,7 +201,7 @@ test("only a signed, current Access assertion for this hook client and audience 
   const env = {
     KITSHN_ACCESS_TEAM_DOMAIN: "team.invalid",
     KITSHN_ACCESS_AUDIENCES: "one,two",
-    RECEIVER_HOOK_CLIENT_ID: "hook",
+    KITSHN_HOOK_CLIENT_ID: "hook",
   };
   const check = serviceVerifier(env, async (url) => {
     assert.equal(url, "https://team.invalid/cdn-cgi/access/certs");
