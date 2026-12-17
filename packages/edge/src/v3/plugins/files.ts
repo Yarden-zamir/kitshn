@@ -33,7 +33,7 @@ export interface Bucket {
     options: { readonly sha256?: string; readonly httpMetadata: { readonly contentType: string } },
   ): Promise<{ readonly size: number; readonly checksums?: Pick<R2Checksums, "sha256"> } | null>;
   delete(keys: string | string[]): Promise<void>;
-  list(options: { readonly prefix: string; readonly cursor?: string }): Promise<{
+  list(options: { readonly prefix: string; readonly limit?: number; readonly cursor?: string }): Promise<{
     readonly objects: readonly { readonly key: string }[];
     readonly truncated: boolean;
     readonly cursor?: string;
@@ -93,7 +93,38 @@ export async function deletePrefix(
     await bucket.delete(keys.slice(start, start + DELETE_BATCH));
 }
 
+/** A prefix listing is valid only if no mutable publication overlapped it. */
+export class SitePublications {
+  private readonly writing = new Map<CardId, number>();
+  private readonly versions = new Map<CardId, number>();
+
+  async publish<T>(id: CardId, write: () => Promise<T>) {
+    const version = (this.versions.get(id) ?? 0) + 1;
+    this.versions.set(id, version);
+    this.writing.set(id, (this.writing.get(id) ?? 0) + 1);
+    try {
+      return await write();
+    } finally {
+      const remaining = this.writing.get(id)! - 1;
+      if (remaining) this.writing.set(id, remaining);
+      else this.writing.delete(id);
+    }
+  }
+
+  async check(bucket: Pick<Bucket, "list"> | null, id: CardId) {
+    const version = this.versions.get(id);
+    if (!bucket || this.writing.has(id)) return () => false;
+    try {
+      const page = await bucket.list({ prefix: cardPrefix(id), limit: 1 });
+      return () => !page.truncated && page.objects.length === 0 && version === this.versions.get(id);
+    } catch {
+      return () => false;
+    }
+  }
+}
+
 export interface FilesConfig {
+  readonly publications?: SitePublications;
   readonly library?: (id: CardId) => ReturnType<typeof libraryUpload>;
   readonly bucket: Bucket;
   readonly cards: CardReader;
@@ -263,7 +294,11 @@ export function filesPlugin(config: FilesConfig): Plugin {
           const library = file === undefined ? null : config.library?.(input.cardId);
           const options = { httpMetadata: { contentType: input.contentType } };
           if (!library) {
-            await bucket.put(key, context.body, options);
+            const body = context.body;
+            const write = () => bucket.put(key, body, options);
+            if (file === undefined && config.publications)
+              await config.publications.publish(input.cardId, write);
+            else await write();
             return address ? { key, address } : { key };
           }
           if (file !== library.fileName)

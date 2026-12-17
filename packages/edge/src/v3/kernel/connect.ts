@@ -6,6 +6,7 @@
 //    and one `update` job to the release of this Worker, so no machine is stranded (K-627, K-724).
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
+import { teardownProblem } from "./workload-placement.ts";
 import { RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
   LEASE_MS,
@@ -1804,6 +1805,10 @@ export class ConnectBridge {
             ...base,
             output: Schema.Unknown,
             run: async (context) => {
+              if (name === "compose.remove") {
+                const problem = teardownProblem(this.ctx.storage.sql, cardId, placeId);
+                if (problem) throw new PluginError("refused", problem);
+              }
               if (RELEASE_CALLS.has(name))
                 throw new PluginError("refused", "Only a Site release dispatches this operation.");
               if (configIssues.length > 0)

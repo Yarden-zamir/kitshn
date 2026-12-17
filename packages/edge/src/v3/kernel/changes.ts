@@ -101,6 +101,13 @@ const RowPatch = Schema.Union([
 const Patch = Schema.Array(RowPatch);
 
 export type RowPatch = typeof RowPatch.Type;
+
+export function undoMoves(patch: readonly RowPatch[]) {
+  const moves: [string, string | null][] = [];
+  for (const entry of patch)
+    if (entry.table === "cards" && entry.before) moves.push([entry.id, entry.before.placeId]);
+  return moves;
+}
 export type MemberState = typeof MemberState.Type;
 export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabilities" }>;
 

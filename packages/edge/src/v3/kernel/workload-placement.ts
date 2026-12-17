@@ -1,4 +1,11 @@
-import { placementProblem, siteFile, workloadDriver, type CardId, type Placement } from "@kitshn/core/client";
+import {
+  PLACE_EDGE_ID,
+  placementProblem,
+  siteFile,
+  workloadDriver,
+  type CardId,
+  type Placement,
+} from "@kitshn/core/client";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
@@ -6,40 +13,66 @@ import { readFingerprint } from "./drift.ts";
 
 // Jobs expire after 30 days. Keep the successful machine separately from editable workload config.
 const DEPLOY_PLACE = "deploy-place";
+
+/** A successful remove on a different machine says nothing about the deployed release. */
+export function teardownProblem(sql: SqlStorage, id: string, place: string | null, completing?: string) {
+  const card = store.getCard(sql, id);
+  if (!card || workloadDriver(card) !== "compose") return null;
+  const evidence = placements(sql, [card], completing).get(id);
+  if (evidence?.deployed && !evidence.lastDeploy)
+    return "Kitshn cannot verify which machine holds this deployment. Check the release on the machine before removing it.";
+  if (evidence?.deployed && (!place || evidence.lastDeploy !== place))
+    return "Cannot verify a Compose deployment on this machine. Restore the recorded place before removing it.";
+  return null;
+}
+
 export function recordDeployment(sql: SqlStorage, job: store.Job) {
   if (!job.cardId || job.state !== "succeeded" || job.summary === "site.deploy_bundle") return;
   if (job.kind !== "deploy" && job.kind !== "rollback" && job.kind !== "teardown") return;
   const card = store.getCard(sql, job.cardId);
   if (!card || workloadDriver(card) !== "compose") return;
-  if (job.kind === "teardown") store.deletePluginKv(sql, DEPLOY_PLACE, job.cardId);
-  else if (job.placeId)
+  if (job.kind === "teardown") {
+    if (teardownProblem(sql, job.cardId, job.placeId, job.id)) return false;
+    store.deletePluginKv(sql, DEPLOY_PLACE, job.cardId);
+  } else if (job.placeId)
     store.putPluginKv(sql, DEPLOY_PLACE, job.cardId, new TextEncoder().encode(job.placeId).buffer);
 }
 
 type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;
 
 /** Read recent jobs once per snapshot, including deploys from before durable placement records. */
-export function placements(sql: SqlStorage, cards: readonly WorkloadCard[]): Map<string, Placement> {
+export function placements(
+  sql: SqlStorage,
+  cards: readonly WorkloadCard[],
+  excludeJob?: string,
+): Map<string, Placement> {
   const results = new Map<string, Placement>();
   const busy = new Set<string>();
   const latest = new Map<string, string | null>();
   if (cards.some((card) => workloadDriver(card) === "compose")) {
-    for (const job of sql.exec<{ card_id: string; place_id: string | null; kind: string; state: string }>(
-      `SELECT card_id,place_id,kind,state FROM jobs WHERE kind IN ('deploy','rollback','teardown')
+    for (const job of sql.exec<{
+      id: string;
+      card_id: string;
+      place_id: string | null;
+      kind: string;
+      state: string;
+    }>(
+      `SELECT id,card_id,place_id,kind,state FROM jobs WHERE kind IN ('deploy','rollback','teardown')
        AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL
-       AND state IN ('running','queued','succeeded') ORDER BY COALESCE(ended_at,created_at) DESC,id DESC`,
+       AND state IN ('running','queued','succeeded') ORDER BY COALESCE(ended_at,created_at) ASC,rowid ASC`,
     )) {
+      if (job.id === excludeJob) continue;
       if (job.state !== "succeeded") busy.add(job.card_id);
-      else if (!latest.has(job.card_id))
-        latest.set(job.card_id, job.kind === "teardown" ? null : job.place_id);
+      else if (job.kind !== "teardown") latest.set(job.card_id, job.place_id);
+      else if (job.place_id && latest.get(job.card_id) === job.place_id) latest.delete(job.card_id);
     }
   }
   for (const card of cards) {
     const driver = workloadDriver(card);
     const id = card.id;
     if (driver === "compose") {
-      const saved = latest.has(id) ? null : store.getPluginKv(sql, DEPLOY_PLACE, id);
-      const lastDeploy = latest.get(id) ?? (saved ? new TextDecoder().decode(saved) : null);
+      const saved = store.getPluginKv(sql, DEPLOY_PLACE, id);
+      const lastDeploy = saved ? new TextDecoder().decode(saved) : (latest.get(id) ?? null);
       const config = card.capabilities.workload?.config;
       const deployed =
         lastDeploy !== null ||
@@ -51,7 +84,7 @@ export function placements(sql: SqlStorage, cards: readonly WorkloadCard[]): Map
       const rows = sql
         .exec<{ current: number; state: string; place: string | null }>(
           `SELECT current,state,CASE WHEN json_valid(plan) THEN json_extract(plan,'$.placeId') END AS place
-        FROM site_releases WHERE card_id=? AND (current=1 OR state IN ('staging','activating'))
+        FROM site_releases WHERE card_id=? AND (current=1 OR state='activating')
         AND (current=1 OR NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL)`,
           id,
         )
@@ -75,10 +108,42 @@ export function placements(sql: SqlStorage, cards: readonly WorkloadCard[]): Map
   return results;
 }
 
+export type CheckSiteFiles = (id: CardId) => Promise<() => boolean>;
+
+// Legacy files.publish Sites have no SQLite inventory. List before the rule and
+// validate the result after authorization, in the same turn as the place write.
+export async function checkSiteMoves(
+  sql: SqlStorage,
+  check: CheckSiteFiles | undefined,
+  moves: readonly [string, string | null][],
+) {
+  const checks = await Promise.all(
+    moves.map(async ([id, target]) => {
+      const needsCheck = () => {
+        if (target === PLACE_EDGE_ID) return false;
+        const card = store.getCard(sql, id);
+        return (
+          card?.placeId === PLACE_EDGE_ID &&
+          workloadDriver(card) === "site" &&
+          siteFile(card) === null &&
+          !card.capabilities.data &&
+          !sql.exec("SELECT 1 FROM site_releases WHERE card_id=? AND current=1", id).toArray().length
+        );
+      };
+      const empty = needsCheck() ? await check?.(id as CardId) : null;
+      return () => !needsCheck() || empty?.();
+    }),
+  );
+  return () =>
+    checks.every((valid) => valid())
+      ? null
+      : "Changing place cannot transfer published Site files. Verify that the edge folder is empty before changing place.";
+}
+
 export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string | null) {
   if (card.placeId === target) return null;
   if (card.capabilities.data)
-    return "Copy out the Active Site data with site.export on the edge or a machine backup and remove the data before changing place.";
+    return "An Active Site cannot change or restore place. Back up its data with site.export on the edge or a machine backup.";
   const placement = placements(sql, [card]).get(card.id);
   return placement ? placementProblem(placement, target) : null;
 }

@@ -10,6 +10,7 @@ import {
   type MemberId,
   type RoomId,
 } from "@kitshn/core";
+import { checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { sqlList } from "../db/schema.ts";
@@ -44,6 +45,7 @@ import {
   rowKey,
   touchedLater,
   undoProblem,
+  undoMoves,
   type RowPatch,
   type StoredChange,
 } from "./changes.ts";
@@ -721,12 +723,13 @@ const undoBlocked = (problem: string | null) =>
  * the row, else the live row. Only rows of `rooms`, `cards`, `card_capabilities`, `wires` and `members` are ever in a
  * patch, never a value of a card, so never a secret.
  */
-export function changeDetail(
+export async function changeDetail(
   context: Pick<HistoryContext, "sql" | "graph"> & {
+    readonly checkSiteFiles?: CheckSiteFiles;
     readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
   },
   rawId: string,
-): Response {
+): Promise<Response> {
   const { sql, graph } = context;
   const id = Number(rawId);
   const [row] = Number.isSafeInteger(id)
@@ -763,6 +766,7 @@ export function changeDetail(
           : patch.some((entry) => entry.before === null && hasDependents(graph, entry))
             ? "Later changes depend on rows this change created."
             : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
+  const blocked = reason ?? (await checkSiteMoves(sql, context.checkSiteFiles, undoMoves(patch)))();
   const detail: ChangeDetail = {
     id: String(row.id),
     at: row.at,
@@ -771,8 +775,8 @@ export function changeDetail(
     summary: displaySummary(graph, row.summary, patch),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy,
-    undoable: reason === null,
-    undoBlockedReason: reason,
+    undoable: blocked === null,
+    undoBlockedReason: blocked,
     isLatestForRows: next.size === 0,
     entries,
   };
