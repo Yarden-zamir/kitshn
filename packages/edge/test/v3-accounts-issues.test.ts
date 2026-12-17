@@ -731,7 +731,7 @@ describe("the push of a new issue (K-1907)", () => {
         )
         .toArray();
       expect(rows.map((r) => r.capability)).toEqual(["accounts", "place"]);
-      // R2-13: rebuild must restore index and all card_capabilities triggers (3 place-edge + 3 graph guards).
+      // R2-13: rebuild must restore index and all card_capabilities triggers (3 place-edge + 3 graph guards + 2 route invalidations).
       const index = sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'card_capabilities_capability'",
@@ -743,7 +743,16 @@ describe("the push of a new issue (K-1907)", () => {
           "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'card_capabilities' ORDER BY name",
         )
         .toArray();
-      expect(triggers).toHaveLength(6);
+      expect(triggers.map((row) => row.name)).toEqual([
+        "card_capabilities_place_edge_delete",
+        "card_capabilities_place_edge_kind",
+        "card_capabilities_place_edge_kind_insert",
+        "graph_card_capabilities_DELETE",
+        "graph_card_capabilities_INSERT",
+        "graph_card_capabilities_UPDATE",
+        "routes_DELETE",
+        "routes_UPDATE",
+      ]);
     });
   });
 });

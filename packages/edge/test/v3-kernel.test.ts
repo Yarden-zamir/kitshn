@@ -7497,7 +7497,17 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
 
   it("takes only a recipe app key", async () => {
     const object = await seedDeploy();
-    for (const key of ["App", "-x", "a/b", "x".repeat(33)])
+    const input = { ...composeInput, key: "x".repeat(100) };
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.body.askId).toBeTruthy();
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
+    const created = await op(object, shop, "deploy.ensure_card", input);
+    expect(created.body.data).toMatchObject({ created: true, placeId: "m-a" });
+    expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({
+      cardId: created.body.data?.cardId,
+      created: false,
+    });
+    for (const key of ["App", "-x", "a/b", ""])
       expect(
         (await op(object, shop, "deploy.ensure_card", { ...composeInput, key })).body.error?.code,
         key,
