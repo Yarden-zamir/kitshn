@@ -128,6 +128,8 @@ export default defineApp(compose({ proxies: ["card-7f3a1b"] }));
 With a map, each alias also gets its own variable, `KITSHN_MESH_PROXY_<ALIAS>`:
 
 ```ts
+import { compose, defineApp } from "kitshn";
+
 export default defineApp(compose({ proxies: { anthropic: "card-7f3a1b", openai: "card-9c2d4e" } }));
 ```
 
