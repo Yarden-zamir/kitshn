@@ -18,6 +18,8 @@ export interface CallOpOptions {
   readonly interactive?: boolean;
   /** Passive refresh of a previously unlocked view. Never prompt when proof has expired. */
   readonly silent?: boolean;
+  /** Verify a plain login before interrupting a log reader on an opaque redirect. */
+  readonly checkSession?: boolean;
   readonly requestId?: string;
   /**
    * Why the caller asks, in their own words (`INTENT_HEADER`, URI-encoded). Only an Ask reads it; a call that runs
@@ -361,6 +363,7 @@ export async function fetchWithAuthRedirect(
   passkey = false,
   interactive = false,
   silent = false,
+  checkSession = false,
 ): Promise<Response> {
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
   const automatic = passkey && interactive && !silent && !init.keepalive;
@@ -369,12 +372,27 @@ export async function fetchWithAuthRedirect(
   const first = await fetch(url, requestInit);
   if (passkey) recordPasskey(isRedirectResponse(first) ? "missing" : "fresh");
   if (!isRedirectResponse(first)) return first;
-  if (silent) throw new OpTransportError(401, "Sign in again to continue.");
   if (prepared) throw new OpTransportError(401, "Passkey confirmation did not finish. Try again.");
-  await waitForLogin(passkey ? "passkey" : "session", requestInit.signal, automatic ? "auto" : "manual");
+  let signedIn = false;
+  if (checkSession && !passkey) {
+    // A manual redirect hides its destination. Only the verified admin handshake can confirm this login.
+    const probe = await fetch(`${AUTH_START_PATH}?popup=1`, {
+      credentials: "same-origin",
+      redirect: "manual",
+      cache: "no-store",
+      signal: requestInit.signal ?? null,
+    });
+    signedIn = probe.ok;
+    if (!signedIn && !isRedirectResponse(probe) && probe.status !== 401)
+      throw new OpTransportError(probe.status, "Could not check your login. Try again.");
+  }
+  if (!signedIn && silent) throw new OpTransportError(401, "Sign in again to continue.");
+  if (!signedIn)
+    await waitForLogin(passkey ? "passkey" : "session", requestInit.signal, automatic ? "auto" : "manual");
   const second = await fetch(url, requestInit);
   if (passkey) recordPasskey(isRedirectResponse(second) ? "missing" : "fresh");
   if (isRedirectResponse(second)) {
+    if (signedIn) throw new OpTransportError(502, "The request was redirected again. Try again.");
     throw new OpTransportError(
       401,
       passkey
@@ -430,6 +448,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opts.passkey === true,
     opts.interactive,
     opts.silent,
+    opts.checkSession,
   );
 
 /** Posts an op and checks the outer shape of its answer. */
