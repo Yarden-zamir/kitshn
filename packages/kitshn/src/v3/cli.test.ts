@@ -355,6 +355,28 @@ export const badMatch = subscribe({ on: "github.pushed", where: { match: { nope:
 });
 
 describe("kitshn apply", () => {
+  it("checks gateway approval before starting a service", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service } from "kitshn"; export default defineApps({ sync: service({card:"sync", command:["sync"], gateway:{gatewayId:"front",routes:[{kind:"tcp",port:9494}]}}) });',
+    });
+    const answer = (call: Recorded): Reply =>
+      call.path === "/op/state.read"
+        ? run({
+            places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
+            rooms: [],
+            cards: [{ id: "sync", name: "sync", placeId: "box", capabilities: {} }],
+            myAsks: [],
+            asksToAnswer: [],
+          })
+        : call.path === "/op/routes.configure"
+          ? ask("route-approval")
+          : run({});
+    expect(await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" })).toBe(EXIT.asked);
+    expect(op("routes.configure")?.input).toMatchObject({ cardId: "sync", gatewayId: "front" });
+    expect(op("service.apply")).toBeUndefined();
+  });
+
   it("puts a service and the Actions of a card on this machine, making the cards that are missing", async () => {
     files({
       "kitshn.recipe.ts": `import { defineApps, service, cardActions, action, site, secret } from "kitshn";

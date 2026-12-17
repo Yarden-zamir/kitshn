@@ -35,7 +35,7 @@ This example uses a dedicated nginx instance. Include `/run/kitshn-gw/http.conf`
 }
 ```
 
-Use actual Card and machine IDs. Each endpoint needs one mapping. For a local Site or Compose app with a daemon-managed default Unix socket, set `target` to `"local"`. Supply DNS and certificates separately. For HTTPS, add `https` to the scope with `port`, `certificate` and `key`. For Caddy, use provider `caddy`, omit TCP ports and mappings, import only `http.conf` and supply Caddy validation and reload commands for that Caddyfile. Commands run directly with a 15-second timeout each. A successful command exit cannot prove external reachability.
+Use actual Card and machine IDs. Each endpoint needs one mapping. For a local Site or Compose app with a daemon-managed default Unix socket, set `target` to `"local"`. For supervised services, map the service port with an explicit `{ "host": "127.0.0.1", "port": 3000 }` target on the same machine. Supply DNS and certificates separately. For HTTPS, add `https` to the scope with `port`, `certificate` and `key`. For Caddy, use provider `caddy`, omit TCP ports and mappings, import only `http.conf` and supply Caddy validation and reload commands for that Caddyfile. Commands run directly with a 15-second timeout each. A successful command exit cannot prove external reachability.
 
 Route changes close the previous sockets and active streams before validation. A missing or conflicting mapping closes the whole gateway. A failed validation or reload leaves forwarding closed until a successful policy refresh. The proxy must use only the generated sockets for these routes. Disable independent fallback upstreams and caches. Verify a request from the intended network after setup.
 

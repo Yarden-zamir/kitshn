@@ -380,9 +380,9 @@ export const kernelOps = {
       routes: Schema.Array(GatewayRouteInput),
       serveOffline: Schema.optionalKey(Schema.Boolean),
     }),
-    output: Changed,
+    output: Schema.Struct({ changeId: Schema.NullOr(ChangeId) }),
     description:
-      "Replace one LAN workload's routes on a joined LAN gateway. Send an empty list to remove them. Requires full control of both cards. Only public workloads can be served.",
+      "Replace one LAN workload's routes on a joined LAN gateway. Send an empty list to remove them. Changes require full control of both cards. Workload controllers can confirm unchanged routes without a new approval. Only public workloads can be served.",
     ask: {
       text: "replace all routes for {cardId} on gateway {gatewayId} with {routes}. Anyone can connect while the app is public.[ If disconnected, keep serving until public access expires, possibly indefinitely. Revocation must wait for reconnection.{serveOffline}]",
     },

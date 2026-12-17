@@ -2,7 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
-import { routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
+import { routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
@@ -818,6 +818,24 @@ async function run(
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
         ];
+  // Confirm an exact match without requesting gateway control. Never use this narrower
+  // requirement for a write, even after a retry or a change to the graph.
+  if (call.op === "routes.configure") {
+    const workload = [
+      { ...cardTarget(call.input.cardId), level: "control", op: null },
+    ] satisfies Requirement[];
+    if (
+      operationVerdict(graph, caller, { op: call.op, requirements: workload }, now).verdict === "run" &&
+      routesMatch(sql, graph, call.input)
+    ) {
+      const scoped = siteButtonRefusal(graph, caller, workload, now);
+      if (scoped !== null) throw scoped;
+      plugins.command?.requireExactAsk(undefined);
+      const data = { changeId: null };
+      plugins.command?.confirm(data);
+      return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
+    }
+  }
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)

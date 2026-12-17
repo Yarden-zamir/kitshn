@@ -507,6 +507,12 @@ async function deployComposeBundle(
  * straight through `/op`, with no GitHub run. Each app goes to the card that the recipe names, else to the
  * card of the machine whose name is the app key, which apply makes when there is none.
  */
+async function configureGateway(client: OpClient, io: CliIo, app: App, cardId: string, label: string) {
+  if (!app.gateway) return;
+  await callData(client, "routes.configure", { ...app.gateway, cardId });
+  io.out(`kitshn: ${label}gateway configuration accepted. Route availability is unconfirmed.`);
+}
+
 async function apply(
   target: remote.Remote,
   dir: string,
@@ -563,6 +569,7 @@ async function apply(
     const label = nameWithId(title, cardId);
     const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
+      await configureGateway(client, io, app, cardId, appLabel + ": ");
       const env = await appEnv(client, app, cardId, false, params);
       await deployService(
         target,
@@ -877,10 +884,7 @@ async function deployApp(
       : { cardId: ownCardId, pendingMove: null };
   const prodCardId = prod.cardId;
   // Refuse an unsupported or unauthorized gateway before sending source, secrets or starting the app.
-  if (!preview && app.gateway) {
-    await callData(client, "routes.configure", { ...app.gateway, cardId: prodCardId });
-    io.out(`kitshn: ${label}gateway configuration accepted. Route availability is unconfirmed.`);
-  }
+  if (!preview) await configureGateway(client, io, app, prodCardId, label);
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
   let environment = "prod";

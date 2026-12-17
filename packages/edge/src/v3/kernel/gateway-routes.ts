@@ -1,4 +1,5 @@
 import {
+  canonicalJson,
   cardTarget,
   decodeOpInput,
   effectiveAudience,
@@ -74,6 +75,18 @@ export function routeReview(sql: SqlStorage, graph: Graph, input: Configuration)
         : "Close routes when the gateway policy expires.",
     );
   return effects;
+}
+
+/** Only a stored binding at the current source can confirm a previous approval. */
+export function routesMatch(sql: SqlStorage, graph: Graph, input: Configuration) {
+  const source = routeSource(graph, input);
+  if (!source || !input.routes.length) return false;
+  const previous = readRoutes(sql, input.gatewayId).find((b) => b.cardId === input.cardId);
+  return (
+    previous?.placeId === source &&
+    Boolean(previous.serveOffline) === Boolean(input.serveOffline) &&
+    canonicalJson(previous.routes) === canonicalJson(input.routes)
+  );
 }
 
 export function writeRoutes(sql: SqlStorage, input: Configuration, placeId: CardId) {

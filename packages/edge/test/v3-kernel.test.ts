@@ -7159,7 +7159,14 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect((await op(object, "ana", "ask.answer", approve(ask))).body).toMatchObject({ ok: true });
     expect((await run("agent", { ...routesInput, serveOffline: false })).body.ok).toBe(false);
     expect((await run("agent")).body).toMatchObject({ ok: true });
+    const revision = await inDb(object, (sql) => store.getMeta(sql, "graph_revision"));
+    // The agent needs approval even for workload control. CI controls only the workload directly.
     expect((await run("agent")).body.ok).toBe(false);
+    expect((await run("ci")).body).toMatchObject({ ok: true, data: { changeId: null } });
+    expect(await inDb(object, (sql) => store.getMeta(sql, "graph_revision"))).toBe(revision);
+    expect((await run("ci", { ...routesInput, routes: [] })).body.ok).toBe(false);
+    expect((await run("ci", { ...routesInput, serveOffline: false })).body.ok).toBe(false);
+    expect((await run("ci", { ...routesInput, routes: [{ kind: "tcp", port: 4243 }] })).body.ok).toBe(false);
   });
 
   it("projects only public LAN routes through independent Wire expiry, Lockdown and withdrawal", async () => {
