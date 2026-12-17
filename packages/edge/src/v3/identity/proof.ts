@@ -1,0 +1,179 @@
+import { pending, take, type Attempt } from "./challenge.ts";
+import { ceremony, verifyNative, type BrowserVerifier, type NativeKey } from "./enrollment.ts";
+import { IdentityUnavailable, accessWindow, randomId, requireValid, type Sessions } from "./session.ts";
+
+type Method = "native" | "browser" | "access";
+export type Verification = Attempt & {
+  readonly methods: readonly Method[];
+  readonly maxAgeMs: number; // Zero requires one fresh assertion for this attempt.
+};
+export type Evidence =
+  | { method: "access"; token: string }
+  | { method: "native"; verifierSession: string; keyId: string; signature: string }
+  | {
+      method: "browser";
+      verifierSession: string;
+      keyId: string;
+      adapter: BrowserVerifier;
+      response: unknown;
+    };
+type Proof = {
+  id: string;
+  session: string;
+  attempt: string;
+  scope: string;
+  method: Method;
+  key_id: string | null;
+  digest: string | null;
+  issued: number;
+  expires: number;
+  reusable: number;
+  provider_issued: number | null;
+};
+function allowed(a: Verification, method: Method) {
+  requireValid(
+    a.methods.includes(method) &&
+      Number.isSafeInteger(a.maxAgeMs) &&
+      a.maxAgeMs >= 0 &&
+      (method !== "access" || a.maxAgeMs >= accessWindow),
+  );
+}
+
+// The authority selects adapters. An authenticated verifier may confirm another session of
+// the same leaf through the parent callback. Only that parent receives the private proof ID.
+export async function prove(
+  s: Sessions,
+  a: Verification,
+  nonce: string,
+  e: Evidence,
+  record: (proofId: string) => boolean,
+) {
+  allowed(a, e.method);
+  const purpose = e.method === "access" ? "access" : (`key:${e.keyId}` as const);
+  const { login } = pending(s, a, nonce, purpose);
+  let access: Awaited<ReturnType<Sessions["passkey"]>> | undefined;
+  let counter: number | undefined;
+  if (e.method === "access") {
+    access = await s.passkey(e.token, a.session);
+  } else {
+    const key = s.key(login, e.keyId);
+    requireValid(key.method === e.method);
+    if (e.method === "native") {
+      requireValid(!login.device || login.device === e.keyId);
+      await verifyNative(JSON.parse(key.material) as NativeKey, nonce, e.signature);
+    } else {
+      counter = await e.adapter.assert(ceremony(s, nonce), key.material, e.response);
+      requireValid(Number.isSafeInteger(counter) && counter >= 0);
+    }
+  }
+  s.store.transactionSync(() => {
+    const { row, login: current } = take(s, a, nonce, purpose);
+    if (access) s.checkPasskey(access, a.session);
+    if (e.method !== "access") {
+      const verifier = s.live(e.verifierSession);
+      requireValid(
+        verifier.member === current.member &&
+          verifier.authority === current.authority &&
+          (e.method === "browser" || verifier.device === e.keyId),
+      );
+      const key = s.key(current, e.keyId);
+      requireValid(
+        key.method === e.method && (!current.device || e.method === "browser" || current.device === e.keyId),
+      );
+      if (counter !== undefined && (counter || key.counter)) {
+        requireValid(counter > key.counter);
+        s.sql.exec("UPDATE verification_keys SET counter=? WHERE id=?", counter, e.keyId);
+      }
+    }
+    const id = randomId();
+    const expires = Math.min(
+      current.expires,
+      a.deadline,
+      access?.expires ?? (a.maxAgeMs === 0 ? row.expires : row.issued + a.maxAgeMs),
+    );
+    requireValid(expires > s.now());
+    s.sql.exec(
+      "INSERT INTO verification_proofs VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      id,
+      a.session,
+      a.attempt,
+      a.scope,
+      e.method,
+      e.method === "access" ? null : e.keyId,
+      access?.digest ?? null,
+      row.issued,
+      expires,
+      Number(a.maxAgeMs > 0),
+      access?.issued ?? null,
+    );
+    requireValid(record(id) === true);
+  });
+}
+
+export function checkProof(s: Sessions, a: Verification, id: string) {
+  const login = s.live(a.session);
+  const proof = s.sql.exec<Proof>("SELECT * FROM verification_proofs WHERE id=?", id).toArray()[0];
+  requireValid(
+    proof &&
+      proof.session === login.id &&
+      proof.scope === a.scope &&
+      proof.issued <= s.now() &&
+      proof.expires > s.now() &&
+      a.deadline > s.now(),
+  );
+  allowed(a, proof.method);
+  if (proof.method === "access") {
+    requireValid(
+      proof.digest &&
+        !s.signedOut(proof.digest) &&
+        proof.provider_issued &&
+        s.auth.passkeyPolicyConfirmed() &&
+        s.auth.person(login.email, proof.provider_issued)?.member === login.member,
+    );
+  } else {
+    requireValid(
+      proof.key_id &&
+        s.key(login, proof.key_id).method === proof.method &&
+        (proof.method === "browser" || !login.device || login.device === proof.key_id),
+    );
+  }
+  if (a.maxAgeMs === 0 || !proof.reusable) {
+    requireValid(!proof.reusable && proof.attempt === a.attempt);
+  } else requireValid(proof.issued + a.maxAgeMs > s.now());
+  return {
+    method: proof.method,
+    expires: Math.min(a.deadline, proof.expires, proof.reusable ? proof.issued + a.maxAgeMs : proof.expires),
+    reusable: !!proof.reusable,
+  };
+}
+
+// The request owner calls this inside its transaction after authenticating the originating
+// handle, rechecking the frozen request and reserving the effect. Rollback restores one-use evidence.
+export function consumeProof(s: Sessions, a: Verification, id: string) {
+  const checked = checkProof(s, a, id);
+  if (!checked.reusable) s.sql.exec("DELETE FROM verification_proofs WHERE id=?", id);
+}
+
+// Look up prior evidence internally. Never accept a client-provided proof ID.
+// Bound the search even when many expired or revoked records await the next sweep.
+export function reusableProof(s: Sessions, a: Verification) {
+  if (a.maxAgeMs === 0) return null;
+  s.live(a.session);
+  const candidates = s.sql
+    .exec<{ id: string }>(
+      `SELECT id FROM verification_proofs WHERE session=? AND scope=? AND reusable=1 AND expires>?
+     ORDER BY expires DESC LIMIT 16`,
+      a.session,
+      a.scope,
+      s.now(),
+    )
+    .toArray();
+  for (const { id } of candidates) {
+    try {
+      return { id, ...checkProof(s, a, id) };
+    } catch (error) {
+      if (!(error instanceof IdentityUnavailable)) throw error;
+    }
+  }
+  return null;
+}
