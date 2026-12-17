@@ -885,6 +885,12 @@ Use the original row revision on every retry. A fresh revision could apply the i
 
 **Op buttons.** `saved` records the request. `checking` means the kernel claimed it. An Ask can be `pending`, `denied`, `expired` or `approved`. Approval alone does not confirm dispatch. `started` indicates an operation started. Check again for `completed` or `failed`. Detached Jobs that start on approval report their own outcome. Lost confirmation can leave the last observed step or `unknown`. Check the target before starting a new action. Only the original signed-in caller can recover the button outcome. Queues and buttons require the edge because it owns delivery alarms, Asks and Jobs.
 
+Known limits of button recovery:
+
+- If the kernel stops after it claims a press and before it records an Ask or a start, the handle stays at `checking` until it expires. Treat a `checking` that lasts like `unknown`. Check the target before you press again with a new handle.
+- The R2 state export leaves out button receipts (`command_receipts`). After a restore from that export, an earlier handle reads `saved`, and submitting it again can run the op a second time. Check the target first.
+- When `site.configure` itself waits for an Ask and the approver grants a longer approval, which installs a Wire, the configuration fails at its final recheck with “Site authority changed during validation”. Run `site.configure` again. The new Wire now authorizes it without an Ask.
+
 #### Page through open tasks
 
 Use `rows.length` for the number on screen. To show the number of open tasks across all pages, request `includeTotal` on the first read.
