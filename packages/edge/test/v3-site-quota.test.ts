@@ -403,6 +403,30 @@ it("bounds compound index maintenance and uses the installed plan without changi
   });
 });
 
+it("answers repeated attachment polls without rescanning unchanged rows", async () => {
+  await runInDurableObject(env.SITE_DO!.getByName("attachment-polls"), (_, { storage }) => {
+    const { data, cost, clear } = measured(storage);
+    storage.sql.exec(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<1000)
+      INSERT INTO rows(collection,id,data_json,version,created_by,created_at,updated_at)
+      SELECT 'tasks',printf('%05d',i),json_object('n',i),1,'writer',i,i FROM c`);
+    expect(data.recordUpload(upload("file"))).toBe("ok");
+    clear();
+    expect(data.attachment("file")).toBe("unattached");
+    expect(cost().reads).toBeGreaterThan(1000);
+    clear();
+    for (let n = 0; n < 10; n++) expect(data.attachment("file")).toBe("unattached");
+    expect(cost().reads).toBeLessThan(20);
+    // Any write starts a new scan, so a new reference is never missed.
+    expect(
+      data.writeRow({ ...create("ref"), change: { kind: "create", id: "ref", data: { f: "/x/file" } } }).ok,
+    ).toBe(true);
+    expect(data.attachment("file")).toBe("attached");
+    expect(data.deleteUpload("file", "author", caller)).toEqual({ ok: false, reason: "attached" });
+    storage.sql.exec("DELETE FROM rows WHERE id='ref'");
+    expect(data.attachment("file")).toBe("unattached");
+  });
+});
+
 it("returns the same pages with and without a compound index across value types", async () => {
   await runInDurableObject(env.SITE_DO!.getByName("index-properties"), (_, { storage }) => {
     checkCompoundIndexes(measured(storage).data);

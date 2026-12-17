@@ -288,6 +288,8 @@ export class SiteData {
   readonly #windows = new Map<string, { start: number; ms: number; count: number }>();
   /** The fields whose expression index this instance made already, so a read costs no `CREATE INDEX`. */
   readonly #indexed = new Set<string>();
+  /** The last attachment answer of each polled upload, keyed by the connection's change count. */
+  readonly #attachments = new Map<string, { changes: number; answer: "attached" | "unattached" }>();
   #policy: ShapeChange | null = null;
 
   readonly sql: SiteSql;
@@ -306,6 +308,7 @@ export class SiteData {
   reset(): void {
     this.#windows.clear();
     this.#indexed.clear();
+    this.#attachments.clear();
     this.#policy = null;
     this.#open();
   }
@@ -964,8 +967,22 @@ export class SiteData {
     return result;
   }
 
+  /**
+   * A status poll scans every row once, then reuses the answer until this connection writes anything. The one
+   * connection of a Site is its only writer. Deletion and the trigger always scan again inside their transaction.
+   */
   attachment(id: string) {
     if (!this.getUpload(id)) return "removed";
+    const changes = this.sql.all<{ n: number }>("SELECT total_changes() n")[0]!.n;
+    const seen = this.#attachments.get(id);
+    if (seen?.changes === changes) return seen.answer;
+    const answer = this.#attachment(id);
+    if (this.#attachments.size >= 64) this.#attachments.clear();
+    this.#attachments.set(id, { changes, answer });
+    return answer;
+  }
+
+  #attachment(id: string) {
     // JSON is serialized by the writer. Conservatively protect IDs anywhere in nested data or URLs.
     return this.sql.all("SELECT 1 FROM rows WHERE id=? OR instr(data_json,?)>0 LIMIT 1", id, id).length
       ? "attached"
@@ -1013,7 +1030,7 @@ export class SiteData {
     if (!ruleAllows(rule, caller, upload.createdBy)) return { ok: false, reason: "refused" };
     let result: UploadDeleteResult = { ok: false, reason: "attached" };
     this.sql.transaction(() => {
-      if (this.attachment(id) !== "unattached") return;
+      if (this.#attachment(id) !== "unattached") return;
       const [pending] = this.sql.all<{ n: number }>("SELECT COUNT(*) n FROM site_receipts_uploads");
       if (pending!.n >= MAX_PENDING_UPLOADS) {
         result = { ok: false, reason: "full" };
