@@ -128,7 +128,7 @@ function Notes() {
 
 Use `{ live: false }` in `createSite` when the recipe omits live updates. The client reads from its own origin and loads `/_kitshn/sdk.js` there for writes and live events. The dynamic import targets Vite and needs no external module rule. With another bundler, check that it leaves the SDK URL for the browser to resolve at runtime. The Site checks every request against Wires, even when a button is visible.
 
-The typed client omits `upload`, `deleteUpload`, `notify` and the recovery helpers. For those calls, load the [plain browser SDK](#the-client-_kitshnsdkjs) from the Site host.
+Use `site.submitUpload()` and `site.cleanupUpload()` for recoverable uploads. Load the [plain browser SDK](#the-client-_kitshnsdkjs) for `upload`, `deleteUpload`, `notify`, debounced autosave and recoverable row creation.
 
 - Reads return `data`, `loading`, `error` and `refresh()`. Pass `page.data.cursor` to the next `useCollection` call through component state. A null cursor ends the list. Use `useRow(name, id)` for one row.
 - Use `useKv(key, "me")` for personal values, `useKv(key)` for shared keys, `useSiteState()` for the shared document and `usePresence()` for live visitors.

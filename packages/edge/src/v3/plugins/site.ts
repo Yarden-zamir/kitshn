@@ -318,7 +318,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       replay: callOp({
         description:
-          "Queue a delivered or failed hook call of an Active Site again with fresh attempts; it goes at once. Open pages see it live.",
+          "Retry a delivered, completed or failed Active Site hook immediately with fresh attempts. The caller and Site control see live updates.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           deliveryId: Schema.String.check(Schema.isMaxLength(64)),
@@ -334,7 +334,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           if (delivery === null)
             throw new PluginError(
               "not-found",
-              `${input.cardId} has no delivered or failed hook call ${input.deliveryId}.`,
+              `${input.cardId} has no delivered, completed or failed hook call ${input.deliveryId}.`,
             );
           return delivery;
         },

@@ -177,7 +177,7 @@ interface Sdk {
     payload: Json,
     handle: Handle<"hook">,
     opts?: { headers: Record<string, string> },
-  ): Promise<Extract<HookResult, { deliveryId: string }>>;
+  ): Promise<Extract<HookResult, { deliveryId: string }> & { saved: true }>;
   submitOp(name: string, input: JsonObject, handle: Handle<"op">): Promise<ButtonProgress>;
   watchRelease(offer: (offer: ReleaseOffer) => void, preserve: Preserve): ReleaseWatch;
   state(): Writer;

@@ -787,6 +787,8 @@ export async function typedRecovery() {
   api.submitHook("ping");
   // @ts-expect-error An op cannot reuse a patch handle.
   await site.submitOp("restart", { delay: 1 }, h);
+  const queued = await site.prepare("hook", "send");
+  (await site.submitHook("send", "hello", queued)).saved satisfies true;
   const op = await site.prepare("op", "restart");
   const result = await site.submitOp("restart", { delay: 1 }, op);
   if (result.status === "pending") result.url satisfies string;

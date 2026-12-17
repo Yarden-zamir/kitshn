@@ -219,7 +219,7 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
         found === undefined ||
         (found.status !== "delivered" && found.status !== "completed" && found.status !== "failed")
       )
-        throw new PluginOpRefused(`${cardId} has no delivered or failed hook call ${deliveryId}.`);
+        throw new PluginOpRefused(`${cardId} has no delivered, completed or failed hook call ${deliveryId}.`);
       const next: HookDelivery = {
         ...found,
         status: "queued",

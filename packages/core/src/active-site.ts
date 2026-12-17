@@ -1972,7 +1972,7 @@ export interface ActiveSiteBackend {
     readonly limit: number;
   }): Promise<readonly HookDelivery[]>;
   /**
-   * Queues a delivered or failed call again with fresh attempts; null when no such call or it is still pending,
+   * Queues a delivered, completed or failed call again with fresh attempts; null when no such call or it is still pending,
    * `full` when the queue holds its maximum.
    */
   replay(id: string): Promise<HookDelivery | null | "full">;

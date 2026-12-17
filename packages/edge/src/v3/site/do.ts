@@ -514,7 +514,7 @@ export class SiteDO extends DurableObject {
       .map(deliveryOf);
   }
 
-  /** RPC: a delivered or failed call goes back in the queue with fresh attempts, due now; null when it cannot. */
+  /** RPC: a delivered, completed or failed call goes back in the queue with fresh attempts, due now; null when it cannot. */
   async replay(id: string): Promise<HookDelivery | null | "full"> {
     const row = this.row(id);
     if (row === null || this.inflight.has(id) || (row.status !== "delivered" && row.status !== "failed"))
