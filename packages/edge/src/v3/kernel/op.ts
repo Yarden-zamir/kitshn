@@ -216,6 +216,7 @@ export interface Caller {
   readonly plugin: PluginCaller | null;
   /** An op button of an Active Site (`/_kitshn/op/<name>`): the call may reach only this card (`siteButtonRefusal`). */
   readonly siteButton?: SiteButtonScope;
+  readonly siteAction?: { action: import("./site-actions.ts").SiteAction; approval: string | null };
   /**
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
@@ -1252,6 +1253,8 @@ export function gate(
   const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
+    if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval changed.");
+    caller.siteAction?.action.started();
     return { kind: "run", approval: null };
   }
   call.beforeAsk?.();
@@ -1270,8 +1273,12 @@ export function gate(
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
   if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire)) {
     command?.requireExactAsk(approval.id);
+    if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
+      throw new OpFailure("refused", "The button approval changed.");
+    caller.siteAction?.action.started(approval.id);
     return { kind: "run", approval };
   }
+  if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval is no longer valid.");
   if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
   if (anonymous && retry) {
     const pending = store.findPendingAsk(
@@ -1883,7 +1890,10 @@ export function createAsk(
       },
       now,
     );
-    if (result.kind !== "capped") ask.onAsk?.(result.ask.id);
+    if (result.kind !== "capped") {
+      ask.onAsk?.(result.ask.id);
+      caller.siteAction?.action.asked(result.ask.id);
+    }
     const recovery = result.kind !== "capped" && command?.associate(result.ask.id);
     return { created: result, recovery };
   });

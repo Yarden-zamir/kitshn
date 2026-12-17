@@ -40,6 +40,9 @@ import {
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
+  type SiteRequest,
+  type UploadCommit,
+  type UploadStage,
   type SnapshotKv,
   type SqlParam,
   type UploadDeleteResult,
@@ -142,6 +145,8 @@ export const DATA_SCHEMAS = [
   ...USAGE_SCHEMAS,
   "CREATE TABLE IF NOT EXISTS site_shapes (id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL)",
   ...RECEIPT_SCHEMAS,
+  // Keep staging private even during rollback: older SQL guards already exclude site_receipts*.
+  "CREATE TABLE IF NOT EXISTS site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL) WITHOUT ROWID",
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
@@ -595,6 +600,15 @@ export class SiteData {
   issueRequest(scope: ReceiptScope) {
     return issueRequest(this.sql, scope, Date.now());
   }
+  bindOp(request: SiteRequest, intent: string) {
+    let accepted = false;
+    this.sql.transaction(() => {
+      const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), { intent });
+      if (proof.status === "new") commitRequest(this.sql, request.id, proof, { kind: "op" });
+      accepted = proof.status === "new" || (proof.status === "committed" && proof.result.kind === "op");
+    });
+    return accepted;
+  }
   receipt(scope: ReceiptScope, id: string) {
     const proof = checkRequest(this.sql, scope, id, Date.now());
     return proof.status === "committed" ? proof.result : null;
@@ -829,6 +843,79 @@ export class SiteData {
 
   // ── Uploads ────────────────────────────────────────────────────────────────
 
+  // Each attempt has a unique object. A concurrent loser can discard only its own key.
+  stageUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): UploadStage {
+    const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {});
+    if (proof.status === "changed") return "replay";
+    if (proof.status !== "new") return proof.status === "full" ? "full" : "invalid";
+    const [pending] = this.sql.all<{ n: number; bytes: number }>(
+      "SELECT COUNT(*) n, coalesce(sum(bytes),0) bytes FROM site_receipts_uploads",
+    );
+    if (pending!.n >= 32 || pending!.bytes + this.uploadStats().totalBytes + upload.sizeBytes > maxBytes)
+      return "full";
+    this.sql.all(
+      "INSERT INTO site_receipts_uploads VALUES (?,?,?)",
+      upload.r2Key,
+      upload.sizeBytes,
+      Date.now(),
+    );
+    return "ready";
+  }
+
+  // Fence interrupted attempts before removing bytes. A failed bucket delete stays eligible for another sweep.
+  retireUploads(removed: string[]): string[] {
+    for (const key of removed)
+      this.sql.all("DELETE FROM site_receipts_uploads WHERE object=? AND started=0", key);
+    if (removed.length) return [];
+    const due = this.sql.all<{ object: string; started: number }>(
+      "SELECT object,started FROM site_receipts_uploads WHERE started <= ? LIMIT 4",
+      Date.now() - 3600000,
+    );
+    for (const { object, started } of due)
+      if (started) this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE object=?", object);
+    return due.map((row) => row.object);
+  }
+
+  finishUpload(request: SiteRequest, upload: SiteUpload, digest: string, maxBytes: number): UploadCommit {
+    let result: UploadCommit = "invalid";
+    this.sql.transaction(() => {
+      const { filename, contentType, sizeBytes } = upload;
+      const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {
+        filename,
+        contentType,
+        sizeBytes,
+        digest,
+      });
+      if (proof.status === "committed" && proof.result.kind === "upload")
+        result = this.getUpload(proof.result.id) ?? "removed";
+      const pending = this.sql.all(
+        "SELECT 1 FROM site_receipts_uploads WHERE object=? AND started>0",
+        upload.r2Key,
+      );
+      if (!pending.length) return;
+      if (proof.status === "new") {
+        const stored = this.recordUpload(upload, maxBytes);
+        if (stored === "ok") {
+          commitRequest(this.sql, request.id, proof, { kind: "upload", id: upload.id });
+          this.sql.all("DELETE FROM site_receipts_uploads WHERE object=?", upload.r2Key);
+          result = upload;
+          return;
+        }
+        result = stored;
+      }
+      this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE object=?", upload.r2Key);
+    });
+    return result;
+  }
+
+  attachment(id: string) {
+    if (!this.getUpload(id)) return "removed";
+    // JSON is serialized by the writer. Conservatively protect IDs anywhere in nested data or URLs.
+    return this.sql.all("SELECT 1 FROM rows WHERE id=? OR instr(data_json,?)>0 LIMIT 1", id, id).length
+      ? "attached"
+      : "unattached";
+  }
+
   /** Records an upload whose bytes are in the bucket already; refuses when count or byte quota is exceeded. */
   recordUpload(
     upload: SiteUpload,
@@ -862,8 +949,14 @@ export class SiteData {
     // As `writeRow`: an author-only caller is refused whether the upload exists or not.
     if (upload === null) return { ok: false, reason: ruleAllows(rule, caller, null) ? "missing" : "refused" };
     if (!ruleAllows(rule, caller, upload.createdBy)) return { ok: false, reason: "refused" };
-    this.sql.all("DELETE FROM uploads WHERE id = ?", id);
-    return { ok: true, upload };
+    let result: UploadDeleteResult = { ok: false, reason: "attached" };
+    this.sql.transaction(() => {
+      if (this.attachment(id) !== "unattached") return;
+      this.sql.all("DELETE FROM uploads WHERE id = ?", id);
+      this.sql.all("INSERT INTO site_receipts_uploads VALUES (?,0,0)", upload.r2Key);
+      result = { ok: true, upload };
+    });
+    return result;
   }
 
   uploadStats(): { readonly count: number; readonly totalBytes: number } {
@@ -1097,12 +1190,16 @@ export class SiteData {
     for (const socket of targets) send(socket, text);
   }
 
-  /** Sends one event to every socket, such as a `hook` event that holds nothing private. */
-  broadcastAll(message: LiveMessage): void {
+  broadcastHook(message: Extract<LiveMessage, { type: "hook" }>, principal: string | null): void {
     const sockets = this.sockets();
     if (sockets.length === 0) return;
     const text = JSON.stringify(message);
-    for (const socket of sockets) send(socket, text);
+    for (const socket of sockets)
+      if (
+        socket.viewer.level === "control" ||
+        (principal !== null && socket.viewer.principalId === principal)
+      )
+        send(socket, text);
   }
 
   /** Closes every socket, or only the anonymous ones; the sockets that stay get the new presence. */
@@ -1139,6 +1236,13 @@ export class SiteData {
 /** Node and Bun both serve local SQLite. Each transport finishes its own WebSocket upgrade. */
 export abstract class DiskSiteBackend implements ActiveSiteBackend {
   receipt: ActiveSiteBackend["receipt"] = async (scope, id) => this.data.receipt(scope, id);
+  stageUpload: ActiveSiteBackend["stageUpload"] = async (request, upload, maxBytes) =>
+    this.data.stageUpload(request, upload, maxBytes);
+  finishUpload: ActiveSiteBackend["finishUpload"] = async (request, upload, digest, maxBytes) =>
+    this.data.finishUpload(request, upload, digest, maxBytes);
+  retireUploads: ActiveSiteBackend["retireUploads"] = async (removed) => this.data.retireUploads(removed);
+  attachment: ActiveSiteBackend["attachment"] = async (id) => this.data.attachment(id);
+  bindOp: ActiveSiteBackend["bindOp"] = async (request, intent) => this.data.bindOp(request, intent);
   issueRequest: ActiveSiteBackend["issueRequest"] = async (scope) => this.data.issueRequest(scope);
   createdRow: ActiveSiteBackend["createdRow"] = async (scope, id, collection) =>
     this.data.createdRow(scope, id, collection);
@@ -1169,6 +1273,7 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   exportSite: ActiveSiteBackend["exportSite"] = async () => this.data.exportSite();
   importSite: ActiveSiteBackend["importSite"] = async (snapshot) => this.data.importSite(snapshot);
   // Disk backends have no hook delivery service.
+  delivery: ActiveSiteBackend["delivery"] = async () => null;
   enqueue: ActiveSiteBackend["enqueue"] = async () => null;
   deliveries: ActiveSiteBackend["deliveries"] = async () => [];
   replay: ActiveSiteBackend["replay"] = async () => null;

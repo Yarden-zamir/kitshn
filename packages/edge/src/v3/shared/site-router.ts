@@ -4,7 +4,7 @@
 // queued calls, rows and queries to the backend and upload bytes to the bucket. It needs no Worker runtime, so the
 // daemon serves the same routes.
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
-import { REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
+import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import {
   ACTIVE_PREFIX,
@@ -70,6 +70,7 @@ import {
   type ActiveSiteBackend,
   type EntryView,
   type HookResolution,
+  type HookDelivery,
   type HookDispatch,
   type Json,
   type KvChange,
@@ -79,6 +80,7 @@ import {
   type RowWriteResult,
   type RuleCaller,
   type SiteOpAnswer,
+  type ButtonProgress,
   type SiteRequest,
   type SiteRow,
   type SiteUpload,
@@ -408,7 +410,12 @@ interface SiteServices {
   readonly resolveHook: (hook: string, withTurnstile: boolean) => Promise<HookResolution>;
   readonly fetch: Fetch;
   /** The kernel: one op button call, as the caller of the request. */
-  readonly runOp: (button: string, given: Json) => Promise<SiteOpAnswer>;
+  readonly runOp: (
+    button: string,
+    given: Json,
+    action?: { id: string; config: string },
+  ) => Promise<SiteOpAnswer>;
+  readonly opProgress: (button: string, id: string) => Promise<ButtonProgress>;
   /** The kernel: the state of an Ask that the caller of the request made, else null. */
   readonly askState: (askId: string) => Promise<string | null>;
   /** The kernel: one Web Push to the configured recipients; how many devices took it. */
@@ -448,6 +455,11 @@ async function hook(
     return fail(508, "loop", `This call already passed ${hop} hooks; the limit is ${MAX_HOPS}.`);
   const limit = rateLimitOf(config, site.everyoneUses);
   const queued = config.delivery === "queue";
+  const handle = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/hook/")
+    ? recoverable(request, site, url, "hook", name)
+    : null;
+  if (handle instanceof Response) return handle;
+  if (handle && !queued) return fail(409, "invalid", "This hook no longer queues calls.");
   const backend = limit !== null || queued ? runtime.backend() : null;
   if ((limit !== null || queued) && backend === null) return noBackend();
   const ip = request.headers.get("cf-connecting-ip");
@@ -494,6 +506,7 @@ async function hook(
   );
   if (queued) {
     const delivery = await backend!.enqueue({
+      ...(handle ? { request: { ...handle, payload } } : {}),
       siteId: site.cardId,
       hook: name,
       body: text,
@@ -504,6 +517,7 @@ async function hook(
       targetPlace: resolution.ok ? resolution.targetPlace : (held?.targetPlace ?? null),
       createdBy: caller.principalId,
     });
+    if (delivery === "invalid") return fail(409, "invalid", "Check the saved action before retrying.");
     if (delivery === null) return fail(429, "queue-full", "This site has too many calls waiting; try later.");
     return json({ deliveryId: delivery.id, status: delivery.status }, 202);
   }
@@ -578,6 +592,21 @@ function recoverable(
     return fail(400, "invalid", "Prepare this action first.");
   return { scope, id };
 }
+function progress({ id, hook, status, attempts, lastStatus, updatedAt }: HookDelivery) {
+  return { id, hook, status, attempts, lastStatus, updatedAt };
+}
+
+async function deliveryStatus(site: Site, backend: ActiveSiteBackend | null, id: string) {
+  const row = ROW_ID_PATTERN.test(id) && backend ? await backend.delivery(id) : null;
+  if (
+    !row ||
+    (site.caller.level !== "control" &&
+      (!row.createdBy || row.createdBy !== site.caller.principalId || actionAccess(site, "hook", row.hook)))
+  )
+    return fail(404, "not-found", "No such delivery.");
+  return json(progress(row));
+}
+
 function actionAccess(site: Site, action: string, name: string): Response | null {
   if (action === "upload" && name === "" && site.config.uploads?.enabled) {
     const need = uploadRulesOf(site.config.uploads).create;
@@ -648,6 +677,22 @@ async function recovery(
   const proof = await backend.receipt(scope, idInput as string);
   if (proof?.kind === "row" && proof.action === action && proof.collection === name)
     return json({ status: "committed", id: proof.id });
+  if (proof?.kind === "op" && action === "op" && !("unavailable" in runtime))
+    return json(await runtime.opProgress(name, idInput as string));
+  if (proof?.kind === "queued" && action === "hook") {
+    const delivery = await backend.delivery(proof.deliveryId);
+    const latest = delivery ? progress(delivery) : proof.final;
+    return json({ saved: true, deliveryId: proof.deliveryId, ...(latest ?? { status: "saved" }) });
+  }
+  if (proof?.kind === "upload" && action === "upload") {
+    const upload = await backend.getUpload(proof.id);
+    if (upload) {
+      const attachment = await backend.attachment(proof.id);
+      if (attachment !== "removed")
+        return json({ status: "committed", upload: uploadView(upload), attachment });
+    }
+    return json({ status: "removed", id: proof.id });
+  }
   return json({ status: "unknown" });
 }
 
@@ -963,25 +1008,6 @@ async function upload(
   const contentType = safeContentType(request.headers.get("content-type"));
   const id = crypto.randomUUID();
   const key = uploadKey(site.cardId, id, filename);
-  let seen = 0;
-  const counter = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      seen += chunk.byteLength;
-      if (seen > Math.min(cap, length)) controller.error(new UploadTooLarge());
-      else controller.enqueue(chunk);
-    },
-    flush(controller) {
-      if (seen !== length) controller.error(new Error("The body is shorter than its Content-Length."));
-    },
-  });
-  try {
-    await bucket.put(key, request.body.pipeThrough(counter), { contentType, length });
-  } catch (error) {
-    if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
-    if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
-    console.error(`v3 site upload of ${site.cardId} failed`, error);
-    return fail(502, "storage", "kitshn could not store the file.");
-  }
   const record: SiteUpload = {
     id,
     r2Key: key,
@@ -991,20 +1017,63 @@ async function upload(
     createdBy: site.caller.principalId,
     createdAt: Date.now(),
   };
+  const maxTotalBytes = Math.min(
+    uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+    MAX_TOTAL_UPLOAD_BYTES,
+  );
+  const handle =
+    url.pathname === ACTIVE_PREFIX + "recovery/upload" ? recoverable(request, site, url, "upload", "") : null;
+  if (handle instanceof Response) return handle;
+  const hash = handle ? createHash("sha256") : null;
+  let replay = false;
+  if (handle) {
+    await sweepUploads(backend, bucket);
+    const stage = await backend.stageUpload(handle, record, maxTotalBytes);
+    if (stage === "invalid") return fail(400, "invalid", "Unknown upload handle.");
+    if (stage === "full") return fail(409, "full", "No space to stage this upload.");
+    replay = stage === "replay";
+  }
+  let seen = 0;
+  const counter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      seen += chunk.byteLength;
+      hash?.update(chunk);
+      if (seen > Math.min(cap, length)) controller.error(new UploadTooLarge());
+      else controller.enqueue(chunk);
+    },
+    flush(controller) {
+      if (seen !== length) controller.error(new Error("The body is shorter than its Content-Length."));
+    },
+  });
+  try {
+    const stream = request.body.pipeThrough(counter);
+    if (replay) await stream.pipeTo(new WritableStream());
+    else await bucket.put(key, stream, { contentType, length });
+  } catch (error) {
+    if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
+    if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
+    console.error(`v3 site upload of ${site.cardId} failed`, error);
+    return fail(502, "storage", "kitshn could not store the file.");
+  }
   // Without its row, an object would be an orphan that no route reaches, so it goes again.
   const drop = () =>
     bucket.delete(key).catch((error: unknown) => {
       console.error(`v3 site upload ${key} not removed`, error);
     });
-  const maxTotalBytes = Math.min(
-    uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
-    MAX_TOTAL_UPLOAD_BYTES,
-  );
+  if (handle && hash) {
+    const result = await backend.finishUpload(handle, record, hash.digest("hex"), maxTotalBytes);
+    if (!replay && (typeof result === "string" || result.id !== record.id)) {
+      await bucket.delete(key);
+      await backend.retireUploads([key]);
+    }
+    if (typeof result !== "string") return json(uploadView(result), result.id === record.id ? 201 : 200);
+    return fail(409, result, "This upload could not be committed. Check its status.");
+  }
   let recorded: "ok" | "count" | "quota";
   try {
     recorded = await backend.recordUpload(record, maxTotalBytes);
   } catch (error) {
-    await drop();
+    // A lost acknowledgement can mean the row committed. Never discard its object here.
     console.error(`v3 site upload of ${site.cardId} not recorded`, error);
     return fail(500, "internal", "kitshn could not record the file.");
   }
@@ -1017,6 +1086,19 @@ async function upload(
     return fail(409, "full", "This site holds its maximum number of uploads.");
   }
   return json(uploadView(record), 201);
+}
+
+async function sweepUploads(backend: ActiveSiteBackend, bucket: UploadBucket) {
+  const removed: string[] = [];
+  for (const key of await backend.retireUploads([])) {
+    try {
+      await bucket.delete(key);
+      removed.push(key);
+    } catch {
+      /* retry on the next upload */
+    }
+  }
+  if (removed.length) await backend.retireUploads(removed);
 }
 
 /** `/_kitshn/uploads` (POST) and `/_kitshn/uploads/<id>` (GET, HEAD, DELETE). */
@@ -1047,13 +1129,12 @@ async function uploads(
   if (method === "DELETE") {
     const result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
     if (!result.ok)
-      return result.reason === "missing"
-        ? fail(404, "not-found", "No such upload.")
-        : refuseRule(site, "delete this upload");
-    await bucket.delete(result.upload.r2Key).catch((error: unknown) => {
-      // Known limit: the object stays in R2 until the site is purged; no route reaches it without its row.
-      console.error(`v3 site upload ${result.upload.r2Key} not removed`, error);
-    });
+      return result.reason === "attached"
+        ? fail(409, "attached", "A row still references this upload.")
+        : result.reason === "missing"
+          ? fail(404, "not-found", "No such upload.")
+          : refuseRule(site, "delete this upload");
+    await sweepUploads(backend, bucket);
     return new Response(null, { status: 204, headers: HEADERS });
   }
   if (!can(site.caller.level, rules.read)) return refuse(site, rules.read);
@@ -1139,8 +1220,20 @@ async function opButton(
   if (body instanceof Response) return body;
   if (!isJsonObject(body.value)) return fail(400, "invalid", "The input of an op button is a JSON object.");
   if ("unavailable" in runtime) return unsupported(runtime.unavailable);
-  const answer = await runtime.runOp(name, body.value);
+  let action;
+  if (url.pathname.startsWith(ACTIVE_PREFIX + "recovery/op/")) {
+    const handle = recoverable(request, site, url, "op", name);
+    if (handle instanceof Response) return handle;
+    const backend = runtime.backend();
+    if (!backend) return noBackend();
+    if (!(await backend.bindOp(handle, canonicalJson([config, body.value]))))
+      return fail(409, "invalid", "Check the original button action.");
+    action = { id: handle.id, config: canonicalJson(config) };
+  }
+  const answer = await runtime.runOp(name, body.value, action);
   switch (answer.status) {
+    case "progress":
+      return json(answer.progress);
     case "ok":
       return json({ status: "ok", data: answer.data ?? null });
     case "ask":
@@ -1399,6 +1492,8 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       return fail(400, "invalid", "Use POST with an initialized action ID.");
     return data(request, url, site, name, backend());
   }
+  if (path.startsWith("recovery/op/"))
+    return opButton(request, url, site, path.slice("recovery/op/".length), runtime);
   if (path.startsWith(OP_ROUTE)) return opButton(request, url, site, path.slice(OP_ROUTE.length), runtime);
   if (path.startsWith(ASK_ROUTE)) return askStatus(request, site, path.slice(ASK_ROUTE.length), runtime);
   if (path.startsWith(INBOUND_ROUTE))
@@ -1409,9 +1504,17 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       return unsupported(runtime.login.unavailable);
     return url.pathname === LOGOUT_PATH ? logout(request) : login(request, url, site, runtime.login);
   }
+  if (path.startsWith("recovery/hook/"))
+    return hook(request, url, site, path.slice("recovery/hook/".length), runtime);
+  if (path.startsWith("delivery/") && request.method === "GET")
+    return deliveryStatus(site, backend(), path.slice("delivery/".length));
   if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
   if (path.startsWith("data/")) return data(request, url, site, path.slice("data/".length), backend());
   if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());
+  if (path === "recovery/upload" && request.method === "POST")
+    return uploads(request, url, site, "", runtime);
+  if (path.startsWith("recovery/cleanup/") && request.method === "DELETE")
+    return uploads(request, url, site, path.slice("recovery/cleanup/".length), runtime);
   if (path === "uploads" || path.startsWith("uploads/"))
     return uploads(request, url, site, path.slice("uploads/".length), runtime);
   if (path === "live") {

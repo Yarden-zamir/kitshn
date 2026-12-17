@@ -1,4 +1,5 @@
 import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
+import { SiteAction } from "./site-actions.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -2502,11 +2503,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Wires, Asks and passkey, and may reach only the card of the button while its configurer still holds the call
    * (`siteButtonRefusal`). The router checked CSRF, Pause and the level on the site.
    */
+  siteOpProgress(siteId: string, button: string, leaf: MemberId, id: string) {
+    return new SiteAction(
+      this.ctx.storage.sql,
+      id,
+      leaf,
+      siteId,
+      button,
+      this.deployment()?.host ?? null,
+    ).progress();
+  }
   async siteOp(
     siteId: string,
     button: string,
     caller: { readonly leafId: MemberId; readonly passkey: boolean },
     given: Json,
+    recovery?: { id: string; config: string },
   ): Promise<SiteOpAnswer> {
     const fail = (httpStatus: number, code: string, message: string): SiteOpAnswer => ({
       status: "error",
@@ -2524,8 +2536,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (config.grantedBy === undefined)
       return fail(403, "refused", `The op button ${button} has no grant; run site.configure again.`);
     if (!isJsonObject(given)) return fail(400, "invalid", "The input of an op button is a JSON object.");
+    if (recovery && canonicalJson(config) !== recovery.config)
+      return fail(409, "changed", "The button changed.");
+    const action = recovery
+      ? new SiteAction(
+          this.ctx.storage.sql,
+          recovery.id,
+          caller.leafId,
+          siteId,
+          button,
+          this.deployment()?.host ?? null,
+        )
+      : null;
+    const approval = action?.claim();
+    if (approval === false && action) return { status: "progress", progress: action.progress() };
     const outcome = await this.op(
       {
+        ...(action ? { siteAction: { action, approval: approval || null } } : {}),
         memberId: caller.leafId,
         passkey: caller.passkey,
         preview: false,
@@ -2542,6 +2569,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       opButtonInput(config, given),
     );
     const { result } = outcome;
+    if (action) {
+      if (result.ok) {
+        const data = result.data;
+        const job =
+          isJsonObject(data) && data["kind"] === "started" && typeof data["jobId"] === "string"
+            ? data["jobId"]
+            : undefined;
+        action.finish("completed", job);
+      } else if ("askId" in result) {
+        if (action.progress().status === "checking") action.asked(result.askId);
+      } else action.finish(result.error.unconfirmed ? "unknown" : "failed");
+      return { status: "progress", progress: action.progress() };
+    }
     if (result.ok) return { status: "ok", data: result.data };
     if ("askId" in result)
       return {

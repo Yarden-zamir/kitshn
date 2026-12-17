@@ -1792,14 +1792,14 @@ export type AdapterOperations = {
     readonly input: {
       readonly cardId: string;
       readonly hook?: string;
-      readonly status?: "queued" | "retrying" | "delivered" | "failed";
+      readonly status?: "queued" | "retrying" | "delivered" | "completed" | "failed";
       readonly limit?: number;
     };
     readonly output: {
       readonly deliveries: globalThis.ReadonlyArray<{
         readonly id: string;
         readonly hook: string;
-        readonly status: "queued" | "retrying" | "delivered" | "failed";
+        readonly status: "queued" | "retrying" | "delivered" | "completed" | "failed";
         readonly attempts: number;
         readonly maxAttempts: number;
         readonly nextRetryAt: number | null;
@@ -1924,7 +1924,7 @@ export type AdapterOperations = {
     readonly output: {
       readonly id: string;
       readonly hook: string;
-      readonly status: "queued" | "retrying" | "delivered" | "failed";
+      readonly status: "queued" | "retrying" | "delivered" | "completed" | "failed";
       readonly attempts: number;
       readonly maxAttempts: number;
       readonly nextRetryAt: number | null;

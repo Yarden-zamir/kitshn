@@ -780,7 +780,24 @@ export function notifyMessage(
 }
 
 /** What the kernel answers for an op button call. A refusal keeps the code and message of the op. */
+export interface ButtonProgress {
+  status:
+    | "saved"
+    | "checking"
+    | "pending"
+    | "approved"
+    | "denied"
+    | "expired"
+    | "started"
+    | "completed"
+    | "failed"
+    | "unknown";
+  askId?: string;
+  approved?: boolean;
+  url?: string;
+}
 export type SiteOpAnswer =
+  | { readonly status: "progress"; readonly progress: ButtonProgress }
   | { readonly status: "ok"; readonly data: unknown }
   /** `url` is the Approval page on the kitshn admin host. */
   | { readonly status: "ask"; readonly askId: string; readonly url: string }
@@ -1266,7 +1283,11 @@ export function takeTurnstile(header: string | null, payload: Json): { token: st
   return { token: header ?? (typeof field === "string" ? field : null), payload: rest };
 }
 
-export type DeliveryStatus = "queued" | "retrying" | "delivered" | "failed";
+export type DeliveryStatus = "queued" | "retrying" | "delivered" | "completed" | "failed";
+export type DeliveryProgress = Pick<
+  HookDelivery,
+  "id" | "hook" | "status" | "attempts" | "lastStatus" | "updatedAt"
+>;
 
 /** One queued call, as `site.deliveries` lists it. It never holds a URL or a token: those are read at each attempt. */
 export interface HookDelivery {
@@ -1287,6 +1308,7 @@ export interface HookDelivery {
 
 /** A new queued call. `body` is the JSON that each attempt sends. */
 export interface HookEnqueue {
+  readonly request?: SiteRequest & { payload: Json };
   readonly siteId: string;
   readonly hook: string;
   readonly body: string;
@@ -1335,6 +1357,7 @@ export type HookResolution =
 
 /** The result of one attempt. `body` is the start of the answer, as text. */
 export interface DeliveryOutcome {
+  readonly completed?: true;
   /** The upstream reply exceeded the text limit or ended before the body was complete. */
   readonly truncated?: true;
   readonly ok: boolean;
@@ -1571,7 +1594,7 @@ export type RowChange =
 export type SiteReceipt =
   | { kind: "row"; collection: string; action: "create" | "patch" | "delete"; id: string }
   | { kind: "key"; key: string; personal: boolean }
-  | { kind: "queued"; hook: string; deliveryId: string }
+  | { kind: "queued"; hook: string; deliveryId: string; final?: DeliveryProgress }
   | { kind: "upload"; id: string }
   | { kind: "op" };
 export interface SiteRequest {
@@ -1639,9 +1662,11 @@ export interface SiteUpload {
   readonly createdAt: number;
 }
 
+export type UploadCommit = SiteUpload | "count" | "quota" | "invalid" | "removed";
+export type UploadStage = "full" | "invalid" | "ready" | "replay";
 export type UploadDeleteResult =
   | { readonly ok: true; readonly upload: SiteUpload }
-  | { readonly ok: false; readonly reason: "refused" | "missing" };
+  | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" };
 
 /** The R2 key of an upload: `files/<cardId>/_uploads/<id>/<name>`. */
 export const uploadKey = (cardId: string, id: string, filename: string) =>
@@ -1853,7 +1878,7 @@ export type LiveMessage =
       readonly anonymous: number;
     }
   | {
-      /** A queued hook call changed. Every viewer gets it, without who sent it or its error text. */
+      /** A queued hook call changed. Only its sender and control see it. */
       readonly type: "hook";
       readonly delivery: Pick<
         HookDelivery,
@@ -1882,6 +1907,16 @@ export const receives = (viewer: Omit<LiveViewer, "level">, scope: string) =>
  */
 export interface ActiveSiteBackend {
   receipt(scope: ReceiptScope, id: string): Promise<SiteReceipt | null>;
+  stageUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): Promise<UploadStage>;
+  finishUpload(
+    request: SiteRequest,
+    upload: SiteUpload,
+    digest: string,
+    maxBytes: number,
+  ): Promise<UploadCommit>;
+  retireUploads(removed: string[]): Promise<string[]>;
+  attachment(id: string): Promise<"attached" | "unattached" | "removed">;
+  bindOp(request: SiteRequest, intent: string): Promise<boolean>;
   issueRequest(scope: ReceiptScope): Promise<{ id: string; expires: number }>;
   createdRow(scope: ReceiptScope, id: string, collection: string): Promise<string | null>;
   read(scope: string, key: string): Promise<KvEntry | null>;
@@ -1898,7 +1933,8 @@ export interface ActiveSiteBackend {
     windowSec: number,
   ): Promise<boolean>;
   /** Stores a queued call and tries it at once; null when the queue is full. */
-  enqueue(call: HookEnqueue): Promise<HookDelivery | null>;
+  enqueue(call: HookEnqueue): Promise<HookDelivery | "invalid" | null>;
+  delivery(id: string): Promise<HookDelivery | null>;
   /** The newest queued calls first. */
   deliveries(filter: {
     readonly hook?: string;

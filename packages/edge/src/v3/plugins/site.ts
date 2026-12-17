@@ -88,7 +88,7 @@ const Entry = Schema.Struct({
   updatedBy: Schema.NullOr(Schema.String),
 });
 
-const DeliveryStatus = Schema.Literals(["queued", "retrying", "delivered", "failed"]);
+const DeliveryStatus = Schema.Literals(["queued", "retrying", "delivered", "completed", "failed"]);
 const Delivery = Schema.Struct({
   id: Schema.String,
   hook: Schema.String,

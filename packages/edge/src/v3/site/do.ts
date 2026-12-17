@@ -32,6 +32,9 @@ import {
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
+  type SiteRequest,
+  type UploadCommit,
+  type UploadStage,
   type SqlParam,
   type UploadDeleteResult,
   type HookEnvelope,
@@ -48,6 +51,7 @@ import {
 } from "./submissions.ts";
 import type { Level } from "@kitshn/core";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
+import { checkRequest, commitRequest } from "../shared/site-receipts.ts";
 import { SiteData, type LiveSocket } from "../shared/site-data.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
@@ -74,6 +78,7 @@ type DeliveryRow = {
   id: string;
   site_id: string;
   hook: string;
+  confirmed: number;
   status: DeliveryStatus;
   attempts: number;
   max_attempts: number;
@@ -105,7 +110,7 @@ export const FLUSH_DELAY_MS = 5_000;
 /** While an attempt runs, an alarm stays planned this far ahead, so a restart in the middle of it strands no call. */
 export const SAFETY_ALARM_MS = 60_000;
 /** The columns of a delivery without its payload, so a listing never loads the bodies. */
-const DELIVERY_COLUMNS = `id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
+const DELIVERY_COLUMNS = `confirmed, id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
   target_place, last_status, last_error, created_by, created_at, updated_at`;
 const PRUNE_FINISHED = `DELETE FROM hook_deliveries WHERE status IN ('delivered', 'failed') AND id NOT IN (
   SELECT id FROM hook_deliveries WHERE status IN ('delivered', 'failed') ORDER BY updated_at DESC LIMIT ?)`;
@@ -135,7 +140,7 @@ const envelopeOfRow = (stored: string | null): HookEnvelope | null =>
 const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
   id: row.id,
   hook: row.hook,
-  status: row.status,
+  status: row.status === "delivered" && row.confirmed ? "completed" : row.status,
   attempts: row.attempts,
   maxAttempts: row.max_attempts,
   nextRetryAt: row.next_retry_at,
@@ -232,6 +237,7 @@ export class SiteDO extends DurableObject {
       },
       (table) => ctx.getWebSockets(table).map(liveSocket),
     );
+    this.openDeliveries();
     // Plain `"ping"` keepalives answer `"pong"` without waking a hibernated DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -254,6 +260,26 @@ export class SiteDO extends DurableObject {
 
   async receipt(scope: ReceiptScope, id: string): Promise<SiteReceipt | null> {
     return this.data.receipt(scope, id);
+  }
+  async stageUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): Promise<UploadStage> {
+    return this.data.stageUpload(request, upload, maxBytes);
+  }
+  async finishUpload(
+    request: SiteRequest,
+    upload: SiteUpload,
+    digest: string,
+    maxBytes: number,
+  ): Promise<UploadCommit> {
+    return this.data.finishUpload(request, upload, digest, maxBytes);
+  }
+  async retireUploads(removed: string[]): Promise<string[]> {
+    return this.data.retireUploads(removed);
+  }
+  async attachment(id: string): Promise<"attached" | "unattached" | "removed"> {
+    return this.data.attachment(id);
+  }
+  async bindOp(request: SiteRequest, intent: string): Promise<boolean> {
+    return this.data.bindOp(request, intent);
   }
   async issueRequest(scope: ReceiptScope) {
     return this.data.issueRequest(scope);
@@ -340,6 +366,7 @@ export class SiteDO extends DurableObject {
     await this.ctx.storage.deleteAll();
     this.inflight.clear();
     this.data.reset();
+    this.openDeliveries();
     this.ctx.storage.sql.exec(CRON_SCHEMA);
     this.ctx.storage.sql.exec(OUTBOX_SCHEMA);
   }
@@ -358,6 +385,30 @@ export class SiteDO extends DurableObject {
     return (input, init) => fetch(input, init);
   }
 
+  private openDeliveries() {
+    const sql = this.ctx.storage.sql;
+    const cols = sql.exec("PRAGMA table_info(hook_deliveries)").toArray();
+    // Keep delivered as the stored status so an older alarm can still prune and replay it.
+    if (!cols.some((c) => c["name"] === "confirmed"))
+      sql.exec("ALTER TABLE hook_deliveries ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0");
+    if (!cols.some((c) => c["name"] === "request_id"))
+      sql.exec("ALTER TABLE hook_deliveries ADD COLUMN request_id TEXT");
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS hook_requeued AFTER UPDATE OF status ON hook_deliveries
+      WHEN NEW.status='queued' AND NEW.confirmed=1 BEGIN UPDATE hook_deliveries SET confirmed=0 WHERE id=NEW.id; END`);
+    // Keep a bounded, redacted outcome after the operator log rotates.
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS hook_archived AFTER DELETE ON hook_deliveries
+      WHEN OLD.request_id IS NOT NULL AND OLD.status IN ('delivered','failed') BEGIN
+        UPDATE site_receipts SET result=json_set(result,'$.final',json_object('id',OLD.id,'hook',OLD.hook,
+          'status',CASE WHEN OLD.confirmed=1 THEN 'completed' ELSE OLD.status END,
+          'attempts',OLD.attempts,'lastStatus',OLD.last_status,'updatedAt',OLD.updated_at)) WHERE id=OLD.request_id;
+      END`);
+  }
+
+  async delivery(id: string) {
+    const row = this.row(id);
+    return row ? deliveryOf(row) : null;
+  }
+
   private row(id: string): DeliveryRow | null {
     const [row] = this.ctx.storage.sql
       .exec<DeliveryRow>("SELECT * FROM hook_deliveries WHERE id = ?", id)
@@ -373,34 +424,50 @@ export class SiteDO extends DurableObject {
   }
 
   /** RPC: stores a queued call, due now, so the alarm tries it at once. Null when the queue is full. */
-  async enqueue(call: HookEnqueue): Promise<HookDelivery | null> {
+  async enqueue(call: HookEnqueue): Promise<HookDelivery | "invalid" | null> {
     const sql = this.ctx.storage.sql;
-    if (this.queueFull()) return null;
     const id = crypto.randomUUID();
-    const now = Date.now();
-    sql.exec(
-      `INSERT INTO hook_deliveries (id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
-         target_place, payload_json, envelope, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id,
-      call.siteId,
-      call.hook,
-      call.maxAttempts,
-      now,
-      call.hop,
-      call.targetCard,
-      call.targetPlace,
-      call.body,
-      // An older router names no kind during a rollout: store NULL, which goes out as raw.
-      call.envelope ?? null,
-      call.createdBy,
-      now,
-      now,
-    );
-    sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
-    const row = this.row(id) as DeliveryRow;
-    this.broadcastHook(row);
-    await this.schedule();
+    const row = await this.ctx.storage.transaction(async () => {
+      const now = Date.now();
+      const request = call.request;
+      if (request) {
+        const proof = checkRequest(this.data.sql, request.scope, request.id, now, {
+          hook: call.hook,
+          payload: request.payload,
+        });
+        if (proof.status === "committed" && proof.result.kind === "queued")
+          return this.row(proof.result.deliveryId) ?? ("invalid" as const);
+        if (proof.status !== "new") return "invalid" as const;
+        if (this.queueFull()) return null;
+        commitRequest(this.data.sql, request.id, proof, { kind: "queued", hook: call.hook, deliveryId: id });
+      } else if (this.queueFull()) return null;
+      sql.exec(
+        `INSERT INTO hook_deliveries (id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
+         target_place, payload_json, envelope, created_by, created_at, updated_at, request_id)
+       VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        call.siteId,
+        call.hook,
+        call.maxAttempts,
+        now,
+        call.hop,
+        call.targetCard,
+        call.targetPlace,
+        call.body,
+        // An older router names no kind during a rollout: store NULL, which goes out as raw.
+        call.envelope ?? null,
+        call.createdBy,
+        now,
+        now,
+        request?.id ?? null,
+      );
+      sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm === null || alarm > now) await this.ctx.storage.setAlarm(now);
+      return this.row(id);
+    });
+    if (!row || row === "invalid") return row;
+    if (row.id === id) this.broadcastHook(row);
     return deliveryOf(row);
   }
 
@@ -417,7 +484,7 @@ export class SiteDO extends DurableObject {
       bindings.push(filter.hook);
     }
     if (filter.status !== undefined) {
-      where.push("status = ?");
+      where.push("(CASE WHEN confirmed=1 AND status='delivered' THEN 'completed' ELSE status END) = ?");
       bindings.push(filter.status);
     }
     const clause = where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`;
@@ -643,7 +710,7 @@ export class SiteDO extends DurableObject {
    */
   private async attempt(row: DeliveryRow): Promise<void> {
     this.inflight.add(row.id);
-    let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error">;
+    let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error" | "completed">;
     let target = { card: row.target_card, place: row.target_place };
     let hold: number | null = null;
     try {
@@ -718,7 +785,7 @@ export class SiteDO extends DurableObject {
           : "retrying";
       this.ctx.storage.sql.exec(
         `UPDATE hook_deliveries SET status = ?, attempts = ?, next_retry_at = ?, last_status = ?, last_error = ?,
-           target_card = ?, target_place = ?, updated_at = ? WHERE id = ?`,
+           target_card = ?, target_place = ?, updated_at = ?, confirmed=? WHERE id = ?`,
         status,
         attempts,
         status === "retrying" ? now + retryDelayMs(attempts) : null,
@@ -727,6 +794,7 @@ export class SiteDO extends DurableObject {
         target.card,
         target.place,
         now,
+        outcome.completed ? 1 : 0,
         row.id,
       );
       if (status !== "retrying") this.ctx.storage.sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
@@ -737,19 +805,22 @@ export class SiteDO extends DurableObject {
     }
   }
 
-  /** A `hook` event goes to every socket, without who sent the call or its error text. */
+  /** A caller can follow its own deliveries without learning another visitor's activity. */
   private broadcastHook(row: Omit<DeliveryRow, "payload_json">): void {
-    this.data.broadcastAll({
-      type: "hook",
-      delivery: {
-        id: row.id,
-        hook: row.hook,
-        status: row.status,
-        attempts: row.attempts,
-        lastStatus: row.last_status,
-        updatedAt: row.updated_at,
+    this.data.broadcastHook(
+      {
+        type: "hook",
+        delivery: {
+          id: row.id,
+          hook: row.hook,
+          status: deliveryOf(row).status,
+          attempts: row.attempts,
+          lastStatus: row.last_status,
+          updatedAt: row.updated_at,
+        },
       },
-    });
+      row.created_by,
+    );
   }
 
   /** RPC: disconnect open live sockets when Lockdown or a grant change revokes access. */
@@ -822,6 +893,7 @@ export function cloudflareSiteBackend(
     | "write"
     | "fetch"
     | "rateLimit"
+    | "delivery"
     | "enqueue"
     | "deliveries"
     | "replay"
@@ -829,6 +901,11 @@ export function cloudflareSiteBackend(
     | "listRows"
     | "writeRow"
     | "receipt"
+    | "stageUpload"
+    | "finishUpload"
+    | "retireUploads"
+    | "attachment"
+    | "bindOp"
     | "issueRequest"
     | "createdRow"
     | "runQuery"
@@ -843,6 +920,7 @@ export function cloudflareSiteBackend(
     read: (scope, key) => stub.read(scope, key),
     write: (write) => stub.write(write),
     rateLimit: (buckets, windowSec) => stub.rateLimit(buckets, windowSec),
+    delivery: (id) => stub.delivery(id),
     enqueue: (call) => stub.enqueue(call),
     deliveries: (filter) => stub.deliveries(filter),
     replay: (id) => stub.replay(id),
@@ -850,6 +928,11 @@ export function cloudflareSiteBackend(
     listRows: (query) => stub.listRows(query),
     writeRow: (write, cause = null) => stub.writeRow(write, cardId, cause),
     receipt: (scope, id) => stub.receipt(scope, id),
+    stageUpload: (request, upload, maxBytes) => stub.stageUpload(request, upload, maxBytes),
+    finishUpload: (request, upload, digest, maxBytes) => stub.finishUpload(request, upload, digest, maxBytes),
+    retireUploads: (removed) => stub.retireUploads(removed),
+    attachment: (id) => stub.attachment(id),
+    bindOp: (request, intent) => stub.bindOp(request, intent),
     issueRequest: (scope) => stub.issueRequest(scope),
     createdRow: (scope, id, collection) => stub.createdRow(scope, id, collection),
     runQuery: (sql, params) => stub.runQuery(sql, params),
