@@ -1,0 +1,35 @@
+.identity-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 0.83rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.identity-stack :is(h3, p) {
+  margin: 0;
+}
+.identity-stack .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.identity-stack .toggle {
+  align-items: flex-start;
+}
+.identity-stack .field {
+  min-width: 0;
+  width: 100%;
+}
+.identity-row {
+  padding: 12px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+@media (max-width: 540px) {
+  .identity-stack .btn {
+    min-height: 40px;
+  }
+}

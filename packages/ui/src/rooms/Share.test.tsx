@@ -5,6 +5,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { leaf, M, onCard, onRoom, wire, world } from "../../../core/src/testkit.ts";
 import { App } from "../app/App.tsx";
 import { demoRoomsSource } from "./demo.ts";
+import type { IdentitySharing } from "./identity-sharing.ts";
+import { IdentitySettings } from "./IdentitySettings.tsx";
 import { AccessMatrix } from "./AccessMatrix.tsx";
 import { EMPTY_LAYOUT } from "./grid.ts";
 import { httpRoomsSource } from "./source.ts";
@@ -88,23 +90,24 @@ function fixture(partial = false, approval = false, viewer = M("alice")) {
       : { ...base, kind: "card", cardId: query.cardId, wires: [direct], inheritedWires: [team] };
   });
   const runCall = vi.fn<ReturnType<typeof useRooms>["runCall"]>();
-  const open = (localGraph = graph) =>
-    render(
-      <AccessMatrix
-        dropTier={null}
-        highlight={null}
-        graph={localGraph}
-        snapshot={snapshot}
-        target={target}
-        store={{ access: read, run: vi.fn(), runBatch: vi.fn(), trackAction: vi.fn(), setNotice: vi.fn() }}
-        runCall={runCall}
-        now={now}
-        onClose={() => {}}
-      />,
-    );
+  const matrix = (localGraph = graph, identity?: IdentitySharing) => (
+    <AccessMatrix
+      identity={identity}
+      dropTier={null}
+      highlight={null}
+      graph={localGraph}
+      snapshot={snapshot}
+      target={target}
+      store={{ access: read, run: vi.fn(), runBatch: vi.fn(), trackAction: vi.fn(), setNotice: vi.fn() }}
+      runCall={runCall}
+      now={now}
+      onClose={() => {}}
+    />
+  );
+  const open = (localGraph = graph, identity?: IdentitySharing) => render(matrix(localGraph, identity));
   const user = userEvent.setup();
   const click = async (name: string | RegExp) => user.click(await screen.findByRole("button", { name }));
-  return { open, click, read, runCall };
+  return { open, matrix, click, read, runCall };
 }
 
 it("opens the inline Matrix from the map and copies the address without a Wire", async () => {
@@ -531,5 +534,254 @@ it("extends a timed Wire without losing a new level or leaving the draft", async
       }),
     }),
   );
+  expect(runCall).not.toHaveBeenCalled();
+});
+
+function identityFixture() {
+  const identity: IdentitySharing = {
+    viewer: M("alice"),
+    revision: "r1",
+    extendedWrites: true,
+    manageTrust: true,
+    wires: graph.wires,
+    methods: [
+      { id: "access-passkey", assurance: "access-session", boundsConfirmed: true },
+      { id: "trusted-device", assurance: "verified-time", actionBound: true },
+    ],
+    trust: {
+      defaultAgeMs: 600000,
+      providers: [
+        {
+          id: "build",
+          issuer: "https://ci.example",
+          predicate: "passed",
+          subject: "project",
+          algorithm: "EdDSA",
+          publicKey: { kty: "OKP", crv: "Ed25519", x: "abc" },
+          maxLifetimeMs: 60000,
+        },
+      ],
+    },
+    review: vi.fn<IdentitySharing["review"]>(async (proposal) => ({
+      proposal,
+      reviewKey: "exact",
+      effects: ["The external site will lose this grant."],
+    })),
+    commit: vi.fn<IdentitySharing["commit"]>(async () => "committed"),
+    status: vi.fn<IdentitySharing["status"]>(async () => "committed"),
+  };
+  return identity;
+}
+it("reviews combinations and reconciles a lost reply without replaying the write", async () => {
+  const identity = identityFixture();
+  vi.mocked(identity.commit).mockRejectedValueOnce(Error());
+  const { click, open, runCall } = fixture();
+  open(graph, identity);
+  await click(/^bob ends/);
+  expect(screen.getByText("None")).toBeTruthy();
+  await click("+ Add requirement");
+  await click("Approval by Member or set");
+  fireEvent.change(screen.getByLabelText("Find an approver"), { target: { value: "team" } });
+  await click("team");
+  await click("+ Add requirement");
+  await click("Verify caller");
+  await click("Every time");
+  expect(screen.getByText(/Requires at least 10 minutes/)).toBeTruthy();
+  await click("+ Add requirement");
+  await click(/passed · project/);
+  await click("+ Add parameter");
+  fireEvent.change(screen.getByLabelText("Parameter name"), { target: { value: "revision" } });
+  fireEvent.change(screen.getByLabelText("Exact value"), { target: { value: "abc" } });
+  await click("Review access");
+  expect(await screen.findByText("The external site will lose this grant.")).toBeTruthy();
+  const proposal = vi.mocked(identity.review).mock.calls[0]![0];
+  if (!("wires" in proposal)) throw Error();
+  const edit = proposal.wires[0];
+  expect(edit).not.toHaveProperty("needsPasskey");
+  expect(edit).not.toHaveProperty("asks");
+  expect(edit).toMatchObject({
+    id: direct.id,
+    requirements: expect.arrayContaining([
+      { kind: "approval", memberId: "team" },
+      { kind: "verification", methods: ["access-passkey", "trusted-device"], maxAgeMs: 0 },
+      {
+        kind: "signed-check",
+        predicate: "passed",
+        subject: "project",
+        parameters: { revision: "abc" },
+        issuers: ["build"],
+      },
+    ]),
+  });
+  await click("Confirm changes");
+  await click("Check result");
+  expect(identity.status).toHaveBeenCalledWith(proposal.requestId);
+  expect(identity.commit).toHaveBeenCalledTimes(1);
+  expect(runCall).not.toHaveBeenCalled();
+});
+it("keeps ordinary sharing on its existing review path", async () => {
+  const identity = identityFixture();
+  const { open, click, read } = fixture();
+  open(graph, identity);
+  await click(/^bob ends/);
+  await click("USE");
+  await click("Review access");
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ call: expect.objectContaining({ op: "wire.set" }) }),
+  );
+  expect(identity.review).not.toHaveBeenCalled();
+});
+it("keeps explicit empty Wires off legacy writes and refuses mismatched review", async () => {
+  const identity = identityFixture();
+  const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
+  const wires = new Map(identity.wires);
+  wires.set(direct.id, { ...base, requirements: [] });
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal: { ...proposal, revision: "other" },
+    reviewKey: "wrong",
+    effects: ["wrong"],
+  }));
+  const { open, click, runCall } = fixture();
+  open(graph, { ...identity, wires });
+  await click(/^bob ends/);
+  await click("Review removal");
+  expect((await screen.findByRole("alert")).textContent).toMatch(/did not match/);
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({ wires: [{ id: direct.id, delete: true }] }),
+  );
+  expect(runCall).not.toHaveBeenCalled();
+  expect(screen.queryByText("Confirm changes")).toBeNull();
+});
+it("disables edits for explicit Wires on a reader-only server", async () => {
+  const identity = identityFixture();
+  const wires = new Map(identity.wires);
+  const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
+  wires.set(direct.id, { ...base, requirements: [{ kind: "approval", memberId: M("team") }] });
+  const { open, click } = fixture();
+  open(graph, { ...identity, wires, extendedWrites: false });
+  await click(/^bob ends/);
+  expect(screen.getByText("Approval by team")).toBeTruthy();
+  expect(screen.queryByText("Review removal")).toBeNull();
+  expect(screen.queryByText("Review access")).toBeNull();
+});
+it("blocks incapable methods and restores the inherited duration", async () => {
+  const identity = identityFixture();
+  const { open, click } = fixture();
+  open(graph, { ...identity, methods: identity.methods.slice(0, 1) });
+  await click(/^bob ends/);
+  await click("+ Add requirement");
+  await click("Verify caller");
+  await click("1 minute");
+  expect((screen.getByText("Review access") as HTMLButtonElement).disabled).toBe(true);
+  await click("Installation default · 10 minutes");
+  await click("Review access");
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({
+      wires: [expect.objectContaining({ requirements: [expect.objectContaining({ maxAgeMs: null })] })],
+    }),
+  );
+});
+it("reviews installation-wide changes, blocks stale consent and hides settings without authority", async () => {
+  const identity = identityFixture();
+  const onCommitted = vi.fn();
+  const view = render(<IdentitySettings identity={identity} onCommitted={onCommitted} />);
+  const { click } = fixture();
+  await click("9 hours");
+  await click("Remove provider");
+  await click("Review settings");
+  expect(await screen.findByText("Confirm changes")).toBeTruthy();
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({ trust: { defaultAgeMs: 32400000, providers: [] } }),
+  );
+  view.rerender(<IdentitySettings identity={{ ...identity, revision: "next" }} onCommitted={onCommitted} />);
+  expect(screen.queryByText("Confirm changes")).toBeNull();
+  expect(identity.commit).not.toHaveBeenCalled();
+  view.rerender(
+    <IdentitySettings identity={{ ...identity, manageTrust: false }} onCommitted={onCommitted} />,
+  );
+  expect(screen.queryByText("Trusted methods")).toBeNull();
+});
+
+it("keeps duplicate approval decisions out of a review and lets the editor clear them", async () => {
+  const identity = identityFixture();
+  const { open, click } = fixture();
+  open(graph, identity);
+  await click(/^bob ends/);
+  for (let i = 0; i < 2; i++) {
+    await click("+ Add requirement");
+    await click("Approval by Member or set");
+    const input = screen.getByLabelText("Find an approver");
+    fireEvent.change(input, { target: { value: "alice" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  }
+  expect(screen.getByText("Remove duplicate requirements.")).toBeTruthy();
+  expect((screen.getByText("Review access") as HTMLButtonElement).disabled).toBe(true);
+  await click("Remove requirement 2");
+  await click("Remove requirement 1");
+  expect(screen.getByText("None")).toBeTruthy();
+  expect(identity.review).not.toHaveBeenCalled();
+});
+it("reviews only public pin fields and checks independent proof refusal before saving", async () => {
+  const identity = identityFixture();
+  vi.mocked(identity.review).mockImplementation(async (proposal) => ({
+    proposal,
+    reviewKey: "k",
+    effects: ["One inherited Wire loses access."],
+    blocked: "Verify with an existing method first.",
+  }));
+  const { click } = fixture();
+  render(
+    <IdentitySettings
+      identity={{ ...identity, trust: { defaultAgeMs: 600000, providers: [] } }}
+      onCommitted={vi.fn()}
+    />,
+  );
+  await click("Custom");
+  const enter = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  enter("Custom duration in seconds", "90");
+  await click("+ Add trusted provider");
+  enter("Provider ID", "build");
+  enter("Issuer", "https://ci.example");
+  enter("Signed claim", "passed");
+  enter("Subject", "project");
+  enter("Public JWK · x", "abc");
+  expect((screen.getByText("Review settings") as HTMLButtonElement).disabled).toBe(true);
+  await click("EdDSA");
+  expect(screen.queryByLabelText("Public JWK · y")).toBeNull();
+  enter("Public JWK · x", "xyz");
+  await click("Review settings");
+  expect(await screen.findByText("Verify with an existing method first.")).toBeTruthy();
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({
+      trust: {
+        defaultAgeMs: 90000,
+        providers: [
+          expect.objectContaining({
+            algorithm: "EdDSA",
+            publicKey: { kty: "OKP", crv: "Ed25519", x: "xyz" },
+          }),
+        ],
+      },
+    }),
+  );
+  expect(screen.queryByText("Confirm changes")).toBeNull();
+  expect(identity.commit).not.toHaveBeenCalled();
+});
+
+it("stops an ordinary review if the source becomes explicit before confirmation", async () => {
+  const identity = identityFixture();
+  const { open, matrix, click, runCall } = fixture();
+  const view = open(graph, identity);
+  await click(/^bob ends/);
+  await click("USE");
+  await click("Review access");
+  const confirm = await screen.findByRole("button", { name: "Share until expiry" });
+  const wires = new Map(identity.wires);
+  const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
+  wires.set(direct.id, { ...base, requirements: [] });
+  view.rerender(matrix(graph, { ...identity, wires, revision: "r2" }));
+  fireEvent.click(confirm);
+  expect(await screen.findByText("This Wire changed. Check access again.")).toBeTruthy();
   expect(runCall).not.toHaveBeenCalled();
 });

@@ -1,8 +1,15 @@
-// The Wire editor of the Access Matrix: who, level, expiry, an `ops` scope, an `asks` approver and the passkey flag
+// The Access Matrix edits explicit requirements through review and preserves the original storage form
 // of a new or an existing Wire. Timed Wires also get quick Extend, Make permanent and End now. `everyone` is a Member
 // like any other here, with a warning when it gets more than VIEW or a Wire on the Room kitshn.
 import {
   LEVELS,
+  canonicalJson,
+  cardTarget,
+  roomTarget,
+  normalizeWireRequirements,
+  parseWireRequirements,
+  type WireId,
+  type WireRequirement,
   canUsePasskey,
   getLeaf,
   leavesOf,
@@ -13,6 +20,13 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
+import { Requirements } from "./Requirements.tsx";
+import {
+  matchesSource,
+  requirementError,
+  type IdentityEdit,
+  type IdentitySharing,
+} from "./identity-sharing.ts";
 import { duplicateNames, nameOf } from "./sharing.ts";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -283,6 +297,9 @@ export function AsksPicker({
 }
 
 export interface WireEditorProps {
+  readonly identity?: IdentitySharing | undefined;
+  readonly onReviewIdentity?: (edit: IdentityEdit) => void;
+  readonly stale?: boolean;
   readonly canEdit?: boolean;
   readonly invite?: boolean;
   readonly canRemove?: boolean;
@@ -323,6 +340,21 @@ export function WireEditor(props: WireEditorProps) {
   const [asks, setAsks] = useState<MemberId | null>(wire?.asks ?? null);
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
 
+  const { identity } = props;
+  const source = wire ? identity?.wires.get(wire.id) : undefined;
+  const [revision] = useState(identity?.revision);
+  const [writes] = useState(identity?.extendedWrites);
+  const [initial] = useState(() => (source ? normalizeWireRequirements(source) : []));
+  const [rows, setRows] = useState<readonly WireRequirement[]>(initial);
+  const stale =
+    props.stale ||
+    writes !== identity?.extendedWrites ||
+    revision !== identity?.revision ||
+    (!!identity && !!wire && !matchesSource(wire, source));
+  const explicit = !!source && "requirements" in source;
+  const extended = identity?.extendedWrites && !!props.onReviewIdentity;
+  const error = identity && extended ? requirementError(rows, identity) : null;
+  const unsafe = stale || (explicit && !extended);
   // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
   const members = [...graph.members.values()]
     .filter(
@@ -335,10 +367,31 @@ export function WireEditor(props: WireEditorProps) {
   const passkeyOk = who !== null && graph.members.has(who) && passkeyHelps(graph, who);
 
   const save = () => {
-    if (who === null || invalidEnd || props.canEdit === false) return;
+    if (who === null || invalidEnd || props.canEdit === false || unsafe || error) return;
     const at = Date.now();
     if (end !== null && end <= at) {
       setCheckedAt(at);
+      return;
+    }
+    const endsAt = end ?? endsAtOf(expiry, wire?.endsAt ?? null, at);
+    if (
+      extended &&
+      (explicit ||
+        canonicalJson(parseWireRequirements(rows)) !== canonicalJson(parseWireRequirements(initial)))
+    ) {
+      props.onReviewIdentity?.({
+        wires: [
+          {
+            ...(target.targetKind === "card" ? cardTarget(target.targetId) : roomTarget(target.targetId)),
+            id: wire?.id ?? (crypto.randomUUID() as WireId),
+            who,
+            level,
+            ops: ops.length ? ops : null,
+            endsAt,
+            requirements: parseWireRequirements(rows),
+          },
+        ],
+      });
       return;
     }
     props.onSend({
@@ -347,9 +400,9 @@ export function WireEditor(props: WireEditorProps) {
         who,
         level,
         ops: ops.length === 0 ? null : ops,
-        needsPasskey: needsPasskey && passkeyOk,
+        needsPasskey: extended ? needsPasskey : needsPasskey && passkeyOk,
         asks,
-        endsAt: end ?? endsAtOf(expiry, wire?.endsAt ?? null, Date.now()),
+        endsAt,
       }),
     });
     if (!props.review) props.onClose();
@@ -362,11 +415,15 @@ export function WireEditor(props: WireEditorProps) {
 
   const dismiss = (
     <>
-      {wire && props.canRemove !== false && (
+      {wire && !unsafe && props.canRemove !== false && (
         <Button
           size="sm"
           variant="danger"
           onClick={() => {
+            if (explicit) {
+              props.onReviewIdentity?.({ wires: [{ id: wire.id, delete: true }] });
+              return;
+            }
             props.onSend({ name: "wire.delete", input: { wireId: wire.id } });
             if (!props.review) props.onClose();
           }}
@@ -379,6 +436,17 @@ export function WireEditor(props: WireEditorProps) {
       </Button>
     </>
   );
+  if (unsafe)
+    return (
+      <div className="wire-editor">
+        <p role="alert">
+          {stale
+            ? "Access changed. Reopen this Wire."
+            : "Editing this Wire requires support for requirements."}
+        </p>
+        {dismiss}
+      </div>
+    );
   if (wire && (props.canEdit === false || isConnectedApp(graph.members.get(wire.who)))) {
     return (
       <div className="wire-editor" role="group" aria-label={`Wire of ${memberName(wire.who)}`}>
@@ -451,7 +519,7 @@ export function WireEditor(props: WireEditorProps) {
             error={deadline && invalidEnd ? "Choose a future time." : null}
           />
         )}
-        {!props.review && wire?.endsAt != null && (
+        {!props.review && !explicit && wire?.endsAt != null && (
           <div className="matrix-actions" role="group" aria-label="Timer">
             {EXTEND.map(({ label, ms }) => (
               <Button
@@ -478,24 +546,53 @@ export function WireEditor(props: WireEditorProps) {
           </div>
         )}
 
-        {!props.invite && (
-          <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
-            <summary>Operations, approval and passkey</summary>
-            <div className="wire-options">
-              <OpsField graph={graph} ops={ops} onChange={setOps} />
-              <AsksPicker members={members} asks={asks} onChange={setAsks} />
-
-              <Checkbox
-                label="Needs a passkey"
-                checked={needsPasskey && passkeyOk}
-                disabled={!passkeyOk}
-                onChange={(event) => setNeedsPasskey(event.target.checked)}
-              />
-              {who !== null && !passkeyOk && (
-                <p className="matrix-note">Only a person can prove a passkey.</p>
+        {extended && identity ? (
+          <>
+            {!props.invite && (
+              <details open={!!wire?.ops}>
+                <summary>Operations</summary>
+                <div className="wire-options">
+                  <OpsField graph={graph} ops={ops} onChange={setOps} />
+                </div>
+              </details>
+            )}
+            <Requirements
+              identity={identity}
+              rows={rows}
+              change={setRows}
+              error={error}
+              approvers={(selected, choose) => (
+                <MemberChoices
+                  members={[...graph.members.values()]
+                    .filter(canAssignMember)
+                    .sort((a, b) => a.name.localeCompare(b.name))}
+                  selected={selected}
+                  choose={choose}
+                  label="Find an approver"
+                />
               )}
-            </div>
-          </details>
+            />
+          </>
+        ) : (
+          !props.invite && (
+            <details open={!!wire?.ops || !!wire?.asks || !!wire?.needsPasskey}>
+              <summary>Operations, approval and passkey</summary>
+              <div className="wire-options">
+                <OpsField graph={graph} ops={ops} onChange={setOps} />
+                <AsksPicker members={members} asks={asks} onChange={setAsks} />
+
+                <Checkbox
+                  label="Needs a passkey"
+                  checked={needsPasskey && passkeyOk}
+                  disabled={!passkeyOk}
+                  onChange={(event) => setNeedsPasskey(event.target.checked)}
+                />
+                {who !== null && !passkeyOk && (
+                  <p className="matrix-note">Only a person can prove a passkey.</p>
+                )}
+              </div>
+            </details>
+          )
         )}
       </>
 
@@ -504,7 +601,11 @@ export function WireEditor(props: WireEditorProps) {
           size="sm"
           variant="primary"
           disabled={
-            who === null || invalidEnd || props.canEdit === false || !members.some((m) => m.id === who)
+            who === null ||
+            invalidEnd ||
+            !!error ||
+            props.canEdit === false ||
+            !members.some((m) => m.id === who)
           }
           onClick={save}
         >
