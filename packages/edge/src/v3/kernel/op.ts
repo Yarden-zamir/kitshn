@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -646,6 +647,13 @@ async function run(
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
+  if (
+    call.op === "routes.configure" &&
+    (caller.preview || caller.plugin !== null || caller.memberId === EVERYONE_MEMBER_ID)
+  )
+    throw new OpFailure("refused", "Gateway routes need a signed-in caller outside pull request previews.");
+  // A deleted and recreated card can have the same id and fields. Bind retries to the original graph.
+  const routeRevision = call.op === "routes.configure" ? store.getMeta(storage.sql, "graph_revision") : null;
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
     const before = loadGraph(storage.sql);
@@ -670,7 +678,9 @@ async function run(
     askBinding(
       plugins.askKey,
       text,
-      reviewed ?? (binding === null ? call.input : { input: call.input, binding }),
+      routeRevision
+        ? { input: call.input, routeRevision }
+        : (reviewed ?? (binding === null ? call.input : { input: call.input, binding })),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
   ]);
@@ -678,6 +688,8 @@ async function run(
   if (replay) return replay;
   const sql = storage.sql;
   const graph = loadGraph(sql);
+  if (routeRevision && routeRevision !== store.getMeta(sql, "graph_revision"))
+    throw invalid("The map changed. Review gateway routes again.");
   if (
     draft &&
     audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
@@ -808,6 +820,15 @@ async function run(
             text,
             hash,
             requirements,
+            ...(call.op === "routes.configure"
+              ? {
+                  oneTimeReview: () => {
+                    const effects = routeReview(sql, graph, call.input);
+                    if (typeof effects === "string") throw invalid(effects);
+                    return effects;
+                  },
+                }
+              : {}),
             ...(call.op === "card.create"
               ? {
                   ...(save ? { oneUse: true, onAsk: (id: string) => save(null, id) } : {}),
@@ -3051,6 +3072,23 @@ function execute(
       if (toRoomId === PRIVATE_ROOM_ID)
         for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
       return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
+    }
+    case "routes.configure": {
+      const placeId = routeSource(graph, call.input);
+      if (!placeId) throw invalid("Choose a non-preview workload and gateway on joined LAN machines.");
+      writeRoutes(sql, call.input, placeId);
+      if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
+      return {
+        changeId: commit(
+          sql,
+          writer,
+          caller,
+          `routes.configure ${call.input.cardId} ${call.input.gatewayId}`,
+          now,
+          null,
+          "Configure gateway routes again to change them.",
+        ),
+      };
     }
     case "card.set_place": {
       const { cardId, placeId } = call.input;

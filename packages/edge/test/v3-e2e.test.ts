@@ -381,6 +381,34 @@ describe("/connect", () => {
     }
   });
 
+  it("sends LAN routes only on the gateway's own leased table and withdraws them on removal", async () => {
+    await seedWithMachine();
+    const key = await addSecondMachine();
+    for (const placeId of ["vps-1", "vps-2"])
+      expect((await op("owner", "place.set_ingress", { placeId, ingress: "lan" })).status).toBe(200);
+    const { id: _, ...share } = shareWire("minecraft");
+    expect((await op("owner", "wire.set", { ...share, wireId: null })).status).toBe(200);
+    const routes = [{ kind: "tcp", port: 25565 }];
+    const input = { cardId: "minecraft", gatewayId: "vps-2", routes };
+    const daemon = await connect("machine2");
+    try {
+      await answer(daemon, key, V3_PROTOCOL, "vps-2");
+      await daemon.next("grants");
+      const seen = daemon.messages.length;
+      expect((await op("owner", "routes.configure", input)).status).toBe(200);
+      expect((await daemon.next("grants", seen))["tables"]).toMatchObject([
+        { cardId: "vps-2", gatewayRoutes: [{ cardId: "minecraft", placeId: "vps-1", routes }] },
+      ]);
+      const after = daemon.messages.length;
+      expect((await op("owner", "routes.configure", { ...input, routes: [] })).status).toBe(200);
+      expect((await daemon.next("grants", after))["tables"]).not.toContainEqual(
+        expect.objectContaining({ gatewayRoutes: expect.anything() }),
+      );
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();

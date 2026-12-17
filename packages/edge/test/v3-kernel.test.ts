@@ -1,3 +1,4 @@
+import { gatewayRoutes, readRoutes } from "../src/v3/kernel/gateway-routes.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { editRegistry, structuredEdit } from "./structured-edit.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
@@ -6756,6 +6757,166 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       true,
     );
     expect(await inDb(object, (sql) => store.membersOf(sql, "all:people"))).toContain("bob");
+  });
+
+  const routesInput = {
+    cardId: "lan-app",
+    gatewayId: "m-b",
+    routes: [
+      { kind: "http", hostname: "demo.example.org", protocols: ["https"] },
+      { kind: "tcp", port: 4242 },
+    ],
+    serveOffline: true,
+  };
+  async function seedRoutes() {
+    const object = await seedDeploy();
+    await inDb(object, (sql) => {
+      for (const id of ["m-a", "m-b"])
+        putCard(
+          sql,
+          fixture(id, {
+            roomId: "owner",
+            capabilities: { place: { ingress: "lan", machine: { clientId: id } } },
+          }),
+        );
+      putCard(
+        sql,
+        fixture("lan-app", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+        }),
+      );
+    });
+    return object;
+  }
+
+  it("requires full control of both cards, binds review to listeners and offline service, and disallows lasting approvals", async () => {
+    const object = await seedRoutes();
+    const run = (who: Who, input: unknown = routesInput) => op(object, who, "routes.configure", input);
+    expect((await run("ci")).body.error?.code).toBe("refused");
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("gateway", { who: "ci", targetKind: "card", targetId: "m-b", ops: ["routes.configure"] }),
+      ),
+    );
+    expect((await run("ci")).body.error?.code).toBe("refused");
+    await inDb(object, (sql) =>
+      putWire(sql, wire("agent-gateway", { who: "agent", targetKind: "card", targetId: "m-b", asks: "ana" })),
+    );
+    const ask = (await run("agent")).body.askId;
+    expect(ask).toBeDefined();
+    const review = JSON.stringify(await askOf(object, "ana", ask));
+    for (const text of ["demo.example.org", "4242", "reconnection"]) expect(review).toContain(text);
+    expect((await op(object, "ana", "ask.answer", { ...approve(ask), duration: "forever" })).body.ok).toBe(
+      false,
+    );
+    expect((await op(object, "ana", "ask.answer", approve(ask))).body).toMatchObject({ ok: true });
+    expect((await run("agent", { ...routesInput, serveOffline: false })).body.ok).toBe(false);
+    expect((await run("agent")).body).toMatchObject({ ok: true });
+    expect((await run("agent")).body.ok).toBe(false);
+  });
+
+  it("projects only public LAN routes through independent Wire expiry, Lockdown and withdrawal", async () => {
+    const object = await seedRoutes();
+    const now = Date.now();
+    const read = (at = now, mode: "off" | "lockdown" = "off") =>
+      inDb(object, (sql) => gatewayRoutes(loadGraph(sql), readRoutes(sql, "m-b" as CardId), at, mode));
+    const configure = (input: unknown) => op(object, "ana", "routes.configure", input);
+    expect(
+      (await configure({ ...routesInput, routes: [...routesInput.routes, ...routesInput.routes] })).body.error
+        ?.code,
+    ).toBe("invalid");
+    const change = await configure(routesInput);
+    expect(change.body).toMatchObject({ ok: true });
+    expect((await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok).toBe(
+      false,
+    );
+    expect(await read()).toEqual([]);
+    const grant = (id: string, endsAt: number | null, extra: Partial<Wire> = {}) =>
+      inDb(object, (sql) =>
+        putWire(
+          sql,
+          wire(id, {
+            targetKind: "card",
+            targetId: "lan-app",
+            level: "view",
+            who: "everyone",
+            endsAt,
+            ...extra,
+          }),
+        ),
+      );
+    await grant("ask", null, { asks: "ana" });
+    await grant("limited", null, { ops: ["card.read"] });
+    expect(await read()).toEqual([]);
+    await grant("short", now + 1000);
+    await grant("long", now + 2000);
+    const expected = { cardId: "lan-app", placeId: "m-a", routes: routesInput.routes };
+    expect(await read()).toEqual([{ ...expected, offlineUntil: now + 2000 }]);
+    expect(await read(now + 2000)).toEqual([]);
+    expect(await read(now, "lockdown")).toEqual([]);
+    await grant("permanent", null);
+    expect(await read()).toEqual([{ ...expected, offlineUntil: null }]);
+    expect((await configure({ ...routesInput, serveOffline: false })).body.ok).toBe(true);
+    expect(await read()).toEqual([expected]);
+    expect((await configure({ ...routesInput, routes: [] })).body.ok).toBe(true);
+    expect(await read()).toEqual([]);
+  });
+
+  it("drops routes across moves, Undo, and reuse of a deleted app ID", async () => {
+    const object = await seedRoutes();
+    const read = () => inDb(object, (sql) => readRoutes(sql, "m-b" as CardId));
+    expect((await op(object, "ana", "routes.configure", routesInput)).body.ok).toBe(true);
+    const move = await op(object, "ana", "card.set_place", { cardId: "lan-app", placeId: "m-b" });
+    expect(move.body.ok).toBe(true);
+    expect(
+      (await op(object, "ana", "change.undo", { changeId: move.body.data?.changeId })).body,
+    ).toMatchObject({ ok: true });
+    expect(await read()).toEqual([]);
+    expect((await op(object, "ana", "routes.configure", routesInput)).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      const original = getCard(sql, "lan-app")!;
+      sql.exec("DELETE FROM cards WHERE id='lan-app'");
+      putCard(sql, original);
+    });
+    expect(await read()).toEqual([]);
+  });
+
+  it("rejects caller-selected targets, previews and tunnel ingress, and retires routes when ingress changes", async () => {
+    const object = await seedRoutes();
+    const run = (input: unknown = routesInput) => op(object, "ana", "routes.configure", input);
+    expect(
+      (
+        await run({
+          ...routesInput,
+          routes: [{ kind: "tcp", port: 80, target: { host: "localhost", port: 12 } }],
+        })
+      ).body.error?.code,
+    ).toBe("invalid");
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        fixture("preview", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+          links: [{ relation: "preview_of", toCardId: "lan-app", config: { pr: 1 } }],
+        }),
+      ),
+    );
+    expect((await run({ ...routesInput, cardId: "preview" })).body.error?.code).toBe("invalid");
+    const read = () => inDb(object, (sql) => readRoutes(sql, "m-b" as CardId));
+    for (const placeId of ["m-a", "m-b"]) {
+      expect((await run()).body.ok).toBe(true);
+      expect(await read()).toHaveLength(1);
+      const changed = await op(object, "ana", "place.set_ingress", { placeId, ingress: "tunnel" });
+      expect((await run()).body.error?.code).toBe("invalid");
+      expect(changed.body.ok).toBe(true);
+      expect((await op(object, "ana", "place.set_ingress", { placeId, ingress: "lan" })).body.ok).toBe(true);
+      expect(await read()).toEqual([]);
+    }
   });
 
   it("sets the ingress of a machine with place.set_ingress, and keeps place-edge on tunnel", async () => {

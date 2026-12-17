@@ -119,6 +119,7 @@ import {
   syncCardIssues,
   type StatsRuntime,
 } from "./stats.ts";
+import { gatewayRoutes, readRoutes } from "./gateway-routes.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
   dropRevokedGates,
@@ -1556,6 +1557,7 @@ export class ConnectBridge {
     const placeCard = graph.cards.get(placeId);
     // Protocol 4.5: the desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
     const mesh = containment && placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
+    const bindings = readRoutes(sql, placeId);
     const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
       const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at);
@@ -1564,6 +1566,9 @@ export class ConnectBridge {
         placeId,
         [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
           ...table,
+          ...(table.cardId === placeId && bindings.length
+            ? { gatewayRoutes: gatewayRoutes(graph, bindings, at, mode) }
+            : {}),
           ...(table.capabilities?.some((key) => externalPluginOf(key) !== null)
             ? { clientGrants: { paused: mode !== "off", grants: clients?.get(table.cardId) ?? [] } }
             : {}),
