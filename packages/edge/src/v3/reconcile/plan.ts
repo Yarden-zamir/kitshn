@@ -1,6 +1,9 @@
 // WP2.2: the desired Cloudflare state of the graph (docs/v3/architecture.md sections 1.1 and 2.2). Pure: the engine
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
+  routingCapabilities,
+  type RoutingAdapter,
+  type HostClaim,
   accessPathOrder,
   hasFullControl,
   EVERYONE_MEMBER_ID,
@@ -43,9 +46,8 @@ export type ExposureTarget =
   | { readonly kind: "r2" }
   | { readonly kind: "external"; readonly cname: string; readonly offline: boolean };
 
-export interface Exposure {
+export interface Exposure extends HostClaim {
   readonly cardId: CardId;
-  readonly hostname: string;
   readonly zoneId: string;
   readonly target: ExposureTarget;
 }
@@ -564,20 +566,32 @@ export function lanCardsOf(graph: Graph): ReadonlySet<CardId> {
   return cards;
 }
 
-export function planDesired({
-  graph,
-  exposures,
-  now,
-  edgeScript,
-  serviceTokenId,
-  pauseMode,
-  teamName,
-  accessApps,
-  tunnels,
-  sessions = null,
-  adminHost = null,
-  hookTokenIds = new Map(),
-}: PlanInput): Plan {
+export const cloudflareRouting: RoutingAdapter<"cloudflare", Omit<PlanInput, "exposures">, Exposure, Plan> = {
+  provider: "cloudflare",
+  capabilities: routingCapabilities.cloudflare,
+  plan: planCloudflare,
+};
+
+export function planDesired({ exposures, ...config }: PlanInput): Plan {
+  return cloudflareRouting.plan(config, exposures);
+}
+
+function planCloudflare(
+  {
+    graph,
+    now,
+    edgeScript,
+    serviceTokenId,
+    pauseMode,
+    teamName,
+    accessApps,
+    tunnels,
+    sessions = null,
+    adminHost = null,
+    hookTokenIds = new Map(),
+  }: Omit<PlanInput, "exposures">,
+  exposures: readonly Exposure[],
+): Plan {
   const objects: DesiredCfObject[] = [
     ...(sessions === null ? [] : sessionsObjects(sessions)),
     ...(adminHost !== null && opensPublicOps(graph, now, pauseMode) ? publicOpObjects(adminHost) : []),
