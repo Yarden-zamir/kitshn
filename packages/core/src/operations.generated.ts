@@ -2034,6 +2034,7 @@ export type AdapterOperations = {
                       readonly wireId: string | null;
                       readonly targetKind: "room";
                       readonly targetId: string;
+                      readonly requirements?: never;
                       readonly who: string;
                       readonly level: "view" | "use" | "control";
                       readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2045,6 +2046,7 @@ export type AdapterOperations = {
                       readonly wireId: string | null;
                       readonly targetKind: "card";
                       readonly targetId: string;
+                      readonly requirements?: never;
                       readonly who: string;
                       readonly level: "view" | "use" | "control";
                       readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2059,6 +2061,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2070,6 +2073,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2090,6 +2094,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2101,6 +2106,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2114,6 +2120,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2125,6 +2132,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2181,6 +2189,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2192,6 +2201,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2205,6 +2215,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2216,6 +2227,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2323,6 +2335,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2334,6 +2347,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2347,6 +2361,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2358,6 +2373,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2454,6 +2470,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2465,6 +2482,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2478,6 +2496,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2489,6 +2508,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2590,6 +2610,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2601,6 +2622,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2614,6 +2636,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2625,6 +2648,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2889,6 +2913,7 @@ export type AdapterOperations = {
                   readonly wireId: string | null;
                   readonly targetKind: "room";
                   readonly targetId: string;
+                  readonly requirements?: never;
                   readonly who: string;
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2900,6 +2925,7 @@ export type AdapterOperations = {
                   readonly wireId: string | null;
                   readonly targetKind: "card";
                   readonly targetId: string;
+                  readonly requirements?: never;
                   readonly who: string;
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;
