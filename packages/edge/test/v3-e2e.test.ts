@@ -23,6 +23,7 @@ import {
   putMember,
   putCfObject,
   putPluginKv,
+  deletePluginKv,
   putRoom,
   putWire,
   removeMemberEdge,
@@ -533,6 +534,21 @@ describe("/connect", () => {
     const remove = await op("partner", "compose.remove", { cardId: "groceries", volumes: false });
     expect(remove.status).toBe(403);
     expect(daemon.messages.filter((message) => message.type === "op").length).toBe(ops);
+
+    // A previous pointer edit left the release on vps-2. A successful no-op
+    // from vps-1 would otherwise erase the only way back to it.
+    const object = v3Env.KITSHN.getByName("kitshn");
+    await runInDurableObject(object, (_, durable) =>
+      putPluginKv(durable.storage.sql, "deploy-place", "groceries", new TextEncoder().encode("vps-2").buffer),
+    );
+    try {
+      expect((await op("owner", "compose.remove", { cardId: "groceries", volumes: false })).status).toBe(403);
+      expect(daemon.messages.filter((message) => message.type === "op").length).toBe(ops);
+    } finally {
+      await runInDurableObject(object, (_, durable) =>
+        deletePluginKv(durable.storage.sql, "deploy-place", "groceries"),
+      );
+    }
 
     // A card that no connected machine runs reads as an unknown op.
     expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);

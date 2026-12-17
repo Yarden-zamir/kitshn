@@ -181,6 +181,10 @@ export class TestKitshnV3 extends KitshnV3 {
     };
   }
 
+  protected override filesBucket() {
+    return this.bucket;
+  }
+
   protected override releaseBucket() {
     return (this.env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
   }
@@ -267,6 +271,7 @@ export class TestKitshnV3 extends KitshnV3 {
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({
+        publications: this.publications,
         library: (id) => libraryUpload(sql, id, "files.example.com"),
         bucket: this.bucket,
         cards,

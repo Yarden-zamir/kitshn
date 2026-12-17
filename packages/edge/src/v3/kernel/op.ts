@@ -2,7 +2,8 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
-import { moveProblem } from "./workload-placement.ts";
+import { previewCardId } from "./deploy.ts";
+import { moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -16,6 +17,7 @@ import {
   KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
+  previewOf,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   SELF_REPORTED_SET_MESSAGE,
@@ -146,6 +148,7 @@ import {
   restoreConflict,
   touchedLater,
   undoProblem,
+  undoMoves,
 } from "./changes.ts";
 import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -416,6 +419,7 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  readonly checkSiteFiles?: CheckSiteFiles;
   readonly requestId?: string | undefined;
   readonly command?: Command;
   /** K-1714: the key of `askBinding`, from a Worker secret (secrets.ts). */
@@ -667,13 +671,18 @@ async function run(
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
-  const [hash, joinCode] = await Promise.all([
+  const moves: [string, string | null][] = [];
+  if (call.op === "card.set_place") moves.push([call.input.cardId, call.input.placeId]);
+  if (call.op === "change.undo")
+    moves.push(...undoMoves(readChange(storage.sql, changeNumber(call.input.changeId))?.patch ?? []));
+  const [hash, joinCode, verifyMoves] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
       reviewed ?? (binding === null ? call.input : { input: call.input, binding }),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
+    moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -829,6 +838,8 @@ async function run(
           plugins.command,
         );
   if (gated.kind === "ask") return gated.outcome;
+  const moveError = verifyMoves?.();
+  if (moveError) throw invalid(moveError);
   // An outright run, including a caller with only wire.set, has no approver to confer access.
   if (requestedWire && !gated.approval) capWire(graph, caller, requestedWire, now);
   // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
@@ -1316,6 +1327,21 @@ async function runPlugin(
   // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
   const sql = storage.sql;
+  let verifyPreview: (() => string | null) | undefined;
+  if (name === "deploy.preview_ensure" && isRecord(call.input)) {
+    const parent = call.input["cardId"] as CardId;
+    const preview = previewCardId(parent, call.input["pr"] as number);
+    const target = store.getCard(sql, parent)?.placeId ?? null;
+    if (!caller.preview || caller.oidcPr === call.input["pr"]) {
+      const verify = await checkSiteMoves(sql, plugins.checkSiteFiles, [[preview, target]]);
+      verifyPreview = () => {
+        const existing = store.getCard(sql, preview);
+        if (!existing || previewOf(existing) !== parent) return null;
+        if (store.getCard(sql, parent)?.placeId !== target) return "The preview destination changed. Retry.";
+        return verify();
+      };
+    }
+  }
   let graph = loadGraph(sql);
   let verifiedFile: string | undefined;
   let uploadEffects: string[] | undefined;
@@ -1406,6 +1432,8 @@ async function runPlugin(
         plugins.command,
       );
   if (gated.kind === "ask") return gated.outcome;
+  const previewProblem = verifyPreview?.();
+  if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
