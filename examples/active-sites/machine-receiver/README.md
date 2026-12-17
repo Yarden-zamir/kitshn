@@ -31,6 +31,18 @@ curl --unix-socket "$root/default.sock" http://localhost/calculate \
 
 Stop with Ctrl+C. Restart in the same shell to reuse the database. Remove the temporary directory when finished. Local mode skips Access verification. Keep the directory private and use dummy data. The receiver refuses `--local` with `KITSHN_DEPLOYMENT` set.
 
+## Verify persistence in Docker
+
+With Node 24 and a running Docker engine that supports Compose `up --wait`, run this from the receiver directory.
+
+```sh
+node check-compose.mjs
+```
+
+Expect `managed passed`, `first passed` and `replay passed`. The check creates a disposable Compose project. It keeps the recipe’s data volume and puts the socket in private temporary storage. The containers have no network access.
+
+First, the managed receiver must refuse a request without Access settings. The check then uses local mode to record a synthetic task, kills the container and creates a replacement. It verifies that only the original caller can read the task status, replay leaves one row and a changed payload is rejected. The check removes its project, image and volume on exit. It does not exercise a hosted Access login.
+
 ## Hook contract
 
 Use POST with `application/json` and the default [Kitshn envelope](../../../docs/user/active-sites.md). The whole request must fit in 16 KiB. A sync hook returns the receiver JSON as text in `body`.
