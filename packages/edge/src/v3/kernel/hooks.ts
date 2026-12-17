@@ -6,6 +6,8 @@ import type { CardId, Graph, MemberId, PauseMode } from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
 import {
   grantReadsSecret,
+  HOOK_ENVELOPE_HEADER,
+  HOOK_SITE_HEADER,
   HOOK_TARGET_OP,
   activeConfigOf,
   grantUses,
@@ -149,7 +151,12 @@ export async function resolveHook(
           ...problem(503, "token-pending", `The hook token of ${card.id} is not made yet.`, false),
           held,
         };
-      headers = { "cf-access-client-id": token.clientId, "cf-access-client-secret": token.clientSecret };
+      headers = {
+        "cf-access-client-id": token.clientId,
+        "cf-access-client-secret": token.clientSecret,
+        [HOOK_SITE_HEADER]: site.id,
+        [HOOK_ENVELOPE_HEADER]: hook.envelope === "raw" ? "raw" : "kitshn",
+      };
     }
     targetCard = card.id;
     targetPlace = card.placeId;

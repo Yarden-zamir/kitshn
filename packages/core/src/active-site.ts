@@ -118,6 +118,12 @@ export const HOOK_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const MAX_HOOKS = 32;
 /** `X-Kitshn-Hop`: how many hooks a call already passed. kitshn refuses a call at `MAX_HOPS`, so hooks cannot loop. */
 export const HOP_HEADER = "x-kitshn-hop";
+/**
+ * K-414: on a call that carries a card's hook token, the Worker names the sending Site and its body kind (`kitshn` or
+ * `raw`). A visitor sets neither, so a receiver can refuse raw bodies and tell the Sites that share its token apart.
+ */
+export const HOOK_SITE_HEADER = "x-kitshn-site";
+export const HOOK_ENVELOPE_HEADER = "x-kitshn-envelope";
 export const MAX_HOPS = 3;
 export const DEFAULT_HOOK_BODY_BYTES = 262_144;
 export const MAX_HOOK_BODY_BYTES = 1_048_576;

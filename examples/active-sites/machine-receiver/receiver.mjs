@@ -84,6 +84,8 @@ const server = createServer(async (req, res) => {
   if (!local) {
     const status = await authenticate(req.headers["cf-access-jwt-assertion"]);
     if (status !== 200) return reply(status);
+    // Only kitshn sets this header. A Site with `envelope: "raw"` shares the token, but its visitor chose the body.
+    if (req.headers["x-kitshn-envelope"] !== "kitshn") return reply(403);
   }
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") return reply(415);
   let body;
