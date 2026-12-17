@@ -1,4 +1,11 @@
 import {
+  changeIdentity,
+  identitySnapshot,
+  prepareIdentityRestore,
+  toPolicyWire,
+} from "../src/v3/db/identity-store.ts";
+import { PRIVATE_IDENTITY_TABLES } from "../src/v3/db/identity-migration.ts";
+import {
   CONSENT_WINDOW_MS,
   startConsent,
   consentView,
@@ -7,7 +14,7 @@ import {
 } from "../src/v3/oauth/pending.ts";
 import type { ConsentRequest } from "../src/v3/oauth/authorization.ts";
 import type { MemberId } from "@kitshn/core/client";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -22,12 +29,13 @@ import {
 } from "@kitshn/core/client";
 import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
 import { hasDailyBackupCards } from "../src/v3/kernel/backup.ts";
-import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { buildWirePolicy } from "@kitshn/core/client";
+import { loadGraph, toRoom, toMember, toCard } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
-import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
+import { IDENTITY_SCHEMA_VERSION, TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
   CHANGES_KEPT_COUNT,
   type Member,
@@ -2277,4 +2285,298 @@ describe("pending connected app decisions", () => {
       expect(sql.exec("SELECT count(*) AS n FROM oauth_clients").one().n).toBe(1);
       expect(startConsent(storage, { ...context, now: NOW + CONSENT_WINDOW_MS }, proposal)).not.toBeNull();
     }));
+});
+
+describe("Identity reader and activation", () => {
+  const policy = { extendedWrites: true, supported: () => true, authorize: () => true };
+  const owner = {
+    id: "owner",
+    targetKind: "room",
+    targetId: KITSHN_ROOM_ID,
+    who: "ana",
+    level: "control",
+    ops: null,
+    endsAt: null,
+    requirements: [{ kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 0 }],
+  } as const;
+  const trust = {
+    defaultAgeMs: 60000,
+    providers: [
+      {
+        id: "ci",
+        issuer: "https://issuer.example",
+        predicate: "build",
+        subject: "app",
+        maxLifetimeMs: 30000,
+        algorithm: "ES256",
+        publicKey: { kty: "EC", crv: "P-256", x: "abc", y: "def" },
+      },
+    ],
+  } as const;
+  function seed(sql: SqlStorage) {
+    for (const id of ["ana", "bob"])
+      putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id, body: {} });
+    putWire(sql, wire("ordinary", { targetId: KITSHN_ROOM_ID, asks: "bob", needsPasskey: true }));
+  }
+  it("keeps the old format until explicit activation and rolls back interrupted DDL", () =>
+    withDb((sql, storage) => {
+      seed(sql);
+      const before = stateRows(sql);
+      const revision = identitySnapshot(sql).revision;
+      expect(() => changeIdentity(storage, { revision, wires: [owner] }, policy)).toThrow("disabled");
+      expect(() => migrateV3(storage, IDENTITY_SCHEMA_VERSION)).toThrow();
+      sql.exec("CREATE TABLE trust_settings (id INTEGER)");
+      expect(() => migrateV3(storage, "activate-identity")).toThrow();
+      expect(sql.exec("SELECT name FROM sqlite_master WHERE name='auth_sessions'").toArray()).toEqual([]);
+      sql.exec("DROP TABLE trust_settings");
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(stateRows(sql)).toEqual(before);
+      expect(migrateV3(storage, "activate-identity")).toBe(IDENTITY_SCHEMA_VERSION);
+      expect(getWire(sql, "ordinary")).toEqual(
+        wire("ordinary", { targetId: KITSHN_ROOM_ID, asks: "bob", needsPasskey: true }),
+      );
+      expect(identitySnapshot(sql).trust.defaultAgeMs).toBe(600000);
+    }));
+
+  it("rejects stale batches, mixed fields, private pins and interrupted reviews atomically", () =>
+    withDb((sql, storage) => {
+      seed(sql);
+      migrateV3(storage, "activate-identity");
+      const before = identitySnapshot(sql);
+      const edit = { revision: before.revision, wires: [owner], trust };
+      expect(() => changeIdentity(storage, edit, { ...policy, extendedWrites: false })).toThrow("disabled");
+      expect(() => changeIdentity(storage, edit, { ...policy, supported: () => false })).toThrow(
+        "Unsupported",
+      );
+      expect(() => changeIdentity(storage, edit, { ...policy, authorize: () => false })).toThrow("refused");
+      expect(() => changeIdentity(storage, { ...edit, wires: [owner, owner] }, policy)).toThrow("Duplicate");
+      expect(() =>
+        changeIdentity(
+          storage,
+          { ...edit, wires: [{ ...owner, asks: null } as unknown as store.StoredPolicyWire] },
+          policy,
+        ),
+      ).toThrow("Invalid");
+      const provider = trust.providers[0];
+      expect(() =>
+        changeIdentity(
+          storage,
+          {
+            ...edit,
+            trust: {
+              ...trust,
+              providers: [{ ...provider, publicKey: { ...provider.publicKey, d: "secret" } }],
+            },
+          },
+          policy,
+        ),
+      ).toThrow("public");
+      expect(identitySnapshot(sql)).toEqual(before);
+      const after = changeIdentity(storage, edit, policy);
+      expect(after.trust.revision).not.toBe(before.trust.revision);
+      expect(() => changeIdentity(storage, edit, policy)).toThrow("Stale");
+      expect(() =>
+        changeIdentity(
+          storage,
+          { revision: after.revision, wires: [{ ...owner, requirements: [] }] },
+          {
+            ...policy,
+            authorize: () => {
+              throw new Error("interrupted");
+            },
+          },
+        ),
+      ).toThrow("interrupted");
+      expect(identitySnapshot(sql)).toEqual(after);
+      const updated = changeIdentity(
+        storage,
+        {
+          revision: after.revision,
+          wires: [{ ...owner, requirements: [{ kind: "approval", memberId: "bob" as MemberId }] }],
+        },
+        policy,
+      );
+      expect(updated.revision).not.toBe(after.revision);
+      deleteMember(sql, "bob");
+      expect(identitySnapshot(sql).wires).toEqual([]);
+      expect(stateRows(sql).wire_requirements).toEqual([]);
+    }));
+
+  it("reopens an extended owner after eviction without granting through any legacy reader or edit", async () => {
+    const stub = namespace.getByName(crypto.randomUUID());
+    const revision = await runInDurableObject(stub, (_, { storage }) => {
+      migrateV3(storage, "activate-identity");
+      seed(storage.sql);
+      return changeIdentity(
+        storage,
+        { revision: identitySnapshot(storage.sql).revision, wires: [owner], trust },
+        policy,
+      ).revision;
+    });
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, (_, { storage }) => {
+      const sql = storage.sql;
+      expect(migrateV3(storage)).toBe(IDENTITY_SCHEMA_VERSION);
+      expect(() => migrateV3(storage, V3_SCHEMA_VERSION)).toThrow("not one this code knows");
+      const tracked = trackSql(sql);
+      const snapshot = identitySnapshot(tracked.sql);
+      expect(tracked.cost().rowsWritten).toBe(0);
+      expect(snapshot.revision).toBe(revision);
+      expect(snapshot.wires).toContainEqual(owner);
+      expect(snapshot.trust).toMatchObject(trust);
+      expect(() => loadGraph(sql)).toThrow("policy reader");
+      expect(() => getWire(sql, "ordinary")).toThrow("policy reader");
+      expect(() => getWire(sql, "owner")).toThrow("policy reader");
+      expect(() => wiresOn(sql, "room", KITSHN_ROOM_ID)).toThrow("policy reader");
+      expect(() => putWire(sql, wire("owner", { targetId: KITSHN_ROOM_ID }))).toThrow("revision");
+      expect(() => store.deleteWire(sql, "owner")).toThrow("policy reader");
+      expect(identitySnapshot(sql)).toEqual(snapshot);
+    });
+  });
+
+  it("keeps exact operation scope and expiry, and rejects partial rollback schemas", () =>
+    withDb((sql, storage) => {
+      seed(sql);
+      migrateV3(storage, "activate-identity");
+      const next = { ...owner, ops: ["card.read"], endsAt: NOW };
+      const updated = changeIdentity(
+        storage,
+        { revision: identitySnapshot(sql).revision, wires: [next] },
+        policy,
+      );
+      expect(updated.wires).toContainEqual(next);
+      expect(() => expiredWires(sql, NOW)).toThrow("policy reader");
+      expect(() => sql.exec("UPDATE wire_requirements SET conditions='[]'")).toThrow("revision");
+      expect(() => sql.exec("DELETE FROM wire_requirements")).toThrow("FOREIGN KEY");
+      const removed = changeIdentity(
+        storage,
+        { revision: updated.revision, wires: [{ id: next.id, delete: true }] },
+        policy,
+      );
+      expect(removed.wires).not.toContainEqual(next);
+      expect(stateRows(sql).wire_requirements).toEqual([]);
+      sql.exec("DROP TRIGGER extended_wire_update");
+      expect(() => migrateV3(storage)).toThrow("incomplete");
+    }));
+
+  function privateRows(sql: SqlStorage) {
+    sql.exec(
+      "INSERT INTO auth_sessions VALUES ('private-session','hash','digest','ana','email','server',1,2,NULL,1)",
+    );
+    sql.exec("INSERT INTO auth_signouts VALUES ('private-digest',2)");
+    sql.exec("INSERT INTO verification_keys VALUES ('private-key','ana','server','native','material',0,0)");
+    sql.exec(
+      "INSERT INTO verification_challenges VALUES ('private-nonce','session','attempt','scope',1,2,'action')",
+    );
+    sql.exec(
+      "INSERT INTO verification_proofs VALUES ('private-proof','session','attempt','scope','native',NULL,NULL,1,2,0,NULL)",
+    );
+    sql.exec(
+      "INSERT INTO signed_check_receipts VALUES ('issuer','private-jti','id','ci','revision','binding',1,2)",
+    );
+    sql.exec(
+      `INSERT INTO request_parents VALUES ('private-parent','ana','{"id":"private-parent","origin":{"caller":"ana"},"expiresAt":2}',NULL,2,NULL,NULL)`,
+    );
+    sql.exec("INSERT INTO request_rows VALUES ('private-parent','row','{}','private-nonce')");
+    sql.exec("INSERT INTO request_answers VALUES ('private-parent','row','bob','{}')");
+    sql.exec("INSERT INTO request_receipts VALUES ('private-parent','committed')");
+  }
+
+  it("round trips durable conditions on a separate copy, clearing private authority before review", async () => {
+    const recoverable = {
+      ...owner,
+      requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: 600000 }],
+    } as const;
+    const rows = await withDb((sql, storage) => {
+      seed(sql);
+      migrateV3(storage, "activate-identity");
+      putMember(sql, { id: "delegated", kind: "leaf", verifier: "oauth", externalId: "conn", body: {} });
+      changeIdentity(
+        storage,
+        {
+          revision: identitySnapshot(sql).revision,
+          wires: [
+            recoverable,
+            { ...owner, id: "grant", who: "delegated" },
+            {
+              ...owner,
+              id: "dependent",
+              requirements: [{ kind: "approval", memberId: "delegated" as MemberId }],
+            },
+          ],
+          trust,
+        },
+        policy,
+      );
+      privateRows(sql);
+      const rows = stateRows(sql);
+      for (const table of PRIVATE_IDENTITY_TABLES) expect(rows).not.toHaveProperty(table);
+      expect(JSON.stringify(rows)).not.toMatch(/private-|delegated|dependent/);
+      expect(rows.wires.find((w) => w.id === "owner")?.ops).toBe("[]");
+      expect(rows.wire_requirements?.map((r) => r.wire_id)).toEqual(["owner"]);
+      expect(rows.wires.map((r) => r.id).sort()).toEqual(["ordinary", "owner"]);
+      return rows;
+    });
+    await withDb((sql, storage) => {
+      migrateV3(storage, "activate-identity");
+      // The fresh database already owns the built-in Members and Rooms.
+      for (const member of rows.members.filter((r) => ["ana", "bob"].includes(String(r.id))))
+        sql.exec(
+          "INSERT INTO members(id,kind,verifier,external_id,body) VALUES (?,?,?,?,?)",
+          member.id!,
+          member.kind!,
+          member.verifier!,
+          member.external_id!,
+          member.body!,
+        );
+      sql.exec("DELETE FROM trust_settings");
+      for (const table of ["trust_settings", "wire_requirements", "wires"] as const) {
+        for (const row of rows[table]!) {
+          const keys = Object.keys(row);
+          sql.exec(
+            `INSERT INTO ${table} (${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})`,
+            ...Object.values(row),
+          );
+        }
+      }
+      privateRows(sql);
+      const before = identitySnapshot(sql);
+      const confirmTrust = () => true;
+      const ownerViable = (candidate: ReturnType<typeof identitySnapshot>, boundsConfirmed = false) =>
+        buildWirePolicy(
+          {
+            rooms: candidate.rooms.map(toRoom),
+            cards: candidate.cards.map(toCard),
+            members: candidate.members.map((m) =>
+              toMember(m, candidate.edges.get(m.id)?.map((e) => e.member_id) ?? []),
+            ),
+            wires: candidate.wires.map(toPolicyWire),
+          },
+          {
+            defaultAgeMs: candidate.trust.defaultAgeMs,
+            methods: () => [{ id: "access-passkey", assurance: "access-session", boundsConfirmed }],
+          },
+        ).checkK105(NOW).ok;
+      expect(() => prepareIdentityRestore(storage, { confirmTrust: () => false, ownerViable })).toThrow(
+        "refused",
+      );
+      expect(() => prepareIdentityRestore(storage, { confirmTrust, ownerViable })).toThrow("refused");
+      expect(identitySnapshot(sql)).toEqual(before);
+      for (const name of PRIVATE_IDENTITY_TABLES)
+        expect(sql.exec("SELECT * FROM " + name).toArray()).toHaveLength(1);
+      const restored = prepareIdentityRestore(storage, {
+        confirmTrust,
+        ownerViable: (candidate) => {
+          for (const name of PRIVATE_IDENTITY_TABLES)
+            expect(sql.exec("SELECT * FROM " + name).toArray()).toEqual([]);
+          return ownerViable(candidate, true);
+        },
+      });
+      expect(restored.wires).toContainEqual(recoverable);
+      expect(restored.trust).toMatchObject(trust);
+      expect(restored.trust.revision).not.toBe(before.trust.revision);
+      expect(() => migrateV3(storage, V3_SCHEMA_VERSION)).toThrow();
+      expect(migrateV3(storage)).toBe(IDENTITY_SCHEMA_VERSION);
+    });
+  });
 });

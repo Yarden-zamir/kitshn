@@ -24,6 +24,7 @@ import {
   LINK_RELATIONS,
 } from "@kitshn/core/client";
 import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
+import { identityMigration, IDENTITY_TABLES, PRIVATE_IDENTITY_TABLES } from "./identity-migration.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 import { migrateExecutions } from "../kernel/execution-schema.ts";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
@@ -847,16 +848,20 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;
+// Schema 20 is reserved even while this release defaults to 19.
+export const IDENTITY_SCHEMA_VERSION = 20;
+if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
+  throw new Error("Identity migration must follow schema 19");
 export const V3_VERSION_KEY = "v3_schema_version";
 
 /**
- * Brings the schema to `target` (default `V3_SCHEMA_VERSION`) in one transaction; a second call does nothing. It takes
- * the storage, not only `sql`, so a failed statement rolls the whole version back. A lower `target` builds the shape of
- * an older schema, which the tests of the in-place migrations start from.
+ * Default to the compatible schema, preserving an already activated installation.
+ * Only the explicit release gate installs Identity. A numeric target builds older test fixtures.
+ * The migration and version stamp commit in one transaction.
  */
 export function migrateV3(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
-  target: number = V3_SCHEMA_VERSION,
+  requested?: number | "activate-identity",
 ): number {
   const sql = storage.sql;
   // Connection setting, and a no-op inside a transaction, so it runs first on every start.
@@ -864,6 +869,32 @@ export function migrateV3(
   sql.exec(TABLES.meta);
   const [row] = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", V3_VERSION_KEY).toArray();
   const from = row === undefined ? 0 : Number(row.value);
+  if (row && String(from) !== row.value) throw new Error("Malformed schema version");
+  if (from === IDENTITY_SCHEMA_VERSION && (requested === undefined || requested === "activate-identity")) {
+    // A version alone cannot distinguish a complete migration from a partial restore.
+    const names = new Set(
+      sql
+        .exec("SELECT name FROM sqlite_master WHERE type IN ('table','trigger')")
+        .toArray()
+        .map((r) => r.name),
+    );
+    if (
+      ![
+        ...IDENTITY_TABLES,
+        ...PRIVATE_IDENTITY_TABLES,
+        "extended_wire_update",
+        "immutable_requirements",
+        "extended_wire_cleanup",
+        "extended_approver_cleanup",
+        "graph_trust",
+      ].every((name) => names.has(name))
+    )
+      throw new Error("Identity schema is incomplete, not one this code knows");
+    sql.exec("SELECT requirements_id FROM wires LIMIT 0");
+    return from;
+  }
+  const target = requested === "activate-identity" ? V3_SCHEMA_VERSION : (requested ?? V3_SCHEMA_VERSION);
+  const version = requested === "activate-identity" ? IDENTITY_SCHEMA_VERSION : target;
   if (!Number.isInteger(from) || from < 0 || from > V3_SCHEMA_VERSION)
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
   if (!Number.isInteger(target) || target < from || target > V3_SCHEMA_VERSION)
@@ -923,11 +954,13 @@ export function migrateV3(
         }
       }
     }
-    sql.exec(
-      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      V3_VERSION_KEY,
-      String(target),
-    );
+    if (requested === "activate-identity") for (const statement of identityMigration) sql.exec(statement);
+    if (from !== version)
+      sql.exec(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        V3_VERSION_KEY,
+        String(version),
+      );
   });
-  return target;
+  return version;
 }

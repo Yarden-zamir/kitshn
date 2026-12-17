@@ -1,5 +1,9 @@
 import {
   CARD_TAGS,
+  INITIAL_VERIFICATION_AGE_MS,
+  parseWireRequirements,
+  type WireConditions,
+  type MemberId,
   DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
   LINK_RELATIONS,
@@ -14,6 +18,7 @@ import {
   type LinkRelation,
   type ManagedBy,
 } from "@kitshn/core/client";
+import { PRIVATE_IDENTITY_TABLES, IDENTITY_TABLES } from "./identity-migration.ts";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
@@ -26,6 +31,8 @@ import {
   LEVELS,
   type Level,
   TABLES,
+  IDENTITY_SCHEMA_VERSION,
+  V3_VERSION_KEY,
   TARGET_KINDS,
   type TableName,
   type TargetKind,
@@ -324,7 +331,7 @@ export function listCards(sql: SqlStorage): readonly Card[] {
     .map((row) => card(row, caps.get(row.id) ?? [], links.get(row.id) ?? [], tags.get(row.id) ?? []));
 }
 
-export function graphRows(sql: SqlStorage) {
+function graphBase(sql: SqlStorage) {
   const members = sql.exec<MemberRow>("SELECT * FROM members ORDER BY id").toArray().map(member);
   const edges = Map.groupBy(
     sql.exec<{ set_id: string; member_id: string }>(
@@ -332,11 +339,15 @@ export function graphRows(sql: SqlStorage) {
     ),
     (row) => row.set_id,
   );
+  return { members, edges, rooms: listRooms(sql), cards: listCards(sql) };
+}
+
+export function graphRows(sql: SqlStorage) {
   const wires = sql
     .exec<WireRow>("SELECT * FROM wires ORDER BY target_kind DESC, target_id, id")
     .toArray()
-    .map(wire);
-  return { members, edges, wires, rooms: listRooms(sql), cards: listCards(sql) };
+    .map(legacyReader(sql));
+  return { ...graphBase(sql), wires };
 }
 
 /** The cards that link to `cardId`, with the relation. */
@@ -566,6 +577,7 @@ export interface Wire {
   readonly endsAt: number | null;
 }
 type WireRow = {
+  requirements_id?: string | null;
   id: string;
   target_kind: string;
   target_id: string;
@@ -583,19 +595,79 @@ const ops = (text: string | null): ReadonlyArray<string> | null => {
     throw new Error(`wire ops are not a list of strings: ${text}`);
   return value as ReadonlyArray<string>;
 };
-const wire = (row: WireRow): Wire => ({
+const scope = (row: WireRow) => ({
   id: row.id,
   targetKind: oneOf(TARGET_KINDS, row.target_kind),
   targetId: row.target_id,
   who: row.who,
   level: oneOf(LEVELS, row.level),
   ops: ops(row.ops),
-  needsPasskey: bool(row.needs_passkey),
-  asks: row.asks,
   endsAt: row.ends_at,
 });
 
+function wire(row: WireRow): Wire {
+  if (row.requirements_id != null) throw new Error("Extended Wire requires policy reader");
+  return { ...scope(row), needsPasskey: bool(row.needs_passkey), asks: row.asks };
+}
+
+// A reader without the live verification policy cannot enforce a changed inherited window.
+function legacyReader(sql: SqlStorage) {
+  let checked = false;
+  return (row: WireRow) => {
+    const value = wire(row);
+    if (!checked && "requirements_id" in row && value.needsPasskey) {
+      if (
+        sql.exec("SELECT default_age_ms FROM trust_settings WHERE id=1").one().default_age_ms !==
+        INITIAL_VERIFICATION_AGE_MS
+      )
+        throw new Error("Changed verification default requires policy reader");
+      checked = true;
+    }
+    return value;
+  };
+}
+
+export type StoredPolicyWire = Omit<Wire, "needsPasskey" | "asks"> & WireConditions;
+
+export function identityEnabled(sql: SqlStorage) {
+  return getMeta(sql, V3_VERSION_KEY) === String(IDENTITY_SCHEMA_VERSION);
+}
+
+export function policyGraphRows(sql: SqlStorage) {
+  const extended = identityEnabled(sql);
+  const wires = sql
+    .exec<WireRow & { conditions?: string | null; scoped_ops?: string | null }>(
+      extended
+        ? "SELECT w.*, r.conditions,r.scoped_ops FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.id ORDER BY target_kind DESC,target_id,id"
+        : "SELECT * FROM wires ORDER BY target_kind DESC,target_id,id",
+    )
+    .toArray()
+    .map((row): StoredPolicyWire => {
+      if (row.requirements_id == null && row.conditions == null) {
+        const value = wire(row);
+        return { ...value, asks: value.asks as MemberId | null };
+      }
+      if (
+        row.requirements_id !== row.id ||
+        row.conditions == null ||
+        row.scoped_ops === undefined ||
+        row.ops !== "[]" ||
+        row.asks !== null ||
+        row.needs_passkey !== 0
+      )
+        throw new Error("Incomplete extended Wire");
+      return {
+        ...scope({ ...row, ops: row.scoped_ops }),
+        requirements: parseWireRequirements(parse(row.conditions)),
+      };
+    });
+  const revision = getMeta(sql, "graph_revision");
+  if (!revision) throw new Error("Missing graph revision");
+  return { ...graphBase(sql), wires, revision };
+}
+
 export const putWire = (sql: SqlStorage, value: Wire): void => {
+  if ("requirements" in value) throw new Error("Extended Wire requires revision");
   sql.exec(
     `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -616,7 +688,7 @@ export const putWire = (sql: SqlStorage, value: Wire): void => {
 
 export const getWire = (sql: SqlStorage, id: string): Wire | null => {
   const row = first(sql.exec<WireRow>("SELECT * FROM wires WHERE id = ?", id).toArray());
-  return row === null ? null : wire(row);
+  return row === null ? null : legacyReader(sql)(row);
 };
 
 export const wiresOn = (sql: SqlStorage, targetKind: TargetKind, targetId: string): ReadonlyArray<Wire> =>
@@ -627,9 +699,10 @@ export const wiresOn = (sql: SqlStorage, targetKind: TargetKind, targetId: strin
       targetId,
     )
     .toArray()
-    .map(wire);
+    .map(legacyReader(sql));
 
 export const deleteWire = (sql: SqlStorage, id: string): void => {
+  getWire(sql, id); // Refuse legacy deletion of extended Wires.
   sql.exec("DELETE FROM wires WHERE id = ?", id);
 };
 
@@ -648,7 +721,7 @@ export const expiredWires = (sql: SqlStorage, now: number): ReadonlyArray<Wire> 
   sql
     .exec<WireRow>("SELECT * FROM wires WHERE ends_at IS NOT NULL AND ends_at <= ? ORDER BY ends_at, id", now)
     .toArray()
-    .map(wire);
+    .map(legacyReader(sql));
 
 // ── ui_layout (never read by security) ────────────────────────────────────────
 
@@ -1260,6 +1333,7 @@ export const putSecretIfAbsent = (sql: SqlStorage, name: string, value: string):
 
 /** Tables that never leave the Durable Object in the R2 state export. */
 export const EXPORT_EXCLUDED = [
+  ...PRIVATE_IDENTITY_TABLES,
   "client_connections",
   "oauth_clients",
   "oauth_auth_requests",
@@ -1278,9 +1352,12 @@ export const EXPORT_EXCLUDED = [
   "site_drops",
   "site_releases",
   "site_heads",
-] as const satisfies ReadonlyArray<TableName>;
+] as const satisfies ReadonlyArray<TableName | (typeof PRIVATE_IDENTITY_TABLES)[number]>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
-export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;
+type ExportRows = ReadonlyArray<Record<string, SqlStorageValue>>;
+export type StateRows = Readonly<
+  Record<ExportedTable, ExportRows> & Partial<Record<(typeof IDENTITY_TABLES)[number], ExportRows>>
+>;
 
 const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 
@@ -1297,9 +1374,34 @@ export function stateRows(sql: SqlStorage): StateRows {
   const names = (Object.keys(TABLES) as Array<TableName>).filter(
     (name): name is ExportedTable => !excluded.has(name),
   );
-  return Object.fromEntries(
+  const rows = Object.fromEntries(
     names.map((name) => [name, sql.exec(`SELECT * FROM "${name}" ${exportFilter[name] ?? ""}`).toArray()]),
   ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
+  if (!identityEnabled(sql)) return rows;
+  const requirements = sql.exec("SELECT * FROM wire_requirements").toArray();
+  const delegated = new Set(
+    sql
+      .exec("SELECT id FROM members WHERE verifier IN ('oauth','proxy_token')")
+      .toArray()
+      .map((r) => r.id),
+  );
+  const omitted = new Set(
+    requirements
+      .filter((r) =>
+        parseWireRequirements(JSON.parse(String(r.conditions))).some(
+          (row) => row.kind === "approval" && delegated.has(row.memberId),
+        ),
+      )
+      .map((r) => r.wire_id),
+  );
+  const wires = rows.wires.filter((w) => !omitted.has(w.id));
+  const included = new Set(wires.map((w) => w.requirements_id));
+  return {
+    ...rows,
+    wires,
+    wire_requirements: requirements.filter((r) => included.has(r.wire_id)),
+    trust_settings: sql.exec("SELECT * FROM trust_settings").toArray(),
+  };
 }
 
 /**
