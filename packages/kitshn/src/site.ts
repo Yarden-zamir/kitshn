@@ -119,6 +119,7 @@ async function read<T>(path: string, signal?: AbortSignal, params?: object): Pro
     signal: signal ?? null,
     credentials: "same-origin",
     cache: "no-store",
+    ...(path === "me" ? { redirect: "manual" } : {}),
     ...(params
       ? {
           method: "POST",
@@ -127,9 +128,25 @@ async function read<T>(path: string, signal?: AbortSignal, params?: object): Pro
         }
       : {}),
   });
+  // Access may redirect a lost session across origins or return a login page with HTTP 200.
+  if (
+    path === "me" &&
+    (result.type === "opaqueredirect" ||
+      (result.ok && !result.headers.get("content-type")?.toLowerCase().startsWith("application/json")))
+  )
+    throw visitorLost();
   if (!result.ok)
     throw new SiteError(result.status, ((await result.json().catch(() => null)) ?? {}) as Failure);
-  return (await result.json()) as T;
+  try {
+    return (await result.json()) as T;
+  } catch (error) {
+    if (path === "me") throw visitorLost();
+    throw error;
+  }
+}
+
+function visitorLost() {
+  return new SiteError(401, { error: { code: "sign-in", message: "Sign in to check this Site again." } });
 }
 
 export interface Read<T> {
@@ -163,7 +180,8 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     if (event.type === "connected") void me().catch(() => {});
     for (const listener of listeners) listener(event);
   };
-  let identity: string | undefined;
+  // undefined before the first check, null after an identity loss. A subsequent login needs a new socket.
+  let identity: string | null | undefined;
   let generation = 0;
   let verified = false;
   let stop: (() => void) | undefined;
@@ -201,7 +219,7 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
         emit({ type: "unavailable" });
       });
   }
-  function identify(next: string | undefined) {
+  function identify(next: string | null) {
     if (identity === next) return;
     const changed = identity !== undefined;
     identity = next;
@@ -217,7 +235,7 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
     const promise = read<Me>("me", request.signal)
       .then((value) => {
         request.signal.throwIfAborted();
-        if (typeof value?.signedIn !== "boolean") throw new Error("The Site did not return a visitor.");
+        if (typeof value?.signedIn !== "boolean") throw visitorLost();
         verified = listeners.size > 0;
         identify(
           JSON.stringify([value.principalId, value.leafId, value.signedIn, value.level, value.passkey]),
@@ -227,8 +245,7 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
       .catch((error) => {
         if (!request.signal.aborted) {
           verified = false;
-          if (error instanceof SiteError && (error.status === 401 || error.status === 403))
-            identify(undefined);
+          if (error instanceof SiteError && error.status < 500) identify(null);
         }
         throw error;
       })

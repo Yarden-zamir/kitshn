@@ -30,16 +30,19 @@ function fixture(autoOpen = true) {
       },
       hook: send,
     }) as unknown as Awaited<ReturnType<typeof loadSdk>>;
-  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
-    if (path === "/_kitshn/me") return visitor(init.signal!);
-    const pending = Promise.withResolvers<Response>();
-    requests.push({
-      path,
-      signal: init.signal!,
-      answer: (body, status = 200) => pending.resolve(Response.json(body, { status })),
-    });
-    return pending.promise;
-  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      if (path === "/_kitshn/me") return visitor(init.signal!);
+      const pending = Promise.withResolvers<Response>();
+      requests.push({
+        path,
+        signal: init.signal!,
+        answer: (body, status = 200) => pending.resolve(Response.json(body, { status })),
+      });
+      return pending.promise;
+    }),
+  );
   const site = createSite({ sdk });
   const hooks = createHooks(site);
   return {
@@ -391,3 +394,37 @@ it("keeps an observer and a loader started before connect live across reconnects
     client.clear();
   }
 });
+
+it.each(["redirect", "login", "invalid JSON", "missing visitor"])(
+  "drops private snapshots on a restored %s response and reconnects on login",
+  async (kind) => {
+    const { hooks, site, requests, visitor, close } = fixture();
+    const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await act(async () => requests[0]!.answer({ value: "private" }));
+    const expired = new Response("<html>Sign in</html>", { headers: { "content-type": "text/html" } });
+    if (kind === "redirect") Object.defineProperty(expired, "type", { value: "opaqueredirect" });
+    visitor.mockResolvedValueOnce(
+      kind === "missing visitor"
+        ? Response.json({})
+        : kind === "invalid JSON"
+          ? new Response("{", { headers: { "content-type": "application/json" } })
+          : expired,
+    );
+    await act(async () => {
+      (globalThis as unknown as EventTarget).dispatchEvent(
+        Object.assign(new Event("pageshow"), { persisted: true }),
+      );
+    });
+    expect(view.result.current.note.data).toBeUndefined();
+    expect(view.result.current.me.data).toBeUndefined();
+    expect(vi.mocked(fetch).mock.calls.find(([path]) => path === "/_kitshn/me")?.[1]?.redirect).toBe(
+      "manual",
+    );
+    const before = close.mock.calls.length;
+    await act(async () => {
+      await site.me();
+    });
+    expect(close.mock.calls.length).toBeGreaterThan(before);
+  },
+);
