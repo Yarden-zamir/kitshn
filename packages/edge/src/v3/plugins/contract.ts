@@ -55,6 +55,8 @@ export type VerifiedIdentity = Identity & {
   readonly oidcOwner?: string | null;
   /** Verified git ref (`ref`) of a GitHub Actions run, when present. */
   readonly oidcRef?: string | null;
+  /** Exact production ref accepted with a signed repository and environment match. */
+  readonly oidcScopedRef?: string;
   /** K-110: `iat` of a person's Access token, in seconds; 0 when the token has none. */
   readonly issuedAt?: number;
 };

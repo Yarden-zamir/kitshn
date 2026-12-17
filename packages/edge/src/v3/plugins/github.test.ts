@@ -82,6 +82,16 @@ describe("github OIDC verifier", () => {
         verdict: "invalid",
       });
   });
+  it("forwards only a verified exact branch as a production default", async () => {
+    const ref = "refs/heads/production";
+    const { run } = await setup({ ownerIds: [], repositories: [{ ...trust, ref }], previewTrust: "strict" });
+    expect(await run(claims({ ref, environment: "production" }))).toMatchObject({
+      verdict: "trusted",
+      identity: { preview: false, oidcScopedRef: ref },
+    });
+    expect(await run(claims({ ref, environment: "preview" }))).toMatchObject({ verdict: "invalid" });
+  });
+
   it("rejects malformed deployment grants as a unit", () => {
     for (const raw of [
       "{",

@@ -260,7 +260,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       !env.GITHUB_APP_ID || !env.GITHUB_APP_KEY
         ? off("github", "GITHUB_APP_ID or GITHUB_APP_KEY")
         : verify === null
-          ? off("github", "DEPLOY_OWNER_IDS")
+          ? off("github", "DEPLOY_OWNER_IDS or DEPLOY_REPOSITORIES")
           : githubPlugin({
               verify: { ...verify, isAllowedRun: async (repo, runId) => runs.has(repo, runId) },
               cards,
@@ -967,7 +967,7 @@ export async function relaySession(
       401,
       scope === "deploy"
         ? hasAuth
-          ? "GitHub Actions OIDC token was refused (check audience, expiry, and repo owner)."
+          ? "GitHub Actions OIDC token was refused (check audience, expiry, and repository trust)."
           : "Send the GitHub Actions OIDC token of this run as a Bearer token."
         : "Sign in first.",
     );

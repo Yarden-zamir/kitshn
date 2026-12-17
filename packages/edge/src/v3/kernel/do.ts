@@ -1498,7 +1498,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             preview: runIsPreview(
               caller.oidcEvent,
               caller.oidcRef ?? "",
-              policy?.trustedRefs ?? DEFAULT_TRUSTED_REFS,
+              policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_TRUSTED_REFS),
             ),
           };
     const blocked = this.checkPreviewGate(sql, admitted, policy);

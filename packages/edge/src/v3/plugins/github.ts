@@ -207,7 +207,7 @@ const NumericId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/));
 const RepositoryTrust = Schema.Struct({
   ownerId: NumericId,
   repoId: NumericId,
-  repository: Schema.String.check(Schema.isPattern(/^[a-z0-9-]+\/[a-z0-9_.-]+$/)),
+  repository: Schema.String.check(Schema.isPattern(/^[a-z0-9_-]+\/[a-z0-9_.-]+$/)),
   ref: Schema.String.check(Schema.isPattern(/^refs\/heads\/[^*\s]+$/)),
   environment: Schema.String.check(Schema.isPattern(/^\S(.*\S)?$/)),
 });
@@ -279,7 +279,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       return { verdict: "invalid", reason: error instanceof Error ? error.message : String(error) };
     }
     const text = (name: string) => (typeof payload[name] === "string" ? payload[name] : "");
-    const run: RunClaims = {
+    const claims: RunClaims = {
       repo: text("repository").toLowerCase(),
       repoId: text("repository_id"),
       owner: text("repository_owner"),
@@ -295,25 +295,37 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       // The Worker knows no `repo` card, so it uses the default trusted refs; the kernel applies the card's own.
       preview: runIsPreview(text("event_name"), text("ref")),
     };
-    if (!run.repo || !run.repoId || !run.ownerId || !run.actor || !run.eventName || !run.runId)
+    if (
+      !claims.repo ||
+      !claims.repoId ||
+      !claims.ownerId ||
+      !claims.actor ||
+      !claims.eventName ||
+      !claims.runId
+    )
       return { verdict: "invalid", reason: "The token lacks a repository, owner, actor, event or run." };
     const scoped =
-      PRODUCTION_EVENTS.has(run.eventName) &&
+      PRODUCTION_EVENTS.has(claims.eventName) &&
       config.repositories?.some(
         (entry) =>
-          entry.ownerId === run.ownerId &&
-          entry.repoId === run.repoId &&
-          entry.repository === run.repo &&
-          entry.ref === run.ref &&
+          entry.ownerId === claims.ownerId &&
+          entry.repoId === claims.repoId &&
+          entry.repository === claims.repo &&
+          entry.ref === claims.ref &&
           entry.environment === text("environment"),
       );
+    const run = scoped ? { ...claims, preview: false } : claims;
     if (!config.ownerIds.includes(run.ownerId) && !scoped)
-      return { verdict: "invalid", reason: `kitshn does not trust the owner of ${run.repo} (K-811).` };
+      return {
+        verdict: "invalid",
+        reason: `kitshn does not trust the owner or deployment of ${run.repo} (K-811).`,
+      };
     const identity: VerifiedIdentity = {
       verifier: "repo",
       externalId: run.repo,
       passkeyApp: false,
       preview: run.preview,
+      ...(scoped ? { oidcScopedRef: run.ref } : {}),
       oidcPr: run.pr,
       oidcHeadRef: run.headRef || null,
       oidcRepoId: run.repoId,
