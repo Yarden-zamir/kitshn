@@ -1,3 +1,4 @@
+import { migrateV3 } from "../src/v3/db/schema.ts";
 import { gatewayRoutes, readRoutes } from "../src/v3/kernel/gateway-routes.ts";
 import {
   placements,
@@ -7369,7 +7370,37 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       sql.exec("DELETE FROM cards WHERE id='lan-app'");
       putCard(sql, original);
     });
-    expect((await run(changed)).body.ok).toBe(false);
+    const recreated = (await run(changed)).body;
+    expect(recreated.askId).toBeTruthy();
+    expect(recreated.askId).not.toBe(second);
+    expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
+  });
+
+  it("upgrades a gateway with pre-existing triggers and retires consent on a gateway rejoin", async () => {
+    const object = await seedRoutes();
+    await runInDurableObject(stub(object), (_, state) => {
+      const { sql } = state.storage;
+      sql.exec("DROP TRIGGER gateway_review_delete");
+      sql.exec("DROP TRIGGER routes_UPDATE");
+      sql.exec(`CREATE TRIGGER routes_UPDATE AFTER UPDATE OF config ON card_capabilities
+        WHEN OLD.capability='place' BEGIN DELETE FROM gateway_routes WHERE gateway_id=OLD.card_id; END`);
+      migrateV3(state.storage);
+      migrateV3(state.storage);
+      putWire(sql, wire("ci-gateway", { who: "ci", targetKind: "card", targetId: "m-b", asks: "ana" }));
+    });
+    const run = () => op(object, "ci", "routes.configure", routesInput);
+    const ask = (await run()).body.askId;
+    expect((await op(object, "ana", "ask.answer", approve(ask))).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      for (const clientId of ["other", "m-b"])
+        sql.exec(
+          "UPDATE card_capabilities SET config=json_set(config,'$.machine.clientId',?) WHERE card_id='m-b' AND capability='place'",
+          clientId,
+        );
+    });
+    const retry = (await run()).body;
+    expect(retry.askId).toBeTruthy();
+    expect(retry.askId).not.toBe(ask);
     expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
   });
 

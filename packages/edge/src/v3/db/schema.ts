@@ -933,6 +933,16 @@ export function migrateV3(
       }
       // Approval is independent of card state. Copy and Undo can never recreate it.
       sql.exec(TABLES.gateway_routes);
+      // Earlier preview databases have route cleanup triggers without review invalidation.
+      // Replace them once, in the same transaction that installs the new guards.
+      if (
+        !sql
+          .exec("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='gateway_review_delete'")
+          .toArray().length
+      ) {
+        for (const name of ["routes_move", "routes_preview", "routes_DELETE", "routes_UPDATE"])
+          sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      }
       sql.exec(`CREATE TRIGGER IF NOT EXISTS gateway_review_delete AFTER DELETE ON cards
         BEGIN DELETE FROM meta WHERE key='gateway-review:'||OLD.id; END`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS routes_move AFTER UPDATE OF place_id ON cards
