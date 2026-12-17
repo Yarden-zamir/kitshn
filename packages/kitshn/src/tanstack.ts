@@ -1,6 +1,9 @@
 import { mutationOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
 import { affected, type Site, type SiteContract, type Read, type Key, type List, type Name } from "./site.js";
 
+// Multiple live adapters can share a QueryClient. Only purge namespaces left by earlier sessions.
+const active = new WeakMap<QueryClient, Set<unknown>>();
+
 export function createQueries<C extends SiteContract>(site: Site<C>) {
   // A persisted snapshot can hydrate even after connect(). Never look up another session's keys.
   const root = ["kitshn", "site"] as const;
@@ -28,12 +31,20 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
     });
   }
   function connect(client: QueryClient) {
-    const clearMutations = (key: readonly unknown[]) => {
+    const namespaces = active.get(client) ?? new Set<unknown>();
+    active.set(client, namespaces);
+    namespaces.add(prefix[root.length]);
+    const stale = (key: readonly unknown[]) => !namespaces.has(key[root.length]);
+    const clearMutations = (key: readonly unknown[], startup = false) => {
       const mutations = client.getMutationCache();
-      for (const mutation of mutations.findAll({ mutationKey: key })) mutations.remove(mutation);
+      for (const mutation of mutations.findAll({ mutationKey: key }))
+        if (!startup || stale(mutation.options.mutationKey!)) mutations.remove(mutation);
     };
-    clearMutations(root);
-    client.removeQueries({ queryKey: root });
+    clearMutations(root, true);
+    client.removeQueries({
+      queryKey: root,
+      predicate: (query) => stale(query.queryKey) && !query.getObserversCount(),
+    });
     const stop = site.watch((event) => {
       if (event.type === "reset") {
         clearMutations(prefix);
@@ -52,8 +63,10 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
     });
     return () => {
       stop();
+      namespaces.delete(prefix[root.length]);
       clearMutations(prefix);
-      client.removeQueries({ queryKey: prefix });
+      // StrictMode can reconnect while the child observer stays mounted.
+      client.removeQueries({ queryKey: prefix, predicate: (query) => !query.getObserversCount() });
     };
   }
   const mutation = <I, O>(kind: string, name: string, mutationFn: (input: I) => Promise<O>) =>

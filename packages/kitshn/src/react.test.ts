@@ -352,3 +352,42 @@ it("falls back to HTTP while the first socket stalls and refreshes on late open"
     vi.useRealTimers();
   }
 });
+
+it("keeps an observer and a loader started before connect live across reconnects", async () => {
+  const { site, requests, emit } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const list = api.collection("notes");
+  const other = createQueries(site);
+  const draft = api.kv("draft", "me");
+  client.setQueryData(draft.queryKey, { value: "fresh", version: 1, updatedBy: null, updatedAt: null });
+  const observer = new QueryObserver(client, list);
+  const off = observer.subscribe(() => {});
+  const cache = client.getMutationCache();
+  const own = cache.build(client, { mutationKey: api.add("notes").mutationKey });
+  cache.build(client, { mutationKey: other.add("notes").mutationKey });
+  let stop = api.connect(client);
+  try {
+    expect(cache.getAll()).toEqual([own]);
+    expect(client.getQueryData(draft.queryKey)?.value).toBe("fresh");
+    await waitFor(() => expect(requests).toHaveLength(1));
+    requests[0]!.answer({ cursor: "first" });
+    await waitFor(() => expect(observer.getCurrentResult().data?.cursor).toBe("first"));
+    stop();
+    stop = api.connect(client);
+    const end = other.connect(client);
+    await act(async () => {});
+    try {
+      emit({ type: "row", collection: "notes" });
+      await waitFor(() => expect(requests).toHaveLength(2));
+      requests[1]!.answer({ cursor: "second" });
+      await waitFor(() => expect(observer.getCurrentResult().data?.cursor).toBe("second"));
+    } finally {
+      end();
+    }
+  } finally {
+    off();
+    stop();
+    client.clear();
+  }
+});
