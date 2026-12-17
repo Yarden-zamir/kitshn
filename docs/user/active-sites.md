@@ -216,7 +216,7 @@ await draft.delete({ ifRevision: entry.revision });
 
 #### Offer an update to a stale tab
 
-Install the watcher when the page opens. It compares the document’s release with a fresh `X-Kitshn-Release` on load, window focus, unhandled rejections and failed script or stylesheet loads. Focus on an element and failed images never probe. Focus and unhandled rejections probe at most once every 30 s. A failed script or stylesheet, Vite’s `vite:preloadError` and a page restored from the back-forward cache always probe. Call `watch.check()` after a caught lazy import failure. It always probes. A connection error alone cannot prove the release changed.
+Install the watcher when the page opens. It compares the document’s release with a fresh `X-Kitshn-Release` on load, window focus, unhandled rejections and failed script or stylesheet loads. Focus on an element and failed images never probe. Focus and unhandled rejections probe at most once every 30 s. A failed script or stylesheet, Vite’s `vite:preloadError` and a page restored from the back-forward cache always probe. Call `watch.check()` after a caught lazy import failure. It always probes, also when you pass it as an event handler. A connection error alone cannot prove the release changed.
 
 ```js
 const button = document.querySelector("#update");

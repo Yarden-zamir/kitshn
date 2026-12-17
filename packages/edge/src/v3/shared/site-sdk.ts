@@ -326,7 +326,7 @@ export function watchRelease(offer, preserve) {
   }
   // Element focus and failed images never prompt a probe. Failed chunks and a restored page always do.
   let last = 0;
-  const check = e => {
+  const seen = e => {
     const own = e?.target === e?.currentTarget, chunk = /^(SCRIPT|LINK)$/.test(e?.target?.tagName);
     if (e && (e.type == "focus" && !own || e.type == "error" && !chunk ||
       !chunk && !e.persisted && e.type != "vite:preloadError" && Date.now() - last < 3e4)) return pending;
@@ -334,9 +334,11 @@ export function watchRelease(offer, preserve) {
     return pending ||= probe().finally(()=>{ pending = null; });
   };
   const events = ["pageshow","focus","error","unhandledrejection","vite:preloadError"];
-  events.forEach(name=>addEventListener(name,check,true));
+  // The public check ignores its argument, so it always probes even as an event handler.
+  const check = () => seen();
+  events.forEach(name=>addEventListener(name,seen,true));
   check();
-  return {check,stop(){stopped=true; events.forEach(name=>removeEventListener(name,check,true));}};
+  return {check,stop(){stopped=true; events.forEach(name=>removeEventListener(name,seen,true));}};
 }
 
 export const state = (opts) => entry("state", "state", false, opts && opts.debounceMs);

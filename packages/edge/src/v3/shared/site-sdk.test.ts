@@ -193,7 +193,9 @@ describe("the Active Site client module", () => {
       events.dispatchEvent(event);
     };
     try {
-      (sdk.default["watchRelease"] as (offer: () => void) => unknown)(() => {});
+      const watch = (sdk.default["watchRelease"] as (offer: () => void) => { check(e?: unknown): unknown })(
+        () => {},
+      );
       await settle();
       expect(probes()).toBe(1);
       send("focus", { tagName: "INPUT" });
@@ -218,6 +220,9 @@ describe("the Active Site client module", () => {
         await settle();
       }
       expect(probes()).toBe(6);
+      // `button.onclick = watch.check` passes the click, and still probes at once.
+      await watch.check(Object.assign(new Event("click"), { persisted: false }));
+      expect(probes()).toBe(7);
     } finally {
       now.mockRestore();
     }
