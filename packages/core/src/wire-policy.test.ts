@@ -13,6 +13,7 @@ import {
   requirementKey,
   supportsVerification,
   verificationExpiry,
+  unionRequirements,
   type VerificationRow,
   type WireRequirement,
 } from "./wire-requirements.ts";
@@ -289,4 +290,73 @@ describe("one complete path per target", () => {
       true,
     );
   });
+});
+
+it("keeps a person eligible for a single Ask from another leaf of the same identity", () => {
+  const graph = world([], { members: [leaf("phone", "token"), identity("me", "alice", "phone")] });
+  const p = buildWirePolicy(
+    {
+      ...graph,
+      wires: [
+        extended("ask", "phone", [approval("alice")]),
+        wire("owner", top, "alice", { level: "control" }),
+      ],
+    },
+    settings,
+  );
+  const result = p.evaluate({ ...call, caller: M("phone") }, 0);
+  expect(result.verdict).toBe("pending");
+  if (result.verdict !== "refuse") expect(result.eligible.get(M("alice"))).toEqual(["alice"]);
+});
+it("keeps frozen independent self-approval after step-up and prefers a plain path on fresh requests", () => {
+  const p = policy(extended("ask", "alice", [approval("alice")]), extended("step", "alice", [verify()]));
+  const verified = { ...call, caller: M("alice"), verified: () => true, answerVerified: () => true };
+  expect(
+    p.evaluate({ ...verified, frozen: [W("ask")], answers: new Map([[M("alice"), M("alice")]]) }, 0).verdict,
+  ).toBe("run");
+  expect(
+    policy(extended("a", "alice", [verify()]), extended("z", "alice", [])).evaluate(verified, 0),
+  ).toMatchObject({ selected: [{ wireId: "z" }] });
+});
+it("prunes a dead approval before exploring 4096 unrelated combinations", () => {
+  const p = policy(
+    extended("a", "ci", [approval("alice")]),
+    extended("z", "ci", [approval("bob")]),
+    wire("bob", work, "bob"),
+    wire("b", doc, "ci"),
+    wire("c", doc, "ci"),
+  );
+  const result = p.evaluate(
+    {
+      ...call,
+      requirements: [
+        ...call.requirements,
+        ...Array.from({ length: 12 }, () => ({ ...doc, level: "view", op: null }) as const),
+      ],
+    },
+    0,
+  );
+  if (result.verdict === "refuse") throw Error(result.reason);
+  expect(result.alternatives[0]?.map((path) => path.wireId)).toEqual(["z"]);
+});
+it("retains the separate verification used to delegate even after it is satisfied", () => {
+  const p = policy(
+    wire("admin", app, "alice", { level: "control", ops: ["wire.set"] }),
+    wire("hold", app, "alice", { needsPasskey: true }),
+  );
+  const share: PolicyCall = {
+    ...call,
+    caller: M("alice"),
+    requirements: [{ ...app, level: "control", op: "wire.set" }],
+    requestedWire: wire("gift", app, "bob"),
+  };
+  expect(p.evaluate(share, 0)).toMatchObject({ verdict: "pending", pending: [verify()] });
+  expect(p.evaluate({ ...share, verified: () => true }, 0)).toMatchObject({
+    verdict: "run",
+    rows: [verify()],
+  });
+});
+it("normalizes provider order and rejects invalid defaults up front", () => {
+  expect(unionRequirements([verify(), verify(null, "trusted-device", "access-passkey")])).toEqual([verify()]);
+  expect(() => buildWirePolicy(world(), { ...settings, defaultAgeMs: -1 })).toThrow();
 });

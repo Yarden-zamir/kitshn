@@ -77,6 +77,8 @@ export function buildWirePolicy(
   input: Omit<GraphInput, "wires"> & { readonly wires: readonly PolicyWire[] },
   settings: VerificationSettings,
 ) {
+  if (!Number.isSafeInteger(settings.defaultAgeMs) || settings.defaultAgeMs < 0)
+    throw new Error("Invalid default verification age");
   const conditions = new Map<WireId, WireRequirement[]>();
   const wires = input.wires.map((wire) => {
     const rows = normalizeWireRequirements(wire);
@@ -150,20 +152,14 @@ export function buildWirePolicy(
       }
       return choices.sort(
         (a, b) =>
-          a.pending.length - b.pending.length || (a.wireId < b.wireId ? -1 : a.wireId > b.wireId ? 1 : 0),
+          a.pending.length - b.pending.length ||
+          a.rows.length - b.rows.length ||
+          (a.wireId < b.wireId ? -1 : a.wireId > b.wireId ? 1 : 0),
       );
     };
-    const alternatives = requirements.map((_, i) => paths(caller, i, false));
-    const candidates = alternatives.map((choices, i) =>
-      frozen ? choices.filter((path) => path.wireId === frozen[i]) : choices,
-    );
-    if (candidates.some((list) => !list.length)) return { verdict: "refuse", reason: "missing" };
     const canGrant = (leaf: MemberId, verified: PolicyCall["verified"]) =>
       !requestedWire || holds(leaf, requestedWire, now, verified);
     const reservedLeaves = new Set(answers.values());
-    const callerRuns = alternatives.every((list) =>
-      list.some((path) => !path.pending.length && path.rows.every((row) => row.kind === "verification")),
-    );
     const immediate = new Map<MemberId, boolean>();
     function canAnswer(leaf: MemberId) {
       // A potential approver may still step up. Recorded answers require actual current proof.
@@ -178,13 +174,14 @@ export function buildWirePolicy(
       return immediate.get(leaf)!;
     }
     const principal = (leaf: MemberId) => principalOf(graph, leaf).id;
-    function decide(selected: WirePath[]): Exclude<PolicyDecision, { verdict: "refuse" }> | null {
+    function decide(selected: WirePath[], partial = false) {
       const rows = unionRequirements(selected.flatMap((path) => path.rows));
       const pending = unionRequirements(selected.flatMap((path) => path.pending));
       const approvals = rows.filter((row) => row.kind === "approval");
       const singleApproval = rows.length === 1 && approvals.length === 1;
-      if (call.answerGrants?.length && (!singleApproval || answers.size !== 1)) return null;
-      if ([...answers.keys()].some((id) => !approvals.some((row) => row.memberId === id))) return null;
+      if (!partial && call.answerGrants?.length && (!singleApproval || answers.size !== 1)) return null;
+      if (!partial && [...answers.keys()].some((id) => !approvals.some((row) => row.memberId === id)))
+        return null;
       const options = approvals.map(({ memberId }) => {
         const reserved = answers.get(memberId);
         const members = graph.leavesOf.get(memberId)!;
@@ -196,10 +193,7 @@ export function buildWirePolicy(
               (!answers.has(memberId) || member.id === reserved) &&
               [...callerLeaves(graph, member.id)].some((id) => members.has(id)) &&
               (principal(member.id) !== principal(caller) ||
-                (approvals.length === 1 &&
-                  member.verifier === "person" &&
-                  member.id === caller &&
-                  !callerRuns)) &&
+                (approvals.length === 1 && member.verifier === "person")) &&
               canAnswer(member.id),
           )
           .map((member) => member.id)
@@ -207,6 +201,7 @@ export function buildWirePolicy(
       });
       const choices = options.map((list) => [...new Set(list.map(principal))]);
       if (!distinctAssignment(choices)) return null;
+      if (partial) return true;
       const eligible = new Map<MemberId, MemberId[]>();
       approvals.forEach(({ memberId }, i) => {
         if (!answers.has(memberId))
@@ -218,7 +213,7 @@ export function buildWirePolicy(
           );
       });
       return {
-        verdict: pending.length ? "pending" : "run",
+        verdict: pending.length ? ("pending" as const) : ("run" as const),
         rows,
         pending,
         eligible,
@@ -227,33 +222,73 @@ export function buildWirePolicy(
         singleApproval,
       };
     }
-    // Try the least-work path per target first. Backtrack only when the union cannot be assigned.
+
+    const alternatives: WirePath[][] = requirements.map((_, i) => paths(caller, i, false));
+    const candidates = alternatives.map((choices, i) =>
+      frozen ? choices.filter((path) => path.wireId === frozen[i]) : choices,
+    );
+    if (candidates.some((list) => !list.length)) return { verdict: "refuse", reason: "missing" };
+    // Prune impossible assignments before expanding unrelated later targets.
+    for (const list of alternatives) {
+      for (let i = list.length - 1; i >= 0; i--) if (!decide([list[i]!], true)) list.splice(i, 1);
+    }
+    const selected: WirePath[] = [];
     const indices = candidates.map(() => 0);
     let insufficientGrant = false;
-    for (let attempt = 0; attempt < 4096; attempt++) {
-      const decision = decide(candidates.map((list, i) => list[indices[i]!]!));
-      if (decision) {
-        // A verified owner can share ordinary access after the selected proof arrives.
-        // Pending evidence can justify a prompt, never a run.
-        const awaiting = decision.pending.filter((row) => row.kind === "verification");
-        if (
-          canGrant(
-            caller,
-            (leaf, row, method) =>
-              call.verified(leaf, row, method) ||
-              awaiting.some((pending) => requirementKey(pending) === requirementKey(row)),
-          )
-        )
-          return decision;
-        insufficientGrant = true;
+    let fallback: PolicyDecision | undefined;
+    let visits = 0;
+    while (true) {
+      const depth = selected.length;
+      const path = candidates[depth]![indices[depth]!];
+      if (!path) {
+        if (!depth) break;
+        indices[depth] = 0;
+        selected.pop();
+        continue;
       }
-      let i = indices.length - 1;
-      while (i >= 0 && indices[i]! + 1 === candidates[i]!.length) indices[i--] = 0;
-      if (i < 0)
-        return { verdict: "refuse", reason: insufficientGrant ? "grant-above-caller" : "infeasible" };
-      indices[i] = indices[i]! + 1;
+      if (++visits > 4096) return fallback ?? { verdict: "refuse", reason: "search-limit" };
+      indices[depth] = indices[depth]! + 1;
+      const prefix = [...selected, path];
+      if (prefix.length < candidates.length) {
+        if (decide(prefix, true)) selected.push(path);
+        continue;
+      }
+      const decision = decide(prefix);
+      if (!decision || decision === true) continue;
+      const selectedKeys = new Set(decision.rows.map(requirementKey));
+      const covered: PolicyCall["verified"] = (_, row) => selectedKeys.has(requirementKey(row));
+      if (canGrant(caller, covered)) return decision;
+      insufficientGrant = true;
+      // A separate holding Wire may need verification even when wire.set itself is direct.
+      // Only suggest proofs that together cover the full requested grant.
+      if (!fallback && !call.answerGrants?.length) {
+        const extra = new Map<string, VerificationRow>();
+        const possible = canGrant(caller, (leaf, row, method) => {
+          if (!covered(leaf, row, method)) extra.set(requirementKey(row), row);
+          return true;
+        });
+        if (!possible) continue;
+        // Snapshot entries since reinserting into a live iterator revisits the same key.
+        const snapshot = Array.from(extra);
+        for (const [key, row] of snapshot) {
+          extra.delete(key);
+          if (!canGrant(caller, (leaf, r, m) => covered(leaf, r, m) || extra.has(requirementKey(r))))
+            extra.set(key, row);
+        }
+        const missing = [...extra.values()].filter(
+          (row) => !capable(caller, row).some((m) => call.verified(caller, row, m)),
+        );
+        fallback = {
+          ...decision,
+          verdict: missing.length ? "pending" : decision.verdict,
+          singleApproval: false,
+          rows: unionRequirements([...decision.rows, ...extra.values()]),
+          pending: unionRequirements([...decision.pending, ...missing]),
+        };
+        if (!missing.length) return fallback;
+      }
     }
-    return { verdict: "refuse", reason: "search-limit" };
+    return fallback ?? { verdict: "refuse", reason: insufficientGrant ? "grant-above-caller" : "infeasible" };
   }
   return { evaluate, holds, checkK105: (now: number) => checkK105(graph, now, viable) };
 }

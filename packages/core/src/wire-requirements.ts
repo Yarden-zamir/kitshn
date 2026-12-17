@@ -89,12 +89,12 @@ function parseRow(value: unknown): WireRequirement {
 export const requirementKey = (row: WireRequirement) => canonicalJson(parseRow(row));
 
 export function unionRequirements(rows: readonly WireRequirement[]): WireRequirement[] {
-  const unique = new Map(rows.map((row) => [canonicalJson(row), row]));
+  const unique = new Map(Array.from(rows, parseRow).map((row) => [canonicalJson(row), row]));
   return [...unique.keys()].sort().map((key) => unique.get(key)!);
 }
 export function parseWireRequirements(input: unknown): WireRequirement[] {
   requireValid(Array.isArray(input) && input.length <= 32);
-  return unionRequirements(Array.from(input, parseRow));
+  return unionRequirements(input);
 }
 
 export function normalizeWireRequirements(wire: WireConditions): WireRequirement[] {
