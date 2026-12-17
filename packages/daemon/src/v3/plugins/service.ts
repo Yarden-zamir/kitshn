@@ -469,9 +469,16 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
               failure =
                 "Service activation failed. Check the command, executable permissions and service.status.";
               await activate(candidate, io.signal);
-              failure =
-                "Service activated. Check service.status and the tunnel configuration before retrying.";
-              options.onPublished?.();
+              // Activation has committed. A route notification failure cannot undo it or
+              // turn a running service into a failed deployment in the placement record.
+              try {
+                options.onPublished?.();
+              } catch {
+                const warning =
+                  "Service activated, but route notification failed. Check the service address.";
+                log(`service ${cardId}: ${warning}`);
+                await io.write(new TextEncoder().encode(warning + "\n"), "stderr").catch(() => {});
+              }
               return { code: 0, signal: null };
             } catch {
               // Header errors can contain secrets. A committed generation may still be needed for restart.

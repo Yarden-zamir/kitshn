@@ -33,7 +33,7 @@ const logsOf = async (host: PluginHost, cardId: string) =>
 
 describe("the service driver", () => {
   it("stages source, runs a host Action beside the service, and preserves the running generation on bad uploads", async () => {
-    const { host, data } = serviceHost();
+    const { host, data, messages } = serviceHost();
     const changes: string[] = [];
     host.onChange((change) => {
       changes.push(change);
@@ -65,7 +65,12 @@ describe("the service driver", () => {
           })(),
         },
       );
+    const unsubscribe = host.onChange(() => {
+      throw new Error("route notification failed");
+    });
     expect((await publish(archive)).code).toBe(0);
+    unsubscribe();
+    expect(messages.join(" ")).toContain("route notification failed");
     expect(changes).toEqual(["exposures"]);
     expect(host.localService(cardId)).toEqual({ kind: "port", port: 4567 });
     const folder = join(data, "apps", "web");

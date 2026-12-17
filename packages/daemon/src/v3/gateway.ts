@@ -59,7 +59,14 @@ function gatewayConfig(file: string) {
 }
 
 type Config = ReturnType<typeof gatewayConfig>;
-type Route = { claim: GatewayClaim; cardId: CardId; placeId: CardId; local: boolean; until: number };
+type Route = {
+  claim: GatewayClaim;
+  cardId: CardId;
+  placeId: CardId;
+  local: boolean;
+  blocked: boolean;
+  until: number;
+};
 type Local = (id: CardId) => Service | null;
 
 function resolveRoutes(config: Config, machine: CardId, view: PolicyView | null, lease: number): Route[] {
@@ -72,20 +79,20 @@ function resolveRoutes(config: Config, machine: CardId, view: PolicyView | null,
       const matches = config.targets.filter(
         (t) => t.cardId === cardId && t.placeId === placeId && t.endpoint === endpoint,
       );
-      const mapping = matches[0];
-      if (!mapping || matches.length !== 1)
-        throw new Error("Gateway endpoint needs exactly one local mapping");
-      if (mapping.target === "local" && (placeId !== machine || route.kind !== "http"))
-        throw new Error("Local gateway service needs a local HTTP workload");
-      // Local sockets have no TCP address. The gated renderer substitutes a Unix socket for every target.
-      const target = mapping.target === "local" ? { host: "localhost", port: 1 } : mapping.target;
+      const mapping = matches.length === 1 ? matches[0] : undefined;
+      const local = mapping?.target === "local";
+      const blocked = !mapping || (local && (placeId !== machine || route.kind !== "http"));
+      // The gated renderer substitutes a Unix socket. A blocked claim reserves its exact
+      // host or path without a listener, so a broader rule cannot receive those requests.
+      const target = mapping && mapping.target !== "local" ? mapping.target : { host: "localhost", port: 1 };
       const deadline = offlineUntil === null ? Infinity : (offlineUntil ?? lease);
       return {
         claim: { ...route, target },
         cardId,
         placeId,
-        local: mapping.target === "local",
-        until: mapping.offline === true ? deadline : Math.min(lease, deadline),
+        local,
+        blocked,
+        until: mapping?.offline === true ? deadline : Math.min(lease, deadline),
       };
     }),
   );
@@ -97,6 +104,8 @@ function resolveRoutes(config: Config, machine: CardId, view: PolicyView | null,
 }
 
 function relay(path: string, route: Route, now: () => number, local: Local) {
+  if (route.blocked)
+    return { path, expired: false, close() {}, renew(_until: number) {}, enable() {}, async listen() {} };
   let enabled = false,
     closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -200,6 +209,7 @@ class Gateway {
     private readonly machine: CardId,
     private readonly now: () => number,
     private readonly local: Local,
+    private readonly log: (message: string) => void,
   ) {}
 
   #close() {
@@ -226,13 +236,18 @@ class Gateway {
       throw error;
     }
     const key = JSON.stringify(
-      routes.map(({ claim, cardId, placeId, local }) => [claim, cardId, placeId, local]),
+      routes.map(({ claim, cardId, placeId, local, blocked }) => [claim, cardId, placeId, local, blocked]),
     );
     if (this.#key === key && !this.#gates.some((g) => g.expired)) {
       this.#gates.forEach((gate, i) => gate.renew(routes[i]!.until));
       return this.#pending;
     }
     this.#close();
+    for (const route of routes)
+      if (route.blocked)
+        this.log(
+          `Gateway route closed for ${route.cardId} on ${route.placeId}. Configure one valid mapping for ${route.claim.kind === "http" ? "HTTP" : "TCP " + route.claim.port}.`,
+        );
     const { directory, scope, validate, reload } = this.config;
     const gates = routes.map((route) =>
       relay(join(directory, randomUUID().replaceAll("-", "") + ".sock"), route, this.now, this.local),
@@ -290,13 +305,20 @@ export function configuredGateway(
   data: string,
   now: () => number,
   service: Local,
+  log: (message: string) => void = () => {},
 ) {
   if (!file) return;
-  return new Gateway(gatewayConfig(file), machine, now, (id) => {
-    const app = service(id);
-    if (app?.kind !== "unix") return null;
-    return app.path === join(appSocketFolder(data, id), APP_SOCKET) || app.path === siteSocketOf(data, id)
-      ? app
-      : null;
-  });
+  return new Gateway(
+    gatewayConfig(file),
+    machine,
+    now,
+    (id) => {
+      const app = service(id);
+      if (app?.kind !== "unix") return null;
+      return app.path === join(appSocketFolder(data, id), APP_SOCKET) || app.path === siteSocketOf(data, id)
+        ? app
+        : null;
+    },
+    log,
+  );
 }

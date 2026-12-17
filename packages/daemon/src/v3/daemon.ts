@@ -522,6 +522,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     data,
     () => grants.policyTime(),
     (id) => host.localService(id),
+    log,
   );
 
   const lanDoors = new LanDoors({

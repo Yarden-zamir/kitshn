@@ -163,6 +163,28 @@ describe("gateway lease", () => {
       expect(existsSync(old)).toBe(false);
     }
   });
+  it.each(["nginx", "caddy"])(
+    "keeps a missing mapping reserved beside a working route on %s",
+    async (provider) => {
+      const { apply, config, path } = await fixture(true, provider);
+      const initial = view(null);
+      const table = initial.tables[0]!;
+      const row = table.gatewayRoutes![0]!;
+      const missing = { ...row, cardId: C("missing"), routes: [{ ...http, pathPrefix: "/private" }] };
+      const mixed = { ...initial, tables: [{ ...table, gatewayRoutes: [row, missing] }] };
+      expect(await apply(mixed)).toBe(true);
+      const fragment = readFileSync(join(config.directory, "http.conf"), "utf8");
+      expect(fragment).toContain("/private");
+      const paths = [...new Set([...fragment.matchAll(/unix[:/](\/[^:; ]+\.sock)/g)].map((m) => m[1]!))];
+      expect(paths).toHaveLength(2);
+      expect(paths[0]).toBe(path());
+      expect(existsSync(paths[0]!)).toBe(false);
+      await open(paths[1]!);
+      expect(await apply(mixed)).toBe(true);
+      expect(path()).toBe(paths[0]);
+      expect(existsSync(path())).toBe(false);
+    },
+  );
   it("refuses a moved workload, ignores grants on another table and retries after reload failure", async () => {
     const { apply, path, marker } = await fixture();
     const initial = view(null);
@@ -170,7 +192,8 @@ describe("gateway lease", () => {
     const row = table.gatewayRoutes![0]!;
     expect(
       await apply({ ...initial, tables: [{ ...table, gatewayRoutes: [{ ...row, placeId: machine }] }] }),
-    ).toBe(false);
+    ).toBe(true);
+    expect(existsSync(path())).toBe(false);
     expect(await apply({ ...initial, tables: [{ ...table, cardId }] })).toBe(true);
     writeFileSync(marker, "");
     expect(await apply(initial)).toBe(false);
