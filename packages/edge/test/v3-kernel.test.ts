@@ -7383,7 +7383,8 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await runInDurableObject(stub(object), (_, state) => {
       const { sql } = state.storage;
       sql.exec("DROP TRIGGER gateway_review_delete");
-      sql.exec("DROP TRIGGER routes_UPDATE");
+      sql.exec("DROP TRIGGER routes_place_config");
+      sql.exec("DROP TRIGGER routes_workload_config");
       sql.exec(`CREATE TRIGGER routes_UPDATE AFTER UPDATE OF config ON card_capabilities
         WHEN OLD.capability='place' BEGIN DELETE FROM gateway_routes WHERE gateway_id=OLD.card_id; END`);
       migrateV3(state.storage);
@@ -7571,7 +7572,10 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     await joinMachines(object);
     // A LAN app may name a host with DNS and TLS outside the managed zones.
     const made = await op(object, "agent", "deploy.ensure_card", lanInput);
-    expect(made.body).toMatchObject({ ok: true, data: { cardId: "nas", created: true, placeId: "m-a" } });
+    expect(made.body).toMatchObject({
+      ok: true,
+      data: { cardId: "nas", created: true, placeId: "m-a", ingress: "lan" },
+    });
     expect(await workloadOf(object, "nas")).toMatchObject({ driver: "compose", ingress: "lan" });
     // Edge placements and Workers take no LAN ingress.
     for (const input of [
@@ -7647,7 +7651,10 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect((await op(object, preview, "deploy.ensure_card", optIn)).body.error?.code).toBe("refused");
     expect(await workloadOf(object, "web")).not.toHaveProperty("ingress");
     const opted = await op(object, "agent", "deploy.ensure_card", optIn);
-    expect(opted.body).toMatchObject({ ok: true, data: { cardId: "web", created: false, placeId: "m-a" } });
+    expect(opted.body).toMatchObject({
+      ok: true,
+      data: { cardId: "web", created: false, placeId: "m-a", ingress: "lan" },
+    });
     expect(await workloadOf(object, "web")).toMatchObject({ ingress: "lan" });
     const changeId = String(await inDb(object, (sql) => store.recentChanges(sql, 1)[0]?.id));
     // Undo, generic edits and placement on the edge never drop it.

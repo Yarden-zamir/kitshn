@@ -641,7 +641,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
       await config.scheduleReconcile();
     }
-    return { cardId, created: false, placeId, roomId: null, skipped: [] };
+    return { cardId, created: false, placeId, roomId: null, skipped: [], ingress: "lan" as const };
   }
 
   return {
@@ -682,6 +682,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         output: Schema.Struct({
           cardId: CardIdSchema,
           created: Schema.Boolean,
+          ingress: Schema.optionalKey(Schema.Literals(["lan"])),
           placeId: Schema.NullOr(CardIdSchema),
           /** The Room of a new card; null for a card that existed. */
           roomId: Schema.NullOr(Schema.String),
@@ -737,6 +738,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             return {
               cardId,
               created: false,
+              ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
               placeId: existing.placeId as CardId | null,
               roomId: null,
               skipped: [],
@@ -775,6 +777,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             return {
               cardId,
               created: false,
+              ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
               placeId: (existing.placeId as CardId | null) ?? null,
               roomId: null,
               skipped: [],
@@ -1087,7 +1090,14 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
-          return { cardId, created: true, placeId, roomId: finalRoomId, skipped };
+          return {
+            cardId,
+            created: true,
+            placeId,
+            roomId: finalRoomId,
+            skipped,
+            ...(input.ingress === "lan" ? { ingress: "lan" as const } : {}),
+          };
         },
       }),
       preview_ensure: callOp({

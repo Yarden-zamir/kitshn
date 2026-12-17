@@ -554,12 +554,12 @@ describe("kitshn deploy", () => {
 
   describe("LAN ingress", () => {
     /** `state.read` with the card `placed` on the machine `box`, whose ingress is `ingress`. */
-    const stateWith = (ingress: string, placeId = "box") =>
+    const stateWith = (ingress: string, placeId = "box", workload?: string) =>
       run({
         places: [{ placeId: "box", name: "box", connected: true, protocol: "4.7.0" }],
         rooms: [],
         cards: [
-          { id: "placed", name: "web", placeId, capabilities: {} },
+          { id: "placed", name: "web", placeId, ingress: workload, capabilities: {} },
           { id: "box", name: "box", placeId: "box", capabilities: { place: { config: { ingress } } } },
         ],
         myAsks: [],
@@ -619,6 +619,19 @@ describe("kitshn deploy", () => {
       },
     );
 
+    it("accepts a LAN card on a shared tunnel machine", async () => {
+      files(lanService('card: "placed", ingress: "lan", source: false'));
+      expect(
+        await cli(["deploy"], (call) =>
+          call.path === "/op/state.read"
+            ? stateWith("tunnel", "box", "lan")
+            : call.path === "/op/stores.env"
+              ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
+              : run({}),
+        ),
+      ).toBe(EXIT.ok);
+      expect(op("service.apply")?.input).toMatchObject({ cardId: "placed" });
+    });
     it("verifies an existing card through the ingress of its machine", async () => {
       files(lanService('card: "placed", ingress: "lan", source: false'));
       const answer = (ingress: string) => (call: Recorded) =>

@@ -510,13 +510,7 @@ function lanMachine(state: Awaited<ReturnType<typeof remote.readState>>, placeId
   return isRecord(place) && place["ingress"] === "lan";
 }
 
-/**
- * Fails unless kitshn can show that `cardId` serves only on the LAN, before the deploy sends source or secrets. The
- * `ingress` that `deploy.ensure_card` reports decides when it reports one. A gateway app relies on `routes.configure`,
- * which runs next and refuses a workload that is not on a joined LAN machine. Otherwise the card must sit on a machine
- * whose ingress is `lan`: `state.read` reports no ingress of a card itself, so a LAN card on a tunnel machine cannot be
- * verified yet.
- */
+/** A gateway verifies ingress before accepting routes. Older servers can prove machine-wide LAN only. */
 async function requireLan(
   client: OpClient,
   key: string,
@@ -533,9 +527,14 @@ async function requireLan(
   if (gateway) return;
   const state = await remote.readState(client);
   const card = state.cards.find((each) => each.id === cardId);
-  if (card !== undefined && lanMachine(state, card.placeId)) return;
+  if (
+    card?.placeId &&
+    card.placeId !== PLACE_EDGE_ID &&
+    (card.ingress === "lan" || (card.ingress === undefined && lanMachine(state, card.placeId)))
+  )
+    return;
   return fail(
-    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `its machine ${card.placeId} does not show ingress lan`}, and this server reports no ingress of the card itself. kitshn sent no source, secrets or routes. Put the app on a machine with LAN ingress (place.set_ingress), or update kitshn.`,
+    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `its machine ${card.placeId} does not show ingress lan`}. kitshn sent no source, secrets or routes. Verify LAN ingress on the workload or update kitshn.`,
   );
 }
 
@@ -576,10 +575,10 @@ async function apply(
         "runsOn selects the machine on first deploy. Use kitshn deploy or omit runsOn for kitshn apply.",
       );
     const lan = field === "service" && ingressOf(app) === "lan";
-    // card.create takes no ingress, so apply makes a LAN card only on a LAN machine. A gateway checks it itself.
-    if (lan && app.card === undefined && !app.gateway && !lanMachine(state, place.placeId))
+    // card.create takes no ingress. On a shared machine use deploy.ensure_card to opt in atomically.
+    if (lan && app.card === undefined && !lanMachine(state, place.placeId))
       return fail(
-        `${key} asks for LAN ingress, and ${place.name} does not show ingress lan. kitshn apply makes no card, and sends no source or secrets. Set the machine to LAN (place.set_ingress), or deploy the app with runsOn.`,
+        `${key} asks for LAN ingress, and ${place.name} does not show ingress lan. kitshn apply makes no card, and sends no source or secrets. Deploy with runsOn to select LAN for this app alone.`,
       );
     let cardId = app.card ?? null;
     if (cardId === null) {

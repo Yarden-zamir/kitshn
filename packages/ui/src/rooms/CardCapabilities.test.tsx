@@ -196,6 +196,25 @@ describe("card capabilities", () => {
     expect(within(section).queryByText("Change place")).toBeNull();
   });
 
+  it("keeps an individual LAN Site off the edge on a shared machine", async () => {
+    const base = graph.cards.get("handbook" as CardId)!;
+    const workload = base.capabilities.workload!;
+    const { section } = renderCard(
+      "handbook",
+      {},
+      {
+        ...base,
+        capabilities: {
+          ...base.capabilities,
+          workload: { ...workload, config: { ...workload.config, ingress: "lan" } },
+        },
+      },
+    );
+    expect(section.textContent).toContain("IngressLAN only");
+    await userEvent.click(within(section).getByRole("button", { name: "Change place" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["studio", "pi"]);
+  });
+
   it("never prints a hidden machine ID", () => {
     const { section } = renderCard("riffle", {
       placements: { riffle: { deployed: true, busy: false, lastDeploy: "private-machine" } },

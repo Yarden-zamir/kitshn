@@ -32,6 +32,7 @@ import {
   capabilityRecord,
   isMachineCard,
   machinePlace,
+  workloadIngress,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
@@ -267,6 +268,9 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
     look: cardLook(card),
     roomId: card.roomId,
     placeId: card.placeId,
+    ...(card.capabilities.workload && machinePlace(card)
+      ? { ingress: workloadIngress(scope.graph, card) }
+      : {}),
     publicView: everyoneViews(audience),
     capabilities: capabilityRecord(
       scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now),

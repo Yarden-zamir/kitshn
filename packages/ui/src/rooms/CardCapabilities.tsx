@@ -16,6 +16,8 @@ import {
   isMachineCard,
   opWritesCapability,
   placeIngress,
+  ownWorkloadIngress,
+  workloadIngress,
   placeMesh,
   placementProblem,
   siteFile,
@@ -192,6 +194,7 @@ function moveTargets(card: Card, graph: Graph): Card[] {
     (place) =>
       (place.id === PLACE_EDGE_ID || isMachineCard(place)) &&
       place.id !== card.placeId &&
+      !(ownWorkloadIngress(card) === "lan" && place.id === PLACE_EDGE_ID) &&
       workloadPlaceProblem(driver, place.id) === null,
   );
 }
@@ -333,6 +336,12 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                         <dt>Configured place</dt>
                         <dd>{placeName(card.placeId)}</dd>
                       </div>
+                      {workloadIngress(graph, card) === "lan" && (
+                        <div>
+                          <dt>Ingress</dt>
+                          <dd>LAN only</dd>
+                        </div>
+                      )}
                       {(workloadDriver(card) === "compose" ||
                         workloadDriver(card) === "site" ||
                         workloadDriver(card) === "service") && (

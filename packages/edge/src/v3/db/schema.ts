@@ -920,6 +920,8 @@ export function migrateV3(
           `INSERT INTO card_capabilities_next (card_id, capability, version, config, granted_by)
            SELECT card_id, capability, version, config, granted_by FROM card_capabilities`,
         );
+        // This guard on cards references the table being rebuilt. Reinstall it below after the rename.
+        sql.exec("DROP TRIGGER IF EXISTS workload_lan_move_edge");
         sql.exec("DROP TABLE card_capabilities");
         sql.exec("ALTER TABLE card_capabilities_next RENAME TO card_capabilities");
         sql.exec("CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)");

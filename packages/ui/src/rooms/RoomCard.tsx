@@ -1,7 +1,7 @@
 import { usePlacementWarning, placementWarning, Placements } from "./placement.ts";
 import { useSiteFace } from "./site-face.ts";
 import { useMachineBadge } from "../panels/Connection.tsx";
-import { cardLook, isMachineCard } from "@kitshn/core/client";
+import { cardLook, isMachineCard, ownWorkloadIngress } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import {
   memo,
@@ -565,6 +565,7 @@ const below = (element: Element) => {
 export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const { card, roomId, rect, activity, onPointerDown, onResizeStart, onOpen, onMenu } = props;
   const liveZoom = props.liveZoom ?? true;
+  const lanOnly = props.lanPort === undefined && ownWorkloadIngress(card) === "lan";
   const face = useSiteFace(card);
   const site = useTileSite(
     card.id,
@@ -593,6 +594,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           ...(props.alerts ? [alertBadge(props.alerts).text] : []),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
+          ...(lanOnly ? ["LAN only"] : []),
           ...(props.lanPort === undefined ? [] : [`LAN · Everyone on port ${props.lanPort}`]),
           ...(activity ? [activityLabel(activity)] : []),
           ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
@@ -650,6 +652,14 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
               {lensMarks(props.lens, tips, rect.w === 1)}
               {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
               {props.lanPort !== undefined && lanPill(props.lanPort, tips)}
+              {lanOnly &&
+                tip(
+                  tips,
+                  "LAN only. This workload has no Cloudflare route.",
+                  <span className="wire-pill" aria-hidden="true">
+                    LAN
+                  </span>,
+                )}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
               {markSticker(props.pendingMark, tips)}
             </>

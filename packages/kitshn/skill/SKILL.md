@@ -107,8 +107,8 @@ export default defineApps({
 
 - A `gateway` implies `ingress: "lan"`. You do not need to set both.
 - A deploy without `card` asks `deploy.ensure_card` for a LAN card.
-- Before it sends routes, secrets or source, the CLI verifies the card. A gateway app relies on `routes.configure` for this. Any other app needs the ingress that `deploy.ensure_card` reports, or a card on a machine with LAN ingress.
-- A card that the CLI cannot verify is refused. This includes an existing `card` on a tunnel machine and a server that reports no card ingress. Set the machine to LAN with `place.set_ingress`, or upgrade the server.
+- A LAN workload can share a machine with apps that use the Cloudflare Tunnel. The gateway itself needs a joined machine with LAN ingress.
+- The CLI checks ingress before sending secrets or source. For an existing Card, it reads the effective ingress from `state.read` or checks the binding through `routes.configure`. If it cannot verify LAN ingress, it stops. Upgrade an older server before using a shared machine.
 - `kitshn apply` makes a LAN service card only on a machine with LAN ingress.
 - Workers, edge Sites, files and ports cannot use LAN ingress. A LAN app has no previews.
 
