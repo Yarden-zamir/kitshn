@@ -13,6 +13,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { APP_SOCKET, appSocketFolder, connectSafeUnixSocket } from "./apphost.ts";
+import { siteSocketOf } from "./plugins/site.ts";
 import type { PolicyView, Service } from "./protocol.ts";
 import { renderGatedGateway } from "./routing.ts";
 
@@ -293,6 +294,9 @@ export function configuredGateway(
   if (!file) return;
   return new Gateway(gatewayConfig(file), machine, now, (id) => {
     const app = service(id);
-    return app?.kind === "unix" && app.path === join(appSocketFolder(data, id), APP_SOCKET) ? app : null;
+    if (app?.kind !== "unix") return null;
+    return app.path === join(appSocketFolder(data, id), APP_SOCKET) || app.path === siteSocketOf(data, id)
+      ? app
+      : null;
   });
 }

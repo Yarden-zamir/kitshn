@@ -3,13 +3,14 @@ import { Schema } from "effect";
 import { once } from "node:events";
 import { createServer, connect } from "node:net";
 import { mkdirSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CardGrants, type PolicyView } from "./protocol.ts";
 import { configuredGateway } from "./gateway.ts";
 import { C, tempFolder } from "./testkit.ts";
 import { GrantTable, AccessTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { appSocketFolder, APP_SOCKET } from "./apphost.ts";
+import { siteSocketOf } from "./plugins/site.ts";
 import { MachinePolicy } from "./policy.ts";
 
 const machine = C("gateway"),
@@ -210,12 +211,12 @@ it("skips reload after a failed validation and closes the candidate", async () =
   expect(existsSync(marker)).toBe(false);
   expect(readFileSync(join(config.directory, "http.conf"), "utf8").trim()).toBe("");
 });
-it("only uses the local workload's own app socket", async () => {
+it.each(["compose", "site"])("only uses the local %s workload's own socket", async (driver) => {
   const { file, config, path } = await fixture();
   const data = config.directory;
-  const folder = appSocketFolder(data, cardId);
-  mkdirSync(folder, { recursive: true });
-  const app = join(folder, APP_SOCKET);
+  const app =
+    driver === "site" ? siteSocketOf(data, cardId) : join(appSocketFolder(data, cardId), APP_SOCKET);
+  mkdirSync(dirname(app), { recursive: true });
   const server = createServer((s) => s.on("data", (chunk) => s.write("local" + chunk)));
   server.listen(app);
   await once(server, "listening");
@@ -226,7 +227,7 @@ it("only uses the local workload's own app socket", async () => {
     file,
     JSON.stringify({ ...config, targets: [{ cardId, placeId, endpoint: "http", target: "local" }] }),
   );
-  let socket = join(data, APP_SOCKET);
+  let socket = siteSocketOf(data, C("other"));
   const gateway = configuredGateway(file, placeId, data, Date.now, () => ({ kind: "unix", path: socket }))!;
   onTestFinished(() => gateway.stop());
   const initial = view();
