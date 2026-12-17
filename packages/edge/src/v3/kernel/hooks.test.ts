@@ -113,12 +113,19 @@ describe("resolveHook", () => {
       dispatch: {
         url: "https://app.example.com/api/hooks/in?x=1",
         method: "POST",
-        headers: { "cf-access-client-id": "hooks.access", "cf-access-client-secret": "hooks-secret" },
+        headers: {
+          "cf-access-client-id": "hooks.access",
+          "cf-access-client-secret": "hooks-secret",
+          "x-kitshn-site": "board",
+          "x-kitshn-envelope": "kitshn",
+        },
       },
       targetCard: "app",
       targetPlace: "mac",
       turnstileSecret: null,
     });
+    const raw = await resolveHook(deps({ submit: { ...toCard, envelope: "raw" } }), "board", "submit", false);
+    expect(raw.ok && raw.dispatch.headers["x-kitshn-envelope"]).toBe("raw");
   });
 
   it("fails for good when the hook, the target, the grant or its Wire went, and for a while when paused", async () => {
