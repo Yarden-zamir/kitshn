@@ -52,7 +52,8 @@ export class SiteAction {
       if (state !== "approved") return { status: state, askId };
       const spec = decodeSpec(ask.spec);
       if (!spec.run) {
-        if (spec.usedAt !== null || spec.superseded) return { ...approval, status: "unknown" };
+        if (spec.usedAt !== null || spec.superseded || spec.revoked)
+          return { ...approval, status: "unknown" };
         return { ...approval, status: ask.expiresAt <= Date.now() ? "expired" : "approved" };
       }
       // A detached Job starts on approval. Its acknowledgement can be lost.
@@ -61,7 +62,7 @@ export class SiteAction {
     }
     if (jobId) {
       const job = getJob(this.sql, jobId);
-      if (!job || job.caller !== this.caller || job.state === "lost")
+      if (!job || job.caller !== this.caller || job.state === "lost" || job.state === "queued")
         return { ...approval, status: "unknown" };
       return {
         ...approval,

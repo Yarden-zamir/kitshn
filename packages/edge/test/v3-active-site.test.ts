@@ -2750,6 +2750,7 @@ describe("an Active Site op button", () => {
       putJob(sql, { ...job, state: "running" });
       open().trackJob(job.id);
       for (const [state, status] of [
+        ["queued", "unknown"],
         ["running", "started"],
         ["lost", "unknown"],
         ["failed", "failed"],
@@ -2760,6 +2761,32 @@ describe("an Active Site op button", () => {
         expect(open().claim()).toBe(false);
       }
     });
+  });
+
+  it("applies and removes compound indexes on committed configuration changes", async () => {
+    const { cardId } = await board("index-changes", { collections: { notes: {} } });
+    const installed = () =>
+      runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) =>
+        state.storage.sql
+          .exec("SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'")
+          .toArray(),
+      );
+    const configure = (where: string[]) =>
+      op("site.configure", {
+        cardId,
+        active: { collections: { notes: { compoundIndexes: [{ where, sort: "createdAt" }] } } },
+      });
+    expect(await installed()).toHaveLength(0);
+    expect((await configure(["status", "priority"])).ok).toBe(true);
+    const original = await installed();
+    expect(original).toHaveLength(1);
+    expect((await configure(["duplicate", "duplicate"])).ok).toBe(false);
+    expect(await installed()).toEqual(original);
+    expect((await configure(["priority"])).ok).toBe(true);
+    expect(await installed()).not.toEqual(original);
+    expect(await installed()).toHaveLength(1);
+    await made("site.configure", { cardId, active: { collections: { notes: {} } } }, "changeId");
+    expect(await installed()).toHaveLength(0);
   });
 
   it("checks op button configs: the card exists and the configurer uses it", async () => {

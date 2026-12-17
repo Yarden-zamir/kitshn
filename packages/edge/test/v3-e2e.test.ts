@@ -1,5 +1,6 @@
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
 import { cardTarget, machinePolicy } from "@kitshn/core";
+import { SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -4997,6 +4998,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const asked = await op("partner", "exec.run", { cardId: "vps-1", argv: ["backup.sh"], detach: true });
       const askId = (asked.body as { askId?: string }).askId;
       const job = "Start unconfirmed. Check Jobs before retrying.";
+      const button = (sql: SqlStorage) =>
+        new SiteAction(sql, "lost-ack", "partner" as MemberId, "board", "backup", null);
+      await inObject((sql) => {
+        expect(button(sql).claim()).toBeNull();
+        button(sql).asked(askId!);
+      });
       expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { job } });
       expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
         state: "approved",
@@ -5007,6 +5014,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       });
       expect((await approveOnce(askId)).status).not.toBe(200);
       expect(daemon.messages.filter((m) => m.type === "job-start")).toHaveLength(1);
+      await inObject((sql) => {
+        expect(button(sql).progress()).toEqual({ askId, approved: true, status: "failed" });
+        expect(button(sql).claim()).toBe(false);
+      });
     } finally {
       await dropWires();
       daemon.socket.close();

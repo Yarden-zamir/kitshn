@@ -427,7 +427,11 @@ export async function runExec(
   rawInput: unknown,
   now: number,
   plugins: PluginRun,
-  approved: { readonly argsHash: string; readonly recheck?: (graph: Graph) => void } | null = null,
+  approved: {
+    readonly askId: AskId;
+    readonly argsHash: string;
+    readonly recheck?: (graph: Graph) => void;
+  } | null = null,
 ): Promise<OpOutcome> {
   const sql = storage.sql;
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
@@ -492,7 +496,11 @@ export async function runExec(
   storage.transactionSync(() => {
     if (approval !== null) markUsed(sql, approval.id as AskId, now);
     command?.dispatch(approval?.id);
-    plan.write(pass, approval !== null || approved !== null, approval?.id as AskId | undefined);
+    plan.write(
+      pass,
+      approval !== null || approved !== null,
+      approved?.askId ?? (approval?.id as AskId | undefined),
+    );
   });
   try {
     return { result: { ok: true, data: await plan.finish() }, events: [] };
@@ -1330,9 +1338,12 @@ function launchPlan(input: LaunchInput): Plan {
       if (!runtime.connected(placeId)) throw offline(placeId);
       checkOverlap();
     },
-    write: (_pass, usedApproval = false) => {
+    write: (_pass, usedApproval = false, approvalId) => {
       approved = usedApproval;
       store.putJob(sql, job);
+      // Save the link atomically. Only the acknowledgement below proves dispatch.
+      if (approvalId && options.detach)
+        sql.exec("UPDATE asks SET spec=json_set(spec, '$.jobId', ?) WHERE id=?", jobId, approvalId);
       caller.siteAction?.action.trackJob(job.id);
       if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       input.onJob?.(jobId);

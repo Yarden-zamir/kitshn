@@ -2578,6 +2578,7 @@ async function answer(
     try {
       const originalReview = reviewKey(graph, ask, spec, now, recorded);
       const proof = {
+        askId,
         argsHash: spec.runHash ?? ask.argsHash,
         recheck(current: Graph) {
           if (
@@ -2611,12 +2612,7 @@ async function answer(
       if (isJsonObject(value) && value.kind === "started" && typeof value.jobId === "string") {
         const job = `Job ${value.jobId} started. Check Jobs for the outcome.`;
         storage.transactionSync(() => {
-          sql.exec(
-            "UPDATE asks SET spec=json_set(spec, '$.job', ?, '$.jobId', ?) WHERE id=?",
-            job,
-            value.jobId,
-            askId,
-          );
+          sql.exec("UPDATE asks SET spec=json_set(spec, '$.job', ?) WHERE id=?", job, askId);
           command?.confirmApprovedJob(job);
         });
         return { result: { ok: true, data: { ...data, job } }, events };
