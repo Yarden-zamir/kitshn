@@ -341,10 +341,11 @@ export const CollectionConfigSchema = Schema.Struct({
       delete: Schema.optionalKey(RowRule),
     }),
   ),
-  /** JSON fields that get a SQLite expression index, for `where` filters and `data.<field>` sorts. */
+  /** Equality fields followed by the time and row id in the page order. */
   compoundIndexes: Schema.optionalKey(
     Schema.Array(CompoundIndexSchema).check(Schema.isMaxLength(MAX_COMPOUND_INDEXES)),
   ),
+  /** JSON fields that get a SQLite expression index, for `where` filters and `data.<field>` sorts. */
   indexes: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(MAX_INDEXES))),
   /** Only direct POSTs to this collection count. No rate limit applies by default. */
   createRateLimit: Schema.optionalKey(RateLimitSchema),

@@ -187,6 +187,29 @@ describe("kitshn try: the Active Site runtime", () => {
     expect((await call("POST", "query/mine", { params: { other: 1 } })).status).toBe(400);
   });
 
+  it("recovers an upload after a lost reply and guards cleanup against a saved reference", async () => {
+    const handle = (await (
+      await call("POST", "recovery/prepare", { action: "upload", name: "" })
+    ).json()) as { id: string };
+    const send = () =>
+      fetch(`${base}/_kitshn/recovery/upload`, {
+        method: "POST",
+        headers: { origin: base, "x-kitshn-requested": "1", "x-kitshn-request-id": handle.id },
+        body: "contents",
+      });
+    expect((await send()).status).toBe(201);
+    const status = async () => (await call("POST", "recovery/check", handle)).json();
+    const { upload } = (await status()) as { upload: { id: string; url: string } };
+    expect(await (await send()).json()).toEqual(upload);
+    expect((await call("POST", "data/todos?id=attachment", { photo: upload.url })).ok).toBe(true);
+    expect(await status()).toMatchObject({ attachment: "attached" });
+    const cleanup = () => call("DELETE", "recovery/cleanup/" + upload.id);
+    expect((await cleanup()).status).toBe(409);
+    expect((await call("DELETE", "data/todos/attachment")).ok).toBe(true);
+    expect((await cleanup()).status).toBe(204);
+    expect(await status()).toEqual({ status: "removed", id: upload.id });
+  });
+
   it("stores uploads and serves them under a sandbox CSP, within maxBytes", async () => {
     const created = await fetch(`${base}/_kitshn/uploads`, {
       method: "POST",

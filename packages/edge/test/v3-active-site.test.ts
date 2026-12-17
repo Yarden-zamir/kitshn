@@ -2664,7 +2664,7 @@ describe("an Active Site op button", () => {
       (await (
         await write(host, "/_kitshn/recovery/prepare", emails.bob, "POST", { action: "op", name: "status" })
       ).json()) as { id: string };
-    const handle = await prepare();
+    let handle = await prepare();
     const submit = (value = "amber") =>
       write(
         host,
@@ -2711,6 +2711,19 @@ describe("an Active Site op button", () => {
     expect(await (await submit()).json()).toEqual(finished);
     expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 1 });
     expect(await targetKey(target, "status")).toBe("amber");
+    for (const decision of ["denied", "expired"]) {
+      handle = await prepare();
+      const { askId } = (await (await submit("blue")).json()) as { askId: string };
+      if (decision === "denied") expect((await op("ask.answer", { askId, answer: "deny" })).ok).toBe(true);
+      else
+        await runInDurableObject(kernel(), (_, state) => {
+          state.storage.sql.exec("UPDATE asks SET expires_at=1 WHERE id=?", askId);
+        });
+      const expected = { askId, status: decision };
+      expect(await check(emails.bob)).toEqual(expected);
+      expect(await (await submit("blue")).json()).toEqual(expected);
+      expect(await targetKey(target, "status")).toBe("amber");
+    }
   });
 
   it("checks op button configs: the card exists and the configurer uses it", async () => {

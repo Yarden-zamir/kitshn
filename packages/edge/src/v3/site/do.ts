@@ -289,6 +289,16 @@ export class SiteDO extends DurableObject {
     return this.data.createdRow(scope, id, collection);
   }
 
+  // New RPC names prevent an older object from ignoring a handle or an attachment guard.
+  async editWithReceipt(write: RowWrite, siteId: string, cause: JobCause | null) {
+    return this.writeRow(write, siteId, cause);
+  }
+  async enqueueWithReceipt(call: HookEnqueue) {
+    return this.enqueue(call);
+  }
+  async cleanupUpload(id: string, rule: RowRule, caller: RuleCaller) {
+    return this.data.deleteUpload(id, rule, caller);
+  }
   async writeRow(write: RowWrite, siteId: string, cause: JobCause | null): Promise<RowWriteResult> {
     if (this.data.pendingShapes) await this.resolveShapes();
     if (write.change.kind !== "create") return this.data.writeRow(write);
@@ -899,6 +909,8 @@ export function cloudflareSiteBackend(
     | "fetch"
     | "rateLimit"
     | "delivery"
+    | "enqueueWithReceipt"
+    | "editWithReceipt"
     | "enqueue"
     | "deliveries"
     | "replay"
@@ -916,7 +928,7 @@ export function cloudflareSiteBackend(
     | "runQuery"
     | "recordUpload"
     | "getUpload"
-    | "deleteUpload"
+    | "cleanupUpload"
     | "uploadStats"
     | "exportSite"
     | "importSite"
@@ -926,12 +938,15 @@ export function cloudflareSiteBackend(
     write: (write) => stub.write(write),
     rateLimit: (buckets, windowSec) => stub.rateLimit(buckets, windowSec),
     delivery: (id) => stub.delivery(id),
-    enqueue: (call) => stub.enqueue(call),
+    enqueue: (call) => (call.request ? stub.enqueueWithReceipt(call) : stub.enqueue(call)),
     deliveries: (filter) => stub.deliveries(filter),
     replay: (id) => stub.replay(id),
     getRow: (collection, id) => stub.getRow(collection, id),
     listRows: (query) => stub.listRows(query),
-    writeRow: (write, cause = null) => stub.writeRow(write, cardId, cause),
+    writeRow: (write, cause = null) =>
+      write.request && write.change.kind !== "create"
+        ? stub.editWithReceipt(write, cardId, cause)
+        : stub.writeRow(write, cardId, cause),
     receipt: (scope, id) => stub.receipt(scope, id),
     stageUpload: (request, upload, maxBytes) => stub.stageUpload(request, upload, maxBytes),
     finishUpload: (request, upload, digest, maxBytes) => stub.finishUpload(request, upload, digest, maxBytes),
@@ -943,7 +958,7 @@ export function cloudflareSiteBackend(
     runQuery: (sql, params) => stub.runQuery(sql, params),
     recordUpload: (upload, maxTotalBytes) => stub.recordUpload(upload, maxTotalBytes),
     getUpload: (id) => stub.getUpload(id),
-    deleteUpload: (id, rule, caller) => stub.deleteUpload(id, rule, caller),
+    deleteUpload: (id, rule, caller) => stub.cleanupUpload(id, rule, caller),
     uploadStats: () => stub.uploadStats(),
     exportSite: () => stub.exportSite(),
     importSite: (snapshot) => stub.importSite(snapshot),

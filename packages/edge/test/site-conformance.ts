@@ -26,6 +26,8 @@ export async function checkDiskQuotas(
 ) {
   const legacy = await open();
   try {
+    legacy.data.sql.all("DROP TRIGGER site_upload_referenced");
+    legacy.data.sql.all("DROP TABLE site_receipts_uploads");
     removeUsageSchema((text) => legacy.data.sql.all(text));
     removeRevisions((text) => legacy.data.sql.all(text));
     legacy.data.sql.all("INSERT INTO rows VALUES ('items','old','{}',1,'a',1,1)");
@@ -92,7 +94,32 @@ export async function checkDiskQuotas(
     } as const;
     await expect(db.writeRow(patch)).rejects.toThrow("receipt failed");
     expect(data.getRow("items", "second")).toEqual(original);
+    const uploadScope = { ...scope, collection: "upload:" };
+    const fileRequest = { scope: uploadScope, id: data.issueRequest(uploadScope).id };
+    const attempt = { ...data.getUpload("file")!, id: "attempt", r2Key: "pending" };
+    expect(data.stageUpload(fileRequest, attempt, 10)).toBe("ready");
+    expect(() => data.finishUpload(fileRequest, attempt, "digest", 10)).toThrow("receipt failed");
+    expect(data.getUpload(attempt.id)).toBeNull();
+    expect(data.uploadStats()).toEqual({ count: 1, totalBytes: 5 });
+    expect(data.receipt(uploadScope, fileRequest.id)).toBeNull();
     data.sql.all("DROP TRIGGER fail_receipt");
+    // A sweeper has fenced the original attempt. Its late response cannot commit or unlink the retry.
+    data.sql.all("UPDATE site_receipts_uploads SET started=1");
+    expect(data.retireUploads([])).toEqual(["pending"]);
+    expect(data.finishUpload(fileRequest, attempt, "digest", 10)).toBe("invalid");
+    data.retireUploads(["pending"]);
+    const retry = { ...attempt, id: "winner", r2Key: "committed" };
+    expect(data.stageUpload(fileRequest, retry, 10)).toBe("ready");
+    expect(data.finishUpload(fileRequest, retry, "digest", 10)).toEqual(retry);
+    expect(data.finishUpload(fileRequest, attempt, "digest", 10)).toEqual(retry);
+    expect(data.retireUploads([])).toEqual([]);
+    data.sql.all(`UPDATE rows SET data_json='{"file":"winner"}' WHERE id='old'`);
+    expect(() => data.sql.all("DELETE FROM uploads WHERE id='winner'")).toThrow("references");
+    expect(data.deleteUpload(retry.id, "author", caller)).toEqual({ ok: false, reason: "attached" });
+    data.sql.all(`UPDATE rows SET data_json='{}' WHERE id='old'`);
+    expect(data.deleteUpload(retry.id, "author", caller).ok).toBe(true);
+    expect(data.retireUploads([])).toEqual(["committed"]);
+    data.retireUploads(["committed"]);
     expect(await db.writeRow(patch)).toMatchObject({ ok: true, row: { version: 2 } });
     expect(await db.writeRow(patch)).toMatchObject({ ok: true, replayId: "second" });
     const second = data.getRow("items", "second")!;

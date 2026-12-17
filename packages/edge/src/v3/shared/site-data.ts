@@ -149,6 +149,11 @@ export const DATA_SCHEMAS = [
   ...RECEIPT_SCHEMAS,
   // Keep staging private even during rollback: older SQL guards already exclude site_receipts*.
   "CREATE TABLE IF NOT EXISTS site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL) WITHOUT ROWID",
+  // An older daemon can open this database. Its unguarded DELETE must fail before it drops bytes.
+  `CREATE TRIGGER IF NOT EXISTS site_upload_referenced BEFORE DELETE ON uploads
+    WHEN NOT EXISTS (SELECT 1 FROM site_receipts_uploads WHERE object=OLD.r2_key AND started=0)
+      AND EXISTS (SELECT 1 FROM rows WHERE id=OLD.id OR instr(data_json,OLD.id)>0)
+    BEGIN SELECT RAISE(ABORT,'A row still references this upload'); END`,
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
@@ -862,8 +867,17 @@ export class SiteData {
 
   // Each attempt has a unique object. A concurrent loser can discard only its own key.
   stageUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): UploadStage {
+    let result!: UploadStage;
+    this.sql.transaction(() => {
+      result = this.#reserveUpload(request, upload, maxBytes);
+    });
+    return result;
+  }
+
+  #reserveUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): UploadStage {
+    // Only finishUpload knows the digest. A replay still drains and hashes the incoming bytes.
+    if (this.receipt(request.scope, request.id)?.kind === "upload") return "replay";
     const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {});
-    if (proof.status === "changed") return "replay";
     if (proof.status !== "new") return proof.status === "full" ? "full" : "invalid";
     const [pending] = this.sql.all<{ n: number; bytes: number }>(
       "SELECT COUNT(*) n, coalesce(sum(bytes),0) bytes FROM site_receipts_uploads",
@@ -969,8 +983,8 @@ export class SiteData {
     let result: UploadDeleteResult = { ok: false, reason: "attached" };
     this.sql.transaction(() => {
       if (this.attachment(id) !== "unattached") return;
-      this.sql.all("DELETE FROM uploads WHERE id = ?", id);
       this.sql.all("INSERT INTO site_receipts_uploads VALUES (?,0,0)", upload.r2Key);
+      this.sql.all("DELETE FROM uploads WHERE id = ?", id);
       result = { ok: true, upload };
     });
     return result;

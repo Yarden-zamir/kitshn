@@ -772,15 +772,14 @@ export async function serveHost(
         fetch: (input, init) => fetch(input, init),
         bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
         // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the kernel methods are the contract.
-        runOp: (button, given, action) =>
-          (stub as unknown as Pick<ProductionKitshnV3, "siteOp">).siteOp(
-            site.cardId,
-            button,
-            // K-1723: kernel ops under a passkey Wire need a fresh 10-minute `/op/passkey/*` login, never the 24h site cookie (K-415).
-            { leafId: site.caller.leafId, passkey: false },
-            given,
-            action,
-          ),
+        runOp: (button, given, action) => {
+          const kernel = stub as unknown as Pick<ProductionKitshnV3, "siteOp" | "siteOpWithReceipt">;
+          // K-1723: a Site cookie never replaces a fresh `/op/passkey/*` login.
+          const caller = { leafId: site.caller.leafId, passkey: false };
+          return action
+            ? kernel.siteOpWithReceipt(site.cardId, button, caller, given, action)
+            : kernel.siteOp(site.cardId, button, caller, given);
+        },
         opProgress: (button, id) => stub.siteOpProgress(site.cardId, button, site.caller.leafId, id),
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
         inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),

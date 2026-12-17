@@ -2516,6 +2516,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.deployment()?.host ?? null,
     ).progress();
   }
+  // A Worker must fail against a kernel predating recoverable buttons, even during a rolling rollback.
+  async siteOpWithReceipt(
+    siteId: string,
+    button: string,
+    caller: { readonly leafId: MemberId; readonly passkey: boolean },
+    given: Json,
+    recovery: { id: string; config: string },
+  ) {
+    return this.siteOp(siteId, button, caller, given, recovery);
+  }
   async siteOp(
     siteId: string,
     button: string,
@@ -2728,7 +2738,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return shapes.deadline;
   }
 
-  /** Subclasses with a `SITE_DO` binding override this to hand the crons of a site to its `SiteDO`. */
   protected async syncEdgeIndexes(_cardId: CardId, _indexes: readonly SiteIndex[]) {
     return false;
   }
@@ -2741,6 +2750,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.warn("Site compound indexes unavailable", cardId);
   }
 
+  /** Subclasses with a `SITE_DO` binding hand the crons of a site to its `SiteDO`. */
   protected syncSiteCrons(_cardId: CardId, _crons: readonly CronSchedule[]): Promise<void> {
     return Promise.resolve();
   }
