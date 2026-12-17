@@ -1,0 +1,171 @@
+import {
+  BROWSER_VERIFICATION_METHOD,
+  canonicalJson,
+  supportsVerification,
+  type MemberId,
+  type PolicyCall,
+  type VerificationRow,
+} from "@kitshn/core";
+import { checkProof, consumeProof, reusableProof, type Verification } from "../identity/proof.ts";
+import { digest, IdentityUnavailable, requireValid, type Sessions } from "../identity/session.ts";
+import { rowId, type Plan } from "./planning.ts";
+import type { Answer, Review, Row } from "./authority.ts";
+
+export const methods = {
+  access: "access-passkey",
+  native: "trusted-device",
+  browser: BROWSER_VERIFICATION_METHOD,
+} as const;
+export function live(s: Sessions, ref: string, leaf: string) {
+  try {
+    return s.current(ref).member === leaf;
+  } catch (e) {
+    if (e instanceof IdentityUnavailable) return false;
+    throw e;
+  }
+}
+
+export function verification(
+  plan: Plan,
+  review: Review,
+  row: Row,
+  rule: VerificationRow,
+  leaf: string,
+  session: string,
+): Verification {
+  const caller = row.kind === "verification";
+  if (caller) requireValid(review.attempt?.sessionRef === session && leaf === review.origin.caller);
+  const { settings } = plan;
+  const enabled = settings
+    .methods(leaf as MemberId)
+    .filter((m) => supportsVerification(rule, m, settings.defaultAgeMs));
+  const available = (Object.keys(methods) as (keyof typeof methods)[]).filter((method) =>
+    enabled.some((m) => m.id === methods[method]),
+  );
+  const maxAgeMs = rule.maxAgeMs ?? settings.defaultAgeMs;
+  const scope = digest(
+    canonicalJson([review.scopeDigest, row.id, leaf, rule, maxAgeMs, caller ? "caller" : "answer"]),
+  );
+  // The reusable scope deliberately omits the random request/attempt IDs. Fresh proof never does.
+  return {
+    session,
+    scope,
+    deadline: review.expiresAt,
+    methods: available,
+    maxAgeMs,
+    attempt:
+      review.id +
+      (caller ? ":caller:" : ":answer:") +
+      digest(canonicalJson([row.nonce, caller ? review.attempt!.attemptId : session, scope])),
+  };
+}
+
+export function callerProof(s: Sessions, plan: Plan, review: Review, row: Row, answer: Answer) {
+  const rule = plan.rows.get(row.id);
+  if (
+    !answer.evidenceRef ||
+    !review.attempt ||
+    rule?.kind !== "verification" ||
+    answer.leaf !== review.origin.caller
+  )
+    return null;
+  const a = verification(plan, review, row, rule, answer.leaf, review.attempt.sessionRef);
+  try {
+    const proof = checkProof(s, a, answer.evidenceRef);
+    return proof.expires >= answer.validUntil ? { proof, a, id: answer.evidenceRef } : null;
+  } catch (e) {
+    if (e instanceof IdentityUnavailable) return null;
+    throw e;
+  }
+}
+
+// Obtain answer proofs from the approver's own session, even when they also initiated the action.
+// A recorded answer must use exactly the proof IDs accepted with it, never later evidence.
+type Bundle = { session: string; ids: Record<string, string> };
+export function answerProofs(
+  s: Sessions,
+  plan: Plan,
+  review: Review,
+  candidate?: { row: Row; leaf: string; session: string | null },
+) {
+  const missing = new Map<string, VerificationRow>();
+  const proofs = new Map<string, Verification>();
+  let validUntil = review.expiresAt;
+  const ids: Record<string, string> = {};
+  const verified: PolicyCall["verified"] = (leaf, rule, method) => {
+    const fresh = candidate?.leaf === leaf;
+    const row = fresh
+      ? candidate.row
+      : review.rows.find((r) => r.kind === "approval" && r.answer?.leaf === leaf);
+    if (!row) return false;
+    const ref = row.answer?.evidenceRef;
+    const bundle: Bundle | null = ref ? JSON.parse(ref) : null;
+    const session = fresh ? candidate.session : bundle?.session;
+    const key = rowId(rule);
+    if (fresh) missing.set(key, rule);
+    if (!session || !live(s, session, leaf)) return false;
+    const a = verification(plan, review, row, rule, leaf, session);
+    const id = fresh
+      ? (s.sql
+          .exec<{ id: string }>(
+            "SELECT id FROM verification_proofs WHERE session=? AND attempt=? AND scope=? AND expires>? ORDER BY expires DESC LIMIT 1",
+            session,
+            a.attempt,
+            a.scope,
+            review.now,
+          )
+          .toArray()[0]?.id ?? reusableProof(s, a)?.id)
+      : bundle?.ids[key];
+    if (!id) return false;
+    try {
+      const proof = checkProof(s, a, id);
+      if (methods[proof.method] !== method.id) return false;
+      proofs.set(id, a);
+      if (fresh) {
+        missing.delete(key);
+        ids[key] = id;
+        validUntil = Math.min(validUntil, proof.expires);
+      }
+      return true;
+    } catch (e) {
+      if (e instanceof IdentityUnavailable) return false;
+      throw e;
+    }
+  };
+  return {
+    verified,
+    missing,
+    proofs,
+    evidence: () => ({
+      validUntil,
+      evidenceRef: Object.keys(ids).length ? JSON.stringify({ session: candidate!.session, ids }) : null,
+    }),
+  };
+}
+
+export function consume(s: Sessions, plan: Plan, review: Review) {
+  const held = answerProofs(s, plan, review);
+  const answers = new Map<MemberId, MemberId>();
+  const verified = new Map<string, string>();
+  const checks = new Set<string>();
+  for (const row of review.rows) {
+    const rule = plan.rows.get(row.id);
+    requireValid(row.answer && rule);
+    if (rule.kind === "approval") answers.set(rule.memberId, row.answer.leaf as MemberId);
+    else if (rule.kind === "signed-check") checks.add(row.id);
+    else {
+      const current = callerProof(s, plan, review, row, row.answer);
+      requireValid(current);
+      verified.set(row.id, methods[current.proof.method]);
+      held.proofs.set(current.id, current.a);
+    }
+  }
+  const result = plan.evaluate(
+    answers,
+    held.verified,
+    (leaf, rule, m) => leaf === review.origin.caller && verified.get(rowId(rule)) === m.id,
+    (rule) => (checks.has(rowId(rule)) ? "ready" : "unavailable"),
+  );
+  requireValid(result.verdict === "run");
+  for (const [id, a] of held.proofs) consumeProof(s, a, id);
+}

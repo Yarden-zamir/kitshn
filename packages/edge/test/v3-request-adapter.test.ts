@@ -1,0 +1,496 @@
+import { issue } from "../src/v3/identity/challenge.ts";
+import { enrollBrowser } from "../src/v3/identity/enrollment.ts";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { expect, it } from "vitest";
+import type { PolicyWire, RequestAction, WireRequirement } from "@kitshn/core";
+import { M, identity, leaf, onCard, set, wire, world } from "../../core/src/testkit.ts";
+import { identitySchema } from "../src/v3/db/identity-schema.ts";
+import { REQUEST_SCHEMA } from "../src/v3/db/request-schema.ts";
+import { Sessions } from "../src/v3/identity/session.ts";
+import { signedCheckSchema } from "../src/v3/plugins/signed-check.ts";
+import { requestAdapter, type Kernel } from "../src/v3/requests/adapter.ts";
+import type { Call, Operation } from "../src/v3/requests/planning.ts";
+import type { V3Env } from "../src/v3/worker.ts";
+
+const app = onCard("app");
+const call: Call = { op: "files.read", argsHash: "input-hmac" };
+const approval = (memberId: string) => ({ kind: "approval", memberId: M(memberId) }) as const;
+const verify = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
+const check = {
+  kind: "signed-check",
+  predicate: "tested",
+  subject: "commit",
+  parameters: { sha: "123" },
+  issuers: ["build"],
+} as const;
+function grant(id: string, who: string, ...requirements: WireRequirement[]): PolicyWire {
+  const { asks: _, needsPasskey: __, ...rest } = wire(id, app, who, { level: "control" });
+  return { ...rest, requirements };
+}
+async function fixture(storage: DurableObjectStorage) {
+  const { sql } = storage;
+  for (const statement of [...identitySchema, ...REQUEST_SCHEMA, ...signedCheckSchema]) sql.exec(statement);
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS command_receipts(scope TEXT PRIMARY KEY,id TEXT,op TEXT,binding TEXT,accepted_at INTEGER,outcome TEXT,result TEXT)",
+  );
+  sql.exec("CREATE TABLE dispatch(id TEXT PRIMARY KEY)");
+  sql.exec("CREATE TABLE outbox(message TEXT)");
+  const keys = await generateKeyPair("RS256", { extractable: true });
+  const state = {
+    now: 1800000000000,
+    enabled: true,
+    revision: "1",
+    fail: false,
+    paused: false,
+    defaultAgeMs: 600000,
+    wires: [grant("caller", "alice", verify)],
+  };
+  const s = new Sessions(
+    storage,
+    {
+      installation: "home",
+      origin: "https://home.example.com",
+      issuer: "https://team.example.com",
+      adminAudience: "admin",
+      passkeyAudience: "step",
+      keys: async () => keys.publicKey,
+      person: (email) => ({ member: email.split("@")[0]!, generation: "1" }),
+      trustVersion: () => "1",
+      passkeyPolicyConfirmed: () => true,
+    },
+    () => state.now,
+  );
+  const token = (person: string, aud = "admin") =>
+    new SignJWT({ email: person + "@example.com" })
+      .setProtectedHeader({ alg: "RS256" })
+      .setAudience(aud)
+      .setIssuer(s.auth.issuer)
+      .setIssuedAt(state.now / 1000)
+      .setExpirationTime(state.now / 1000 + (aud === "admin" ? 3600 : 600))
+      .setJti(crypto.randomUUID())
+      .sign(keys.privateKey);
+  const publicKey = await exportJWK(keys.publicKey);
+  const who = (leaf: string) => ({ memberId: M(leaf), plugin: null, preview: false });
+  const operation: Operation = {
+    target: "app",
+    completion: "job",
+    floors: [],
+    revision: "app-v1",
+    spec: {
+      op: call.op,
+      text: "Read app",
+      requirements: [{ ...app, level: "view", op: call.op }],
+      effects: ["Read revision 1"],
+      pending: [],
+      usedAt: null,
+      answer: null,
+      intent: null,
+      requestedDuration: "once",
+    },
+  };
+  const kernel: Kernel = {
+    enabled: () => state.enabled,
+    source: () => ({
+      input: {
+        ...world([], {
+          members: [
+            leaf("carol", "person"),
+            leaf("alias", "token"),
+            identity("pair", "bob", "alias"),
+            set("both", "pair", "carol"),
+          ],
+        }),
+        wires: state.wires,
+      },
+      settings: {
+        defaultAgeMs: state.defaultAgeMs,
+        methods: () => [
+          { id: "access-passkey", assurance: "access-session", boundsConfirmed: true },
+          { id: "browser-webauthn", assurance: "verified-time", actionBound: true },
+        ],
+      },
+      providers: () => [
+        {
+          id: "build",
+          leaf: M("ci"),
+          issuer: "build.example",
+          revision: state.revision,
+          algorithm: "RS256",
+          publicKey,
+          predicate: check.predicate,
+          subject: check.subject,
+          maxLifetimeMs: 120000,
+        },
+      ],
+    }),
+    identity: ({ origin }) => who(origin.caller),
+    operation: () => (state.paused ? null : operation),
+    reserve: () => undefined,
+    stage: (change) => {
+      sql.exec("INSERT INTO outbox VALUES(?)", JSON.stringify(change));
+      if (state.fail) throw Error("outbox interrupted");
+    },
+    commit: ({ id }) => {
+      sql.exec("INSERT INTO dispatch VALUES(?)", id);
+      return "committed";
+    },
+  };
+  const api = (name: string, sessionRef?: string) =>
+    requestAdapter(s, kernel, {
+      identity: who(name),
+      login: sessionRef ? { sessionRef, device: "CLI" } : null,
+    });
+  const login = async (name: string) => {
+    const auth = await s.authenticate(await token(name));
+    return { ...auth, ...api(name, auth.session.id) };
+  };
+  const alice = await login("alice");
+  function response(client: ReturnType<typeof api>, id: string, action: RequestAction, label?: string) {
+    const row = client
+      .read(id)!
+      .rows.find((r) => r.actions.includes(action) && (!label || r.label === label))!;
+    return { requestId: id, rowId: row.id, nonce: row.nonce!, action };
+  }
+  const count = (table: string) => sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n;
+  const start = (input = call) => {
+    const result = alice.start(input);
+    if (result.state !== "pending") throw Error(result.state);
+    return result;
+  };
+  return { s, state, keys, kernel, operation, token, alice, login, api, start, response, count };
+}
+function test(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
+  it(name, async () => {
+    const stub = (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (_, state) => run(await fixture(state.storage)));
+  });
+}
+test("a verified detached job waits for the exact origin and commits once after rollback", async ({
+  state,
+  alice,
+  login,
+  start,
+  response,
+  count,
+  token,
+}) => {
+  state.enabled = false;
+  expect(() => alice.start(call)).toThrow();
+  state.enabled = true;
+  const input = { ...call, command: { kind: "command", scope: "hmac", binding: "binding" } } as const;
+  const { id, code } = start(input);
+  const phone = await login("alice");
+  const action = response(phone, id, "verify");
+  expect(() => phone.issueProof(action, "access")).toThrow();
+  const { nonce } = phone.issueProof(action, "access", undefined, code);
+  await phone.submitProof(
+    action,
+    nonce,
+    { method: "access", token: await token("alice", "step") },
+    undefined,
+    code,
+  );
+  expect(count("dispatch")).toBe(0);
+  expect(phone.start(input).state).toBe("pending");
+  expect(() => alice.start({ ...input, argsHash: "different" })).toThrow();
+  state.fail = true;
+  expect(() => alice.start(input)).toThrow("outbox interrupted");
+  expect(count("dispatch")).toBe(0);
+  state.fail = false;
+  expect(alice.start(input).state).toBe("consumed");
+  expect(phone.start(input)).toMatchObject({
+    state: "consumed",
+    receipt: { requestId: id, outcome: "committed" },
+  });
+  expect(count("dispatch")).toBe(1);
+});
+test("overlapping sets reserve distinct principals and a failed automatic dispatch rolls back", async ({
+  state,
+  login,
+  api,
+  start,
+  response,
+  count,
+}) => {
+  state.wires = [grant("caller", "alice", approval("both"), approval("pair")), grant("direct", "both")];
+  const { id } = start();
+  const bob = await login("bob"),
+    carol = await login("carol");
+  expect(bob.read(id)!.rows.find((r) => r.label === "both")!.actions).toEqual([]);
+  const first = response(bob, id, "approve", "pair");
+  expect(bob.answer(first)).toBe(true);
+  expect(bob.answer(first)).toBe(false);
+  expect(
+    api("alias")
+      .read(id)
+      ?.rows.some((r) => r.nonce) ?? false,
+  ).toBe(false);
+  const last = response(carol, id, "approve");
+  state.fail = true;
+  expect(() => carol.answer(last)).toThrow("outbox interrupted");
+  expect(count("request_answers")).toBe(1);
+  state.fail = false;
+  expect(carol.answer(last)).toBe(true);
+  expect(count("dispatch")).toBe(1);
+});
+test("signed checks pin current trust and reserve JWT IDs through expiry", async ({
+  s,
+  state,
+  keys,
+  alice,
+  api,
+  start,
+  response,
+  count,
+}) => {
+  state.wires = [grant("caller", "alice", check, verify)];
+  const ci = api("ci");
+  async function sign(id: string) {
+    const action = response(ci, id, "attest");
+    const c = ci.signedChallenge(action, "build")!;
+    const jwt = await new SignJWT({
+      nonce: c.nonce,
+      effect_digest: c.effectDigest,
+      predicate: check.predicate,
+      parameters: check.parameters,
+    })
+      .setProtectedHeader({ alg: "RS256" })
+      .setAudience(c.audience)
+      .setIssuer("build.example")
+      .setSubject(check.subject)
+      .setIssuedAt(s.now() / 1000)
+      .setExpirationTime(s.now() / 1000 + 60)
+      .setJti("unique")
+      .sign(keys.privateKey);
+    return ci.attest(action, "build", jwt);
+  }
+  const { id } = start();
+  expect(alice.read(id)!.rows.every((r) => !r.nonce)).toBe(true);
+  expect(await sign(id)).toBe(true);
+  state.revision = "2";
+  expect(alice.start(call)).toMatchObject({ id, state: "stale" });
+  await expect(sign(start().id)).rejects.toThrow();
+  expect(count("signed_check_receipts")).toBe(1);
+  expect(count("dispatch")).toBe(0);
+});
+test("an unrelated Wire survives review while changed effects stale exact retry", async ({
+  state,
+  operation,
+  alice,
+  start,
+}) => {
+  const { id } = start();
+  state.wires.push(wire("unrelated", onCard("doc"), "bob"));
+  expect(start().id).toBe(id);
+  operation.spec = { ...operation.spec, effects: ["Read revision 2"] };
+  expect(alice.start(call)).toMatchObject({ id, state: "stale" });
+});
+test("answer step-up belongs to the answering login, survives origin rotation and cannot verify the caller", async ({
+  s,
+  state,
+  start,
+  login,
+  token,
+  alice,
+  response,
+  api,
+  count,
+}) => {
+  state.wires = [grant("caller", "alice", approval("bob"), verify), grant("approver", "bob", verify)];
+  const { id } = start();
+  const bob = await login("bob");
+  const action = response(bob, id, "approve");
+  expect(bob.answer(action)).toBe(false);
+  const requirement = bob.answerRequirements(action)![0]!.id;
+  const { nonce } = bob.issueProof(action, "access", requirement);
+  await expect(
+    bob.submitProof(action, nonce, { method: "access", token: await token("alice", "step") }, requirement),
+  ).rejects.toThrow();
+  await bob.submitProof(action, nonce, { method: "access", token: await token("bob", "step") }, requirement);
+  expect((await login("bob")).answer(action)).toBe(false);
+  expect(bob.answer(action)).toBe(true);
+  const caller = response(alice, id, "verify");
+  alice.issueProof(caller, "access");
+  const next = await s.authenticate(await token("alice"), alice.handle!);
+  const replacement = api("alice", next.session.id);
+  expect(replacement.start(call)).toMatchObject({ state: "pending", id });
+  expect(count("verification_challenges")).toBe(0);
+  expect(count("request_answers")).toBe(1);
+  expect(() => replacement.issueProof(caller, "access")).toThrow();
+  const fresh = response(replacement, id, "verify");
+  expect(fresh.nonce).not.toEqual(caller.nonce);
+  const challenge = replacement.issueProof(fresh, "access");
+  await replacement.submitProof(fresh, challenge.nonce, {
+    method: "access",
+    token: await token("alice", "step"),
+  });
+  expect(replacement.start(call).state).toBe("consumed");
+  expect(count("dispatch")).toBe(1);
+});
+test("one-use WebAuthn proof rolls back with the intent, then disappears at commit", async ({
+  s,
+  kernel,
+  state,
+  alice,
+  token,
+  start,
+  response,
+  count,
+}) => {
+  state.wires = [
+    grant("caller", "alice", { kind: "verification", maxAgeMs: 0, methods: ["browser-webauthn"] }),
+  ];
+  const attempt = {
+    session: alice.session.id,
+    attempt: "enroll",
+    scope: "alice",
+    deadline: s.now() + 120000,
+  };
+  const { nonce } = issue(s, attempt, "register-browser");
+  kernel.browser = {
+    register: async () => ({ credentialId: "browser", material: "key", counter: 0 }),
+    assert: async (expected, _, reply) => {
+      expect(reply).toBe(expected.challenge);
+      return 1;
+    },
+  };
+  const keyId = await enrollBrowser(
+    s,
+    { attempt, nonce, passkeyToken: await token("alice", "step"), accept: () => true },
+    kernel.browser,
+    null,
+  );
+  const { id } = start();
+  const action = response(alice, id, "verify");
+  expect(() => alice.issueProof(action, "access")).toThrow();
+  const challenge = alice.issueProof(action, { keyId });
+  await alice.submitProof(action, challenge.nonce, { method: "browser", keyId, response: challenge.nonce });
+  expect(count("verification_proofs")).toBe(1);
+  state.fail = true;
+  expect(() => alice.start(call)).toThrow();
+  expect(count("verification_proofs")).toBe(1);
+  state.fail = false;
+  expect(alice.start(call).state).toBe("consumed");
+  expect(count("verification_proofs")).toBe(0);
+  expect(start().id).not.toBe(id);
+});
+test("inherited age, Pause and changes to the selected Wire stale outstanding actions", async ({
+  state,
+  alice,
+  start,
+}) => {
+  const first = start();
+  state.defaultAgeMs = 720000;
+  expect(alice.start(call)).toMatchObject({ id: first.id, state: "stale" });
+  const next = start();
+  state.paused = true;
+  expect(alice.start(call)).toMatchObject({ id: next.id, state: "stale" });
+  state.paused = false;
+  const last = start();
+  state.wires = [grant("caller", "alice")];
+  expect(alice.start(call)).toMatchObject({ id: last.id, state: "stale" });
+  expect(alice.start(call).state).toBe("direct");
+});
+test("anonymous retry requires the private continuation and cannot mint work from a rejected retry", async ({
+  s,
+  state,
+  operation,
+  api,
+  login,
+  response,
+  count,
+}) => {
+  state.wires = [grant("public", "everyone", approval("bob")), grant("bob", "bob")];
+  operation.completion = "retry";
+  const publicApi = api("everyone");
+  const result = publicApi.start(call);
+  if (result.state !== "pending" || !result.continuation) throw Error("missing continuation");
+  const { id, continuation } = result;
+  expect(JSON.stringify(s.sql.exec("SELECT * FROM request_parents").toArray())).not.toContain(continuation);
+  expect(publicApi.read(id)).toBeNull();
+  expect(() => publicApi.start({ ...call, continuation: "other" })).toThrow();
+  expect(() => publicApi.start(call, id)).toThrow();
+  expect(count("request_parents")).toBe(1);
+  const bob = await login("bob");
+  expect(bob.answer(response(bob, id, "approve"))).toBe(true);
+  expect(publicApi.start({ ...call, continuation })).toMatchObject({ state: "consumed", id });
+  expect(() => publicApi.start({ ...call, continuation })).toThrow();
+  expect(count("dispatch")).toBe(1);
+});
+test("equivalent requests reuse two distinct row proofs until their signed expiry", async ({
+  state,
+  alice,
+  token,
+  start,
+  response,
+  count,
+}) => {
+  state.wires = [grant("caller", "alice", verify, { ...verify, maxAgeMs: 720000 })];
+  const { id } = start();
+  const step = await token("alice", "step");
+  for (let i = 0; i < 2; i++) {
+    const action = response(alice, id, "verify");
+    const { nonce } = alice.issueProof(action, "access");
+    await alice.submitProof(action, nonce, { method: "access", token: step });
+  }
+  expect(count("verification_proofs")).toBe(2);
+  expect(alice.start(call).state).toBe("consumed");
+  expect(alice.start(call).state).toBe("consumed");
+  expect(count("dispatch")).toBe(2);
+  state.now += 600000;
+  expect(start().id).not.toBe(id);
+  expect(count("dispatch")).toBe(2);
+});
+test("the inbox and notification outbox follow the remaining eligible assignments", async ({
+  s,
+  state,
+  start,
+  login,
+  response,
+  count,
+}) => {
+  state.wires = [grant("caller", "alice", approval("both"), approval("team")), grant("direct", "both")];
+  const { id } = start();
+  const outbox = () =>
+    s.sql.exec<{ message: string }>("SELECT message FROM outbox ORDER BY rowid DESC LIMIT 1").one().message;
+  const bob = await login("bob");
+  const carol = await login("carol");
+  const first = response(bob, id, "approve", "team");
+  const other = response(carol, id, "approve", "both");
+  expect(JSON.parse(outbox()).prompts).toEqual(
+    expect.arrayContaining([
+      { rowId: first.rowId, nonce: first.nonce, leaves: ["bob"] },
+      { rowId: other.rowId, nonce: other.nonce, leaves: ["carol"] },
+    ]),
+  );
+  expect(outbox()).not.toContain(bob.session.id);
+  expect(bob.answer(first)).toBe(true);
+  expect(JSON.parse(outbox()).dismiss).toEqual([first.rowId]);
+  state.wires = [grant("caller", "alice", approval("both"), approval("team")), grant("direct", "carol")];
+  expect(carol.answer(other)).toBe(false);
+  expect(count("dispatch")).toBe(0);
+  expect(JSON.parse(outbox()).dismiss).toHaveLength(2);
+});
+test("a separate operation floor protects even a direct grant and never accepts login alone", async ({
+  state,
+  operation,
+  alice,
+  start,
+  response,
+  token,
+  count,
+}) => {
+  state.wires = [grant("caller", "alice")];
+  operation.floors = [verify];
+  const { id } = start();
+  const action = response(alice, id, "verify");
+  const { nonce } = alice.issueProof(action, "access");
+  await expect(
+    alice.submitProof(action, nonce, { method: "access", token: await token("alice") }),
+  ).rejects.toThrow();
+  expect(start().id).toBe(id);
+  expect(count("request_answers")).toBe(0);
+  expect(count("dispatch")).toBe(0);
+});

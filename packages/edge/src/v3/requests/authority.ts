@@ -71,5 +71,5 @@ export interface RequestAuthority {
   /** Consume evidence and commit local work or durable idempotent intent keyed by review.id. */
   commit(review: Review): RequestReceipt["outcome"];
   /** Stage minimal socket invalidations and eligible prompt fan-out in the local outbox only. */
-  stage(change: Change): undefined;
+  stage(change: Change, review: Review, closed: boolean): undefined;
 }

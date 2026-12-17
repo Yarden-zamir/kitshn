@@ -190,7 +190,7 @@ export class Requests {
           JSON.stringify({ kind, label }),
           nonce,
         );
-      this.authority.stage({ requestId: ask.id, dismiss: [], prompt: prompts(review) });
+      this.authority.stage({ requestId: ask.id, dismiss: [], prompt: prompts(review) }, review, false);
     });
   }
 
@@ -249,7 +249,7 @@ export class Requests {
       ).rowsWritten > 0,
     );
     if (attempt) this.authority.invalidate(review, attempt);
-    this.authority.stage({ requestId: id, dismiss: review.rows.map((r) => r.id), prompt: [] });
+    this.authority.stage({ requestId: id, dismiss: review.rows.map((r) => r.id), prompt: [] }, review, true);
     return { review: { ...review, attempt: null }, closed, closedAt: now };
   }
 
@@ -265,11 +265,15 @@ export class Requests {
 
   private changed(before: Review, after: Review, dismiss: string[]) {
     const previous = new Set(prompts(before));
-    this.authority.stage({
-      requestId: after.id,
-      dismiss,
-      prompt: prompts(after).filter((id) => !previous.has(id) || dismiss.includes(id)),
-    });
+    this.authority.stage(
+      {
+        requestId: after.id,
+        dismiss,
+        prompt: prompts(after).filter((id) => !previous.has(id) || dismiss.includes(id)),
+      },
+      after,
+      false,
+    );
   }
 
   // Lazy invalidation also covers a stopped alarm, session revocation and a lost rollover response.
@@ -377,6 +381,28 @@ export class Requests {
     });
   }
 
+  /** Recheck the displayed action in the same transaction as private evidence preparation. */
+  inspect<T>(
+    response: RequestResponse,
+    actor: Actor,
+    now: number,
+    visit: (review: Review, row: Row) => T,
+  ): T | null {
+    return this.storage.transactionSync(() => {
+      const { review, closed } = this.refresh(this.load(response.requestId, now));
+      const row = review.rows.find((r) => r.id === response.rowId);
+      if (
+        closed ||
+        !row ||
+        row.nonce !== response.nonce ||
+        this.authority.visible(review, actor) !== true ||
+        !this.allowed(review, row, actor, response.action)
+      )
+        return null;
+      return visit(review, row);
+    });
+  }
+
   /** Only the sessions adapter receives the private attempt. It returns a public challenge. */
   challenge<T>(
     response: RequestResponse,
@@ -384,21 +410,9 @@ export class Requests {
     now: number,
     issue: (review: Review, row: Row, attempt: Attempt) => T,
   ): T | null {
-    return this.storage.transactionSync(() => {
-      const { review, closed } = this.refresh(this.load(response.requestId, now));
-      const row = review.rows.find((r) => r.id === response.rowId);
-      if (
-        closed ||
-        !review.attempt ||
-        !row ||
-        response.action !== "verify" ||
-        row.nonce !== response.nonce ||
-        this.authority.visible(review, actor) !== true ||
-        !this.allowed(review, row, actor, "verify")
-      )
-        return null;
-      return issue(review, row, review.attempt);
-    });
+    return this.inspect(response, actor, now, (review, row) =>
+      review.attempt && response.action === "verify" ? issue(review, row, review.attempt) : null,
+    );
   }
 
   answer(
