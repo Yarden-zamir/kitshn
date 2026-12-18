@@ -160,8 +160,7 @@ import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf 
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
-import { fileSnapshot } from "./file-destination.ts";
-import { libraryUpload } from "./library.ts";
+import { destinationSnapshot } from "./file-destination.ts";
 import { sha256Hex } from "./parity.ts";
 import { cardHostnames, claimedHostnames, configHostnames } from "./hosts.ts";
 import {
@@ -1374,11 +1373,9 @@ function reviewedFile(
 ) {
   const target = requirements[0];
   if (target?.targetKind !== "card") return null;
-  const id = target.targetId;
-  const file = libraryUpload(sql, id, null);
-  const card = graph.cards.get(id);
-  if (!file || !card) return null;
-  return fingerprint(hash, fileSnapshot(sql, graph, card, file, now));
+  const card = graph.cards.get(target.targetId);
+  const snapshot = card ? destinationSnapshot(sql, graph, card, now) : null;
+  return snapshot ? fingerprint(hash, snapshot) : null;
 }
 function changedFile(sql: SqlStorage, graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
   return (
@@ -1445,9 +1442,11 @@ async function runPlugin(
       now,
       body: null,
     });
+    // An ordinary destination offers a binding only for a first publication.
     if (
       !isRecord(view) ||
-      view["kind"] !== "imported" ||
+      (view["kind"] !== "imported" && view["kind"] !== "ordinary") ||
+      typeof view["binding"] !== "string" ||
       view["binding"] !== replacement["binding"] ||
       view["revision"] !== replacement["expectedRevision"]
     )
@@ -1461,14 +1460,24 @@ async function runPlugin(
     if (!initial || reviewedFile(sql, graph, call.requirements, Date.now(), hash) !== initial)
       throw invalid("File destination changed during review.");
     verifiedFile = initial;
+    const bytes = `${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`;
+    const hostnames = hosts.length
+      ? "Hostnames: " + hosts.map(showValue).join(", ")
+      : "No hostname serves it yet.";
     uploadEffects = [
       "Served content type: " + showValue(call.input["contentType"]),
       everyoneViews(effectiveAudience(graph, target, now))
         ? "Everyone can view this file."
         : "The file keeps its existing access.",
-      "All library links keep serving this file." +
-        (hosts.length ? " Hostnames: " + hosts.map(showValue).join(", ") : ""),
-      `Replace revision ${view["revision"]} at ${view["address"]} with ${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`,
+      ...(view["kind"] === "imported"
+        ? [
+            "All library links keep serving this file." + (hosts.length ? " " + hostnames : ""),
+            `Replace revision ${view["revision"]} at ${view["address"]} with ${bytes}`,
+          ]
+        : [
+            hostnames,
+            `Publish the first version${typeof view["address"] === "string" ? " at " + view["address"] : ""} with ${bytes}`,
+          ]),
     ];
   }
   const replay = plugins.command?.replay();

@@ -44,7 +44,7 @@ import {
   machineDataProblem,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import { EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
 import { fileProblem, releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
@@ -159,11 +159,33 @@ function validateFiles(files: Manifest["files"]) {
   if (problem) throw new PluginError("invalid", problem);
 }
 
+/**
+ * Why `card` cannot take this Site release, with the next step that fits its driver. kitshn converts no card by
+ * itself: a card with no workload, such as an imported one, stays as it is until someone with control changes it.
+ */
+function notReleasable(card: Card, from: ReturnType<typeof workloadDriver>, caller: PluginCaller) {
+  const siteCard = "Set card in kitshn.recipe.ts to a Site card that you control.";
+  if (from === null)
+    return (
+      `${card.id} has no Site workload, so it cannot take a Site release, and kitshn does not convert it. ` +
+      `${siteCard} To keep this card and its address instead, first give it a Site workload with ` +
+      `card.set_capability (capability workload, driver "site", hostname its address), then deploy again.`
+    );
+  if (from === "site") return `${card.id} serves one shared file, not a Site release. ${siteCard}`;
+  if (from === "compose" || from === "cf-worker")
+    return caller.preview
+      ? `A pull request run never moves ${card.id} from ${from} to a Site. The merge run does.`
+      : `${card.id} runs ${from}, and an app with card never moves. To move it to a Site, remove card from ` +
+          `the app and deploy from a GitHub Actions run of the repo that deployed it. A local deploy cannot ` +
+          `move it. To keep ${from}, deploy the app with its ${from === "compose" ? "compose()" : "cfApp()"} recipe.`;
+  return `${card.id} runs ${from}, and kitshn moves only Compose and Worker apps to a Site. ${siteCard}`;
+}
+
 function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
   const from = workloadDriver(card);
   if (from === "site" && !siteFile(card)) return card.placeId ?? PLACE_EDGE_ID;
   if (!manifest.move || (from !== "compose" && from !== "cf-worker") || caller.preview)
-    throw new PluginError("invalid", "Name a Site card or remove card from the recipe to move an app.");
+    throw new PluginError("invalid", notReleasable(card, from, caller));
   const repo = callerRepo(graph, caller.memberId);
   const repoId = capabilityConfig(card, "workload")?.["repoId"];
   if (
@@ -453,7 +475,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         .toArray()[0];
     if (prior) {
       if (prior.manifest !== digest)
-        throw new PluginError("invalid", "This request id already names another release.");
+        throw new PluginError(
+          "invalid",
+          "This request ID already names a release with a different manifest. To resume it, use the original build and settings. For changed files or settings, start a new workflow run or use a new request ID. A GitHub rerun reuses the run ID.",
+        );
       if (!prior.current && prior.state !== "staging" && prior.state !== "activating") changed();
       verify(caller, prior);
       return outcome(prior);
@@ -701,8 +726,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const rules: Record<string, string> = {};
     for (const name of ["_headers", "_redirects"]) {
       if (!manifest.files.some((file) => file.path === name)) continue;
-      const file = await bucket.get(prefix + name, { range: { length: 16385 } });
-      if (!file || file.size > 16384) throw new PluginError("invalid", name + " must be at most 16 KiB.");
+      const file = await bucket.get(prefix + name, { range: { length: EDGE_SITE_RULES_MAX_BYTES + 1 } });
+      if (!file || file.size > EDGE_SITE_RULES_MAX_BYTES)
+        throw new PluginError("invalid", name + " must be at most 16 KiB.");
       rules[name] = await file.text();
       if (name === "_redirects" && hasSiteRewrite(rules[name]))
         throw new PluginError(

@@ -1279,6 +1279,7 @@ export const EXPORT_EXCLUDED = [
   "site_drops",
   "site_releases",
   "site_heads",
+  "site_file_publications",
 ] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;

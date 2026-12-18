@@ -21,6 +21,7 @@ import { syncProxyLinks } from "../src/v3/kernel/deploy.ts";
 import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 import { card, legacyCard } from "../src/v3/db/testkit.ts";
 
@@ -483,5 +484,128 @@ describe("the proxies of a Compose app (syncProxyLinks)", () => {
     );
     expect(await sync(object, "web-pr-1", ["llm"])).toBeNull();
     expect(await usesOf(object, "web-pr-1")).toEqual([]);
+  });
+});
+
+// The refusal of a repo's first deploy (`deploy.ensure_card` that creates a card): it says why the card would land in a
+// default Room, and the least access that unblocks the repo, without echoing recipe values or hidden Room names.
+const ZONE = "zone-example_com";
+const HIDDEN_ROOM = "Secret Launches";
+/** ana owns kitshn, the zone example.com has its card, and the repo acme/shop holds nothing yet. */
+async function seedFirstDeploy(withDeployRoom: boolean) {
+  const object = crypto.randomUUID();
+  await runInDurableObject(stub(object), (instance, state) => {
+    const sql = state.storage.sql;
+    putMember(sql, {
+      id: "ana",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "ana@example.com",
+      body: { name: "ana" },
+    });
+    putMember(sql, {
+      id: "repo:acme/shop",
+      kind: "leaf",
+      verifier: "repo",
+      externalId: "acme/shop",
+      body: { name: "acme/shop", repoId: "777" },
+    });
+    putWire(sql, wire("w-owner", {}));
+    putRoom(sql, { id: "team", parentRoomId: null, name: "team" });
+    // The default Room of a first deploy, under a name that the repo may not see.
+    if (withDeployRoom) putRoom(sql, { id: "r-deploys", parentRoomId: null, name: "Deployments" });
+    putRoom(sql, { id: "r-hidden", parentRoomId: null, name: HIDDEN_ROOM });
+    instance.zoneNames = ["example.com"];
+    syncZoneCards(sql, ["example.com"]);
+  });
+  return object;
+}
+
+async function ensure(object: string, input: Record<string, unknown>) {
+  const response = await worker.fetch(
+    new Request("https://kit.example.com/op/deploy.ensure_card", {
+      method: "POST",
+      body: JSON.stringify({ key: "app", driver: "cf-worker", hostnames: ["shop.example.com"], ...input }),
+      headers: {
+        [TEST_OBJECT_HEADER]: object,
+        [TEST_IDENTITY_HEADER]: JSON.stringify({ ...shop, passkeyApp: false }),
+      },
+    }),
+    testEnv,
+  );
+  return {
+    status: response.status,
+    body: (await response.json()) as { ok: boolean; error?: { code: string; message: string } },
+  };
+}
+
+const grantWire = (object: string, fields: Partial<Wire> & { id: string }) =>
+  runInDurableObject(stub(object), (_, state) => putWire(state.storage.sql, wire(fields.id, fields)));
+
+describe("the refusal of a first deploy", () => {
+  it("says that a missing suggested Room fell back to Private, which no Wire can open", async () => {
+    const object = await seedFirstDeploy(false);
+    const { status, body } = await ensure(object, { suggest: { room: "Everyone" } });
+    expect([status, body.error?.code]).toEqual([403, "refused"]);
+    const message = body.error!.message;
+    expect(message).toContain("room:private");
+    expect(message).toContain(ZONE);
+    expect(message).toContain("suggest.room names no Room that exists here");
+    expect(message).toContain("default Room Private");
+    expect(message).toContain("Everyone is a Member. Choose a Room for placement.");
+    expect(message).toContain("The Private Room holds no Wires");
+    expect(message).not.toContain(HIDDEN_ROOM);
+  });
+
+  it("gives a repo the least access for a default Room it may not see, and never echoes the suggestion", async () => {
+    const object = await seedFirstDeploy(true);
+    const secret = "sk-live-0123456789abcdef";
+    const { body } = await ensure(object, { suggest: { room: secret } });
+    const message = body.error!.message;
+    expect(body.error?.code).toBe("refused");
+    expect(message).toContain("suggest.room names no Room that exists here");
+    expect(message).toContain(
+      "a Wire on that Room with level control, only the op deploy.ensure_card, and an approver in asks",
+    );
+    expect(message).not.toContain(secret);
+    expect(message).not.toContain("Everyone is a Member");
+    expect(message).not.toContain("Deployments");
+    expect(message).not.toContain(HIDDEN_ROOM);
+    expect(
+      await runInDurableObject(stub(object), (_, state) => getCard(state.storage.sql, "app")),
+    ).toBeNull();
+  });
+
+  it("names only the zone Wire when the repo already holds the Room", async () => {
+    const object = await seedFirstDeploy(true);
+    await grantWire(object, {
+      id: "w-shop-team",
+      targetId: "team",
+      who: "repo:acme/shop",
+      ops: ["deploy.ensure_card"],
+    });
+    const { body } = await ensure(object, { suggest: { room: "team" } });
+    const message = body.error!.message;
+    expect(body.error?.code).toBe("refused");
+    expect(message).toContain(ZONE);
+    expect(message).not.toContain("room:team");
+    expect(message).toContain(
+      "a Wire on each listed zone card with level use and only the op deploy.ensure_card",
+    );
+    expect(message).not.toContain("suggest.room");
+  });
+
+  it("asks instead of refusing once the repo holds an asks Wire on the Room", async () => {
+    const object = await seedFirstDeploy(true);
+    await grantWire(object, {
+      id: "w-shop-team",
+      targetId: "team",
+      who: "repo:acme/shop",
+      ops: ["deploy.ensure_card"],
+      asks: "ana",
+    });
+    const { status, body } = await ensure(object, { suggest: { room: "team" } });
+    expect(status).toBe(202);
+    expect(body.error).toBeUndefined();
   });
 });

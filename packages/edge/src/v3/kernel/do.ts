@@ -2117,7 +2117,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
       inspectRelease: (caller, input) => release.inspect(caller, input),
-      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey()),
+      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
+        this.filesBucket(),
+      ),
       sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
@@ -4343,6 +4345,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       forgetDeletedSite(sql, cardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
+      sql.exec("DELETE FROM site_file_publications WHERE card_id=?", cardId);
       purged.push(cardId);
     }
     return purged;

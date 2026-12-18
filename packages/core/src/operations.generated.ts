@@ -2753,7 +2753,13 @@ export type AdapterOperations = {
   readonly "state.file_destination": {
     readonly input: { readonly cardId: string; readonly _passive: true };
     readonly output:
-      | { readonly kind: "ordinary"; readonly cardId: string }
+      | {
+          readonly kind: "ordinary";
+          readonly cardId: string;
+          readonly revision?: number;
+          readonly binding?: string;
+          readonly address?: string;
+        }
       | { readonly kind: "unsupported"; readonly cardId: string; readonly reason: string }
       | {
           readonly kind: "imported";

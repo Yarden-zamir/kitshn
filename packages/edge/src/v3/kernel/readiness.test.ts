@@ -268,4 +268,58 @@ describe("state.readiness", () => {
         "Use only the listed readiness fields.",
       );
   });
+  it("names the expected shape and what to fix, by field name only", () => {
+    const { registry } = fixture();
+    const problem = (input: unknown) => {
+      try {
+        registry.prepare("state.readiness", input);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      throw new Error("The input decoded");
+    };
+    const noPassive = problem({ call: run });
+    expect(noPassive).toContain("set _passive to true");
+    expect(noPassive).toContain("exec.run takes call { op, input } with call.input { cardId }");
+    expect(noPassive).toContain(`Checked operations: ${readinessOperations.join(", ")}.`);
+
+    const ensure = problem({
+      _passive: true,
+      call: {
+        op: "deploy.ensure_card",
+        input: { key: "app", driver: "site", hostnames: ["private.example.com"] },
+      },
+    });
+    expect(ensure).toContain("remove 3 unlisted fields from call.input");
+    expect(ensure).toContain("add call.input.cardId");
+    expect(ensure).toContain("takes only call.input { cardId } and answers unsupported");
+    expect(ensure).not.toContain("deploy.ensure_card");
+    expect(ensure).not.toContain("private.example.com");
+
+    const port = problem({ _passive: true, call: { ...forward, input: { cardId: "box", port: -1 } } });
+    expect(port).toContain("call.input.port has the wrong type or format");
+    expect(port).toContain("exec.forward takes call { op, input } with call.input { cardId, port? }");
+    expect(port).not.toContain("-1");
+
+    const secretKey = problem({
+      _passive: true,
+      "sk-live-token": 1,
+      call: { ...run, input: { cardId: "box", "sk-live-arg": "x" } },
+    });
+    expect(secretKey).toContain("remove 1 unlisted field at the top level");
+    expect(secretKey).toContain("remove 1 unlisted field from call.input");
+    expect(secretKey).not.toContain("sk-live");
+
+    expect(problem({ _passive: true, call: { op: "Not An Op", input: { cardId: "box" } } })).toContain(
+      "call.op must name an operation",
+    );
+    const union = problem({ _passive: true, call: { op: "wire.set", input: { cardId: "menu" } } });
+    expect(union).toContain("remove 1 unlisted field from call.input");
+    expect(union).toContain("add call.input.targetKind");
+    expect(union).toContain("wire.set takes call { op, input, impactId? }");
+    expect(problem("sk-live-string")).not.toContain("sk-live");
+    expect(problem({ _passive: true, call: { ...release, impactId: 7 } })).toContain(
+      "release.activate takes call { op, input }",
+    );
+  });
 });

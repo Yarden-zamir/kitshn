@@ -2,7 +2,8 @@
 // before the CLI runs the code of a repo whose owner this kitshn does not trust (K-811).
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { siteFiles, siteOutputProblem } from "./site-output.ts";
+import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
+import { contextPreflight } from "./recipe-preflight.ts";
 import { insideRepo } from "../build.ts";
 import { join } from "node:path";
 import { RECIPE_DTS } from "#recipe-dts";
@@ -199,12 +200,35 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
     io.out(`${key}: ${pluginKindOf(app)} → ${cardOf(key, app) ?? "(found or created on deploy)"}`);
     if (app.site && existsSync(join(dir, app.site.output))) {
       const folder = insideRepo(dir, app.site.output, "the site folder");
-      const problem = siteOutputProblem(folder, siteFiles(folder), app.site.spa);
+      const paths = siteFiles(folder);
+      const problem = siteOutputProblem(folder, paths, app.site.spa);
       if (problem) {
         io.err(key + ": " + problem);
         ok = false;
       }
+      // A Site without runsOn goes to place-edge, which reads _headers and _redirects. A machine Site applies neither.
+      const rules = app.site.runsOn === undefined ? edgeSiteRulesProblem(folder, paths) : null;
+      if (rules && cardOf(key, app) !== null) {
+        io.err(key + ": " + rules + " The deploy checks the actual placement of this card.");
+      } else if (rules) {
+        io.err(key + ": " + rules);
+        ok = false;
+      } else if (
+        app.site.runsOn !== undefined &&
+        paths.some((path) => path === "_headers" || path === "_redirects")
+      )
+        io.out(
+          `${key}: a machine Site applies no rules of _headers or _redirects. Use headers and spa in the recipe.`,
+        );
     }
+    if (app.site?.active?.kv)
+      io.out(
+        `${key}.kv: use can write shared keys. For editor-only writes, use a collection with control write rules.`,
+      );
+    if (app.site?.active?.live)
+      io.out(
+        `${key}.live: anonymous viewers on a public Site can see signed-in participants' names and IDs through presence.`,
+      );
     for (const [name, query] of Object.entries(app.site?.active?.queries ?? {}))
       io.out(
         `${key}.queries.${name}: requires ${queryLevel(query)}${query.level === undefined ? " (default)" : ""}. Collection rules do not filter named SQL. Use collection.list for scoped rows.`,
@@ -229,6 +253,10 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
     repo === null ? null : await client.call("deploy.recipe_read", { repo: `${repo.owner}/${repo.name}` });
   const stored = answer?.ok === true ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : null;
   const current = stored !== null && stored._tag === "Some" ? stored.value.current : null;
+  const preflight = contextPreflight(loaded.apps, context, current?.cards ?? {});
+  for (const line of preflight.errors) io.err(`kitshn: ${line}`);
+  for (const line of preflight.warnings) io.err(`kitshn: warning: ${line}`);
+  if (preflight.errors.length > 0) ok = false;
   for (const [key, app] of Object.entries(loaded.apps)) {
     const cardId = cardOf(key, app) ?? current?.cards[key] ?? null;
     if (cardId === null || app.env === undefined) continue;

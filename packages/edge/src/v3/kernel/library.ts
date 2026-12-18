@@ -1,3 +1,4 @@
+import { publishedKey } from "./site-file.ts";
 /** A page or a file in R2 (sections 10 and 11). The card on the map is the resource with the same id. */
 export interface LibraryItem {
   readonly id: string;
@@ -39,7 +40,8 @@ function libraryFile(sql: SqlStorage, id: string) {
 
 export function singleFileKey(sql: SqlStorage, id: string, fileName: string) {
   const item = libraryFile(sql, id);
-  return slotKey({ id, kind: "file", fileName }, item?.fileName === fileName ? item.slot : 0);
+  const key = slotKey({ id, kind: "file", fileName }, item?.fileName === fileName ? item.slot : 0);
+  return item ? key : publishedKey(sql, id, key);
 }
 
 export function libraryAliases(sql: SqlStorage, id: string) {

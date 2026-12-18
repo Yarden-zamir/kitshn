@@ -109,7 +109,7 @@ import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
-import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
+import { OpFailure, PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   DeployAppKey,
   deriveAppCardId,
@@ -512,6 +512,60 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     op: ENSURE_OP,
   });
 
+  /**
+   * What a refused first deploy adds to its refusal: why its Room is the default one, and the least access that lets a
+   * repo deploy. It names only fixed fields, ops and the Private Room, never a value of the recipe or a Room that the
+   * caller may not see; the refusal itself names the targets as the caller may see them.
+   */
+  const firstDeployHint = (
+    graph: Graph,
+    caller: PluginCaller,
+    {
+      missingRoom,
+      roomId,
+      needs,
+      now,
+    }: {
+      missingRoom: string | null;
+      roomId: RoomId;
+      needs: { room: Requirement; zones: readonly Requirement[] };
+      now: number;
+    },
+  ): string => {
+    const notes: string[] = [];
+    if (missingRoom !== null) {
+      notes.push(
+        `suggest.room names no Room that exists here, so this first deploy targets the default Room${roomId === PRIVATE_ROOM_ID ? " Private" : ""} instead.`,
+      );
+      if (missingRoom.trim().toLowerCase() === "everyone")
+        notes.push(
+          "Everyone is a Member. Choose a Room for placement. Only for public apps, suggest a Wire with who set to everyone and level set to view.",
+        );
+      notes.push("Name an existing Room in suggest.room, or remove it.");
+    }
+    if (caller.oidcRepoId) {
+      const refused = (need: Requirement) => runs(graph, caller, need, now).verdict === "refuse";
+      const recovery = refused(needs.room)
+        ? roomId === PRIVATE_ROOM_ID
+          ? "The Private Room holds no Wires, so choose an existing deploy Room and name it in suggest.room."
+          : `For this deploy, an owner can give this repo a Wire on that Room with level control, only the op ${ENSURE_OP}, and an approver in asks. Each first deploy then waits for approval, and its Ask also covers the zone cards.`
+        : needs.zones.some(refused)
+          ? `For this deploy, an owner can give this repo a Wire on each listed zone card with level use and only the op ${ENSURE_OP}.`
+          : null;
+      if (recovery !== null) notes.push(recovery, "It needs no grant on the Room kitshn.");
+    }
+    return notes.length === 0 ? "" : ` ${notes.join(" ")}`;
+  };
+  /** A refusal of a first deploy with `firstDeployHint` appended; every other failure passes as it is. */
+  const explained = (error: unknown, hint: string): unknown => {
+    if (hint === "") return error;
+    if (error instanceof OpFailure && error.code === "refused")
+      return new OpFailure("refused", `${error.message}${hint}`);
+    if (error instanceof PluginError && error.code === "refused")
+      return new PluginError("refused", `${error.message}${hint}`);
+    return error;
+  };
+
   /** The Room of a new app card when the recipe suggests none, or one that does not exist: Deployments, else Private. */
   const defaultRoom = (graph: Graph): RoomId =>
     cardRooms(graph).find((each) => each.name === "Deployments")?.id ?? PRIVATE_ROOM_ID;
@@ -876,6 +930,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let approvalId: AskId | undefined;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
+          const explain = (error: unknown) =>
+            explained(
+              error,
+              firstDeployHint(graph, caller, {
+                missingRoom: suggestion.missingRoom,
+                roomId,
+                needs: { room: roomNeed, zones: zoneNeeds },
+                now,
+              }),
+            );
           if (onEdge) {
             const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
@@ -889,6 +953,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,
+            }).catch((error: unknown) => {
+              throw explain(error);
             });
             answer = gated.answer;
             approvalId = gated.approvalId;
@@ -930,14 +996,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,
+            }).catch((error: unknown) => {
+              throw explain(error);
             });
             answer = gated.answer;
             approvalId = gated.approvalId;
             placeId = gated.chosenPlaceId ?? direct?.id ?? askedPlace?.id ?? null;
             if (placeId === null)
-              throw new PluginError(
-                "refused",
-                `Refused: needs control on a machine of ${DEPLOY_SET_NAME} in ${runOnText(runsOn)}.`,
+              throw explain(
+                new PluginError(
+                  "refused",
+                  `Refused: needs control on a machine of ${DEPLOY_SET_NAME} in ${runOnText(runsOn)}.`,
+                ),
               );
           }
 

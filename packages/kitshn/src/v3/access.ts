@@ -153,8 +153,17 @@ export interface AccessAdapter<View, Impact> {
 
 function exact(state: VisibleState, kind: "card" | "member", text: string) {
   const match = findTargets(state, { kind, text }).exact;
-  if (!match || match.kind !== kind)
+  if (!match || match.kind !== kind) {
+    if (kind === "member" && text.toLowerCase().startsWith("repo:"))
+      return fail(
+        "No exact visible repository Member. Check the lowercase repo:owner/name ID with kitshn ls --kind member. The first trusted GitHub Actions call registers the repository. If it already ran, check which Members this caller can see.",
+      );
+    if (kind === "card" && state.rooms.some((room) => room.id === text))
+      return fail(
+        "This is a Room. kitshn access takes a Card ID. For a Room grant, review the Room and its inherited access before proposing wire.set with targetKind room.",
+      );
     return fail(`Choose an exact visible ${kind} ID with kitshn ls --kind ${kind}.`);
+  }
   return match.id;
 }
 

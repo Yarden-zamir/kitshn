@@ -117,6 +117,19 @@ describe("kitshn check", () => {
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
   });
 
+  it("reports shared write permissions and presence only when enabled", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        '{ web: site({output:"dist",kv:true,live:true}), plain: site({output:"other"}) }',
+      ),
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+    const report = out.join("\n");
+    expect(report).toContain("web.kv: use can write");
+    expect(report).toContain("web.live: anonymous viewers");
+    expect(report).not.toMatch(/plain\.(kv|live)/);
+  });
+
   it("shows named query audiences without printing SQL or inferring policy from :me", async () => {
     files({
       "kitshn.recipe.ts": recipe(
@@ -1203,6 +1216,57 @@ export default defineApps({
     expect(op("release.upload")).toBeUndefined();
   });
 
+  it("names the local and CI choices when a local deploy of a Site without card has no card to use", async () => {
+    files({ "kitshn.recipe.ts": recipe(`{ page: site({ output: "dist" }) }`), "dist/index.html": "hi" });
+    const code = await cli(["deploy"], (call) =>
+      call.path === "/op/deploy.ensure_card"
+        ? refuse("Name a cardId, or call from a GitHub Actions run of the repo.", "invalid")
+        : run({}),
+    );
+    expect(code).toBe(EXIT.failed);
+    const message = err.join("\n");
+    expect(message).toContain("This deploy runs outside GitHub Actions");
+    expect(message).toContain("set card in kitshn.recipe.ts to a Site card that you control");
+    expect(message).toContain("kitshn deploy --app page");
+    expect(message).toContain("run kitshn deploy in a GitHub Actions run of the repo");
+    expect(op("release.deploy")).toBeUndefined();
+  });
+
+  it.each([
+    ["routing", "is active on board, but kitshn has not confirmed its route yet", "previous release"],
+    ["activating", "is not active (activating). Any previous release remains in place", "serves its files"],
+  ])("distinguishes activation from route confirmation in %s", async (state, says, never) => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
+      "dist/index.html": "hi",
+    });
+    server = await fakeKitshn((call) =>
+      call.path === "/op/deploy.context"
+        ? run(CONTEXT)
+        : call.path === "/op/subscriptions.list"
+          ? run({ subscriptions: [] })
+          : call.path === "/op/release.deploy"
+            ? run({ revision: "rev-1", placeId: "place-edge", state: "staging" })
+            : call.path === "/op/release.activate"
+              ? run({ revision: "rev-1", placeId: "place-edge", state })
+              : run({}),
+    );
+    const code = await runCli(["deploy"], {
+      env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", GITHUB_REPOSITORY: "o/kitshn-v3" },
+      cwd: dir,
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+      write: () => {},
+      sleep: async () => {},
+    });
+    expect(code).toBe(EXIT.failed);
+    const message = err.join("\n");
+    expect(message).toContain(says);
+    expect(message).not.toContain(never);
+    expect(message).not.toContain("The previous app stays");
+    expect(server.calls.filter((call) => call.path === "/op/release.activate")).toHaveLength(8);
+  });
+
   it("asks for the first deploy of an app without card", async () => {
     files(repo);
     const code = await cli(["deploy"], (call) =>
@@ -2065,6 +2129,110 @@ describe("kitshn share", () => {
       return publish;
     });
 
+  const ordinary = { kind: "ordinary", cardId: "clip", revision: 0, binding: "first upload" };
+  it.each(["approved", "denied", "verify", "changed", "unbound", "second ask"])(
+    "waits only for a verified file and repeats at most the exact approved upload (%s)",
+    async (scenario) => {
+      files({ "clip.mp4": "video" });
+      let sends = 0;
+      const code = await cli([...argv, "--wait-for-approval", "5"], ({ path }) => {
+        if (path === "/mcp") return support;
+        if (path === "/op/state.file_destination")
+          return run(scenario === "unbound" ? { kind: "ordinary", cardId: "clip" } : ordinary);
+        if (path === "/op/ask.read") {
+          if (scenario === "changed") files({ "clip.mp4": "other" });
+          return run({
+            askId: "file",
+            op: "files.publish",
+            state: scenario === "denied" ? "denied" : "approved",
+            used: false,
+            job: null,
+            expiresAt: Date.now() + 30000,
+            answer: { duration: "once" },
+            nextAction: { kind: scenario === "verify" ? "verify" : "retryExact" },
+          });
+        }
+        if (++sends === 1) return ask("file");
+        return scenario === "second ask" ? ask("again") : run({ key: "files/clip/clip.mp4", revision: 1 });
+      });
+      const submitted = server.calls.filter((c) => c.path === "/op/files.publish");
+      expect(code, err.join(" ")).toBe(
+        scenario === "approved"
+          ? EXIT.ok
+          : scenario === "second ask" || scenario === "unbound"
+            ? EXIT.asked
+            : EXIT.failed,
+      );
+      expect(submitted.length).toBe(scenario === "approved" || scenario === "second ask" ? 2 : 1);
+      if (submitted.length === 2) {
+        expect(submitted[1]?.input).toEqual(submitted[0]?.input);
+        expect(submitted[1]?.body).toEqual(submitted[0]?.body);
+      }
+      expect(err.join(" ")).toContain("/ask/file");
+      if (scenario === "unbound") expect(op("ask.read")).toBeUndefined();
+      if (scenario === "second ask") {
+        expect(err.join(" ")).toContain("/ask/again");
+        expect(err.join(" ")).toContain("after one retry");
+      }
+    },
+  );
+
+  it.each([true, false])("accepts a confirmed ordinary HTTPS address (bound %s)", async (bound) => {
+    files({ "clip.mp4": "video" });
+    const target = bound ? ordinary : { kind: "ordinary", cardId: "clip", address };
+    expect(await shareFile(run(target), run({ ...receipt, revision: 1 }))).toBe(EXIT.ok);
+    expect(out).toEqual([address]);
+  });
+  it("does not print an insecure address returned after an ordinary upload", async () => {
+    files({ "clip.mp4": "video" });
+    expect(
+      await shareFile(run(ordinary), run({ ...receipt, address: "http://wrong.invalid/", revision: 1 })),
+    ).toBe(EXIT.failed);
+    expect(out).toEqual([]);
+  });
+
+  it("binds an approved first upload to its bytes without claiming the file is public", async () => {
+    files({ "clip.mp4": "video" });
+    expect(await shareFile(run(ordinary), ask("upload"))).toBe(EXIT.asked);
+    const input = {
+      cardId: "clip",
+      contentType: "video/mp4",
+      replacement: {
+        binding: ordinary.binding,
+        expectedRevision: 0,
+        size: 5,
+        sha256: createHash("sha256").update("video").digest("hex"),
+      },
+    };
+    expect(op("files.publish")?.input).toEqual(input);
+    expect(out).toEqual([]);
+    await server.close();
+    expect(await shareFile(run(ordinary), run({ key: "files/clip/clip.mp4", revision: 1 }))).toBe(EXIT.ok);
+    expect(op("files.publish")?.input).toEqual(input);
+    expect(out).toEqual(["Uploaded to clip. The server returned no web address."]);
+    expect(op("wire.set")).toBeUndefined();
+  });
+
+  it.each([
+    { binding: "missing revision" },
+    { revision: 0 },
+    { ...ordinary, binding: "" },
+    { ...ordinary, address: "http://insecure.example.com" },
+  ])("never falls back to an unverified upload with a partial binding %j", async (fields) => {
+    files({ "clip.mp4": "video" });
+    expect(await shareFile(run({ kind: "ordinary", cardId: "clip", ...fields }), run(receipt))).toBe(
+      EXIT.failed,
+    );
+    expect(op("files.publish")).toBeUndefined();
+  });
+
+  it("distinguishes an existing file card from a public port share", async () => {
+    expect(await cli([...argv, "--public"], () => run({}))).toBe(EXIT.usage);
+    expect(err.join(" ")).toContain("everyone");
+    expect(err.join(" ")).toContain("view");
+    expect(server.calls).toEqual([]);
+  });
+
   it("binds the imported destination and exact binary content before publishing once", async () => {
     const bytes = Buffer.alloc(150_000, 0xff);
     writeFileSync(join(dir, "clip.mp4"), bytes);
@@ -2214,6 +2382,39 @@ describe("kitshn share", () => {
 });
 
 describe("kitshn op", () => {
+  it.each([
+    [null, "kitshn share <file> --card clip"],
+    ["index.html", "kitshn deploy"],
+  ])(
+    "keeps the card ID and next step in the last line after a refused raw upload to %s",
+    async (path, next) => {
+      files({ "data.bin": "data" });
+      const payload = { cardId: "clip", path, contentType: "application/octet-stream" };
+      expect(
+        await cli(["op", "files.publish", JSON.stringify(payload), "--body", "data.bin"], () =>
+          refuse("A one-time approval cannot verify the uploaded bytes. This upload needs direct access."),
+        ),
+      ).toBe(EXIT.failed);
+      expect(server.calls).toHaveLength(1);
+      const last = err.join("\n").trim().split("\n").at(-1);
+      expect(last).toContain("clip");
+      expect(last).toContain(next);
+      expect(last).toContain("refused");
+    },
+  );
+
+  it.each(["wire.set", "member.set"])("warns before overlapping access approvals for %s", async (name) => {
+    expect(await cli(["op", name, "{}"], () => ask("first"))).toBe(EXIT.asked);
+    expect(err.join(" ")).toContain("Finish this change");
+    expect(err.join(" ")).toContain("/ask/first");
+  });
+
+  it("explains what a create approval covers", async () => {
+    expect(await cli(["op", "card.create", "{}"], () => ask("create"))).toBe(EXIT.asked);
+    expect(err.join(" ")).toContain("upload");
+    expect(err.join(" ")).toContain("public access");
+  });
+
   it("calls any op and prints its data", async () => {
     const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`], () =>
       run({ changeId: "c" }),

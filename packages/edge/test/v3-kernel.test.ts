@@ -3098,6 +3098,295 @@ describe("raw upload approval boundary", () => {
   }
 });
 
+describe("ordinary file first publication", () => {
+  const digest = async (text: string) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), (x) =>
+      x.toString(16).padStart(2, "0"),
+    ).join("");
+  const destination = async (object: string, who: Who, cardId = "app") =>
+    (await op(object, who, "state.file_destination", { _passive: true, cardId })).body;
+  const publish = async (object: string, who: Who, body: string, input: Record<string, unknown>) =>
+    (
+      await request(object, who, "/op/files.publish", {
+        method: "POST",
+        headers: { [INPUT_HEADER]: JSON.stringify({ cardId: "app", contentType: "text/plain", ...input }) },
+        body,
+      })
+    ).json<OpAnswer>();
+  const approve = (object: string, askId: string | undefined) =>
+    op(object, "ana", "ask.answer", {
+      askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+  const served = (object: string, hostname = "app.example.com") =>
+    inDb(object, (sql) =>
+      resolveContent(sql, { kind: "host", hostname, pathname: "/app.txt" }, { login: null, now: Date.now() }),
+    );
+  const stored = (object: string, key = "files/app/app.txt") =>
+    runInDurableObject(stub(object), (instance) => instance.bucket.objects.get(key)?.text);
+  const activeKey = async (object: string) => {
+    const answer = await served(object);
+    if (answer.kind !== "objects") throw new Error("Missing active file");
+    const key = answer.keys[0]!;
+    expect(key).toMatch(/^site-files\/app\//);
+    return key;
+  };
+  async function publicFile() {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" })),
+    );
+    return object;
+  }
+  async function replacementFor(object: string, who: Who, text: string) {
+    const view = await destination(object, who);
+    return {
+      view,
+      replacement: {
+        expectedRevision: view.data?.revision,
+        binding: view.data?.binding,
+        size: new TextEncoder().encode(text).length,
+        sha256: await digest(text),
+      },
+    };
+  }
+
+  it("binds an approved first version to its bytes, destination and revision", async () => {
+    const object = await publicFile();
+    const { view, replacement } = await replacementFor(object, "agent", "report");
+    expect(view).toEqual({
+      ok: true,
+      data: {
+        kind: "ordinary",
+        cardId: "app",
+        revision: 0,
+        binding: expect.stringMatching(/^[0-9a-f]{64}$/),
+        address: "https://app.example.com/app.txt",
+      },
+    });
+    expect((await destination(object, "ana")).data?.binding).not.toEqual(view.data?.binding);
+    const ask = async () => {
+      const answer = await publish(object, "agent", "report", { replacement });
+      expect(answer.askId, JSON.stringify(answer)).toBeTruthy();
+      const read = (await op(object, "ana", "ask.read", { askId: answer.askId })).body.data;
+      expect(read?.requestedDuration).toBe("once");
+      expect(read?.effects).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("text/plain"),
+          expect.stringContaining("Everyone"),
+          expect.stringContaining("app.example.com"),
+          expect.stringContaining(replacement.sha256),
+        ]),
+      );
+      expect((await approve(object, answer.askId)).body.ok).toBe(true);
+    };
+    await ask();
+    expect(await stored(object)).toBeUndefined();
+    // The approval names the declared digest. Other bytes fail verification and stay unserved.
+    expect(await publish(object, "agent", "change", { replacement })).toMatchObject({ ok: false });
+    expect(await stored(object)).toBeUndefined();
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect(await destination(object, "agent")).toEqual(view);
+    await ask();
+    expect(await publish(object, "agent", "report", { replacement })).toMatchObject({
+      ok: true,
+      data: { key: "files/app/app.txt", revision: 1, address: "https://app.example.com/app.txt" },
+    });
+    const active = await activeKey(object);
+    expect(await stored(object, active)).toBe("report");
+    expect(await stored(object)).toBeUndefined();
+    expect(await publish(object, "agent", "report", { replacement })).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect(await destination(object, "agent")).toMatchObject({
+      ok: true,
+      data: { kind: "unsupported", reason: expect.stringContaining("files.publish") },
+    });
+    expect(await destination(object, "ana")).toEqual({ ok: true, data: { kind: "ordinary", cardId: "app" } });
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
+    expect(await stored(object, active)).toBe("direct");
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body.ok).toBe(true);
+    expect(await stored(object, active)).toBeUndefined();
+    expect((await destination(object, "agent")).data).toMatchObject({ kind: "ordinary", revision: 3 });
+  });
+
+  it("publishes a first version without an address", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        legacyCard({
+          id: "quiet",
+          kind: "file",
+          placeId: null,
+          roomId: "team",
+          body: { hostname: null, name: "q.txt" },
+        }),
+      ),
+    );
+    const view = await destination(object, "ana", "quiet");
+    expect(view.data).toEqual({
+      kind: "ordinary",
+      cardId: "quiet",
+      revision: 0,
+      binding: expect.any(String),
+    });
+    const replacement = {
+      expectedRevision: 0,
+      binding: view.data?.binding,
+      size: 5,
+      sha256: await digest("quiet"),
+    };
+    const answer = await (
+      await request(object, "ana", "/op/files.publish", {
+        method: "POST",
+        headers: {
+          [INPUT_HEADER]: JSON.stringify({ cardId: "quiet", contentType: "text/plain", replacement }),
+        },
+        body: "quiet",
+      })
+    ).json<OpAnswer>();
+    expect(answer).toEqual({ ok: true, data: { key: "files/quiet/q.txt", revision: 1 } });
+  });
+
+  it("hides staged bytes and refuses concurrent writes and deletion until access is rechecked", async () => {
+    const object = await publicFile();
+    const { replacement } = await replacementFor(object, "ana", "report");
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let staged!: () => void;
+    const started = new Promise<void>((resolve) => (staged = resolve));
+    await runInDurableObject(stub(object), (instance) => {
+      const bucket = instance.bucket;
+      const put = bucket.put.bind(bucket);
+      bucket.put = async (...args) => {
+        bucket.put = put;
+        const result = await put(...args);
+        staged();
+        await released;
+        return result;
+      };
+    });
+    const pending = publish(object, "ana", "report", { replacement });
+    await started;
+    // A request resolved just before staging (or served by an older Worker) only knows the legacy key.
+    expect(await stored(object)).toBeUndefined();
+    const privateKey = await inDb(
+      object,
+      (sql) =>
+        sql.exec<{ staging: string }>("SELECT staging FROM site_file_publications WHERE card_id='app'").one()
+          .staging,
+    );
+    expect(await stored(object, privateKey)).toBe("report");
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("extra", { targetKind: "card", targetId: "app", who: "bob", level: "view" })),
+    );
+    release();
+    expect(await pending).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await stored(object, privateKey)).toBeUndefined();
+    expect(await stored(object)).toBeUndefined();
+    expect(await served(object)).toMatchObject({ kind: "objects" });
+    expect((await destination(object, "ana")).data).toMatchObject({ kind: "ordinary", revision: 0 });
+  });
+
+  it("invalidates a first-publication review after a direct write", async () => {
+    const object = await publicFile();
+    const { replacement } = await replacementFor(object, "agent", "report");
+    const { askId } = await publish(object, "agent", "report", { replacement });
+    expect(askId).toBeTruthy();
+    expect((await approve(object, askId)).body.ok).toBe(true);
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.nextAction).toMatchObject({
+      kind: "stop",
+      reason: "changed",
+    });
+    expect(await publish(object, "agent", "report", { replacement })).toMatchObject({ ok: false });
+    expect(await stored(object)).toBe("direct");
+  });
+
+  it("never serves an interrupted staging and recovers it on the next write", async () => {
+    const object = await publicFile();
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO site_file_publications(card_id,revision,staging) VALUES ('app',0,'site-files/app/lost')",
+      ),
+    );
+    await runInDurableObject(stub(object), (instance) => {
+      instance.bucket.objects.set("site-files/app/lost", { text: "partial", contentType: "text/plain" });
+    });
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect((await destination(object, "agent")).data).toMatchObject({ kind: "ordinary", revision: 0 });
+    const { replacement } = await replacementFor(object, "ana", "report");
+    expect(await publish(object, "ana", "report", { replacement })).toMatchObject({
+      ok: true,
+      data: { revision: 1 },
+    });
+    expect(await stored(object, await activeKey(object))).toBe("report");
+    expect(await stored(object, "site-files/app/lost")).toBeUndefined();
+    expect(
+      await inDb(object, (sql) => sql.exec("SELECT revision,staging FROM site_file_publications").toArray()),
+    ).toEqual([{ revision: 1, staging: null }]);
+  });
+
+  it("never maps an interrupted upload through a different filename, a folder or a restored database", async () => {
+    const object = await publicFile();
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO site_file_publications(card_id,revision,staging) VALUES ('app',0,'site-files/app/pending')",
+      ),
+    );
+    await runInDurableObject(stub(object), (instance) => {
+      instance.bucket.objects.set("site-files/app/pending", {
+        text: "unpublished",
+        contentType: "text/plain",
+      });
+      instance.bucket.objects.set("files/app/new.txt", { text: "existing", contentType: "text/plain" });
+    });
+    const configure = async (file?: string) =>
+      inDb(object, (sql) =>
+        sql.exec(
+          "UPDATE card_capabilities SET config=? WHERE card_id='app' AND capability='workload'",
+          JSON.stringify({ driver: "site", hostname: "app.example.com", file }),
+        ),
+      );
+    await configure("new.txt");
+    expect(await served(object)).toMatchObject({ keys: ["files/app/new.txt"] });
+    expect((await destination(object, "agent")).data?.kind).toBe("unsupported");
+    expect(await stored(object, "files/app/new.txt")).toBe("existing");
+    await configure();
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    await configure("app.txt");
+    await inDb(object, (sql) => sql.exec("DELETE FROM site_file_publications"));
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect(await stored(object)).toBeUndefined();
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body.ok).toBe(true);
+    expect(await stored(object, "site-files/app/pending")).toBeUndefined();
+  });
+
+  it("tells Ask users that only a first version can be approved", async () => {
+    const object = await publicFile();
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
+    expect((await destination(object, "agent")).data).toEqual({
+      kind: "unsupported",
+      cardId: "app",
+      reason: expect.stringContaining("first version"),
+    });
+  });
+});
+
 describe("ask.read", () => {
   const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" } as const;
   const setNote = { cardId: "app", notes: "x" };
@@ -3820,7 +4109,7 @@ describe("plugin ops", () => {
       await set(null);
       expect((await read()).body.error?.code).toBe("passkey");
       await set("ana");
-      expect((await read()).body.error?.code).toBe(imported ? "passkey" : "refused");
+      expect((await read()).body.error?.code).toBe("passkey");
     },
   );
   it.each([false, true])(

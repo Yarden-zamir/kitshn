@@ -498,6 +498,22 @@ describe("moving a card to a site (release.deploy)", () => {
     ]);
   });
 
+  it("keeps the original release recoverable when a GitHub rerun builds different bytes", async () => {
+    const object = await seed();
+    const input = { ...toSite("web", ["web.example.com"]), requestId: "github-123" };
+    const first = await op(object, ana, "release.deploy", input);
+    expect(first.body.data?.["state"]).toBe("staging");
+    const changed = await op(object, ana, "release.deploy", {
+      ...input,
+      manifest: {
+        ...input.manifest,
+        files: input.manifest.files.map((file) => ({ ...file, sha256: "a".repeat(64) })),
+      },
+    });
+    expect(changed.body.error?.message).toContain("new workflow run");
+    expect((await op(object, ana, "release.deploy", input)).body).toEqual(first.body);
+  });
+
   it("refuses authority revoked after the upload", async () => {
     const object = await seed();
     const input = toSite("web", ["web.example.com"]);
@@ -919,6 +935,61 @@ describe("what the move refuses", () => {
     });
     expect(wires.body.error?.code).toBe("invalid");
     expect(await driverOf(object, "web")).toBe("cf-worker");
+  });
+
+  it("names the next step that fits the driver of a card that cannot take a Site release, and converts none", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      // An imported folder site: its address lives in an external capability, and it has no workload.
+      putCard(
+        sql,
+        card("imported", {
+          roomId: "deployments",
+          capabilities: { "external:kitshn2": { kind: "site.static", address: "imported.example.com" } },
+        }),
+      );
+      putCard(
+        sql,
+        card("shared", {
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: { driver: "site", file: "report.pdf" } },
+        }),
+      );
+      putCard(
+        sql,
+        card("svc", {
+          roomId: "deployments",
+          placeId: "box",
+          capabilities: { workload: { driver: "service" } },
+        }),
+      );
+    });
+    const local = (cardId: string) => {
+      const input = toSite(cardId, []);
+      return { ...input, manifest: { ...input.manifest, move: false } };
+    };
+    const message = async (input: ReturnType<typeof toSite>) => {
+      const refused = await op(object, ana, "release.deploy", input);
+      expect(refused.body.error?.code, JSON.stringify(refused.body)).toBe("invalid");
+      return refused.body.error!.message;
+    };
+    const imported = await message(local("imported"));
+    expect(imported).toContain("imported has no Site workload");
+    expect(imported).toContain("kitshn does not convert it");
+    expect(imported).toContain("card.set_capability");
+    // Removing card only helps a GitHub Actions run of a Compose or Worker app, so it is not the advice here.
+    expect(imported).not.toContain("remove card");
+    expect(await message(local("shared"))).toContain("serves one shared file");
+    expect(await message(local("svc"))).toContain("moves only Compose and Worker apps");
+    const named = await message(local("api"));
+    expect(named).toContain("api runs compose");
+    expect(named).toContain("GitHub Actions run");
+    expect(named).toContain("A local deploy cannot move it");
+    // The refusals changed nothing.
+    expect(await driverOf(object, "imported")).toBeUndefined();
+    expect(await driverOf(object, "api")).toBe("compose");
+    expect(await deletes(object)).toEqual([]);
   });
 
   it("refuses while a preview of the card runs its old app", async () => {

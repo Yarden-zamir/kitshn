@@ -533,7 +533,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: 1,
     usage: [
       "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]",
-      "share <file> --card <id>",
+      "share <file> --card <id> [--wait-for-approval <s>]",
       "share localhost:<port> --card <id> --hostname <name>",
     ],
     args: ["file"],
@@ -541,14 +541,19 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       {
         name: "wait-for-approval",
         value: "s",
-        about: "wait for one-time approval of each temporary share step",
+        about: "wait for an exact file approval or each temporary port share step",
       },
       { name: "ttl", value: "dur", about: "how long a port share lives (default 1h)" },
       { name: "machine", value: "name", about: "the machine that runs the port", completes: "machine" },
       { name: "room", value: "room", about: "the Room of the temporary card", completes: "room" },
       { name: "hostname", value: "name", about: "the hostname of the share" },
-      { name: "public", about: "let anyone open it" },
-      { name: "card", value: "id", about: "publish to this card for good", completes: "card" },
+      { name: "public", about: "let anyone open the temporary port share" },
+      {
+        name: "card",
+        value: "id",
+        about: "publish to an existing card without changing its access",
+        completes: "card",
+      },
     ],
     examples: [
       "kitshn share 3000",
