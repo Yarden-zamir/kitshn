@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { V3Env } from "../src/v3/worker.ts";
 import { libraryUpload, singleFileKey } from "../src/v3/kernel/library.ts";
 import { replaceLibraryFile } from "../src/v3/kernel/library-replacement.ts";
+import { publishFirstFile, siteFileWrites } from "../src/v3/kernel/site-file.ts";
 import { sha256Hex } from "../src/v3/kernel/parity.ts";
 
 const worker = env as unknown as V3Env;
@@ -192,3 +193,29 @@ it("preserves the predecessor on a disconnected stream or a throwing authority c
     expect(await live(sql, id)).toBe("old");
     expect(upload(sql, id).revision).toBe(0);
   }));
+
+it("keeps a first upload outside the served R2 key until the final access check", async () => {
+  const id = crypto.randomUUID();
+  await runInDurableObject(worker.KITSHN.getByName(id), async (_, durable) => {
+    const sql = durable.storage.sql;
+    const writes = siteFileWrites(sql, id);
+    const logical = singleFileKey(sql, id, "report.txt");
+    const plan = { ...(await expected()), key: logical };
+    const before = () => {
+      expect(singleFileKey(sql, id, "report.txt")).toBe(logical);
+      expect(writes.state().staging).toMatch(/^site-files\//);
+      return false;
+    };
+    await expect(publishFirstFile(bucket, writes, body(), plan, before)).rejects.toThrow(/access changed/);
+    expect((await bucket.list({ prefix: writes.prefix })).objects).toHaveLength(0);
+    await expect(publishFirstFile(bucket, writes, body("bad"), plan, () => true)).rejects.toThrow(/SHA-256/);
+    expect(await bucket.head(logical)).toBeNull();
+    await expect(publishFirstFile(bucket, writes, body(), plan, () => true)).resolves.toMatchObject({
+      revision: 1,
+      key: logical,
+    });
+    expect(await live(sql, id)).toBe("new");
+    expect(await bucket.head(logical)).toBeNull();
+    expect(singleFileKey(sql, id, "other.txt")).toBe("files/" + id + "/other.txt");
+  });
+});

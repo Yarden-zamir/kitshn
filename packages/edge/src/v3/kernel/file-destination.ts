@@ -82,7 +82,7 @@ export function destinationSnapshot(sql: SqlStorage, graph: Graph, card: Card, n
 }
 
 const EXISTING_ORDINARY =
-  "This file already has content. A one-time approval can publish only a file's first version, because replaced bytes would serve before kitshn rechecks access. Ask an approver to upload it or to grant files.publish on this card.";
+  "This file already has content. A one-time approval can publish only a file's first version, and cannot replace it. Request temporary control limited to files.publish on this card.";
 
 type BucketList = Parameters<typeof objectExists>[0];
 
@@ -163,11 +163,11 @@ export function fileDestination(
           : unsupported(
               "This installation cannot verify uploaded bytes. Ask an approver to upload the file.",
             );
-      // A staged object that never activated is hidden, and the next publication removes it.
-      if (siteFileState(sql, cardId).staging === null) {
-        if (present === undefined) return { kind: "probe" as const, key: snapshot.key, bucket };
-        if (present) return decision.verdict === "run" ? plain : unsupported(EXISTING_ORDINARY);
-      }
+      // An active pointer is never a new file, even after a rename. Do not treat a failed storage read as absence.
+      if (siteFileState(sql, cardId).active !== null)
+        return decision.verdict === "run" ? plain : unsupported(EXISTING_ORDINARY);
+      if (present === undefined) return { kind: "probe" as const, key: snapshot.key, bucket };
+      if (present) return decision.verdict === "run" ? plain : unsupported(EXISTING_ORDINARY);
       const data = Option.getOrNull(
         Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")),
       );

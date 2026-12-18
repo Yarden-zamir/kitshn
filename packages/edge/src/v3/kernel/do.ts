@@ -79,7 +79,6 @@ import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { singleFileKey } from "./library.ts";
-import { siteFileState } from "./site-file.ts";
 import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
   DEFAULT_TRUSTED_REFS,
@@ -4126,12 +4125,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           now,
           ...(fileName === undefined
             ? {}
-            : {
-                servedType: () =>
-                  siteFileState(sql, card.id).staging === null
-                    ? this.objectType(singleFileKey(sql, card.id, fileName))
-                    : Promise.resolve(null),
-              }),
+            : { servedType: () => this.objectType(singleFileKey(sql, card.id, fileName)) }),
         },
         card.id,
         address,
@@ -4351,6 +4345,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       forgetDeletedSite(sql, cardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
+      sql.exec("DELETE FROM site_file_publications WHERE card_id=?", cardId);
       purged.push(cardId);
     }
     return purged;

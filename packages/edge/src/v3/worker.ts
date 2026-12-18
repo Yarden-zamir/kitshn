@@ -7,7 +7,7 @@ import { staticRules } from "./static-rules.ts";
 // identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
 // that it replaced in place.
 import { contentSecurityPolicy, libraryUpload } from "./kernel/library.ts";
-import { siteFileWrites } from "./kernel/site-file.ts";
+import { siteFileWrites, siteFilePrefix } from "./kernel/site-file.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import { holdsMembers } from "./db/store.ts";
@@ -496,6 +496,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const bucket = this.env.BUCKET;
     if (bucket !== undefined) {
       await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
+      await deletePrefix(r2Bucket(bucket), siteFilePrefix(cardId));
       await deletePrefix(r2Bucket(bucket), "site-releases/" + cardId + "/");
     }
   }

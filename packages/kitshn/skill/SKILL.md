@@ -204,9 +204,9 @@ If your build runs npm and the repository has a root `package-lock.json`, add `n
 
 1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. Trusting an owner lets kitshn identify its repositories. Each repository still needs permission to deploy. A configured GitHub App with access to the repository can restart approved workflows. Otherwise check the failed run and rerun it manually after approval.
 2. Deploy production first. A push needs a trusted ref for production. The defaults are `main`, `master` and tags. Check the repo card’s `trustedRefs` and the recipe’s `branch` filter.
-3. The first trusted GitHub Actions call registers the repository under its lowercase ID. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Check whether you can [propose the missing grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals). If only an owner can act, identify the required access. Verify the grant and check for an automatic restart before retrying.
+3. The first trusted GitHub Actions call registers the repository under its lowercase ID. If the repository has never connected, run its intended workflow first. Check `kitshn ls --kind member` for the exact ID. A partial view can hide registered Members. Never substitute `all:repos` for one repository. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Check whether you can [propose the missing grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals). If only an owner can act, identify the required access. Verify the grant and check for an automatic restart before retrying.
 4. The Private Room accepts no Wires. Use an existing deploy Room in `suggest.room`. The `everyone` Member controls audience, not placement. A Room grant limited to `deploy.ensure_card` with an approver lets that approver review the first deploy and the required zones together. To deploy to one existing card, specify `card` in the recipe and give that repository `control` on the card. To create a card instead, omit `card` and authorize the repository to request `deploy.ensure_card` in a dedicated Room such as **Deployments**. Set the Wire to require owner approval. A missing Room grant can cause refusal before any Ask appears. Review the Room, machine, keys and each suggested Wire at the workflow’s `/ask` link. Creation grants the repository continuing `control` on the new card.
-5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+5. Check the Room’s inherited Wires before the first deploy. In a public Room, new content may be public immediately. For private review first, pick a restricted Room and grant public view only after verification. Check the workflow run’s attempts before rerunning an approved deploy. If an automatic retry has started, follow that attempt. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
 
 ### Deploy one folder at a time
 
@@ -300,7 +300,7 @@ kitshn access edit wire-123 --require-passkey --preview
 kitshn access revoke wire-123 --preview
 ```
 
-Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. An operation filter alone does not grant Site editor sign-in.
+Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. Site editor sign-in lets a named Member use their own access on a public Site through its login button. An operation filter alone does not grant that sign-in.
 
 Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
 
@@ -388,11 +388,24 @@ Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per st
 Use `kitshn share report.pdf --card <card-id>` for one file. To keep a local command open during an exact-file review, run `kitshn share report.pdf --card report --wait-for-approval 300`. The CLI checks the file again and retries once only for an unused approval of the same upload. A timeout or another Ask exits 3. GitHub Actions and older servers without verified uploads return an Ask immediately when one is required. The Card controls the file name, address and access. Omit `--hostname`. The `--public` flag belongs to temporary port shares.
 
 1. Reuse the Card ID if creation succeeded but a later step failed. An approval of `card.create` covers only that step.
-2. On a server that offers a verified file destination, the CLI binds the request to the file revision, access, size and SHA-256 digest. If the upload needs approval, wait for the decision. Repeat the exact command with the same file only on `retryExact`. Changed bytes or a changed destination require a new review. Imported pages cannot use this path.
-3. A raw `files.publish` call without a binding requires direct access. For an ordinary file on an older server, ask a controller to review temporary `control` limited to `files.publish` on this Card. If you can propose that grant, use `kitshn access grant report <member-id> --level control --op files.publish --until <expiry> --preview` with the exact ID from `kitshn whoami` and a future timestamp with timezone. Check existing Wires before submitting. A direct grant allows multiple uploads until expiry.
+2. For a first upload to an empty single-file Site or a replacement of an imported library file, the CLI binds the request to the file revision, access, size and SHA-256 digest. If the upload needs approval, wait for the decision. Repeat the exact command with the same file only on `retryExact`. Changed bytes or a changed destination require a new review. Imported pages cannot use this path.
+3. A raw `files.publish` call without a binding requires direct access. For an ordinary file that already has content or an older server without a binding, ask a controller to review temporary `control` limited to `files.publish` on this Card. If you can propose that grant, use `kitshn access grant report <member-id> --level control --op files.publish --until <expiry> --preview` with the exact ID from `kitshn whoami` and a future timestamp with timezone. Check existing Wires before submitting. A direct grant allows multiple uploads until expiry.
 4. Verify the file before requesting public access. Only if requested, preview `kitshn access grant report everyone --level view --until <expiry> --preview`. Choose the intended lifetime and remove `--preview` to submit. Check the resulting access and download the file signed out before sharing its address. A missing address or interrupted reply needs verification before a retry.
 
-For a new download, create a single-file Site with the workload `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}` in your zone. Upload the file before granting Everyone view access. Check inherited Wires first.
+Check the Card in `kitshn op state.read` before creating one. A single-file Site already has `capabilities.workload.config.driver` set to `site` and a `file` name. Reuse it. A new download needs that workload, for example `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}`. Without a hostname or an existing library address, granting view access alone creates no download URL. Check inherited Wires before uploading.
+
+Verify the exact returned HTTPS address without credentials. Replace the example URL and source file. Expect HTTP 200 and identical bytes. A redirect to sign-in or an HTML login page fails this check.
+
+~~~sh
+(
+download=$(mktemp) || exit 1
+code=$(curl -q -sS -o "$download" -w '%{http_code}' https://report.example.com/report.pdf) &&
+  test "$code" = 200 && cmp report.pdf "$download"
+result=$?
+rm -f "$download"
+exit "$result"
+)
+~~~
 
 ### Keep services and Actions running on this machine: `kitshn apply`
 
@@ -566,7 +579,13 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 - **From your machine**: set `card` in `kitshn.recipe.ts` to a Site card that you control, then run `kitshn deploy --app <key>`. A local deploy of an app without `card` fails, because only a GitHub Actions run tells kitshn which repo the app belongs to.
 - **From CI**: leave `card` out and run `kitshn deploy` in a GitHub Actions run of the repo. The run finds the card of the repo and app key, or asks to create it.
 
-A card with no workload, such as a folder site imported from an earlier kitshn, takes no Site release, and kitshn does not convert it. The deploy refuses it and says so. Either deploy to a Site card, or, to keep the card and its address, have someone with `control` of it give it a Site workload with `card.set_capability` (capability `workload`, driver `site`, `hostname` its address) and deploy again. A card that serves one shared file (`kitshn share <file> --card`) and a card of another driver, such as `service`, take no Site release either.
+For an imported folder, check the Card, current hostname and Wires in `kitshn op state.read`. Only if it has **no workload** and the owner wants to use that Card as a Site, propose the following change under the original identity. Replace the example ID and hostname. This operation replaces the workload configuration. Never use it to overwrite an existing workload, convert a single-file Card or switch a running service.
+
+~~~sh
+kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config":{"driver":"site","hostname":"guide.example.com"}}'
+~~~
+
+This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. Use `kitshn asks wait` and follow the decision. The deploy flag `--wait-for-approval` applies to Worker uploads.
 
 ### Which machine a deploy picks: sets and `runsOn`
 
@@ -608,6 +627,8 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `inbound` | `/_kitshn/in/<name>` | Webhooks from servers that write a row or a shared key. |
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
+
+For owner-only editing, check who actually holds `control`, including inherited grants. A collection with `rules: { read: "view", create: "control", update: "control", delete: "control" }` allows all controllers to edit. Hiding the editor does not restrict writes. Test a valid same-origin write on a test Site. A signed-out visitor should get 401, a signed-in reader without permission should get 403 or a passkey challenge, and an authorized controller should succeed.
 
 Run `kitshn check` to see each named query’s required level. It defaults to `view`. Collection rules do not filter named SQL. Use `collection.list` for scoped rows. A query that accepts `:me` must use it in its own SQL to restrict results.
 

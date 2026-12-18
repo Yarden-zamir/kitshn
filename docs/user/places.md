@@ -94,7 +94,13 @@ For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` fil
 - **From your machine**: set `card` in `kitshn.recipe.ts` to a Site card that you control, then run `kitshn deploy --app <key>`. A local deploy of an app without `card` fails, because only a GitHub Actions run tells kitshn which repo the app belongs to.
 - **From CI**: leave `card` out and run `kitshn deploy` in a GitHub Actions run of the repo. The run finds the card of the repo and app key, or asks to create it.
 
-A card with no workload, such as a folder site imported from an earlier kitshn, takes no Site release, and kitshn does not convert it. The deploy refuses it and says so. Either deploy to a Site card, or, to keep the card and its address, have someone with `control` of it give it a Site workload with `card.set_capability` (capability `workload`, driver `site`, `hostname` its address) and deploy again. A card that serves one shared file (`kitshn share <file> --card`) and a card of another driver, such as `service`, take no Site release either.
+For an imported folder, check the Card, current hostname and Wires in `kitshn op state.read`. Only if it has **no workload** and the owner wants to use that Card as a Site, propose the following change under the original identity. Replace the example ID and hostname. This operation replaces the workload configuration. Never use it to overwrite an existing workload, convert a single-file Card or switch a running service.
+
+~~~sh
+kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config":{"driver":"site","hostname":"guide.example.com"}}'
+~~~
+
+This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. Use `kitshn asks wait` and follow the decision. The deploy flag `--wait-for-approval` applies to Worker uploads.
 
 ## A single LAN workload on a shared machine
 

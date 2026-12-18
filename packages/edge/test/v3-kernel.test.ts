@@ -3127,6 +3127,13 @@ describe("ordinary file first publication", () => {
     );
   const stored = (object: string, key = "files/app/app.txt") =>
     runInDurableObject(stub(object), (instance) => instance.bucket.objects.get(key)?.text);
+  const activeKey = async (object: string) => {
+    const answer = await served(object);
+    if (answer.kind !== "objects") throw new Error("Missing active file");
+    const key = answer.keys[0]!;
+    expect(key).toMatch(/^site-files\/app\//);
+    return key;
+  };
   async function publicFile() {
     const object = await seed();
     await inDb(object, (sql) =>
@@ -3188,8 +3195,9 @@ describe("ordinary file first publication", () => {
       ok: true,
       data: { key: "files/app/app.txt", revision: 1, address: "https://app.example.com/app.txt" },
     });
-    expect(await stored(object)).toBe("report");
-    expect(await served(object)).toMatchObject({ kind: "objects", keys: ["files/app/app.txt"] });
+    const active = await activeKey(object);
+    expect(await stored(object, active)).toBe("report");
+    expect(await stored(object)).toBeUndefined();
     expect(await publish(object, "agent", "report", { replacement })).toMatchObject({
       ok: false,
       error: { code: "invalid" },
@@ -3200,7 +3208,10 @@ describe("ordinary file first publication", () => {
     });
     expect(await destination(object, "ana")).toEqual({ ok: true, data: { kind: "ordinary", cardId: "app" } });
     expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
-    expect(await stored(object)).toBe("direct");
+    expect(await stored(object, active)).toBe("direct");
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body.ok).toBe(true);
+    expect(await stored(object, active)).toBeUndefined();
+    expect((await destination(object, "agent")).data).toMatchObject({ kind: "ordinary", revision: 3 });
   });
 
   it("publishes a first version without an address", async () => {
@@ -3262,8 +3273,16 @@ describe("ordinary file first publication", () => {
     });
     const pending = publish(object, "ana", "report", { replacement });
     await started;
-    expect(await stored(object)).toBe("report");
-    expect(await served(object)).toEqual({ kind: "none" });
+    // A request resolved just before staging (or served by an older Worker) only knows the legacy key.
+    expect(await stored(object)).toBeUndefined();
+    const privateKey = await inDb(
+      object,
+      (sql) =>
+        sql.exec<{ staging: string }>("SELECT staging FROM site_file_publications WHERE card_id='app'").one()
+          .staging,
+    );
+    expect(await stored(object, privateKey)).toBe("report");
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
     expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({
       ok: false,
       error: { code: "refused" },
@@ -3277,6 +3296,7 @@ describe("ordinary file first publication", () => {
     );
     release();
     expect(await pending).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await stored(object, privateKey)).toBeUndefined();
     expect(await stored(object)).toBeUndefined();
     expect(await served(object)).toMatchObject({ kind: "objects" });
     expect((await destination(object, "ana")).data).toMatchObject({ kind: "ordinary", revision: 0 });
@@ -3300,23 +3320,60 @@ describe("ordinary file first publication", () => {
   it("never serves an interrupted staging and recovers it on the next write", async () => {
     const object = await publicFile();
     await inDb(object, (sql) =>
-      sql.exec("INSERT INTO site_file_publications(card_id,revision,staging) VALUES ('app',0,'lost')"),
+      sql.exec(
+        "INSERT INTO site_file_publications(card_id,revision,staging) VALUES ('app',0,'site-files/app/lost')",
+      ),
     );
     await runInDurableObject(stub(object), (instance) => {
-      instance.bucket.objects.set("files/app/app.txt", { text: "partial", contentType: "text/plain" });
+      instance.bucket.objects.set("site-files/app/lost", { text: "partial", contentType: "text/plain" });
     });
-    expect(await served(object)).toEqual({ kind: "none" });
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
     expect((await destination(object, "agent")).data).toMatchObject({ kind: "ordinary", revision: 0 });
     const { replacement } = await replacementFor(object, "ana", "report");
     expect(await publish(object, "ana", "report", { replacement })).toMatchObject({
       ok: true,
       data: { revision: 1 },
     });
-    expect(await stored(object)).toBe("report");
-    expect(await served(object)).toMatchObject({ kind: "objects" });
+    expect(await stored(object, await activeKey(object))).toBe("report");
+    expect(await stored(object, "site-files/app/lost")).toBeUndefined();
     expect(
       await inDb(object, (sql) => sql.exec("SELECT revision,staging FROM site_file_publications").toArray()),
     ).toEqual([{ revision: 1, staging: null }]);
+  });
+
+  it("never maps an interrupted upload through a different filename, a folder or a restored database", async () => {
+    const object = await publicFile();
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO site_file_publications(card_id,revision,staging) VALUES ('app',0,'site-files/app/pending')",
+      ),
+    );
+    await runInDurableObject(stub(object), (instance) => {
+      instance.bucket.objects.set("site-files/app/pending", {
+        text: "unpublished",
+        contentType: "text/plain",
+      });
+      instance.bucket.objects.set("files/app/new.txt", { text: "existing", contentType: "text/plain" });
+    });
+    const configure = async (file?: string) =>
+      inDb(object, (sql) =>
+        sql.exec(
+          "UPDATE card_capabilities SET config=? WHERE card_id='app' AND capability='workload'",
+          JSON.stringify({ driver: "site", hostname: "app.example.com", file }),
+        ),
+      );
+    await configure("new.txt");
+    expect(await served(object)).toMatchObject({ keys: ["files/app/new.txt"] });
+    expect((await destination(object, "agent")).data?.kind).toBe("unsupported");
+    expect(await stored(object, "files/app/new.txt")).toBe("existing");
+    await configure();
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    await configure("app.txt");
+    await inDb(object, (sql) => sql.exec("DELETE FROM site_file_publications"));
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect(await stored(object)).toBeUndefined();
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body.ok).toBe(true);
+    expect(await stored(object, "site-files/app/pending")).toBeUndefined();
   });
 
   it("tells Ask users that only a first version can be approved", async () => {

@@ -1,8 +1,9 @@
 import { hex } from "./parity.ts";
 import { PluginError } from "../plugins/contract.ts";
 
-// The object of an ordinary single-file edge Site has a fixed key that its hostname serves. Only a first publication
-// can stage bytes there unseen: `staging` hides the key until an atomic activation, and cleanup removes the object.
+// A request may resolve an address before a write and read R2 afterwards. Keep unverified objects outside
+// the public prefix even on restart, a file rename or a rollback to a Worker without the pointer.
+export const siteFilePrefix = (cardId: string) => `site-files/${cardId}/`;
 
 interface SiteFileBucket {
   put(
@@ -19,18 +20,36 @@ interface SiteFileBucket {
 /** Writes through this Worker, and a staged first publication. A card without a row has revision zero. */
 export function siteFileState(sql: SqlStorage, cardId: string) {
   const row = sql
-    .exec<{ revision: number; staging: string | null }>(
-      "SELECT revision,staging FROM site_file_publications WHERE card_id=?",
+    .exec<{ revision: number; staging: string | null; active: string | null; logical_key: string | null }>(
+      "SELECT revision,staging,active,logical_key FROM site_file_publications WHERE card_id=?",
       cardId,
     )
     .toArray()[0];
-  return { revision: row?.revision ?? 0, staging: row?.staging ?? null };
+  return {
+    revision: row?.revision ?? 0,
+    staging: row?.staging ?? null,
+    active: row?.active ?? null,
+    logicalKey: row?.logical_key ?? null,
+  };
+}
+
+export function publishedKey(sql: SqlStorage, cardId: string, key: string) {
+  const state = siteFileState(sql, cardId);
+  return state.logicalKey === key && state.active ? state.active : key;
 }
 
 export type SiteFileWrites = ReturnType<typeof siteFileWrites>;
 
 export function siteFileWrites(sql: SqlStorage, cardId: string) {
   return {
+    prefix: siteFilePrefix(cardId),
+    key: (key: string) => publishedKey(sql, cardId, key),
+    deleted() {
+      sql.exec(
+        "INSERT INTO site_file_publications(card_id,revision) VALUES (?,1) ON CONFLICT(card_id) DO UPDATE SET revision=revision+1,staging=NULL,active=NULL,logical_key=NULL",
+        cardId,
+      );
+    },
     state: () => siteFileState(sql, cardId),
     /** Every direct write invalidates the reviews of earlier revisions, even when it fails. */
     bump() {
@@ -52,10 +71,11 @@ export function siteFileWrites(sql: SqlStorage, cardId: string) {
       );
       return true;
     },
-    activate(token: string, revision: number) {
+    activate(token: string, revision: number, key: string) {
       return (
         sql.exec(
-          "UPDATE site_file_publications SET staging=NULL,revision=revision+1 WHERE card_id=? AND staging=? AND revision=?",
+          "UPDATE site_file_publications SET active=staging,logical_key=?,staging=NULL,revision=revision+1 WHERE card_id=? AND staging=? AND revision=?",
+          key,
           cardId,
           token,
           revision,
@@ -75,15 +95,11 @@ export async function objectExists(bucket: Pick<SiteFileBucket, "list">, key: st
 }
 
 /** Hold filesPlugin's per-card exclusion. A staged object that nobody owns came from an interrupted publication. */
-export async function discardStaged(
-  bucket: Pick<SiteFileBucket, "delete">,
-  key: string,
-  writes: SiteFileWrites,
-) {
+export async function discardStaged(bucket: Pick<SiteFileBucket, "delete">, writes: SiteFileWrites) {
   const { staging } = writes.state();
   if (staging === null) return;
   try {
-    await bucket.delete(key);
+    await bucket.delete(staging);
   } catch {
     throw new PluginError("refused", "An unfinished upload could not be removed. Retry the upload.");
   }
@@ -112,20 +128,20 @@ export async function publishFirstFile(
 ) {
   if (!Number.isSafeInteger(size) || size < 0 || !/^[0-9a-f]{64}$/.test(sha256))
     throw new PluginError("invalid", "Invalid file size or SHA-256.");
-  await discardStaged(bucket, key, writes);
+  await discardStaged(bucket, writes);
   if (writes.state().revision !== expectedRevision)
     throw new PluginError("refused", "The file changed. Review its current destination.");
-  if (await objectExists(bucket, key))
+  if (writes.state().active !== null || (await objectExists(bucket, key)))
     throw new PluginError(
       "refused",
       "The file already has content. A one-time approval publishes only its first version.",
     );
-  const token = crypto.randomUUID();
+  const token = writes.prefix + crypto.randomUUID();
   if (!writes.stage(token, expectedRevision))
     throw new PluginError("refused", "The file changed. Review its current destination.");
   const discard = async () => {
     try {
-      await bucket.delete(key);
+      await bucket.delete(token);
     } catch {
       throw new PluginError(
         "refused",
@@ -137,7 +153,7 @@ export async function publishFirstFile(
 
   let written;
   try {
-    written = await bucket.put(key, body, { sha256, httpMetadata: { contentType } });
+    written = await bucket.put(token, body, { sha256, httpMetadata: { contentType } });
   } catch {
     await discard();
     throw new PluginError("refused", "R2 could not confirm the upload. Check the connection and SHA-256.");
@@ -147,7 +163,7 @@ export async function publishFirstFile(
     const digest = written.checksums?.sha256;
     if (written.size !== size || !digest || hex(new Uint8Array(digest)) !== sha256)
       throw new PluginError("invalid", "R2 did not confirm the file size and SHA-256.");
-    if (recheck() !== true || !writes.activate(token, expectedRevision))
+    if (recheck() !== true || !writes.activate(token, expectedRevision, key))
       throw new PluginError("refused", "The file or its access changed during upload.");
   } catch (error) {
     await discard();

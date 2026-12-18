@@ -323,9 +323,9 @@ export function filesPlugin(config: FilesConfig): Plugin {
             const writes = file === undefined ? undefined : config.siteFile?.(input.cardId);
             if (writes)
               return exclusive(input.cardId, async () => {
-                await discardStaged(bucket, key, writes);
+                await discardStaged(bucket, writes);
                 writes.bump();
-                await bucket.put(key, body, options);
+                await bucket.put(writes.key(key), body, options);
                 return address ? { key, address } : { key };
               });
             const write = () => bucket.put(key, body, options);
@@ -358,14 +358,16 @@ export function filesPlugin(config: FilesConfig): Plugin {
         lowersAccess: true,
         async run(_context, input) {
           if (input.path === null) {
-            const { card } = edgeSite(input.cardId);
+            edgeSite(input.cardId);
             const prefix = cardPrefix(input.cardId);
-            const writes = siteFile(card) === null ? undefined : config.siteFile?.(input.cardId);
+            const writes = config.siteFile?.(input.cardId);
             // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
             await exclusive(input.cardId, async () => {
               await deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`);
-              const { staging } = writes?.state() ?? { staging: null };
-              if (staging !== null) writes!.clear(staging);
+              if (writes) {
+                await deletePrefix(bucket, writes.prefix);
+                writes.deleted();
+              }
             });
           } else await bucket.delete(destination(input.cardId, input.path).key);
           return {};

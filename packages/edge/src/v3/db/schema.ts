@@ -356,12 +356,13 @@ export const TABLES = {
     PRIMARY KEY(caller,request_id)
   ) STRICT, WITHOUT ROWID`,
   site_heads: "CREATE TABLE IF NOT EXISTS site_heads(card_id TEXT PRIMARY KEY, revision TEXT NOT NULL)",
-  // Ordinary single-file Site writes through this Worker (kernel/site-file.ts). `staging` hides the single object until
-  // a verified first publication activates or is cleaned up. Out of the state export. An older Worker ignores it.
+  // Only an activated pointer can serve a verified single-file upload. Older Workers see no staged bytes.
   site_file_publications: `CREATE TABLE IF NOT EXISTS site_file_publications (
     card_id TEXT PRIMARY KEY,
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    staging TEXT
+    staging TEXT,
+    active TEXT,
+    logical_key TEXT
   ) STRICT, WITHOUT ROWID`,
   site_releases: `CREATE TABLE IF NOT EXISTS site_releases (
     revision TEXT PRIMARY KEY,
