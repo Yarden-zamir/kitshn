@@ -41,7 +41,7 @@ const guides: Record<string, string[]> = {
     "Retire a machine",
   ],
   cards: ["Set an icon from the CLI", "Edit capabilities from the CLI", "Keys of an app card in its deploy"],
-  places: ["Which machine a deploy picks: sets and `runsOn`"],
+  places: ["Deploy a Site to an existing card", "Which machine a deploy picks: sets and `runsOn`"],
   "active-sites": [
     "The recipe",
     "React, Vite and TypeScript",

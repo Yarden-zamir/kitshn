@@ -208,7 +208,9 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
       }
       // A Site without runsOn goes to place-edge, which reads _headers and _redirects. A machine Site applies neither.
       const rules = app.site.runsOn === undefined ? edgeSiteRulesProblem(folder, paths) : null;
-      if (rules) {
+      if (rules && cardOf(key, app) !== null) {
+        io.err(key + ": " + rules + " The deploy checks the actual placement of this card.");
+      } else if (rules) {
         io.err(key + ": " + rules);
         ok = false;
       } else if (

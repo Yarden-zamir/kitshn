@@ -172,7 +172,7 @@ kitshn check --server "$KITSHN_SERVER"
 
 `kitshn types` writes `kitshn-env.d.ts`. Add `--server "$KITSHN_SERVER"` for names and keys from your installation. Keep private names out of public repos. `check` validates the recipe locally. With `--server` it also checks key sources and shows the stored recipe diff. `try` uses local values from `.env.local` or `--env`. Omit `--app web` for a single app.
 
-Build the site first so `check` can read its output. A Site without `runsOn` goes to `place-edge`, which reads at most 16 KiB of the root `_headers` and `_redirects`. `check` fails a larger file, and `deploy` refuses it before it asks for approval or uploads any file. A machine Site applies no rules from these files, so its size does not matter there. Use `headers` and `spa` in the recipe instead.
+Build the site first so `check` can read its output. On the edge, each root `_headers` and `_redirects` file must fit in 16 KiB. For a new Site without `runsOn`, `check` and `deploy` reject larger files before requesting a Card. An explicit Card can already be on a machine, so `check` warns and `deploy` checks the planned destination before uploading. A machine Site does not apply these rules. Use `headers` and `spa` in the recipe instead.
 
 With `--server`, `check` also compares the hostnames with the zones of your installation. It fails a new app or preview whose hostname lies outside them. For an app that already has a card, it only warns, because that card may serve on the LAN. A `lan` app may use any hostname. `check` warns when `suggest.room` names a Room that you cannot see. On a first deploy the approver can create that Room from the Ask. Without an Ask, the deploy creates it only for a caller with `control` on kitshn. Otherwise the card goes to **Deployments**, or to **Private** when there is no Deployments Room.
 
@@ -556,6 +556,15 @@ kitshn op card.remove_capability '{"cardId":"<cardId>","capability":"values_meta
 A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own card at each deploy. With `secrets: ["vault"]`, it gets the keys of the vault cards first, then those of its own card. Set the keys on the card, and the next deploy takes them. A `KITSHN_<KEY>` GitHub secret or variable, a `stores` card and the `env` of the recipe win a key over them. A pull request preview gets only the keys that allow previews, or their preview values. A change to one of these keys marks the app "Out of date" until its next deploy.
 
 ## [Where a card runs: place-edge, machines and the LAN](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md)
+
+### Deploy a Site to an existing card
+
+`release.deploy` takes a Site release only on a Site card, or on a Compose or Worker card that it moves. Choose where the deploy runs:
+
+- **From your machine**: set `card` in `kitshn.recipe.ts` to a Site card that you control, then run `kitshn deploy --app <key>`. A local deploy of an app without `card` fails, because only a GitHub Actions run tells kitshn which repo the app belongs to.
+- **From CI**: leave `card` out and run `kitshn deploy` in a GitHub Actions run of the repo. The run finds the card of the repo and app key, or asks to create it.
+
+A card with no workload, such as a folder site imported from an earlier kitshn, takes no Site release, and kitshn does not convert it. The deploy refuses it and says so. Either deploy to a Site card, or, to keep the card and its address, have someone with `control` of it give it a Site workload with `card.set_capability` (capability `workload`, driver `site`, `hostname` its address) and deploy again. A card that serves one shared file (`kitshn share <file> --card`) and a card of another driver, such as `service`, take no Site release either.
 
 ### Which machine a deploy picks: sets and `runsOn`
 

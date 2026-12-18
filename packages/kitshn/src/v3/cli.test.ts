@@ -1220,9 +1220,9 @@ export default defineApps({
   });
 
   it.each([
-    ["routing", "is active on board and serves its files", "previous release"],
-    ["activating", "is not active (activating). The previous release still serves board", "serves its files"],
-  ])("reports the %s state of a Site release as what visitors get", async (state, says, never) => {
+    ["routing", "is active on board, but kitshn has not confirmed its route yet", "previous release"],
+    ["activating", "is not active (activating). Any previous release remains in place", "serves its files"],
+  ])("distinguishes activation from route confirmation in %s", async (state, says, never) => {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
       "dist/index.html": "hi",

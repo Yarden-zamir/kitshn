@@ -872,6 +872,7 @@ function buildSite(
   key: string,
   label: string,
   site: NonNullable<App["site"]>,
+  existing: boolean,
   artifact: Artifact | null,
   io: CliIo,
 ): { readonly folder: string; readonly paths: string[] } {
@@ -880,10 +881,10 @@ function buildSite(
   const folder = join(dir, site.output);
   const paths = siteFiles(folder);
   if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
-  // A Site without runsOn goes to place-edge, which refuses large rules at activation. Refuse before consent.
+  // Explicit cards keep their placement. Check their actual destination when the plan arrives.
   const issue =
     siteOutputProblem(folder, paths, site.spa) ??
-    (site.runsOn === undefined ? edgeSiteRulesProblem(folder, paths) : null);
+    (!existing && site.runsOn === undefined ? edgeSiteRulesProblem(folder, paths) : null);
   if (issue) return fail(issue);
   return { folder, paths };
 }
@@ -1015,7 +1016,7 @@ async function deployApp(
     app = resolveSiteHooks(app, deployedCards, preview, io);
   const built =
     field === "site" && !(preview && gh.action === "closed")
-      ? buildSite(dir, key, label, app.site!, artifact, io)
+      ? buildSite(dir, key, label, app.site!, cardOf(key, app) !== null, artifact, io)
       : null;
   const files = built?.paths.map((path) => ({
     path,
@@ -1336,14 +1337,14 @@ async function deployApp(
       // moved app only after it does. `staging` and `activating`: the release is not current, the previous one serves.
       else if (result.state === "routing")
         return fail(
-          `Site release ${plan.revision} is active on ${targetCardId} and serves its files, but kitshn has not ` +
-            `confirmed its route yet. A moved app stays until kitshn confirms it. Check with ` +
+          `Site release ${plan.revision} is active on ${targetCardId}, but kitshn has not ` +
+            `confirmed its route yet. Verify the address. A moved app stays until routing is confirmed. Check with ` +
             `kitshn op release.inspect '${JSON.stringify({ cardId: targetCardId })}', and finish with ${retry}`,
         );
       else if (result.state !== "confirmed")
         return fail(
-          `Site release ${plan.revision} is not active (${result.state}). The previous release still serves ` +
-            `${targetCardId}. Run kitshn deploy --app ${key} again.`,
+          `Site release ${plan.revision} is not active (${result.state}). Any previous release remains in place. ` +
+            `Retry the same build with the original caller.`,
         );
       return done([
         `${files.length} file(s) as release ${plan.revision}`,

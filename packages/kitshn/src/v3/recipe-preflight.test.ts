@@ -84,7 +84,7 @@ describe("edge Site rules", () => {
     expect(edgeSiteRulesProblem(join(dir, "dist"), ["_headers", "_redirects"])).toBeNull();
     files({ "dist/_headers": "#".repeat(EDGE_SITE_RULES_MAX_BYTES + 1) });
     expect(edgeSiteRulesProblem(join(dir, "dist"), ["_headers", "_redirects"])).toContain(
-      "_headers is 16.0 KiB",
+      "_headers is 16385 bytes",
     );
     // Only the root files count: a nested file of the same name is ordinary content.
     files({ "dist/_headers": "", "dist/docs/_redirects": redirects(77 * 1024) });
@@ -98,7 +98,7 @@ describe("edge Site rules", () => {
       "dist/_redirects": redirects(77 * 1024),
     });
     expect(await cli(["check"])).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("web: _redirects is 77.0 KiB. place-edge reads at most 16 KiB");
+    expect(err.join("\n")).toContain("web: _redirects is 78848 bytes. The edge limit is 16384 bytes");
     files({ "dist/_redirects": redirects(EDGE_SITE_RULES_MAX_BYTES) });
     err = [];
     expect(await cli(["check"])).toBe(EXIT.ok);
@@ -122,7 +122,7 @@ describe("edge Site rules", () => {
       "dist/_redirects": redirects(77 * 1024),
     });
     expect(await cli(["deploy"])).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("_redirects is 77.0 KiB");
+    expect(err.join("\n")).toContain("_redirects is 78848 bytes");
     for (const name of ["deploy.ensure_card", "release.deploy", "release.upload", "release.activate"])
       expect(calls(name)).toEqual([]);
   });
@@ -140,31 +140,34 @@ describe("edge Site rules", () => {
         ? run({ revision: "rev-1", placeId: "place-edge", state: "staging" })
         : run({});
     expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
-    expect(err.join("\n")).toContain("_headers is 16.0 KiB");
+    expect(err.join("\n")).toContain("_headers is 16385 bytes");
     expect(err.join("\n")).toContain("kitshn uploaded no files");
     expect(calls("release.deploy")).toHaveLength(1);
     expect(calls("release.upload")).toEqual([]);
     expect(calls("release.activate")).toEqual([]);
   });
 
-  it("deploy sends a large rule file to a machine Site, which applies no rules", async () => {
-    files({
-      "kitshn.recipe.ts": recipe(
-        '{ web: site({ card: "docs", output: "dist", runsOn: "Linux", hostname: "w" }) }',
-      ),
-      "dist/index.html": "home",
-      "dist/_redirects": redirects(77 * 1024),
-    });
-    const answer = (call: Recorded) =>
-      call.path === "/op/release.deploy"
-        ? run({ revision: "rev-1", placeId: "box", state: "staging" })
-        : call.path === "/op/release.bundle"
-          ? refuse("stop here")
-          : run({});
-    expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
-    expect(calls("release.bundle")).toHaveLength(1);
-    expect(err.join("\n")).not.toContain("16 KiB");
-  });
+  it.each([true, false])(
+    "uses the actual machine placement for large rules (runsOn declared %s)",
+    async (specified) => {
+      files({
+        "kitshn.recipe.ts": recipe(
+          `{ web: site({ card: "docs", output: "dist", ${specified ? 'runsOn: "Linux",' : ""} hostname: "w" }) }`,
+        ),
+        "dist/index.html": "home",
+        "dist/_redirects": redirects(77 * 1024),
+      });
+      const answer = (call: Recorded) =>
+        call.path === "/op/release.deploy"
+          ? run({ revision: "rev-1", placeId: "box", state: "staging" })
+          : call.path === "/op/release.bundle"
+            ? refuse("stop here")
+            : run({});
+      expect(await cli(["deploy"], answer)).toBe(EXIT.failed);
+      expect(calls("release.bundle")).toHaveLength(1);
+      expect(err.join("\n")).not.toContain("16 KiB");
+    },
+  );
 });
 
 describe("check against the server's zones and Rooms", () => {

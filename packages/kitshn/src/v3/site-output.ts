@@ -34,7 +34,7 @@ export function edgeSiteRulesProblem(folder: string, paths: readonly string[]): 
     if (!paths.includes(name)) continue;
     const size = statSync(join(folder, name)).size;
     if (size > EDGE_SITE_RULES_MAX_BYTES)
-      return `${name} is ${(size / 1024).toFixed(1)} KiB. place-edge reads at most 16 KiB of it. Shorten the rules, for example with * and :splat.`;
+      return `${name} is ${size} bytes. The edge limit is ${EDGE_SITE_RULES_MAX_BYTES} bytes (16 KiB). Shorten the rules.`;
   }
   return null;
 }
