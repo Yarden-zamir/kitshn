@@ -26,11 +26,12 @@ export interface Recorded {
   readonly input: unknown;
 }
 
-/** What the fake answers: a JSON op result with its status. */
+/** What the fake answers: a JSON op result with its status. `drop` closes the connection with no answer instead. */
 export type Reply = {
   readonly json: unknown;
   readonly status?: number;
   readonly headers?: Record<string, string>;
+  readonly drop?: true;
 };
 
 export interface FakeKitshn {
@@ -40,11 +41,13 @@ export interface FakeKitshn {
 }
 
 const send = (response: ServerResponse, reply: Reply) => {
+  if (reply.drop) return void response.socket?.destroy();
   response.writeHead(reply.status ?? 200, { "content-type": "application/json", ...reply.headers });
   response.end(JSON.stringify(reply.json));
 };
 
-export async function fakeKitshn(answer: (call: Recorded) => Reply): Promise<FakeKitshn> {
+/** `answer` may resolve later, to simulate latency. */
+export async function fakeKitshn(answer: (call: Recorded) => Reply | Promise<Reply>): Promise<FakeKitshn> {
   const calls: Recorded[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -62,7 +65,7 @@ export async function fakeKitshn(answer: (call: Recorded) => Reply): Promise<Fak
         input: JSON.parse(json || "null") as unknown,
       };
       calls.push(call);
-      send(response, answer(call));
+      void Promise.resolve(answer(call)).then((reply) => send(response, reply));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

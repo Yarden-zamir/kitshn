@@ -892,6 +892,9 @@ describe("kitshn deploy", () => {
       hostAccess: [],
     });
     const published = server.calls.filter((call) => call.path === "/op/release.upload");
+    published.sort((a, b) =>
+      (a.input as { path: string }).path.localeCompare((b.input as { path: string }).path),
+    );
     expect(published.map((call) => call.input)).toEqual([
       { cardId: "docs", path: "css/site.css", revision: "rev-1" },
       { cardId: "docs", path: "index.html", revision: "rev-1" },

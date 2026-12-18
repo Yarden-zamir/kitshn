@@ -68,6 +68,7 @@ import {
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
 import { sessionKey as newSessionKey } from "./session.ts";
+import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
 import {
   FIELD_TARGETS,
@@ -1210,13 +1211,14 @@ async function deployApp(
       const ref = { cardId: targetCardId, revision: plan.revision };
       if (plan.state === "staging") {
         if (plan.placeId === PLACE_EDGE_ID) {
-          for (const { path } of files)
-            await callData(
-              client,
-              "release.upload",
-              { ...ref, path },
-              { body: await openAsBlob(join(built.folder, path)) },
-            );
+          await uploadSiteFiles({
+            client,
+            ref,
+            folder: built.folder,
+            paths: files.map(({ path }) => path),
+            sleep: io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+            note: (line) => io.err(`kitshn: ${label}${line}`),
+          });
         } else {
           const sessionKey = await newSessionKey();
           const started = await callData(client, "release.bundle", {

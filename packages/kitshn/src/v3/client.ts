@@ -153,6 +153,8 @@ export function opClient(
       const transportFailure = (error: unknown): never => {
         if (name === "ask.read" && options.signal && !options.signal.aborted)
           throw new TransientHttpError("Could not read the Ask.", { cause: error });
+        if (name === "release.upload" && !options.signal?.aborted && error instanceof TypeError)
+          throw new TransientHttpError("The upload connection failed.", { cause: error });
         throw error;
       };
       const response = await fetcher(url, init).catch(transportFailure);
@@ -167,7 +169,12 @@ export function opClient(
       }
       const answer = toAnswer(
         await response.json().catch((error: unknown) => {
-          if (name === "ask.read" && response.ok && !(error instanceof SyntaxError)) transportFailure(error);
+          if (
+            (name === "ask.read" || name === "release.upload") &&
+            response.ok &&
+            !(error instanceof SyntaxError)
+          )
+            transportFailure(error);
           return null;
         }),
       );
