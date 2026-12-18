@@ -39,8 +39,14 @@ export function provider(installation: Installation) {
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(7000),
-      redirect: "error",
+      // Workers without fetch_redirect_error reject "error" before sending the request.
+      // Never forward the account token or a mutation to a redirect target.
+      redirect: "manual",
     });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      throw new Problem("unavailable");
+    }
     const value = await response.json<{
       success: boolean;
       result: T;
