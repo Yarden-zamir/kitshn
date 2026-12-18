@@ -172,6 +172,10 @@ kitshn check --server "$KITSHN_SERVER"
 
 `kitshn types` writes `kitshn-env.d.ts`. Add `--server "$KITSHN_SERVER"` for names and keys from your installation. Keep private names out of public repos. `check` validates the recipe locally. With `--server` it also checks key sources and shows the stored recipe diff. `try` uses local values from `.env.local` or `--env`. Omit `--app web` for a single app.
 
+Build the site first so `check` can read its output. A Site without `runsOn` goes to `place-edge`, which reads at most 16 KiB of the root `_headers` and `_redirects`. `check` fails a larger file, and `deploy` refuses it before it asks for approval or uploads any file. A machine Site applies no rules from these files, so its size does not matter there. Use `headers` and `spa` in the recipe instead.
+
+With `--server`, `check` also compares the hostnames with the zones of your installation. It fails a new app or preview whose hostname lies outside them. For an app that already has a card, it only warns, because that card may serve on the LAN. A `lan` app may use any hostname. `check` warns when `suggest.room` names a Room that you cannot see. On a first deploy the approver can create that Room from the Ask. Without an Ask, the deploy creates it only for a caller with `control` on kitshn. Otherwise the card goes to **Deployments**, or to **Private** when there is no Deployments Room.
+
 ### Deploy with GitHub Actions
 
 Save this as `.github/workflows/kitshn.yml`. Replace the example server. Grant the workflow only the secrets it needs.
