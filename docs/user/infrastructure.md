@@ -21,3 +21,9 @@ The installer owns installed zones. For a domain added here, move listed address
 5. Return to the map and choose **Test upload**. This writes, reads and removes one small object. **Return to draft** keeps the original selection. Review the Room and audience again before publishing.
 
 If the result is unclear, choose **Check again** before repeating a change. If the map stops working, open **Workers & Pages → kitshn → Deployments** in Cloudflare. From the saved version’s menu choose **Rollback**. Keep the bucket and its data. [Cloudflare’s rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#limits) apply.
+
+## Recover a single-file Site
+
+After the first verified upload to a new file Card, keep a Worker release that supports verified first uploads. The active file needs both its R2 object and the matching publication record in the Durable Object. The ordinary state export omits that record. Restoring the export alone can leave the download unavailable even when the bucket still contains the object.
+
+Avoid rolling back past this feature. An older Worker cannot see these files. Deleting or replacing one through that Worker can leave the previous version visible when you upgrade again. If a rollback already happened, pause file changes, reconcile the intended version and its access on a compatible Worker, then check each affected address and compare its bytes with the original.
