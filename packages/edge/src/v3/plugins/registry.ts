@@ -32,6 +32,97 @@ const isName = (text: string, rest: string) =>
 const isPluginKind = (kind: string) => isName(kind, `${LOWER}0123456789-`);
 const isShortOpName = (name: string) => isName(name, `${LOWER}0123456789_`);
 
+/** The parts of an input schema that `readinessProblem` reads: a Struct, a Union or a Literal. */
+interface SchemaShape {
+  readonly fields?: Readonly<Record<string, Schema.Top>>;
+  readonly members?: readonly Schema.Top[];
+  readonly literal?: unknown;
+}
+const shapeOf = (schema: Schema.Top) => schema as unknown as SchemaShape;
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/** Whether `value` decodes as the struct field `field`; with no value, whether the field may be left out. */
+const fits = (field: Schema.Top, ...value: [unknown?]) =>
+  Schema.is(Schema.Struct({ value: field }) as unknown as Schema.Codec<unknown>)(
+    value.length === 0 ? {} : { value: value[0] },
+  );
+/** The fields of a Struct, or of every member of a Union of Structs, each with the schemas that it may match. */
+type Fields = Readonly<Record<string, readonly Schema.Top[]>>;
+const fieldsOf = (schema: Schema.Top): Fields => {
+  const { fields, members } = shapeOf(schema);
+  if (fields !== undefined)
+    return Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, [field]]));
+  const merged: Record<string, Schema.Top[]> = {};
+  for (const member of members ?? [])
+    for (const [key, field] of Object.entries(fieldsOf(member))) (merged[key] ??= []).push(...field);
+  return merged;
+};
+const fitsAny = (fields: readonly Schema.Top[], ...value: [unknown?]) =>
+  fields.some((field) => fits(field, ...value));
+const fieldList = (fields: Fields) =>
+  `{ ${Object.entries(fields)
+    .map(([key, field]) => (fitsAny(field) ? `${key}?` : key))
+    .join(", ")} }`;
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/**
+ * Why a `state.readiness` input does not decode, and the shape it needs. It names only fields and operations from the
+ * schema and counts the fields it does not list, so no value or unlisted key of the caller reaches the message.
+ */
+export function readinessProblem(input: Schema.Top, raw: unknown): string {
+  const top = fieldsOf(input);
+  const calls = shapeOf(top.call![0]!).members!;
+  const literal = (call: Schema.Top) => shapeOf(shapeOf(call).fields!.op!).literal;
+  const supported = calls.filter((call) => typeof literal(call) === "string");
+  const other = calls.find((call) => !supported.includes(call));
+  const checked = `Checked operations: ${supported.map(literal).join(", ")}.`;
+  const problems: string[] = [];
+  let expected = "Send { _passive: true, call: { op, input } }.";
+  const unlisted = (record: Record<string, unknown>, fields: Fields, where: string) => {
+    const count = Object.keys(record).filter((key) => !Object.hasOwn(fields, key)).length;
+    if (count > 0) problems.push(`remove ${plural(count, "unlisted field")} ${where}`);
+  };
+  const invalid = (record: Record<string, unknown>, fields: Fields, path: string) => {
+    for (const [key, field] of Object.entries(fields)) {
+      if (!Object.hasOwn(record, key)) {
+        if (!fitsAny(field)) problems.push(`add ${path}${key}`);
+      } else if (!fitsAny(field, record[key])) problems.push(`${path}${key} has the wrong type or format`);
+    }
+  };
+  if (!isObject(raw)) problems.push("the input must be an object");
+  else {
+    unlisted(raw, top, "at the top level");
+    if (raw._passive !== true) problems.push("set _passive to true");
+    const call = raw.call;
+    if (!isObject(call)) problems.push("call must be an object { op, input }");
+    else {
+      const op = call.op;
+      const match = supported.find((each) => literal(each) === op);
+      const chosen =
+        match ?? (other !== undefined && fits(shapeOf(other).fields!.op!, op) ? other : undefined);
+      if (chosen === undefined) problems.push("call.op must name an operation");
+      else {
+        const { op: _op, input: inputSchema, ...rest } = shapeOf(chosen).fields!;
+        const callFields = fieldsOf(chosen);
+        const inputFields = fieldsOf(inputSchema!);
+        expected =
+          match === undefined
+            ? `An operation without a passive check takes only call.input ${fieldList(inputFields)} and answers unsupported.`
+            : `${String(op)} takes call ${fieldList(callFields)} with call.input ${fieldList(inputFields)}.`;
+        unlisted(call, callFields, "from call");
+        invalid(call, fieldsOf(Schema.Struct(rest)), "call.");
+        if (!isObject(call.input)) problems.push("call.input must be an object");
+        else {
+          unlisted(call.input, inputFields, "from call.input");
+          invalid(call.input, inputFields, "call.input.");
+        }
+      }
+    }
+  }
+  const found = problems.length === 0 ? "" : ` To fix: ${problems.join("; ")}.`;
+  return `Use only the listed readiness fields.${found} ${expected} ${checked} Never send credentials or command contents.`;
+}
+
 /** Looks of cards whose capability the kernel owns. */
 const KERNEL_LOOKS: ReadonlySet<CardLook> = new Set(["place", "zone"]);
 
@@ -168,10 +259,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
         )(rawInput);
       } catch (error) {
         if (name === "state.readiness")
-          throw new PluginError(
-            "invalid",
-            "Use only the listed readiness fields. Never send credentials or command contents.",
-          );
+          throw new PluginError("invalid", readinessProblem(op.input, rawInput));
         throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
       }
       const needs = op.requires(input);
