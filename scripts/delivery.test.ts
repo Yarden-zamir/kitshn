@@ -199,6 +199,23 @@ test("the reusable workflow forwards one app as one argument and rejects invalid
   }
 });
 
+test("the reusable workflow caches npm only on request, with a root lockfile, outside pull requests", () => {
+  const reusable = workflow("kitshn-deploy");
+  expect(reusable.on.workflow_call).toMatchObject({
+    inputs: { "npm-cache": { type: "boolean", default: false } },
+  });
+  const setup = reusable.jobs.deploy!.steps.find((step) => step.uses === "actions/setup-node@v7")!;
+  expect(setup.with?.["node-version"]).toBe(24);
+  expect(setup.with?.["package-manager-cache"]).toBeUndefined();
+  const condition =
+    "inputs.npm-cache && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && hashFiles('package-lock.json') != ''";
+  for (const [key, value] of [
+    ["cache", "npm"],
+    ["cache-dependency-path", "package-lock.json"],
+  ] as const)
+    expect(setup.with?.[key]).toBe("${{ " + condition + " && '" + value + "' || '' }}");
+});
+
 const edge = workflow("edge");
 const publish = edge.jobs.publish!;
 const deploy = edge.jobs.deploy!;

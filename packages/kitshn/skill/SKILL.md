@@ -192,6 +192,10 @@ jobs:
       server: https://kitshn.example.com
 ```
 
+If your build runs npm and the repository has a root `package-lock.json`, add `npm-cache: true` under `with` next to `server` to reuse downloads on pushes and manual runs. The option has no effect on pull requests.
+
+**Private packages can end up in the cache.** Other workflows, including pull requests from forks, may restore the default branch’s cache. Leaving `npm-cache` off preserves the defaults of `setup-node`. It can still cache downloads automatically when `packageManager` or `devEngines.packageManager` in `package.json` names npm.
+
 1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. Trusting an owner lets kitshn identify its repositories. Each repository still needs permission to deploy. A configured GitHub App with access to the repository can restart approved workflows. Otherwise check the failed run and rerun it manually after approval.
 2. Deploy production first. A push needs a trusted ref for production. The defaults are `main`, `master` and tags. Check the repo card’s `trustedRefs` and the recipe’s `branch` filter.
 3. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Check whether you can [propose the missing grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals). If only an owner can act, identify the required access. Verify the grant and check for an automatic restart before retrying.
