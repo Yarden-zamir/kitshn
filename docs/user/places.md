@@ -64,7 +64,7 @@ A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` 
 After approval, kitshn reruns the workflow. The card keeps its id, Room, Wires, links and keys.
 
 1. The CLI builds the Site before requesting approval. The approval covers the files, configuration, destination and resources to retire. A different build needs a new decision.
-2. The CLI stages the files in a new R2 revision on `place-edge`, or on the current Compose machine if you set `runsOn`. A failed build or upload leaves the old app running.
+2. The CLI stages the files in a new R2 revision on `place-edge`, or on the current Compose machine if you set `runsOn`. A failed build or upload leaves the old app running. On `place-edge`, the CLI uploads up to eight files at a time. It tries a file up to four times after a dropped connection, HTTP 429 or 5xx without an op answer, or an `internal` error. A retry writes nothing new if the file is already staged. A denial, Ask, invalid or changed release stops the upload at once. After the first final failure, the CLI starts no new upload, waits for uploads in progress and does not activate. Run the deploy again.
 3. kitshn activates the verified release and checks its DNS, Access and Worker route or machine tunnel. Until those checks pass, routing stays unconfirmed and the previous app stays in place.
 4. kitshn stops the approved Compose project and keeps its volumes, or deletes the approved Worker deployment and its listed KV namespaces. Deleting the Worker also destroys its Durable Object data. Copy out what you need first. Undo cannot restore that data.
 
