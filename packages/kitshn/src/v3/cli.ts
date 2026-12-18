@@ -1684,22 +1684,25 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 
 const LOCALHOST = "localhost:";
 
+function fileAddress(value: unknown): value is string {
+  if (typeof value !== "string" || safeText(value) !== value || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && !url.username && !url.password;
+}
+
 async function fileDestination(client: OpClient, mcp: McpTarget, cardId: string) {
   if (!supportsPassive(await discoverySupport(mcp), "state.file_destination")) return null;
 
   const data = await callData(client, "state.file_destination", { _passive: true, cardId });
   if (!isRecord(data) || data.cardId !== cardId)
     return fail("state.file_destination did not confirm the requested card.");
-  if (data.kind === "ordinary" && !("binding" in data) && !("revision" in data) && !("address" in data))
-    return null;
+  if (data.kind === "ordinary" && !("binding" in data) && !("revision" in data)) return null;
   if (data.kind === "unsupported" && typeof data.reason === "string")
     return fail(`Cannot replace this file. ${data.reason}`);
   const { address, revision, binding } = data;
   if (
     (data.kind !== "imported" && data.kind !== "ordinary") ||
-    (address === undefined
-      ? data.kind === "imported"
-      : typeof address !== "string" || !URL.canParse(address) || new URL(address).protocol !== "https:") ||
+    (address === undefined ? data.kind === "imported" : !fileAddress(address)) ||
     typeof revision !== "number" ||
     !Number.isSafeInteger(revision) ||
     revision < 0 ||
@@ -1778,6 +1781,11 @@ async function share(
         "The file changed during approval. Nothing was retried. Review the new file before sharing it.",
       );
     answer = await send(retry);
+    if (!answer.ok && "askId" in answer)
+      throw new AskedError(
+        `files.publish still needs approval after one retry: ${askLink(client.server, answer.askId)}. Check this Ask before trying again.` +
+          (answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+      );
   }
   const data = dataOf(client, "files.publish", answer);
   // The R2 exposure serves the objects under `files/<card>/` at the card's hostname.
@@ -1788,7 +1796,10 @@ async function share(
   const address = isRecord(data) ? data["address"] : undefined;
   if (
     destination &&
-    (address !== destination.address || !isRecord(data) || data.revision !== destination.revision + 1)
+    ((destination.address !== undefined && address !== destination.address) ||
+      (address !== undefined && !fileAddress(address)) ||
+      !isRecord(data) ||
+      data.revision !== destination.revision + 1)
   )
     return fail(
       "files.publish did not confirm the existing address and next revision. Check the file before retrying.",
@@ -1836,6 +1847,7 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
     answer.error.code === "refused" &&
     isRecord(input) &&
     typeof input.cardId === "string" &&
+    (input.path === null || typeof input.path === "string") &&
     !("replacement" in input)
   ) {
     const id = shellQuote(safeText(input.cardId));

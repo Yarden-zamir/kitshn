@@ -2170,9 +2170,26 @@ describe("kitshn share", () => {
       }
       expect(err.join(" ")).toContain("/ask/file");
       if (scenario === "unbound") expect(op("ask.read")).toBeUndefined();
-      if (scenario === "second ask") expect(err.join(" ")).toContain("/ask/again");
+      if (scenario === "second ask") {
+        expect(err.join(" ")).toContain("/ask/again");
+        expect(err.join(" ")).toContain("after one retry");
+      }
     },
   );
+
+  it.each([true, false])("accepts a confirmed ordinary HTTPS address (bound %s)", async (bound) => {
+    files({ "clip.mp4": "video" });
+    const target = bound ? ordinary : { kind: "ordinary", cardId: "clip", address };
+    expect(await shareFile(run(target), run({ ...receipt, revision: 1 }))).toBe(EXIT.ok);
+    expect(out).toEqual([address]);
+  });
+  it("does not print an insecure address returned after an ordinary upload", async () => {
+    files({ "clip.mp4": "video" });
+    expect(
+      await shareFile(run(ordinary), run({ ...receipt, address: "http://wrong.invalid/", revision: 1 })),
+    ).toBe(EXIT.failed);
+    expect(out).toEqual([]);
+  });
 
   it("binds an approved first upload to its bytes without claiming the file is public", async () => {
     files({ "clip.mp4": "video" });

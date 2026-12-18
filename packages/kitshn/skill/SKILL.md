@@ -385,7 +385,7 @@ Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per st
 
 ### Replace a file at its existing address
 
-Use `kitshn share report.pdf --card <card-id>` for one file. To keep a local command open during an exact-file review, run `kitshn share report.pdf --card report --wait-for-approval 300`. The CLI checks the file again and retries once only for an unused approval of the same upload. A timeout or another Ask exits 3. The Card controls the file name, address and access. Omit `--hostname`. The `--public` flag belongs to temporary port shares.
+Use `kitshn share report.pdf --card <card-id>` for one file. To keep a local command open during an exact-file review, run `kitshn share report.pdf --card report --wait-for-approval 300`. The CLI checks the file again and retries once only for an unused approval of the same upload. A timeout or another Ask exits 3. GitHub Actions and older servers without verified uploads return an Ask immediately when one is required. The Card controls the file name, address and access. Omit `--hostname`. The `--public` flag belongs to temporary port shares.
 
 1. Reuse the Card ID if creation succeeded but a later step failed. An approval of `card.create` covers only that step.
 2. On a server that offers a verified file destination, the CLI binds the request to the file revision, access, size and SHA-256 digest. If the upload needs approval, wait for the decision. Repeat the exact command with the same file only on `retryExact`. Changed bytes or a changed destination require a new review. Imported pages cannot use this path.

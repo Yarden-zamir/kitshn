@@ -354,7 +354,7 @@ kitshn access revoke wire-1 --preview
 
 ~~~text
 kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]
-kitshn share <file> --card <id>
+kitshn share <file> --card <id> [--wait-for-approval <s>]
 kitshn share localhost:<port> --card <id> --hostname <name>
 ~~~
 
