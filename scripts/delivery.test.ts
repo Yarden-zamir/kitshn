@@ -199,6 +199,35 @@ test("the reusable workflow forwards one app as one argument and rejects invalid
   }
 });
 
+test("the reusable workflow caches npm only on request, with a root lockfile, outside pull requests", () => {
+  const reusable = workflow("kitshn-deploy");
+  expect(reusable.on.workflow_call).toMatchObject({
+    inputs: { "npm-cache": { type: "boolean", default: false } },
+  });
+  const setup = reusable.jobs.deploy!.steps.find((step) => step.uses === "actions/setup-node@v7")!;
+  expect(setup.with?.["node-version"]).toBe(24);
+  expect(setup.with?.["package-manager-cache"]).toBeUndefined();
+  // Evaluates the GitHub expression with the same short-circuit semantics as JavaScript for these operand types.
+  const evaluate = (value: unknown, npmCache: boolean, event: string, lockfile: boolean) => {
+    const body = String(value).match(/^\$\{\{(.*)\}\}$/s)![1]!;
+    const js = body
+      .replaceAll("inputs.npm-cache", "npmCache")
+      .replaceAll("github.event_name", "event")
+      .replaceAll("hashFiles('package-lock.json')", "lock");
+    expect(js).toMatch(/^[\w\s'.!=&|-]*$/);
+    return new Function("npmCache", "event", "lock", "return " + js)(npmCache, event, lockfile ? "f00d" : "");
+  };
+  for (const event of ["push", "workflow_dispatch", "pull_request"])
+    for (const npmCache of [false, true])
+      for (const lockfile of [false, true]) {
+        const on = npmCache && lockfile && event !== "pull_request";
+        expect(evaluate(setup.with?.cache, npmCache, event, lockfile)).toBe(on ? "npm" : "");
+        expect(evaluate(setup.with?.["cache-dependency-path"], npmCache, event, lockfile)).toBe(
+          on ? "package-lock.json" : "",
+        );
+      }
+});
+
 const edge = workflow("edge");
 const publish = edge.jobs.publish!;
 const deploy = edge.jobs.deploy!;
