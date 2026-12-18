@@ -25,8 +25,8 @@ name: kitshn deploy
 # (base64, URL, JSON) and for every store secret that kitshn hands the run, before the recipe or a build prints anything.
 #
 # A repo with a root package-lock.json can pass `npm-cache: true` to reuse npm downloads across push and dispatch
-# runs. It is off by default because the cache keeps every package npm fetched, private ones included, and any
-# workflow in the repo can restore it. Pull request previews and their cleanup never use it. Without it, setup-node
+# runs. It is off by default because the cache keeps every package npm fetched, private ones included, and other
+# workflows, including pull requests, may be able to restore it. This input has no effect on previews. Without it, setup-node
 # keeps its automatic npm caching, which applies only when package.json names npm as its package manager.
 on:
   workflow_call:
@@ -58,7 +58,7 @@ on:
       npm-cache:
         description: >-
           Cache npm downloads keyed on the root package-lock.json for push and dispatch runs. Off by default: the
-          cache keeps private packages, and any workflow in the repo can restore it. Ignored without that lockfile
+          cache keeps private packages, and other workflows may restore it. Ignored without that lockfile
           and for pull requests.
         type: boolean
         default: false
@@ -105,9 +105,9 @@ jobs:
         with:
           node-version: 24
           cache: >-
-            ${{ inputs.npm-cache && github.event_name != 'pull_request' && hashFiles('package-lock.json') != '' && 'npm' || '' }}
+            ${{ inputs.npm-cache && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && hashFiles('package-lock.json') != '' && 'npm' || '' }}
           cache-dependency-path: >-
-            ${{ inputs.npm-cache && github.event_name != 'pull_request' && hashFiles('package-lock.json') != '' && 'package-lock.json' || '' }}
+            ${{ inputs.npm-cache && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && hashFiles('package-lock.json') != '' && 'package-lock.json' || '' }}
       # Only KITSHN_* names leave this step, in a file; build commands see no secrets.
       - name: kitshn params
         env:
