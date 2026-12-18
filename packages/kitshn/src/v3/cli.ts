@@ -1,7 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
-import { siteFiles, siteOutputProblem } from "./site-output.ts";
+import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, rmSync, statSync } from "node:fs";
@@ -875,7 +875,10 @@ function buildSite(
   const folder = join(dir, site.output);
   const paths = siteFiles(folder);
   if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
-  const issue = siteOutputProblem(folder, paths, site.spa);
+  // A Site without runsOn goes to place-edge, which refuses large rules at activation. Refuse before consent.
+  const issue =
+    siteOutputProblem(folder, paths, site.spa) ??
+    (site.runsOn === undefined ? edgeSiteRulesProblem(folder, paths) : null);
   if (issue) return fail(issue);
   return { folder, paths };
 }
@@ -1282,6 +1285,8 @@ async function deployApp(
       const ref = { cardId: targetCardId, revision: plan.revision };
       if (plan.state === "staging") {
         if (plan.placeId === PLACE_EDGE_ID) {
+          const rules = edgeSiteRulesProblem(built.folder, built.paths);
+          if (rules) return fail(`${rules} kitshn uploaded no files. The current release stays.`);
           await uploadSiteFiles({
             client,
             ref,
