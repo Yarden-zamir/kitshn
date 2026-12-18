@@ -159,11 +159,33 @@ function validateFiles(files: Manifest["files"]) {
   if (problem) throw new PluginError("invalid", problem);
 }
 
+/**
+ * Why `card` cannot take this Site release, with the next step that fits its driver. kitshn converts no card by
+ * itself: a card with no workload, such as an imported one, stays as it is until someone with control changes it.
+ */
+function notReleasable(card: Card, from: ReturnType<typeof workloadDriver>, caller: PluginCaller) {
+  const siteCard = "Set card in kitshn.recipe.ts to a Site card that you control.";
+  if (from === null)
+    return (
+      `${card.id} has no Site workload, so it cannot take a Site release, and kitshn does not convert it. ` +
+      `${siteCard} To keep this card and its address instead, first give it a Site workload with ` +
+      `card.set_capability (capability workload, driver "site", hostname its address), then deploy again.`
+    );
+  if (from === "site") return `${card.id} serves one shared file, not a Site release. ${siteCard}`;
+  if (from === "compose" || from === "cf-worker")
+    return caller.preview
+      ? `A pull request run never moves ${card.id} from ${from} to a Site. The merge run does.`
+      : `${card.id} runs ${from}, and an app with card never moves. To move it to a Site, remove card from ` +
+          `the app and deploy from a GitHub Actions run of the repo that deployed it. A local deploy cannot ` +
+          `move it. To keep ${from}, deploy the app with its ${from === "compose" ? "compose()" : "cfApp()"} recipe.`;
+  return `${card.id} runs ${from}, and kitshn moves only Compose and Worker apps to a Site. ${siteCard}`;
+}
+
 function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
   const from = workloadDriver(card);
   if (from === "site" && !siteFile(card)) return card.placeId ?? PLACE_EDGE_ID;
   if (!manifest.move || (from !== "compose" && from !== "cf-worker") || caller.preview)
-    throw new PluginError("invalid", "Name a Site card or remove card from the recipe to move an app.");
+    throw new PluginError("invalid", notReleasable(card, from, caller));
   const repo = callerRepo(graph, caller.memberId);
   const repoId = capabilityConfig(card, "workload")?.["repoId"];
   if (

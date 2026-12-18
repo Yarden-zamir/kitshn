@@ -58,17 +58,17 @@ Known limits:
 A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` with one recipe change:
 
 1. Change the app in `kitshn.recipe.ts` to `site({ output: "dist", hostname: ... })`, with the same app key.
-2. Merge the change. If the deploy needs approval, it exits with code 3 and prints an `/ask` link.
+2. Merge the change. The deploy of a GitHub Actions run of the repo moves the card: a local deploy cannot find the card of an app without `card`, so it cannot move one. If the deploy needs approval, it exits with code 3 and prints an `/ask` link.
 3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. Approve it in the card's own Room: the approver picks no other Room and adds no Wires.
 
 After approval, kitshn reruns the workflow. The card keeps its id, Room, Wires, links and keys.
 
 1. The CLI builds the Site before requesting approval. The approval covers the files, configuration, destination and resources to retire. A different build needs a new decision.
 2. The CLI stages the files in a new R2 revision on `place-edge`, or on the current Compose machine if you set `runsOn`. A failed build or upload leaves the old app running. On `place-edge`, the CLI uploads up to eight files at a time. It tries a file up to four times after a dropped connection, HTTP 429 or 5xx without an op answer, or an `internal` error. A retry writes nothing new if the file is already staged. A denial, Ask, invalid or changed release stops the upload at once. After the first final failure, the CLI starts no new upload, waits for uploads in progress and does not activate. Run the deploy again.
-3. kitshn activates the verified release and checks its DNS, Access and Worker route or machine tunnel. Until those checks pass, routing stays unconfirmed and the previous app stays in place.
+3. kitshn activates the verified release, and the Site serves the new files at once. kitshn then checks its DNS, Access and Worker route or machine tunnel. Until those checks pass, the release stays in the `routing` state and kitshn leaves the previous Compose project or Worker in place.
 4. kitshn stops the approved Compose project and keeps its volumes, or deletes the approved Worker deployment and its listed KV namespaces. Deleting the Worker also destroys its Durable Object data. Copy out what you need first. Undo cannot restore that data.
 
-If routing or cleanup is pending, the CLI prints a `kitshn op release.activate` command with the card id and revision. Retry with the same identity. In GitHub Actions, rerun the same workflow run. A failed cleanup leaves the new Site active. If the old deployment, storage mapping or project changed, kitshn leaves it alone. A Compose move needs a known release. A move to a machine needs a verifiable tunnel. Resolve pending retirement before another release, workload removal or card deletion. A deleted machine Site keeps its card id reserved. The edge cannot erase the local database.
+If routing or cleanup is pending, the CLI says that the release is active and prints a `kitshn op release.activate` command with the card id and revision. `kitshn op release.inspect '{"cardId":"<card>"}'` shows the state. A release that is still `staging` or `activating` is not active: the previous release serves, and the CLI asks you to run the deploy again. Retry with the same identity. In GitHub Actions, rerun the same workflow run. A failed cleanup leaves the new Site active. If the old deployment, storage mapping or project changed, kitshn leaves it alone. A Compose move needs a known release. A move to a machine needs a verifiable tunnel. Resolve pending retirement before another release, workload removal or card deletion. A deleted machine Site keeps its card id reserved. The edge cannot erase the local database.
 
 ### Static rules on the edge
 
@@ -84,8 +84,17 @@ For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` fil
 - A repo moves only a card that it deployed.
 - kitshn refuses the move while a preview card of the app runs: close those pull requests first.
 - The pull request that makes the change gets no preview: its deploy skips the app with a note, and its check passes.
-- An app with `card` set never moves: its deploy fails with a hint. Remove `card` from the app so that its deploy moves the card.
+- An app with `card` set never moves: its deploy fails with a hint. Remove `card` from the app and deploy from a GitHub Actions run of the repo so that its deploy moves the card.
 - kitshn moves no Worker onto a machine, and no Compose app to another machine.
+
+## Deploy a Site to an existing card
+
+`release.deploy` takes a Site release only on a Site card, or on a Compose or Worker card that it moves. Choose where the deploy runs:
+
+- **From your machine**: set `card` in `kitshn.recipe.ts` to a Site card that you control, then run `kitshn deploy --app <key>`. A local deploy of an app without `card` fails, because only a GitHub Actions run tells kitshn which repo the app belongs to.
+- **From CI**: leave `card` out and run `kitshn deploy` in a GitHub Actions run of the repo. The run finds the card of the repo and app key, or asks to create it.
+
+A card with no workload, such as a folder site imported from an earlier kitshn, takes no Site release, and kitshn does not convert it. The deploy refuses it and says so. Either deploy to a Site card, or, to keep the card and its address, have someone with `control` of it give it a Site workload with `card.set_capability` (capability `workload`, driver `site`, `hostname` its address) and deploy again. A card that serves one shared file (`kitshn share <file> --card`) and a card of another driver, such as `service`, take no Site release either.
 
 ## A single LAN workload on a shared machine
 

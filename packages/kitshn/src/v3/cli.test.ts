@@ -1203,6 +1203,57 @@ export default defineApps({
     expect(op("release.upload")).toBeUndefined();
   });
 
+  it("names the local and CI choices when a local deploy of a Site without card has no card to use", async () => {
+    files({ "kitshn.recipe.ts": recipe(`{ page: site({ output: "dist" }) }`), "dist/index.html": "hi" });
+    const code = await cli(["deploy"], (call) =>
+      call.path === "/op/deploy.ensure_card"
+        ? refuse("Name a cardId, or call from a GitHub Actions run of the repo.", "invalid")
+        : run({}),
+    );
+    expect(code).toBe(EXIT.failed);
+    const message = err.join("\n");
+    expect(message).toContain("This deploy runs outside GitHub Actions");
+    expect(message).toContain("set card in kitshn.recipe.ts to a Site card that you control");
+    expect(message).toContain("kitshn deploy --app page");
+    expect(message).toContain("run kitshn deploy in a GitHub Actions run of the repo");
+    expect(op("release.deploy")).toBeUndefined();
+  });
+
+  it.each([
+    ["routing", "is active on board and serves its files", "previous release"],
+    ["activating", "is not active (activating). The previous release still serves board", "serves its files"],
+  ])("reports the %s state of a Site release as what visitors get", async (state, says, never) => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist" }) }`),
+      "dist/index.html": "hi",
+    });
+    server = await fakeKitshn((call) =>
+      call.path === "/op/deploy.context"
+        ? run(CONTEXT)
+        : call.path === "/op/subscriptions.list"
+          ? run({ subscriptions: [] })
+          : call.path === "/op/release.deploy"
+            ? run({ revision: "rev-1", placeId: "place-edge", state: "staging" })
+            : call.path === "/op/release.activate"
+              ? run({ revision: "rev-1", placeId: "place-edge", state })
+              : run({}),
+    );
+    const code = await runCli(["deploy"], {
+      env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", GITHUB_REPOSITORY: "o/kitshn-v3" },
+      cwd: dir,
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+      write: () => {},
+      sleep: async () => {},
+    });
+    expect(code).toBe(EXIT.failed);
+    const message = err.join("\n");
+    expect(message).toContain(says);
+    expect(message).not.toContain(never);
+    expect(message).not.toContain("The previous app stays");
+    expect(server.calls.filter((call) => call.path === "/op/release.activate")).toHaveLength(8);
+  });
+
   it("asks for the first deploy of an app without card", async () => {
     files(repo);
     const code = await cli(["deploy"], (call) =>

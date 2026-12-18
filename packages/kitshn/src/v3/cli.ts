@@ -824,10 +824,15 @@ async function ensureCard(
     ...(ingressOf(app) === "lan" ? { ingress: "lan" } : {}),
   });
   // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.
-  if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid")
+  if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid") {
+    const kind = { site: "Site", compose: "Compose", "cf-worker": "Worker", service: "service" }[driver];
     return fail(
-      `deploy.ensure_card: ${answer.error.message} (invalid). kitshn finds the card of an app without card only in a GitHub Actions run; set card in ${RECIPE_FILE} for a deploy from elsewhere.`,
+      `deploy.ensure_card: ${answer.error.message} (invalid). This deploy runs outside GitHub Actions, so kitshn ` +
+        `cannot find or create the card of ${key}. Deploy from here: set card in ${RECIPE_FILE} to a ${kind} card ` +
+        `that you control, then run kitshn deploy --app ${key} again. Deploy from CI: keep ${key} without card and ` +
+        `run kitshn deploy in a GitHub Actions run of the repo, which finds or creates its card.`,
     );
+  }
   const data = dataOf(client, "deploy.ensure_card", answer);
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
@@ -1314,8 +1319,9 @@ async function deployApp(
         }
       }
       let result = plan;
+      const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
       for (let attempt = 0; attempt < 8 && result.state !== "confirmed"; attempt++) {
-        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (attempt > 0) await sleep(1000);
         result = (await callData(client, "release.activate", {
           ...ref,
           ...(result.state === "staging" || result.state === "activating" ? { manifest } : {}),
@@ -1326,8 +1332,19 @@ async function deployApp(
       const retry = `kitshn op release.activate '${JSON.stringify(ref)}'`;
       if (result.state === "cleanup")
         io.err(`kitshn: Site active. Cleanup remains for ${targetCardId}. Retry with ${retry}`);
+      // `routing`: the release is current and serves its files; kitshn has not yet seen its route, and retires a
+      // moved app only after it does. `staging` and `activating`: the release is not current, the previous one serves.
+      else if (result.state === "routing")
+        return fail(
+          `Site release ${plan.revision} is active on ${targetCardId} and serves its files, but kitshn has not ` +
+            `confirmed its route yet. A moved app stays until kitshn confirms it. Check with ` +
+            `kitshn op release.inspect '${JSON.stringify({ cardId: targetCardId })}', and finish with ${retry}`,
+        );
       else if (result.state !== "confirmed")
-        return fail(`Site routing is unconfirmed. The previous app stays. Retry with ${retry}`);
+        return fail(
+          `Site release ${plan.revision} is not active (${result.state}). The previous release still serves ` +
+            `${targetCardId}. Run kitshn deploy --app ${key} again.`,
+        );
       return done([
         `${files.length} file(s) as release ${plan.revision}`,
         ...(hostnames ?? []).map((host) => "https://" + host),
