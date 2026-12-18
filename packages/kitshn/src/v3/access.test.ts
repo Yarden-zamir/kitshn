@@ -101,6 +101,14 @@ describe("one card per invocation", () => {
     expect(review).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
+  it("explains a missing repository identity without granting a hidden member access", async () => {
+    const { run, review, fetch } = fixture();
+    await expect(run(["grant", "first", "repo:example/site"], flags)).rejects.toThrow("GitHub Actions");
+    await expect(run(["grant", "work", "sam"], flags)).rejects.toThrow("Room");
+    expect(review).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("rejects partial, duplicate, hidden, wrong-kind and non-ID selections before review", async () => {
     const { run, review, fetch, state } = fixture();
     for (const args of [

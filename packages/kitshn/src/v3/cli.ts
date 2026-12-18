@@ -886,14 +886,14 @@ function printSkipped(io: CliIo, key: string, skipped: unknown) {
     io.err(`kitshn: ${key}: suggest: not made: ${String(line)}.`);
 }
 
-async function waitForWorkerApproval(target: remote.Remote, name: string, askId: string, approvalMs: number) {
+async function waitForExactApproval(target: remote.Remote, name: string, askId: string, approvalMs: number) {
   const signal = AbortSignal.timeout(approvalMs);
   const { state, data } = await remote.pollAsk(target, askId, approvalMs, signal);
   if (signal.aborted || state === "pending")
     throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
   if (approvalDecision(data, askId, name) !== "retryExact")
-    return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
+    return fail(`${name} has no usable one-time approval. Check the Ask and any Job before trying again.`);
 }
 
 /** Resolve before building, hashing or asking for consent. Never mutate the saved recipe. */
@@ -1174,7 +1174,7 @@ async function deployApp(
           return dataOf(client, name, answer);
         }
         io.err(`kitshn: ${label}${name} waits for approval: ${link}${warning}`);
-        await waitForWorkerApproval(target, name, askId, approvalMs);
+        await waitForExactApproval(target, name, askId, approvalMs);
         const retry = await client.call(name, input);
         if (!retry.ok && "askId" in retry)
           throw new AskedError(
@@ -1700,13 +1700,14 @@ async function replacementOf(body: Blob, destination: { revision: number; bindin
 }
 
 async function share(
-  client: OpClient,
+  session: remote.Remote,
   mcp: McpTarget,
-  io: CliIo,
+  approvalMs: number | null,
   target: string,
   cardId: string,
   hostname: string | undefined,
 ) {
+  const { client, io } = session;
   if (target.startsWith(LOCALHOST)) {
     if (!hostname) return usage("A localhost card needs --hostname.");
     const port = Number(target.slice(LOCALHOST.length));
@@ -1724,15 +1725,37 @@ async function share(
   if (!existsSync(file)) return usage(`${target} does not exist.`);
   const destination = await fileDestination(client, mcp, cardId);
   const body = await openAsBlob(file);
+  const replacement = destination && (await replacementOf(body, destination));
   const input = {
     cardId,
     contentType: contentType(target),
-    ...(destination ? { replacement: await replacementOf(body, destination) } : { path: null }),
+    ...(replacement ? { replacement } : { path: null }),
   };
-  const answer = await client.call("files.publish", input, { body }).catch((error: unknown) => {
-    if (!destination || !(error instanceof UnconfirmedCommandError)) throw error;
-    return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
-  });
+  const send = (body: Blob) =>
+    client.call("files.publish", input, { body }).catch((error: unknown) => {
+      if (!destination || !(error instanceof UnconfirmedCommandError)) throw error;
+      return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
+    });
+  let answer = await send(body);
+  if (
+    destination &&
+    replacement &&
+    approvalMs !== null &&
+    !answer.ok &&
+    "askId" in answer &&
+    io.env["GITHUB_ACTIONS"] !== "true" &&
+    !hasOidc(io.env)
+  ) {
+    const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
+    io.err(`kitshn: files.publish waits for approval: ${askLink(client.server, answer.askId)}${warning}`);
+    await waitForExactApproval(session, "files.publish", answer.askId, approvalMs);
+    const retry = await openAsBlob(file);
+    if ((await replacementOf(retry, destination)).sha256 !== replacement.sha256)
+      return fail(
+        "The file changed during approval. Nothing was retried. Review the new file before sharing it.",
+      );
+    answer = await send(retry);
+  }
   const data = dataOf(client, "files.publish", answer);
   // The R2 exposure serves the objects under `files/<card>/` at the card's hostname.
   const prefix = `files/${cardId}/`;
@@ -2153,7 +2176,6 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const what = rest[0] ?? usage("share needs a file, a port or localhost:<port>.");
         const port = values.card === undefined ? portOf(what) : null;
         if (port === null) {
-          if (wait !== undefined) return usage("--wait-for-approval only works for temporary port shares.");
           if (
             values.ttl !== undefined ||
             values.public === true ||
@@ -2161,7 +2183,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
             values.machine !== undefined
           )
             return usage(SHARE_CARD_FLAGS);
-          return await share(client, mcp, io, what, required("card"), values.hostname);
+          return await share(
+            target,
+            mcp,
+            wait === undefined ? null : Math.round(Number(wait) * 1000),
+            what,
+            required("card"),
+            values.hostname,
+          );
         }
         return await shareEphemeral(target, {
           ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),

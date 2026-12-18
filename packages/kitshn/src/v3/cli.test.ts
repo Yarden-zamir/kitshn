@@ -2066,6 +2066,50 @@ describe("kitshn share", () => {
     });
 
   const ordinary = { kind: "ordinary", cardId: "clip", revision: 0, binding: "first upload" };
+  it.each(["approved", "denied", "verify", "changed", "unbound", "second ask"])(
+    "waits only for a verified file and repeats at most the exact approved upload (%s)",
+    async (scenario) => {
+      files({ "clip.mp4": "video" });
+      let sends = 0;
+      const code = await cli([...argv, "--wait-for-approval", "5"], ({ path }) => {
+        if (path === "/mcp") return support;
+        if (path === "/op/state.file_destination")
+          return run(scenario === "unbound" ? { kind: "ordinary", cardId: "clip" } : ordinary);
+        if (path === "/op/ask.read") {
+          if (scenario === "changed") files({ "clip.mp4": "other" });
+          return run({
+            askId: "file",
+            op: "files.publish",
+            state: scenario === "denied" ? "denied" : "approved",
+            used: false,
+            job: null,
+            expiresAt: Date.now() + 30000,
+            answer: { duration: "once" },
+            nextAction: { kind: scenario === "verify" ? "verify" : "retryExact" },
+          });
+        }
+        if (++sends === 1) return ask("file");
+        return scenario === "second ask" ? ask("again") : run({ key: "files/clip/clip.mp4", revision: 1 });
+      });
+      const submitted = server.calls.filter((c) => c.path === "/op/files.publish");
+      expect(code, err.join(" ")).toBe(
+        scenario === "approved"
+          ? EXIT.ok
+          : scenario === "second ask" || scenario === "unbound"
+            ? EXIT.asked
+            : EXIT.failed,
+      );
+      expect(submitted.length).toBe(scenario === "approved" || scenario === "second ask" ? 2 : 1);
+      if (submitted.length === 2) {
+        expect(submitted[1]?.input).toEqual(submitted[0]?.input);
+        expect(submitted[1]?.body).toEqual(submitted[0]?.body);
+      }
+      expect(err.join(" ")).toContain("/ask/file");
+      if (scenario === "unbound") expect(op("ask.read")).toBeUndefined();
+      if (scenario === "second ask") expect(err.join(" ")).toContain("/ask/again");
+    },
+  );
+
   it("binds an approved first upload to its bytes without claiming the file is public", async () => {
     files({ "clip.mp4": "video" });
     expect(await shareFile(run(ordinary), ask("upload"))).toBe(EXIT.asked);
