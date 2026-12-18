@@ -59,6 +59,7 @@ function setup(state: DurableObjectState) {
     loss: false,
     creates: 0,
     requests: 0,
+    redirect: false,
     routes: [] as string[],
     pending: false,
     zoneError: false,
@@ -70,7 +71,11 @@ function setup(state: DurableObjectState) {
   vi.mocked(fetch).mockImplementation(async (input, init) => {
     const url = String(input);
     if (!url.startsWith("https://api.cloudflare.com/client/v4/")) return certs(input, init);
+    // Construct a real workerd Request before simulating the Cloudflare API response.
+    const request = new Request(input, init);
+    if (request.redirect !== "manual") throw new Error("Unexpected redirect policy");
     status.requests++;
+    if (status.redirect) return Response.redirect("https://other.example/synthetic", 307);
     const ok = (result: unknown) => Response.json({ success: true, result });
     const fail = (code: number, message: string) =>
       Response.json({ success: false, errors: [{ code: 0, message }] }, { status: code });
@@ -173,6 +178,20 @@ it("keeps the provider private and enforces owner, passkey, Pause and read-only 
       expect(JSON.stringify(result)).not.toContain("synthetic");
     }
     expect(status.creates).toBe(0);
+  }));
+
+it("refuses Cloudflare redirects on all three inventory requests", () =>
+  fixture(async ({ status, read }) => {
+    status.redirect = true;
+    const result = await read();
+    expect(status.requests).toBe(3);
+    expect(result).toMatchObject({
+      worker: "unavailable",
+      bucket: "unavailable",
+      zoneProblem: "unavailable",
+      available: [],
+    });
+    expect(JSON.stringify(result)).not.toContain("synthetic");
   }));
 
 it("attaches a private Zone Card, refreshes cached validation, and keeps unrelated rows on workers.dev", () =>
