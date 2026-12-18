@@ -76,6 +76,7 @@ export const HOOK_SCHEMA = `CREATE TABLE IF NOT EXISTS hook_deliveries (
   target_card   TEXT,
   target_place  TEXT,
   payload_json  TEXT NOT NULL,
+  envelope      TEXT,
   last_status   INTEGER,
   last_error    TEXT,
   created_by    TEXT,
@@ -297,6 +298,9 @@ export class SiteData {
 
   #open() {
     for (const schema of DATA_SCHEMAS) this.sql.all(schema);
+    // K-414: a call queued before the body kind was kept has none, so it is sent as `raw`.
+    if (!this.sql.all("PRAGMA table_info(hook_deliveries)").some((field) => field["name"] === "envelope"))
+      this.sql.all("ALTER TABLE hook_deliveries ADD COLUMN envelope TEXT");
     for (const table of ["kv", "rows"]) {
       if (!this.sql.all("PRAGMA table_info(" + table + ")").some((field) => field["name"] === "revision"))
         // A table-specific seed distinguishes existing copies without a full rewrite.

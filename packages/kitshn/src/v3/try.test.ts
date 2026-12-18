@@ -373,6 +373,131 @@ describe("kitshn try: Ctrl-C", () => {
 });
 
 describe("kitshn try: an Active Site", () => {
+  const target = { kind: "app", app: "api", path: "/calculate" } as const;
+  const hookApps: Apps = {
+    board: { site: { output: "dist", active: { hooks: { sum: { target } } } }, needs: { apps: ["api"] } },
+    api: {
+      "cf-app": { main: "worker.js", compatibilityDate: "2026-10-20", hostname: "api.example.com" },
+      env: {},
+      stores: [],
+    },
+  };
+  it("does not run a backend for queued or Turnstile-only hooks", async () => {
+    files({ "dist/index.html": "ok" });
+    const fake = fakeDeps();
+    const hooks = {
+      queued: { target, delivery: "queue" as const },
+      verified: { target, turnstile: { secretStore: { storeId: "store", key: "TOKEN" } } },
+    };
+    const apps = {
+      ...hookApps,
+      board: { site: { output: "dist", active: { hooks } }, needs: { apps: ["api"] } },
+    };
+    expect(
+      await tryApp(apps, options({ app: "board", port: await freePort() }), io, { ...fake.deps, freePort }),
+    ).toBe(true);
+    expect(fake.started).toHaveLength(1);
+  });
+  it.each(["exit", "stop"])("never reports ready after a backend %s during startup", async (mode) => {
+    files({ "dist/index.html": "ok", "worker.js": "export default {}" });
+    const fake = fakeDeps();
+    const port = await freePort();
+    const deps = {
+      ...fake.deps,
+      freePort: vi.fn(freePort).mockResolvedValueOnce(port),
+      fetch: async () => {
+        if (mode === "exit") fake.started[0]!.exit();
+        else fake.ctrlC();
+        return new Response("ok");
+      },
+    };
+    expect(await tryApp(hookApps, options({ app: "board", port, env: ["SITE_ONLY=1"] }), io, deps)).toBe(
+      false,
+    );
+    expect(fake.started).toHaveLength(1);
+    if (mode === "exit") expect(err.join(" ")).toContain("api stopped");
+    else expect(err.join(" ")).not.toContain("did not start");
+  });
+  it("starts one sibling, routes only its sync hooks and stops both processes", async () => {
+    files({ "dist/index.html": "ok", "worker.js": "export default {}" });
+    const fake = fakeDeps();
+    const servers: Server[] = [];
+    const requests: string[] = [];
+    const target = { kind: "app", app: "api", path: "/calculate" } as const;
+    const apps: Apps = {
+      board: {
+        site: {
+          output: "dist",
+          active: {
+            hooks: {
+              calculate: { target },
+              queued: { target, delivery: "queue" },
+              literal: { target: { kind: "card", cardId: "api", path: "/calculate" } },
+            },
+          },
+        },
+        needs: { apps: ["api"] },
+      },
+      api: { "cf-app": { main: "worker.js", compatibilityDate: "2026-10-20", hostname: "api.example.com" } },
+    };
+    const port = await freePort();
+    const deps: TryDeps = {
+      ...fake.deps,
+      freePort,
+      fetch: (url, init) => fetch(url, init),
+      start(argv, start) {
+        if (argv.includes("dev")) {
+          const server = createServer((req, res) => {
+            if (req.method !== "POST") return res.end("ready");
+            requests.push(req.url!);
+            let text = "";
+            req.on("data", (chunk) => {
+              text += chunk;
+            });
+            req.on("end", () => res.end(text));
+          });
+          server.listen(Number(argv[argv.indexOf("--port") + 1]), "127.0.0.1");
+          servers.push(server);
+        }
+        return fake.deps.start(argv, start);
+      },
+    };
+    const origin = "http://127.0.0.1:" + port;
+    const post = (name: string) =>
+      fetch(origin + "/_kitshn/hook/" + name, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json", "x-kitshn-requested": "1" },
+        body: '{"n":2}',
+      });
+    let answers: Promise<Response[]> | undefined;
+    try {
+      const local = {
+        ...io,
+        out(line: string) {
+          if (line.includes("runs at"))
+            answers = Promise.all(["calculate", "literal", "queued"].map(post)).finally(() => fake.ctrlC());
+        },
+      };
+      expect(await tryApp(apps, options({ app: "board", check: false, port }), local, deps)).toBe(true);
+      const results = await answers!;
+      expect(results.map((r) => r.status)).toEqual([200, 501, 501]);
+      const answer = (await results[0]!.json()) as { body: string };
+      expect(JSON.parse(answer.body)).toMatchObject({
+        hook: "calculate",
+        cardId: "board",
+        payload: { n: 2 },
+      });
+      expect(requests).toEqual(["/calculate"]);
+      expect(servers).toHaveLength(2);
+      expect(fake.started.filter((p) => p.argv.includes("dev")).map((p) => p.signals)).toEqual([
+        ["SIGTERM"],
+        ["SIGTERM"],
+      ]);
+    } finally {
+      for (const server of servers) server.close();
+    }
+  });
+
   it("answers /_kitshn/ itself and passes every other path to wrangler on a port of its own", async () => {
     files({ "dist/index.html": "x" });
     const port = await freePort();

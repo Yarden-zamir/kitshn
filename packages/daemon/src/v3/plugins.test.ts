@@ -40,7 +40,7 @@ function composeRunner(answer: (command: string, call: Call) => Partial<Ran> | v
 const upOf = (calls: readonly Call[]) => calls.find((call) => call.argv.includes("up"));
 
 /** The Access table of a machine where the Worker pushed the audiences of `cardId`. */
-function accessFor(cardId: string) {
+function accessFor(cardId: string, hookClientId?: string) {
   const access = new AccessTable();
   access.replace("team.cloudflareaccess.com", [
     {
@@ -49,6 +49,7 @@ function accessFor(cardId: string) {
         { aud: "aud-1", passkey: false },
         { aud: "aud-2", passkey: false },
       ],
+      ...(hookClientId === undefined ? {} : { hookClientId }),
     },
   ]);
   return access;
@@ -186,11 +187,32 @@ describe("compose plugin", () => {
     for (const name of [
       "KITSHN_ACCESS_TEAM_DOMAIN",
       "KITSHN_ACCESS_AUDIENCES",
+      "KITSHN_HOOK_CLIENT_ID",
       "KITSHN_RECIPE",
       "KITSHN_ENVIRONMENT",
     ])
       expect(env, name).not.toHaveProperty(name);
     expectInjected(upOf(calls), ["KITSHN_DEPLOYMENT", "KITSHN_DATA_DIR", "TOKEN"], "s3cret");
+  });
+
+  it("gives every service the hook token client id of a card that a Site hook calls (K-414)", async () => {
+    const data = tempFolder();
+    const { runner, calls } = composeRunner();
+    const access = accessFor("shop", "shop.hooks.access");
+    const host = new PluginHost([composePlugin({ data, runner, access })]);
+    await host.call("compose.deploy", at("shop", deployInput));
+    expect(upOf(calls)?.options?.env?.KITSHN_HOOK_CLIENT_ID).toBe("shop.hooks.access");
+    expectInjected(upOf(calls), [...KITSHN_NAMES, "KITSHN_HOOK_CLIENT_ID"], "s3cret");
+
+    // A new push replaces the value for the next start, and a push without it removes it.
+    access.replace("team.cloudflareaccess.com", [
+      { cardId: C("shop"), audiences: [{ aud: "aud-1", passkey: false }], hookClientId: "rotated" },
+    ]);
+    expect(access.hookClientId(C("shop"))).toBe("rotated");
+    access.replace("team.cloudflareaccess.com", [
+      { cardId: C("shop"), audiences: [{ aud: "aud-1", passkey: false }] },
+    ]);
+    expect(access.hookClientId(C("shop"))).toBeNull();
   });
 
   it("refuses settings whose service environment is not a map, before `up`", async () => {

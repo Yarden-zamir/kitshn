@@ -302,7 +302,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                     .map((row) => row.aud),
                 ),
               ].sort();
-              return { teamDomain: env.ACCESS_TEAM_DOMAIN, audiences };
+              const hookClientId = this.hookClientId(cardId);
+              return {
+                teamDomain: env.ACCESS_TEAM_DOMAIN,
+                audiences,
+                ...(hookClientId === null ? {} : { hookClientId }),
+              };
             },
             validateHostnames: (cardId, hostnames, claimant) =>
               this.validateDeployHostnames(cardId, hostnames, claimant),
@@ -337,7 +342,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   pauseModeOf(sql) === "lockdown",
                   Date.now(),
                 ),
-              memberExists: (memberId) => loadGraph(sql).members.has(memberId as MemberId),
+              graph: () => loadGraph(sql),
               configure: (cardId, active, memberId, authorize) =>
                 this.configureSite(cardId, active, memberId, authorize),
             }))(env.SITE_DO),

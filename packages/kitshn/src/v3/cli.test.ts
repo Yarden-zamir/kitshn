@@ -1,4 +1,4 @@
-import { REQUEST_HEADER } from "@kitshn/core/client";
+import { REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -1007,6 +1007,173 @@ export default defineApps({
     });
   });
 
+  const sibling = (preview = true, cardless = false) => {
+    files({
+      "kitshn.recipe.ts": `import {defineApps,site,cfApp} from "kitshn";
+        const api = cfApp({main:"worker.js", hostname:true, compatibilityDate:"2026-10-20", ${preview ? "previews:true," : ""}});
+        const board = site({${cardless ? "" : 'card:"board-prod",'}output:"dist",hostname:true,previews:true,hooks:{calculate:{target:{kind:"app",app:api,path:"/calculate"}}}});
+        export default defineApps({board,api});`,
+      "worker.js": "export default {fetch(){return new Response('ok')}}",
+      "dist/index.html": "ok",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 7 } }));
+    return { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile };
+  };
+  const deploySibling = (call: Recorded) => {
+    if (call.path === "/op/deploy.ensure_card")
+      return run({
+        cardId: (call.input as { key: string }).key === "board" ? "board-prod" : "real-api-prod",
+        created: false,
+        placeId: "place-edge",
+        roomId: null,
+        skipped: [],
+      });
+    if (call.path === "/op/deploy.preview_ensure")
+      return run({
+        cardId:
+          (call.input as { cardId: string }).cardId === "real-api-prod" ? "api-review-7" : "board-review-7",
+        skipped: [],
+      });
+    if (call.path === "/op/cf-app.deploy") return run({ script: "worker" });
+    return run({});
+  };
+  it.each([true, false])("resolves a sibling before Site release planning (preview %s)", async (preview) => {
+    const event = sibling();
+    const code = await cli(["deploy"], deploySibling, preview ? event : {});
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(op("release.deploy")?.input).toMatchObject({
+      cardId: preview ? "board-review-7" : "board-prod",
+      manifest: {
+        active: {
+          hooks: {
+            calculate: {
+              target: {
+                kind: "card",
+                cardId: preview ? "api-review-7" : "real-api-prod",
+                path: "/calculate",
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+  it("hashes the actual target for consent and keeps the app reference in the saved recipe", async () => {
+    sibling(true, true);
+    const code = await cli(["deploy"], deploySibling, { GITHUB_ACTIONS: "true", GITHUB_SHA: "abc" });
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    const stored = op("deploy.recipe_save")?.input as { apps: { board: { site: object; needs: object } } };
+    expect(stored.apps.board).toMatchObject({
+      needs: { apps: ["api"] },
+      site: { active: { hooks: { calculate: { target: { kind: "app", app: "api" } } } } },
+    });
+    const { manifest } = op("release.deploy")!.input as { manifest: { active: object; files: unknown } };
+    expect(manifest.active).toMatchObject({
+      hooks: { calculate: { target: { kind: "card", cardId: "real-api-prod" } } },
+    });
+    const consent = server.calls.filter((c) => c.path === "/op/deploy.ensure_card")[1]!;
+    expect(consent.input).toMatchObject({
+      key: "board",
+      releaseDigest: await jobSpecHash({
+        site: { ...stored.apps.board.site, active: manifest.active },
+        files: manifest.files,
+      }),
+    });
+  });
+  it("removes a preview Site before its sibling", async () => {
+    const event = sibling();
+    writeFileSync(event.GITHUB_EVENT_PATH, JSON.stringify({ action: "closed", pull_request: { number: 7 } }));
+    const code = await cli(["deploy"], deploySibling, event);
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(server.calls.filter((c) => c.path === "/op/deploy.preview_remove").map((c) => c.input)).toEqual([
+      { cardId: "board-prod", pr: 7 },
+      { cardId: "real-api-prod", pr: 7 },
+    ]);
+    expect(op("release.deploy")).toBeUndefined();
+  });
+  it("never binds a skipped preview to a production backend", async () => {
+    const event = sibling(false);
+    expect(await cli(["deploy"], deploySibling, event)).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("Hook calculate needs api");
+    expect(op("release.deploy")).toBeUndefined();
+    expect(op("deploy.preview_ensure")).toBeUndefined();
+  });
+  it("does not implicitly deploy an unverified sibling for a single-app release", async () => {
+    sibling();
+    expect(await cli(["deploy", "--app", "board"], deploySibling)).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("Deploy the full recipe");
+    expect(op("deploy.ensure_card")).toBeUndefined();
+    expect(op("release.deploy")).toBeUndefined();
+  });
+  it.each([
+    ["a Site with its own card", false, "o/kitshn-v3"],
+    ["a Site whose card kitshn ensures, from a mixed-case repo", true, "O/Kitshn-V3"],
+  ])(
+    "binds a single-app Site to the sibling card that this repo's stored recipe names: %s",
+    async (_, cardless, env) => {
+      sibling(true, cardless);
+      const stored = (repo: string) => ({
+        repoId: "1",
+        repo,
+        current: {
+          source: { commit: null, sha256: "a".repeat(64) },
+          inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "o", name: "r", slug: "r" } },
+          apps: {},
+          cards: { board: "board-prod", api: "real-api-prod" },
+          at: 1,
+        },
+        previous: null,
+      });
+      const answer = (repo: string) => (call: Recorded) =>
+        call.path === "/op/deploy.recipe_read" ? run(stored(repo)) : deploySibling(call);
+      const repo = { GITHUB_REPOSITORY: env };
+      // kitshn stores the repo in lower case.
+      expect(await cli(["deploy", "--app", "board"], answer("o/kitshn-v3"), repo), err.join("\n")).toBe(
+        EXIT.ok,
+      );
+      expect(op("deploy.recipe_read")?.input).toEqual({ repo: env });
+      expect((op("release.deploy")!.input as { manifest: { active: object } }).manifest.active).toMatchObject(
+        {
+          hooks: { calculate: { target: { kind: "card", cardId: "real-api-prod" } } },
+        },
+      );
+      // Never the card map of another repository.
+      server.calls.length = 0;
+      expect(await cli(["deploy", "--app", "board"], answer("someone/else"), repo)).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("Deploy the full recipe");
+      expect(op("release.deploy")).toBeUndefined();
+    },
+  );
+  it("never binds a single-app Site to a card that the sibling no longer names", async () => {
+    files({
+      "kitshn.recipe.ts": `import {defineApps,site,cfApp} from "kitshn";
+        const api = cfApp({main:"worker.js", card:"new-api", hostname:true, compatibilityDate:"2026-10-20"});
+        const board = site({card:"board-prod",output:"dist",hostname:true,hooks:{calculate:{target:{kind:"app",app:api,path:"/calculate"}}}});
+        export default defineApps({board,api});`,
+      "worker.js": "export default {fetch(){return new Response('ok')}}",
+      "dist/index.html": "ok",
+    });
+    const stored = {
+      repoId: "1",
+      repo: "o/kitshn-v3",
+      current: {
+        source: { commit: null, sha256: "a".repeat(64) },
+        inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "o", name: "r", slug: "r" } },
+        apps: {},
+        cards: { board: "board-prod", api: "old-api" },
+        at: 1,
+      },
+      previous: null,
+    };
+    expect(
+      await cli(["deploy", "--app", "board"], (call) =>
+        call.path === "/op/deploy.recipe_read" ? run(stored) : deploySibling(call),
+      ),
+    ).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("Deploy the full recipe");
+    expect(op("release.deploy")).toBeUndefined();
+  });
   it("stops before activation when a Site upload fails", async () => {
     files({
       "kitshn.recipe.ts": recipe('{ docs: site({ card: "docs", output: "dist" }) }'),

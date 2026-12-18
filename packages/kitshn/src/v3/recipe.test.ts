@@ -11,12 +11,33 @@ import {
   normalizePreviewLimits,
   pluginKindOf,
   validateRecipe,
+  storedPluginKind,
   APP_FIELD_NAMES,
   type Apps,
   type CommandAction,
 } from "./recipe.ts";
 import { composeAccessFields } from "./cli.ts";
 import { composeAccessLines } from "./recipe-cli.ts";
+
+it("validates routable sibling references while allowing partial stored recipe discovery", () => {
+  const board = {
+    site: {
+      output: "dist",
+      active: { hooks: { sum: { target: { kind: "app", app: "api", path: "/sum" } } } },
+    },
+    needs: { apps: ["api"] },
+  };
+  const service = { card: "api", service: { command: ["node", "server.js"] } };
+  expect(storedPluginKind("board", board)).toBe("release");
+  expect(validateRecipe({ board, api: service })).toContainEqual(
+    expect.objectContaining({ path: "board.site.active.hooks.sum.target" }),
+  );
+  const api = { ...service, service: { ...service.service, hostname: "calculator.example.com" } };
+  expect(validateRecipe({ board, api })).toEqual([]);
+  expect(validateRecipe({ board: { site: board.site }, api })).toContainEqual(
+    expect.objectContaining({ path: "board.site.active.hooks.sum.target" }),
+  );
+});
 
 const valid = {
   web: {

@@ -1,11 +1,12 @@
 // Where an outgoing hook of an Active Site goes, read fresh from the map at each delivery: the address of its target
 // card (never a stored hostname) or the URL in its secret store, and the card's own hook token (K-414). The Member
 // that configured the hook (`grantedBy`) must still use the target card and the stores, so a revoked Wire stops it.
-import { urlProblem, workloadDriver } from "@kitshn/core";
+import { urlProblem, workloadDriver, workloadIngress } from "@kitshn/core";
 import type { CardId, Graph, MemberId, PauseMode } from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
 import {
   grantReadsSecret,
+  HOOK_SITE_HEADER,
   HOOK_TARGET_OP,
   activeConfigOf,
   grantUses,
@@ -132,6 +133,13 @@ export async function resolveHook(
       return problem(404, "not-found", `The target card of the hook ${hookName} is gone.`, true);
     if (!uses(card.id, HOOK_TARGET_OP))
       return problem(403, "refused", `The grant of the hook ${hookName} no longer uses ${card.id}.`, true);
+    if (workloadIngress(graph, card) === "lan")
+      return problem(
+        400,
+        "target",
+        `Hook ${hookName} cannot reach LAN-only card ${card.id} from the edge.`,
+        true,
+      );
     const held = { targetCard: card.id, targetPlace: card.placeId, turnstileSecret };
     if (card.placeId !== null && !deps.isPlaceOnline(card.placeId))
       return { ...problem(503, "offline", `The machine of ${card.id} is offline.`, false), held };
@@ -149,7 +157,11 @@ export async function resolveHook(
           ...problem(503, "token-pending", `The hook token of ${card.id} is not made yet.`, false),
           held,
         };
-      headers = { "cf-access-client-id": token.clientId, "cf-access-client-secret": token.clientSecret };
+      headers = {
+        "cf-access-client-id": token.clientId,
+        "cf-access-client-secret": token.clientSecret,
+        [HOOK_SITE_HEADER]: site.id,
+      };
     }
     targetCard = card.id;
     targetPlace = card.placeId;

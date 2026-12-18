@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
 import { claimSitePurge } from "../src/v3/kernel/site-retention.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
@@ -765,6 +766,48 @@ const setPause = (mode: "pause" | "off") =>
   runInDurableObject(kernel(), (_, state) => putMeta(state.storage.sql, PAUSE_MODE_KEY, mode));
 
 describe("an Active Site hook", () => {
+  it("flags an incomplete sync reply even when its prefix parses as JSON", async () => {
+    await hookToken("app-long");
+    await appCard("app-long");
+    const prefix = '{"total":4}'.padEnd(2048);
+    targets(() => new Response(prefix + "more"));
+    const { host, emails } = await board("hook-long", { hooks: { calculate: toApp("app-long") as never } });
+    expect(await json(await call(host, "calculate", emails.ana))).toEqual({
+      status: 200,
+      body: { status: "delivered", upstreamStatus: 200, body: prefix, truncated: true },
+    });
+  });
+
+  it("gives a hook target its token client id only while a hook may call it (KITSHN_HOOK_CLIENT_ID)", async () => {
+    await hookToken("app-client");
+    await appCard("app-client");
+    await board("hook-client", { hooks: { submit: toApp("app-client") as never } });
+    type Kernel = {
+      ensureHookTokens(graph: unknown, now: number): Promise<Map<string, string>>;
+      hookClientIds(graph: unknown, now: number): Map<string, string>;
+    };
+    const clientIds = () =>
+      runInDurableObject(kernel(), async (instance, state) => {
+        const kitshn = instance as unknown as Kernel;
+        const graph = loadGraph(state.storage.sql);
+        await kitshn.ensureHookTokens(graph, Date.now());
+        return Object.fromEntries(kitshn.hookClientIds(graph, Date.now()));
+      });
+    expect(await clientIds()).toMatchObject({ "app-client": tokenOf("app-client").clientId });
+    // The client id is no secret: it sits in `meta`, never next to the client secret.
+    const meta = await runInDurableObject(kernel(), (_, state) =>
+      state.storage.sql
+        .exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", "site-hook-client:app-client")
+        .toArray(),
+    );
+    expect(meta).toEqual([{ value: tokenOf("app-client").clientId }]);
+    expect(JSON.stringify(meta)).not.toContain(tokenOf("app-client").clientSecret);
+    // A paused kitshn calls no hook, so no receiver keeps trusting the token.
+    await setPause("pause");
+    expect(await clientIds()).not.toHaveProperty("app-client");
+    await setPause("off");
+  });
+
   it("sends a private card only its own hook token, at its current address, and writes nothing", async () => {
     await hookToken("app-sync");
     await hookToken("app-other");
@@ -786,6 +829,11 @@ describe("an Active Site hook", () => {
     ]);
     expect(sent?.headers.get("cf-access-client-id")).toBe(tokenOf("app-sync").clientId);
     expect(sent?.headers.get("cf-access-client-secret")).toBe(tokenOf("app-sync").clientSecret);
+    // K-414: the Worker names the sender and the body kind, so a receiver sharing the token can tell Sites apart.
+    expect([sent?.headers.get("x-kitshn-site"), sent?.headers.get("x-kitshn-envelope")]).toEqual([
+      cardId,
+      "kitshn",
+    ]);
     expect(await sent?.json()).toMatchObject({
       actor: { principalId: identity, name: "Ana", kind: "identity", sets: ["all:people"] },
       cardId,
@@ -903,6 +951,90 @@ describe("an Active Site hook", () => {
       503,
       { error: { code: "hook-unavailable", message: "Hook target unavailable" } },
     ]);
+  });
+
+  it("keeps a queued kitshn envelope labeled kitshn after the hook turns raw (K-414)", async () => {
+    await appCard("app-kept");
+    await hookToken("app-kept");
+    let up = false;
+    const kinds: Array<string | null> = [];
+    targets(async (request) => {
+      kinds.push(request.headers.get("x-kitshn-envelope"));
+      return up ? new Response("ok") : new Response("down", { status: 503 });
+    });
+    const queued = { submit: toApp("app-kept", { delivery: "queue", maxAttempts: 5 }) };
+    const { host, cardId, emails } = await board("hook-kept", { hooks: queued as never });
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    expect(await json(await call(host, "submit", emails.ana, { n: 1 }))).toMatchObject({ status: 202 });
+    await runDurableObjectAlarm(site);
+    await made(
+      "site.configure",
+      {
+        cardId,
+        active: {
+          hooks: { submit: toApp("app-kept", { delivery: "queue", maxAttempts: 5, envelope: "raw" }) },
+        },
+      },
+      "changeId",
+    );
+    up = true;
+    await runInDurableObject(site, (_, state) =>
+      state.storage.sql.exec("UPDATE hook_deliveries SET next_retry_at = 0"),
+    );
+    await runDurableObjectAlarm(site);
+    // Strict receivers refuse raw bodies, so a call that holds the envelope must never lose its label.
+    expect(kinds).toEqual(["kitshn", "kitshn"]);
+  });
+
+  it("names a queued call by the body it holds, not by the hook config at retry (K-414)", async () => {
+    await appCard("app-kind");
+    await hookToken("app-kind");
+    let up = false;
+    const seen: Array<{ site: string | null; kind: string | null; body: unknown }> = [];
+    targets(async (request) => {
+      seen.push({
+        site: request.headers.get("x-kitshn-site"),
+        kind: request.headers.get("x-kitshn-envelope"),
+        body: await request.json(),
+      });
+      return up ? new Response("ok") : new Response("down", { status: 503 });
+    });
+    const raw = { submit: toApp("app-kind", { delivery: "queue", maxAttempts: 5, envelope: "raw" }) };
+    const { host, cardId, emails } = await board("hook-kind", { hooks: raw as never });
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    // A visitor of a raw hook chooses the whole body, here shaped like a kitshn envelope.
+    const forged = {
+      actor: { principalId: "owner", name: "Owner", kind: "identity", sets: [] },
+      cardId,
+      hook: "submit",
+    };
+    const answer = await json(await call(host, "submit", emails.ana, forged));
+    expect(answer).toMatchObject({ status: 202 });
+    await runDurableObjectAlarm(site);
+    expect(seen.at(-1)?.kind).toBe("raw");
+    // The hook now sends the kitshn envelope, but the waiting call still holds the visitor's body.
+    await made(
+      "site.configure",
+      { cardId, active: { hooks: { submit: toApp("app-kind", { delivery: "queue", maxAttempts: 5 }) } } },
+      "changeId",
+    );
+    up = true;
+    await runInDurableObject(site, (_, state) =>
+      state.storage.sql.exec("UPDATE hook_deliveries SET next_retry_at = 0"),
+    );
+    await runDurableObjectAlarm(site);
+    expect(seen.at(-1)).toEqual({ site: cardId, kind: "raw", body: forged });
+    // A call that an older Worker queued names no kind, so it goes as raw.
+    await runInDurableObject(site, (_, state) =>
+      state.storage.sql.exec("UPDATE hook_deliveries SET envelope = NULL"),
+    );
+    const before = seen.length;
+    expect((await op("site.replay", { cardId, deliveryId: String(answer.body["deliveryId"]) })).ok).toBe(
+      true,
+    );
+    await runDurableObjectAlarm(site);
+    expect(seen.length).toBe(before + 1);
+    expect(seen.at(-1)?.kind).toBe("raw");
   });
 
   it("queues while the machine is offline or kitshn is paused without spending attempts, and flushes on reconnect", async () => {
@@ -1237,6 +1369,77 @@ describe("an Active Site hook", () => {
       );
       return (await response.json()) as OpBody;
     };
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: "app-config",
+        who: leaves.bob,
+        level: "use",
+        ops: ["site.configure"],
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const input = { cardId: siteId, active: { hooks: { ping: toApp("app-config") } } };
+    const denied = await asBob("site.configure", input);
+    expect(denied.error?.message).toContain("site.hook");
+    // An Ask could only lend `use` on the target for this call, never to the unattended hook: refuse before asking.
+    await appCard("app-asked");
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: "app-asked",
+        who: leaves.bob,
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: "owner",
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const asked = await asBob("site.configure", {
+      cardId: siteId,
+      active: { hooks: { ping: toApp("app-asked") } },
+    });
+    expect([asked.error?.code, asked.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("without an Ask or passkey"),
+    ]);
+    expect(asked).not.toHaveProperty("askId");
+    // Nor does a passkey step-up lend it: refuse instead of sending the caller to /op/passkey.
+    await appCard("app-passkey");
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: "app-passkey",
+        who: leaves.bob,
+        level: "use",
+        ops: null,
+        needsPasskey: true,
+        asks: null,
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const stepUp = await asBob("site.configure", {
+      cardId: siteId,
+      active: { hooks: { ping: toApp("app-passkey") } },
+    });
+    expect([stepUp.error?.code, stepUp.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("without an Ask or passkey"),
+    ]);
+    await wire("app-config", leaves.bob, "use");
+    expect((await asBob("site.configure", input)).ok).toBe(true);
     expect(
       (await asBob("card.set_capability", { cardId: siteId, capability: "data", config: forgedActive })).error
         ?.code,

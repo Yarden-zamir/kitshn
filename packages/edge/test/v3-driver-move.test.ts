@@ -426,10 +426,34 @@ describe("moving a card to a site (release.deploy)", () => {
         },
       },
     };
-    const asked = await op(object, shop, "release.deploy", {
-      ...input,
-      manifest: { ...input.manifest, active },
-    });
+    const plan = () =>
+      op(object, shop, "release.deploy", {
+        ...input,
+        manifest: { ...input.manifest, active },
+      });
+    // An approval can authorize the deployment but cannot accompany a future unattended hook.
+    const refused = await plan();
+    expect(refused.status).toBe(403);
+    expect(refused.body.error?.message).toContain("site.hook");
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-hook", {
+          targetKind: "card",
+          targetId: "api",
+          who: "repo:acme/shop",
+          level: "use",
+          ops: ["site.hook"],
+        }),
+      ),
+    );
+    const store = active.hooks.submit.turnstile.secretStore;
+    store.storeId = "api";
+    const interactiveSecret = await plan();
+    expect(interactiveSecret.status).toBe(403);
+    expect(interactiveSecret.body.error?.message).toContain("TOKEN");
+    store.storeId = "web";
+    const asked = await plan();
     expect(asked.status).toBe(202);
     const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as AskView;
     expect(view.cardId).toBe("api");

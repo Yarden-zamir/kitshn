@@ -84,7 +84,7 @@ import {
   pluginFieldOf,
   pluginKindOf,
   secretsCardsOf,
-  validateRecipe,
+  storedPluginKind,
   type App,
 } from "./recipe.ts";
 import { StoredRecipe } from "./context.ts";
@@ -895,6 +895,73 @@ async function waitForWorkerApproval(target: remote.Remote, name: string, askId:
     return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
 }
 
+/** Resolve before building, hashing or asking for consent. Never mutate the saved recipe. */
+function resolveSiteHooks(app: App, deployed: ReadonlyMap<string, string>, preview: boolean, io: CliIo): App {
+  const site = app.site;
+  const active = site?.active;
+  if (!site || !active?.hooks) return app;
+  const hooks = Object.fromEntries(
+    Object.entries(active.hooks).map(([name, hook]) => {
+      const target = hook.target;
+      if (target.kind !== "app") return [name, hook];
+      const cardId = deployed.get(target.app);
+      if (!cardId)
+        return fail(
+          `Hook ${name} needs ${target.app} in this ${preview ? "preview" : "deployment"}. Deploy the full recipe with that app enabled, or bind an existing card explicitly.`,
+        );
+      io.out(`kitshn: hook ${name} → ${target.app} (${cardId}) ${target.method ?? "POST"} ${target.path}`);
+      return [
+        name,
+        {
+          ...hook,
+          target: {
+            kind: "card" as const,
+            cardId,
+            path: target.path,
+            ...(target.method ? { method: target.method } : {}),
+          },
+        },
+      ];
+    }),
+  );
+  return { ...app, site: { ...site, active: { ...active, hooks } } };
+}
+
+/**
+ * The cards that a sibling hook may bind to: the apps deployed earlier in this run, and for a production `--app` run,
+ * the production cards that the stored recipe of the last full production deploy names (`deploy.recipe_read`). A pull
+ * request run binds only to what it deployed itself, never to a production card. With no stored recipe, a single-app
+ * run binds nothing, so its hook fails and asks for a full deploy.
+ */
+async function siblingCards(
+  client: OpClient,
+  repo: string,
+  apps: Readonly<Record<string, App>>,
+  deployed: ReadonlyMap<string, string>,
+  only: string | null,
+  preview: boolean,
+): Promise<ReadonlyMap<string, string>> {
+  const app = only === null ? undefined : apps[only];
+  const hooksSibling = Object.values(app?.site?.active?.hooks ?? {}).some(
+    (hook) => hook.target.kind === "app",
+  );
+  if (only === null || preview || !hooksSibling) return deployed;
+  // By repo, so a Site with no `card:` (its card is ensured) or newly added to the recipe still finds its siblings.
+  const answer = await client.call("deploy.recipe_read", { repo });
+  const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
+  // Only the recipe of this repository names its siblings. GitHub names are case-insensitive; kitshn stores lower case.
+  if (Option.isNone(stored) || stored.value.repo.toLowerCase() !== repo.toLowerCase()) return deployed;
+  const cards = new Map(deployed);
+  for (const [key, cardId] of Object.entries(stored.value.current.cards)) {
+    const sibling = apps[key];
+    // A sibling that now names another card must deploy first, so never bind to the card it left.
+    const named = sibling === undefined ? null : cardOf(key, sibling);
+    if (key !== only && sibling !== undefined && !cards.has(key) && (named === null || named === cardId))
+      cards.set(key, cardId);
+  }
+  return cards;
+}
+
 /** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
 async function deployApp(
   target: remote.Remote,
@@ -906,6 +973,7 @@ async function deployApp(
   deployParams: DeployParams,
   artifact: Artifact | null,
   approvalMs: number | null,
+  deployedCards: ReadonlyMap<string, string>,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
   const field = pluginFieldOf(app);
@@ -934,6 +1002,8 @@ async function deployApp(
     }
   }
 
+  if (field === "site" && !(preview && gh.action === "closed"))
+    app = resolveSiteHooks(app, deployedCards, preview, io);
   const built =
     field === "site" && !(preview && gh.action === "closed")
       ? buildSite(dir, key, label, app.site!, artifact, io)
@@ -1346,6 +1416,7 @@ async function deploy(
   if (!(artifacts instanceof Map)) return fail(artifacts.error);
   const order = closing ? [...ordered.order].reverse() : ordered.order;
   const results = new Map<string, AppResult>();
+  const deployedCards = new Map<string, string>();
   const cards: Record<string, string> = {};
   /** An app waits for an Ask: it is not a failure, so the run exits 3 unless another app failed. */
   let failed = false;
@@ -1372,9 +1443,19 @@ async function deploy(
         deployParams,
         artifacts.get(key) ?? null,
         approvalMs,
+        await siblingCards(
+          client,
+          `${loaded.inputs.repo.owner}/${loaded.inputs.repo.name}`,
+          apps,
+          deployedCards,
+          only,
+          gh.eventName === "pull_request" || closing,
+        ),
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;
+        if (!closing && (gh.eventName !== "pull_request" || deployed.cardId !== deployed.prodCardId))
+          deployedCards.set(key, deployed.cardId);
         io.out(`kitshn: ${label}deployed ${deployed.cardId}: ${deployed.lines.join(" ")}`);
       }
       results.set(key, "done");
@@ -1498,7 +1579,10 @@ async function kindOfCard(
     const { cards, apps } = stored.value.current;
     const key = Object.keys(cards).find((each) => cards[each] === cardId);
     const app = key === undefined ? undefined : apps[key];
-    if (key !== undefined && validateRecipe({ [key]: app }).length === 0) return pluginKindOf(app as App);
+    if (key !== undefined) {
+      const kind = storedPluginKind(key, app);
+      if (kind) return kind;
+    }
   }
   if (!existsSync(join(dir, RECIPE_FILE)))
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);

@@ -289,7 +289,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
   }
   const grants = siteGrants({
     cards: sqlCards(sql),
-    memberExists: (id) => store.getMember(sql, id) !== null,
+    graph: () => loadGraph(sql),
   });
   async function machineSite(placeId: CardId, cardId: CardId, caller: PluginCaller) {
     const site = (await bridge?.machineCall(placeId, cardId, "site.releases", caller.memberId, {})) as
@@ -518,7 +518,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           op: n.op ?? "site.configure",
         })),
       );
-      grants(cardId, manifest.active, caller.memberId);
+      grants(cardId, manifest.active, caller.memberId, graph);
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
@@ -645,6 +645,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     const requestId = id ?? "local-" + (await jobSpecHash({ digest, plan }));
     const fresh = getCard(caller, cardId);
+    if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
     if (snapshot(fresh.graph, fresh.card) !== before) changed();
     requireNoRetirement(cardId);
     const revision =
@@ -729,7 +730,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       )
         changed();
       validateDestination(fresh.graph, fresh.card, placeId, hostnames);
-      return fresh.card;
+      return {
+        card: fresh.card,
+        active: manifest.active && grants(card.id, manifest.active, caller.memberId, fresh.graph),
+      };
     };
     let socket: string | null = null;
     const rules = placeId === PLACE_EDGE_ID ? await ready(row, manifest) : {};
@@ -792,9 +796,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     } else await prepareShapes();
     storage.transactionSync(() => {
       if (Date.now() >= deadline) changed();
-      const fresh = check();
+      const { card: fresh, active } = check();
       const old = capabilityConfig(fresh, "workload") ?? {};
-      const active = manifest.active && grants(card.id, manifest.active, caller.memberId);
       const next: Record<string, JsonObject[string]> = {
         ...(plan.retire ? {} : old),
         // A move keeps the LAN ingress of the card: it never opens the Site through Cloudflare.

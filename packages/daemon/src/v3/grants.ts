@@ -326,6 +326,11 @@ export class AccessTable {
     return this.#cards.get(cardId)?.audiences ?? [];
   }
 
+  /** K-414: the client id of the hook token that kitshn's Sites use to call the card, or null. */
+  hookClientId(cardId: CardId): string | null {
+    return this.#cards.get(cardId)?.hookClientId ?? null;
+  }
+
   paths(cardId: CardId) {
     return this.#cards.get(cardId)?.paths ?? [];
   }

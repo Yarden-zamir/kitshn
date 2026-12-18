@@ -185,6 +185,8 @@ export interface ConnectConfig {
   /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
   readonly teamDomain?: string;
   readonly listAccessApps?: () => Promise<readonly unknown[]>;
+  /** K-414: the hook token client id of each card that a hook may call now (`KITSHN_HOOK_CLIENT_ID`). */
+  readonly hookClientIds?: (graph: Graph, now: number) => ReadonlyMap<CardId, string>;
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
   /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
@@ -1493,12 +1495,14 @@ export class ConnectBridge {
     }));
     const teamDomain = this.config.teamDomain ?? "";
     if (teamDomain !== "") {
-      const cards = this.policyCards(graph, placeId, now).map(({ cardId, audiences }) => ({
+      const cards = this.policyCards(graph, placeId, now).map(({ cardId, audiences, hookClientId }) => ({
         cardId,
         // Older protocols cannot expire observations. Send only ordinary reconciled audiences.
         audiences: audiences
           .filter(({ aud }) => !this.machineAccess?.needsObservation(aud))
           .map(({ aud }) => ({ aud, passkey: false })),
+        // An older daemon ignores the key.
+        ...(hookClientId === undefined ? {} : { hookClientId }),
       }));
       await this.pushOnce(socket, "accessHash", { teamDomain, cards }, (hash) => ({
         type: "access",
@@ -1526,7 +1530,13 @@ export class ConnectBridge {
       this.machineAccess?.graphChanged();
       this.accessGraph = graph;
     }
-    return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.machineAccess);
+    const cards = cardAccess(this.ctx.storage.sql, graph, placeId, now, this.machineAccess);
+    const clients = this.config.hookClientIds?.(graph, now);
+    if (clients === undefined || clients.size === 0) return cards;
+    return cards.map((card) => {
+      const hookClientId = clients.get(card.cardId);
+      return hookClientId === undefined ? card : { ...card, hookClientId };
+    });
   }
 
   /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */

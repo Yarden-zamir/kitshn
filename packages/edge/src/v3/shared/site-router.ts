@@ -45,6 +45,7 @@ import {
   byteRangeHeaders,
   downloadsOnly,
   etagOf,
+  envelopeOf,
   hookBody,
   ipBucket,
   isJsonObject,
@@ -69,6 +70,7 @@ import {
   type ActiveSiteBackend,
   type EntryView,
   type HookResolution,
+  type HookDispatch,
   type Json,
   type KvChange,
   type RowChange,
@@ -391,7 +393,9 @@ export type SiteRuntime = {
   readonly bucket: UploadBucket | null;
   /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
   readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
-} & (SiteServices | { readonly unavailable: string });
+} & (
+  SiteServices | { readonly unavailable: string; readonly localHooks?: ReadonlyMap<string, HookDispatch> }
+);
 
 interface SiteServices {
   /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
@@ -451,8 +455,13 @@ async function hook(
   const { token, payload } = turnstile
     ? takeTurnstile(request.headers.get(TURNSTILE_HEADER), body.value)
     : { token: null, payload: body.value };
-  if ("unavailable" in runtime) return unsupported(runtime.unavailable);
-  const resolution = await runtime.resolveHook(name, turnstile);
+  let resolution: HookResolution;
+  const send = "unavailable" in runtime ? fetch : runtime.fetch;
+  if ("unavailable" in runtime) {
+    const dispatch = runtime.localHooks?.get(name);
+    if (!dispatch || queued || turnstile) return unsupported(runtime.unavailable);
+    resolution = { ok: true, dispatch, targetCard: null, targetPlace: null, turnstileSecret: null };
+  } else resolution = await runtime.resolveHook(name, turnstile);
   // A queue hook takes a call while the machine is offline or its token is pending; the call waits in the queue.
   const held = !resolution.ok && queued ? (resolution.held ?? null) : null;
   // A visitor sees no URL, store, card address or fetch error; `site.deliveries` shows the details to control.
@@ -464,7 +473,7 @@ async function hook(
     if (token === null)
       return fail(403, "turnstile", `This hook needs a Turnstile token (${TURNSTILE_HEADER}).`);
     const secret = resolution.ok ? resolution.turnstileSecret : (held?.turnstileSecret ?? null);
-    if (secret === null || !(await verifyTurnstile(secret, token, ip, runtime.fetch)))
+    if (secret === null || !(await verifyTurnstile(secret, token, ip, send)))
       return fail(403, "turnstile", "Turnstile did not accept the token.");
   }
   const { caller } = site;
@@ -482,6 +491,7 @@ async function hook(
       siteId: site.cardId,
       hook: name,
       body: text,
+      envelope: envelopeOf(config.envelope),
       hop,
       maxAttempts: config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
       targetCard: resolution.ok ? resolution.targetCard : (held?.targetCard ?? null),
@@ -492,9 +502,14 @@ async function hook(
     return json({ deliveryId: delivery.id, status: delivery.status }, 202);
   }
   if (!resolution.ok) return fail(503, "hook-unavailable", "Hook target unavailable");
-  const outcome = await deliver(resolution.dispatch, text, hop, runtime.fetch);
+  const outcome = await deliver(resolution.dispatch, text, hop, send, envelopeOf(config.envelope));
   return outcome.ok
-    ? json({ status: "delivered", upstreamStatus: outcome.status, body: outcome.body })
+    ? json({
+        status: "delivered",
+        upstreamStatus: outcome.status,
+        body: outcome.body,
+        truncated: outcome.truncated,
+      })
     : json({ status: "failed", upstreamStatus: outcome.status, error: "Hook delivery failed" }, 502);
 }
 

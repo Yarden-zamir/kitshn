@@ -167,6 +167,7 @@ import {
   hasSiteSockets,
   cronPayload,
   grantReadsSecret,
+  envelopeOf,
   hookBody,
   hookTokenCards,
   hookTokenName,
@@ -392,6 +393,8 @@ const RELAY_TOKEN_SECRET = "session-relay-token";
  * `plugin_kv` or the state export.
  */
 const hookTokenSecret = (cardId: string) => `site-hook-token:${cardId}`;
+/** The `meta` key of the client id of `hookTokenSecret`. */
+const hookClientKey = (cardId: string) => `site-hook-client:${cardId}`;
 
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
@@ -1285,15 +1288,40 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * K-414: the hook token client id of each card that a hook may call now. A token that kitshn keeps for a card that
+   * no hook calls any more is left out, so its receiver stops trusting the token at its next kitshn deploy or rollback (a container restart keeps its env). A client
+   * id is no secret, so it lives in `meta` next to the sealed token (`ensureHookTokens`).
+   */
+  protected hookClientIds(graph: Graph, now: number): Map<CardId, string> {
+    const sql = this.ctx.storage.sql;
+    const ids = new Map<CardId, string>();
+    for (const cardId of hookTokenCards(graph, now, pauseModeOf(sql))) {
+      const clientId = store.getMeta(sql, hookClientKey(cardId));
+      if (clientId !== null) ids.set(cardId, clientId);
+    }
+    return ids;
+  }
+
+  /** K-414: `hookClientIds` of one card, or null. */
+  protected hookClientId(cardId: CardId): string | null {
+    return this.hookClientIds(loadGraph(this.ctx.storage.sql), Date.now()).get(cardId) ?? null;
+  }
+
+  /**
    * K-414: one hook token per private card that a hook may call now (`hookTokenCards`), made once. Returns the token
    * id of each; a card whose token could not be made yet is missing, so its hooks wait (`token-pending`).
    * Known limit: a token whose card no longer needs it stays in Access, unused by any app. Revisit if they pile up.
    */
   private async ensureHookTokens(graph: Graph, now: number): Promise<Map<string, string>> {
+    const sql = this.ctx.storage.sql;
     const ids = new Map<string, string>();
-    for (const cardId of hookTokenCards(graph, now, pauseModeOf(this.ctx.storage.sql))) {
+    for (const cardId of hookTokenCards(graph, now, pauseModeOf(sql))) {
       const token = await this.ensureToken(hookTokenSecret(cardId), hookTokenName(cardId));
-      if (token !== null) ids.set(cardId, token.id);
+      if (token === null) continue;
+      ids.set(cardId, token.id);
+      // One write when the token is new, or once for a token made before K-414 kept its client id.
+      if (store.getMeta(sql, hookClientKey(cardId)) !== token.clientId)
+        store.putMeta(sql, hookClientKey(cardId), token.clientId);
     }
     return ids;
   }
@@ -2323,6 +2351,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   return currentZones();
                 },
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
+                hookClientIds: (graph, now) => this.hookClientIds(graph, now),
               },
               (events) => this.publish(events),
               () =>
@@ -2617,6 +2646,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook: cron.hook,
       delivery: hook.delivery ?? "sync",
       body: JSON.stringify(body),
+      envelope: envelopeOf(hook.envelope),
       maxAttempts: hook.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     };
   }

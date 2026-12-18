@@ -61,7 +61,7 @@ Kitshn checks existing rows before applying a shape. A large collection can requ
 
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
+`site.configure` needs `control` on the site. A hook needs `use` on its target for both configuration and `site.hook`. Each secret it reads requires `control` for `secrets.read.<KEY>`. Delivery runs unattended, so those delivery permissions must work without an Ask or passkey at configuration, activation and delivery. Inbound webhooks also require permission to read each configured secret. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
 
 To share temporary picks, enable **Visitor choices** on the Active Site tab or set `visitorChoices: true` in your Site recipe. A visitor needs VIEW. Use one fixed 32-character lowercase hexadecimal table ID to put everyone on the Site at the same table, as the [lunch picker](https://kitshn.com/install/lunch.html) does. For separate tables, generate a random ID for each and share it in the link’s fragment. Open the table WebSocket from the Site’s own origin. A table ID groups visitors and grants no access.
 
@@ -117,6 +117,7 @@ kitshn.onEvent((message) => {});
 - Older clients can use `{ ifVersion: n }` with `If-Match: "v<n>"`. Numeric versions can repeat after replacement. Use `ifVersion: 0` to create a missing key. Supply only one condition.
 - `subscribe` requires `live: true`. It reads the value once the live socket connects, then calls back on each change and again after a reconnect (if subscribing after the socket is already open, call `get()` or `list()` for an immediate read).
 - A failed call throws `KitshnError` with `status`, `code` and `body`.
+- A successful sync hook returns `{ status: "delivered", upstreamStatus, body }`. The body is text, limited to 2,048 UTF-16 code units. If the reply exceeds that limit or stops early after a successful status, the result also includes `truncated: true`. Check that flag before parsing JSON. Verify the outcome with the receiver before repeating an action.
 
 ### Save a draft without racing a delete
 
@@ -250,10 +251,11 @@ export default defineApp(
 </script>
 ```
 
-- `laptop-agent` is a card on your laptop, such as a `local-port` card or a Compose app, that takes `POST /todo`. kitshn calls it with its own Access service token, `kitshn hook laptop-agent`.
+- Hooks run at the edge. Choose a target the edge can reach over HTTPS. A LAN-only card cannot receive a Site hook. If the target switches to LAN-only, delivery stops, including queued attempts.
+- `laptop-agent` is a card on your laptop, such as a `local-port` card or a Compose app, that takes `POST /todo`. kitshn calls it with its own Access service token, `kitshn hook laptop-agent`. A Worker, Compose or native `service` target gets the client ID of that token as `KITSHN_HOOK_CLIENT_ID`, so it can tell a hook call from other callers (see [know who opens your app](app-identity.md#know-that-a-call-came-from-your-sites-hook)).
 - The target gets the `kitshn` envelope: `{ actor, cardId, hook, at, payload }`. Set `envelope: "raw"` to send the payload alone.
 - A `queue` hook retries after 10 s, 20 s, 40 s and so on, at most every hour, up to `maxAttempts` (default 10). While the machine is offline, a call waits without spending attempts, for at most 7 days.
-- Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. `site.deliveries` lists the queue, and `site.replay` sends a delivered or failed call again.
+- Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. A call that carries the card's hook token also sends `X-Kitshn-Site` (the sending Site) and `X-Kitshn-Envelope` (`kitshn` or `raw`, the kind of the body it carries, fixed when the call was made). A call queued before kitshn kept that kind goes as `raw`, also when replayed. `site.deliveries` lists the queue, and `site.replay` sends a delivered or failed call again.
 
 #### Check a submission after a lost reply
 
@@ -542,4 +544,6 @@ The preview uses the same routes, CSRF checks, rate limits and data rules as the
 
 For an inbound webhook with `secretStore`, set its key in `.env.local` or pass `--env KEY=VALUE`. A webhook with `auth: "wire"` uses the test Member.
 
-Test Access login and logout, outgoing hooks, Turnstile, op buttons, Asks and Web Push on the edge. After local checks pass, these routes return `501 unsupported`. The preview warns about crons at startup and skips them.
+For a synchronous hook targeting a sibling Worker or socket-based Compose app, `kitshn try --app board` also starts the referenced backend locally. Review its build and runtime commands first. Compose requires Docker. The [calculator example](../../examples/active-sites/worker-calculator/README.md) includes both the page and receiver. The route check alone does not exercise the hook.
+
+Test Access login and logout, literal card and external hooks, queued delivery, Turnstile, op buttons, Asks and Web Push on the edge. After local checks pass, these routes return `501 unsupported`. The preview warns about crons at startup and skips them.

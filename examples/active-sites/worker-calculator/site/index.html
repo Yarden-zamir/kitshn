@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Batch total · Kitshn</title>
+    <link rel="stylesheet" href="./style.css">
+  </head>
+  <body>
+    <main>
+      <header><strong>Kitshn</strong><span>Worker calculator</span></header>
+      <h1>Batch total</h1>
+      <p>Add up the quantities in a shipment.</p>
+      <form>
+        <label for="items">Quantities</label>
+        <input id="items" value="12, 8, 16" maxlength="500" aria-describedby="hint">
+        <small id="hint">Separate up to 50 whole numbers with commas. Each can be 0 to 1,000.</small>
+        <button disabled>Calculate total</button>
+        <output for="items" aria-live="polite">Connecting to the Site…</output>
+      </form>
+    </main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

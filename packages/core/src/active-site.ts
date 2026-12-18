@@ -118,6 +118,16 @@ export const HOOK_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const MAX_HOOKS = 32;
 /** `X-Kitshn-Hop`: how many hooks a call already passed. kitshn refuses a call at `MAX_HOPS`, so hooks cannot loop. */
 export const HOP_HEADER = "x-kitshn-hop";
+/**
+ * K-414: on a call that carries a card's hook token, the Worker names the sending Site and its body kind (`kitshn` or
+ * `raw`). A visitor sets neither, so a receiver can refuse raw bodies and tell the Sites that share its token apart.
+ */
+export const HOOK_SITE_HEADER = "x-kitshn-site";
+export const HOOK_ENVELOPE_HEADER = "x-kitshn-envelope";
+/** What a hook sends: the `kitshn` envelope, or a body that the caller chose (`raw`). */
+export type HookEnvelope = "kitshn" | "raw";
+export const envelopeOf = (envelope: "kitshn" | "raw" | undefined): HookEnvelope =>
+  envelope === "raw" ? "raw" : "kitshn";
 export const MAX_HOPS = 3;
 export const DEFAULT_HOOK_BODY_BYTES = 262_144;
 export const MAX_HOOK_BODY_BYTES = 1_048_576;
@@ -138,7 +148,7 @@ export const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile
 export const MAX_HOOK_PATH_CHARS = 1024;
 
 const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
-const HookMethod = Schema.Literals(["POST", "PUT", "PATCH"]);
+export const HookMethod = Schema.Literals(["POST", "PUT", "PATCH"]);
 export type HookMethod = typeof HookMethod.Type;
 
 /** A secret of a card. kitshn reads the value at delivery time, so the config never holds it. */
@@ -158,7 +168,7 @@ export function hookPathProblem(path: string): string | null {
   return null;
 }
 
-const HookPath = Schema.String.check(
+export const HookPath = Schema.String.check(
   Schema.makeFilter((path: string) => hookPathProblem(path) ?? undefined, { expected: "a hook path" }),
 );
 
@@ -215,7 +225,7 @@ export const HookConfigSchema = Schema.Struct({
 export type HookConfig = typeof HookConfigSchema.Type;
 
 // A key schema with a pattern would drop a bad name silently, so a filter refuses the whole record instead.
-const HookNames = Schema.makeFilter(
+export const HookNames = Schema.makeFilter(
   (hooks: Readonly<Record<string, unknown>>) =>
     Object.keys(hooks).every((name) => HOOK_NAME_PATTERN.test(name)) ||
     "A hook name is a lowercase slug (a-z, 0-9, _ and -, at most 64 characters).",
@@ -947,6 +957,7 @@ export interface CronFire {
   readonly hook: string;
   readonly delivery: "sync" | "queue";
   readonly body: string;
+  readonly envelope: HookEnvelope;
   readonly maxAttempts: number;
 }
 
@@ -1279,6 +1290,8 @@ export interface HookEnqueue {
   readonly siteId: string;
   readonly hook: string;
   readonly body: string;
+  /** The kind of `body` (`x-kitshn-envelope`), fixed when the call is made, never read again from the hook config. */
+  readonly envelope: HookEnvelope;
   readonly hop: number;
   readonly maxAttempts: number;
   readonly targetCard: string | null;
@@ -1322,6 +1335,8 @@ export type HookResolution =
 
 /** The result of one attempt. `body` is the start of the answer, as text. */
 export interface DeliveryOutcome {
+  /** The upstream reply exceeded the text limit or ended before the body was complete. */
+  readonly truncated?: true;
   readonly ok: boolean;
   /** Retrying may help: a network error, a timeout, 408, 425, 429 or a 5xx. */
   readonly retryable: boolean;

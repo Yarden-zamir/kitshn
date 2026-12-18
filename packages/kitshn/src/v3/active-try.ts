@@ -21,6 +21,7 @@ import {
   secretsEqual,
   uploadsPrefix,
   type ActiveConfig,
+  type HookDispatch,
   type ActiveSiteBackend,
   type LiveViewer,
 } from "@kitshn/core/active-site";
@@ -37,6 +38,7 @@ const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosnif
 
 export interface ActiveTryOptions {
   readonly fallback?: Uint8Array;
+  readonly localHooks?: ReadonlyMap<string, HookDispatch>;
   readonly config: ActiveConfig;
   readonly cardId: string;
   readonly dataDir: string;
@@ -120,7 +122,7 @@ function localBucket(folder: string, cardId: string): UploadBucket {
 }
 
 const unavailable =
-  "kitshn try has no Access, hook delivery, op buttons, Asks or Web Push. Test these on place-edge.";
+  "kitshn try supports only local sibling sync hooks. Test Access, other hooks, op buttons, Asks and Web Push on place-edge.";
 
 export class ActiveTrySite extends DiskSiteBackend {
   readonly data: SiteData;
@@ -154,6 +156,7 @@ export class ActiveTrySite extends DiskSiteBackend {
       backend: () => this,
       bucket: localBucket(resolve(options.dataDir, "uploads"), options.cardId),
       unavailable,
+      ...(options.localHooks ? { localHooks: options.localHooks } : {}),
       inboundSecretMatches: async (name, token) => {
         const auth = options.config.inbound?.[name]?.auth;
         if (auth === undefined || auth === "wire") return false;
