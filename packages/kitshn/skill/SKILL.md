@@ -707,6 +707,7 @@ export default defineApp(
 </script>
 ```
 
+- Hooks run at the edge. Choose a target the edge can reach over HTTPS. A LAN-only card cannot receive a Site hook. If the target switches to LAN-only, delivery stops, including queued attempts.
 - `laptop-agent` is a card on your laptop, such as a `local-port` card or a Compose app, that takes `POST /todo`. kitshn calls it with its own Access service token, `kitshn hook laptop-agent`. A Worker, Compose or native `service` target gets the client ID of that token as `KITSHN_HOOK_CLIENT_ID`, so it can tell a hook call from other callers (see [know who opens your app](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/app-identity.md#know-that-a-call-came-from-your-sites-hook)).
 - The target gets the `kitshn` envelope: `{ actor, cardId, hook, at, payload }`. Set `envelope: "raw"` to send the payload alone.
 - A `queue` hook retries after 10 s, 20 s, 40 s and so on, at most every hour, up to `maxAttempts` (default 10). While the machine is offline, a call waits without spending attempts, for at most 7 days.

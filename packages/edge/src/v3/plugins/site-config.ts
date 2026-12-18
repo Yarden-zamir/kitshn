@@ -1,4 +1,11 @@
-import { cardTarget, secretReadOp, type CardId, type Graph, type MemberId } from "@kitshn/core";
+import {
+  cardTarget,
+  secretReadOp,
+  workloadIngress,
+  type CardId,
+  type Graph,
+  type MemberId,
+} from "@kitshn/core";
 import {
   grantUses,
   grantReadsSecret,
@@ -37,6 +44,12 @@ export function configureNeeds(input: { readonly cardId: CardId; readonly active
   return needs;
 }
 
+function checkHookIngress(graph: Graph, name: string, id: string) {
+  const card = graph.cards.get(id as CardId);
+  if (card && workloadIngress(graph, card) === "lan")
+    throw new PluginError("invalid", `Hook ${name} cannot reach LAN-only card ${id} from the edge.`);
+}
+
 /**
  * Before an Ask for `site.configure`: refuse the grants that unattended hooks borrow from the configurer and that no
  * approval can lend, because a hook delivers later with no one to ask. It checks nothing else, so a caller who would
@@ -60,6 +73,7 @@ export function refuseBorrowedHookGrants(
         "refused",
         `Hook ${name} needs use for site.hook on ${target} without an Ask or passkey.`,
       );
+    if (target !== null) checkHookIngress(graph, name, target);
     for (const ref of hookStores(hook))
       if (graph.cards.has(ref.storeId as CardId) && !grantReadsSecret(graph, memberId, ref, now))
         throw new PluginError(
@@ -152,6 +166,7 @@ export function siteGrants(config: { readonly cards: CardReader; readonly graph:
             "refused",
             `Hook ${name} needs use for site.hook on ${hook.target.cardId} without an Ask or passkey.`,
           );
+        checkHookIngress(graph, name, hook.target.cardId);
       }
       for (const ref of hookStores(hook)) {
         if (!graph.cards.has(ref.storeId as CardId))
