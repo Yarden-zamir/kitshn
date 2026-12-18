@@ -321,6 +321,16 @@ export function rowShapeProblem(shape: RowShape, data: JsonObject): string | nul
   return null;
 }
 
+export const MAX_COMPOUND_INDEXES = 4;
+const CompoundIndexSchema = Schema.Struct({
+  where: Schema.Array(Field).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(3),
+    Schema.makeFilter((fields) => new Set(fields).size === fields.length || "Use distinct filter fields."),
+  ),
+  sort: Schema.Literals(["createdAt", "updatedAt"]),
+});
+export type SiteIndex = typeof CompoundIndexSchema.Type & { collection: string };
 export const CollectionConfigSchema = Schema.Struct({
   shape: Schema.optionalKey(RowShapeSchema),
   rules: Schema.optionalKey(
@@ -330,6 +340,10 @@ export const CollectionConfigSchema = Schema.Struct({
       update: Schema.optionalKey(RowRule),
       delete: Schema.optionalKey(RowRule),
     }),
+  ),
+  /** Equality fields followed by the time and row id in the page order. */
+  compoundIndexes: Schema.optionalKey(
+    Schema.Array(CompoundIndexSchema).check(Schema.isMaxLength(MAX_COMPOUND_INDEXES)),
   ),
   /** JSON fields that get a SQLite expression index, for `where` filters and `data.<field>` sorts. */
   indexes: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(MAX_INDEXES))),
@@ -583,6 +597,11 @@ export const INBOUND_ROUTE = "in/";
 export const ASK_ROUTE = "ask/";
 export const NOTIFY_PATH = "notify";
 export const SDK_PATH = "sdk.js";
+/** Expose the navigation's own release even if a deploy wins before the first SDK fetch. */
+export function releaseHeaders(headers: Headers, revision: string) {
+  headers.set("x-kitshn-release", revision);
+  if (/^[a-zA-Z0-9_-]+$/.test(revision)) headers.append("server-timing", `kitshn;desc="${revision}"`);
+}
 export const MAX_OP_BUTTONS = 32;
 export const MAX_INBOUND = 16;
 export const MAX_CRONS = 16;
@@ -780,7 +799,24 @@ export function notifyMessage(
 }
 
 /** What the kernel answers for an op button call. A refusal keeps the code and message of the op. */
+export interface ButtonProgress {
+  status:
+    | "saved"
+    | "checking"
+    | "pending"
+    | "approved"
+    | "denied"
+    | "expired"
+    | "started"
+    | "completed"
+    | "failed"
+    | "unknown";
+  askId?: string;
+  approved?: boolean;
+  url?: string;
+}
 export type SiteOpAnswer =
+  | { readonly status: "progress"; readonly progress: ButtonProgress }
   | { readonly status: "ok"; readonly data: unknown }
   /** `url` is the Approval page on the kitshn admin host. */
   | { readonly status: "ask"; readonly askId: string; readonly url: string }
@@ -986,6 +1022,11 @@ export const ActiveConfigSchema = Schema.Struct({
   collections: Schema.optionalKey(
     Schema.Record(Schema.String, CollectionConfigSchema).check(
       SlugNames("collection"),
+      Schema.makeFilter(
+        (collections: Readonly<Record<string, CollectionConfig>>) =>
+          Object.values(collections).reduce((n, c) => n + (c.compoundIndexes?.length ?? 0), 0) <=
+            MAX_COMPOUND_INDEXES || "Use at most four compound indexes per Site.",
+      ),
       Schema.isMaxProperties(MAX_COLLECTIONS),
     ),
   ),
@@ -1023,6 +1064,11 @@ export const ActiveConfigSchema = Schema.Struct({
   ),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
+export function siteIndexes(active: ActiveConfig): SiteIndex[] {
+  return Object.entries(active.collections ?? {}).flatMap(([collection, config]) =>
+    (config.compoundIndexes ?? []).map((index) => ({ ...index, collection })),
+  );
+}
 
 /** Only send declared shapes across a storage boundary. A Site config can contain unrelated secrets. */
 export function rowShapes(active: ActiveConfig): Record<string, RowShape> {
@@ -1266,7 +1312,11 @@ export function takeTurnstile(header: string | null, payload: Json): { token: st
   return { token: header ?? (typeof field === "string" ? field : null), payload: rest };
 }
 
-export type DeliveryStatus = "queued" | "retrying" | "delivered" | "failed";
+export type DeliveryStatus = "queued" | "retrying" | "delivered" | "completed" | "failed";
+export type DeliveryProgress = Pick<
+  HookDelivery,
+  "id" | "hook" | "status" | "attempts" | "lastStatus" | "updatedAt"
+>;
 
 /** One queued call, as `site.deliveries` lists it. It never holds a URL or a token: those are read at each attempt. */
 export interface HookDelivery {
@@ -1287,6 +1337,7 @@ export interface HookDelivery {
 
 /** A new queued call. `body` is the JSON that each attempt sends. */
 export interface HookEnqueue {
+  readonly request?: SiteRequest & { payload: Json };
   readonly siteId: string;
   readonly hook: string;
   readonly body: string;
@@ -1335,6 +1386,7 @@ export type HookResolution =
 
 /** The result of one attempt. `body` is the start of the answer, as text. */
 export interface DeliveryOutcome {
+  readonly completed?: true;
   /** The upstream reply exceeded the text limit or ended before the body was complete. */
   readonly truncated?: true;
   readonly ok: boolean;
@@ -1534,6 +1586,7 @@ export interface RowListQuery {
   /** `readScope`: `own` lists only the rows of `caller.principalId`. */
   readonly scope: "all" | "own";
   readonly principalId: string | null;
+  readonly compoundIndexes?: CollectionConfig["compoundIndexes"];
   /** The fields with a declared index, which the backend makes before it reads. */
   readonly indexes: readonly string[];
 }
@@ -1568,6 +1621,18 @@ export type RowChange =
   | { readonly kind: "patch"; readonly id: string; readonly patch: Json }
   | { readonly kind: "delete"; readonly id: string };
 
+export type SiteReceipt =
+  | { kind: "row"; collection: string; action: "create" | "patch" | "delete"; id: string }
+  | { kind: "key"; key: string; personal: boolean }
+  | { kind: "queued"; hook: string; deliveryId: string; final?: DeliveryProgress }
+  | { kind: "upload"; id: string }
+  | { kind: "op" };
+export interface SiteRequest {
+  scope: ReceiptScope;
+  id: string;
+  /** The rate-limit visitor whose share of receipts a commit spends: a principal, or a guest address. */
+  quota?: string;
+}
 export interface ReceiptScope {
   collection: string;
   site: string;
@@ -1576,9 +1641,7 @@ export interface ReceiptScope {
 }
 export interface RowWrite {
   readonly shape?: RowShape;
-  readonly request?: {
-    scope: ReceiptScope;
-    id: string;
+  readonly request?: SiteRequest & {
     limit?: { buckets: readonly { key: string; max: number }[]; windowSec: number };
   };
   readonly collection: string;
@@ -1593,7 +1656,11 @@ export type RowWriteResult =
   | { readonly ok: true; readonly row: SiteRow | null; readonly replayId?: string }
   | { readonly ok: false; readonly reason: "conflict"; readonly current: SiteRow | null }
   | { readonly ok: false; readonly reason: "refused" | "missing" | "exists" }
-  | { readonly ok: false; readonly reason: "too-large" | "invalid" | "full"; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly reason: "too-large" | "invalid" | "full" | "recovery-limit";
+      readonly message: string;
+    };
 
 /** The JSON object of a row, or a problem: a row is a JSON object of at most `MAX_VALUE_BYTES`. */
 export function rowData(
@@ -1629,9 +1696,11 @@ export interface SiteUpload {
   readonly createdAt: number;
 }
 
+export type UploadCommit = SiteUpload | "count" | "quota" | "invalid" | "removed";
+export type UploadStage = "full" | "busy" | "invalid" | "ready" | "replay" | "recovery-limit";
 export type UploadDeleteResult =
   | { readonly ok: true; readonly upload: SiteUpload }
-  | { readonly ok: false; readonly reason: "refused" | "missing" };
+  | { readonly ok: false; readonly reason: "refused" | "missing" | "attached" | "full" };
 
 /** The R2 key of an upload: `files/<cardId>/_uploads/<id>/<name>`. */
 export const uploadKey = (cardId: string, id: string, filename: string) =>
@@ -1843,7 +1912,7 @@ export type LiveMessage =
       readonly anonymous: number;
     }
   | {
-      /** A queued hook call changed. Every viewer gets it, without who sent it or its error text. */
+      /** A queued hook call changed. Only its sender and control see it. */
       readonly type: "hook";
       readonly delivery: Pick<
         HookDelivery,
@@ -1871,6 +1940,22 @@ export const receives = (viewer: Omit<LiveViewer, "level">, scope: string) =>
  * implements the same calls. The caller has checked access already: a backend trusts every call it gets.
  */
 export interface ActiveSiteBackend {
+  receipt(scope: ReceiptScope, id: string): Promise<SiteReceipt | null>;
+  stageUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): Promise<UploadStage>;
+  finishUpload(
+    request: SiteRequest,
+    upload: SiteUpload,
+    digest: string,
+    maxBytes: number,
+  ): Promise<UploadCommit>;
+  retireUploads(removed: string[]): Promise<string[]>;
+  /**
+   * End a staged attempt whose transfer failed. `absent` frees its slot and bytes at once and is only for a body the
+   * route refused, which no bucket stores. Otherwise the attempt waits for a confirmed bucket delete.
+   */
+  abandonUpload(object: string, absent: boolean): Promise<void>;
+  attachment(id: string): Promise<"attached" | "unattached" | "removed">;
+  bindOp(request: SiteRequest, intent: string): Promise<boolean | "recovery-limit">;
   issueRequest(scope: ReceiptScope): Promise<{ id: string; expires: number }>;
   createdRow(scope: ReceiptScope, id: string, collection: string): Promise<string | null>;
   read(scope: string, key: string): Promise<KvEntry | null>;
@@ -1887,7 +1972,8 @@ export interface ActiveSiteBackend {
     windowSec: number,
   ): Promise<boolean>;
   /** Stores a queued call and tries it at once; null when the queue is full. */
-  enqueue(call: HookEnqueue): Promise<HookDelivery | null>;
+  enqueue(call: HookEnqueue): Promise<DeliveryProgress | "invalid" | "recovery-limit" | null>;
+  delivery(id: string): Promise<HookDelivery | null>;
   /** The newest queued calls first. */
   deliveries(filter: {
     readonly hook?: string;
@@ -1895,7 +1981,7 @@ export interface ActiveSiteBackend {
     readonly limit: number;
   }): Promise<readonly HookDelivery[]>;
   /**
-   * Queues a delivered or failed call again with fresh attempts; null when no such call or it is still pending,
+   * Queues a delivered, completed or failed call again with fresh attempts; null when no such call or it is still pending,
    * `full` when the queue holds its maximum.
    */
   replay(id: string): Promise<HookDelivery | null | "full">;
@@ -1909,7 +1995,7 @@ export interface ActiveSiteBackend {
     params: Readonly<Record<string, SqlParam>>,
   ): Promise<QueryResult | { readonly problem: string }>;
   /** Records an upload; returns `"count"` or `"quota"` when the site hits its count or byte cap. */
-  recordUpload(upload: SiteUpload, maxTotalBytes?: number): Promise<"ok" | "count" | "quota">;
+  recordUpload(upload: SiteUpload, maxTotalBytes?: number, quota?: string): Promise<"ok" | "count" | "quota">;
   getUpload(id: string): Promise<SiteUpload | null>;
   /** Checks the rule against the stored upload and removes its row; the caller deletes the R2 object. */
   deleteUpload(id: string, rule: RowRule, caller: RuleCaller): Promise<UploadDeleteResult>;

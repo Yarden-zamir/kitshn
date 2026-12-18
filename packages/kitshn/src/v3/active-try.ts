@@ -17,7 +17,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { CliError } from "../cli-error.ts";
 import {
   ACTIVE_PREFIX,
+  releaseHeaders,
   hasActiveFeatures,
+  siteIndexes,
   secretsEqual,
   uploadsPrefix,
   type ActiveConfig,
@@ -152,6 +154,7 @@ export class ActiveTrySite extends DiskSiteBackend {
       },
       () => [...this.sockets],
     );
+    if (!this.data.syncIndexes(siteIndexes(options.config))) options.log("Site compound indexes unavailable");
     this.runtime = {
       login: { unavailable },
       backend: () => this,
@@ -302,10 +305,26 @@ async function send(res: ServerResponse, response: Response) {
 }
 
 /** Passes a request to wrangler. While wrangler starts, the connection closes, so the route check of try waits. */
-function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL, fallback?: Uint8Array) {
+function proxy(
+  req: IncomingMessage,
+  res: ServerResponse,
+  upstream: URL,
+  fallback?: Uint8Array,
+  release?: string,
+) {
   const out = httpRequest(
     { host: upstream.hostname, port: upstream.port, method: req.method, path: req.url, headers: req.headers },
     (answer) => {
+      if (release) {
+        const headers = new Headers();
+        // The preview owns its release, even when the upstream also serves a Site.
+        delete answer.headers["x-kitshn-release"];
+        releaseHeaders(headers, release);
+        const timing = answer.headers["server-timing"];
+        if (timing) headers.append("server-timing", String(timing));
+        delete answer.headers["server-timing"];
+        headers.forEach((value, key) => res.setHeader(key, value));
+      }
       if (
         fallback &&
         answer.statusCode === 404 &&
@@ -406,10 +425,12 @@ export async function startActiveTry(
   mkdirSync(options.dataDir, { recursive: true });
   const db = new sqlite.DatabaseSync(join(options.dataDir, "site.sqlite"));
   const site = new ActiveTrySite(options, db, visit);
+  const release = crypto.randomUUID();
   const upstream = new URL(options.upstream);
   const server: Server = createServer((req, res) => {
     const origin = `http://${req.headers.host ?? "127.0.0.1"}`;
-    if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX)) return proxy(req, res, upstream, options.fallback);
+    if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX))
+      return proxy(req, res, upstream, options.fallback, release);
     site
       .route(webRequest(req, origin))
       .then((response) => send(res, response))

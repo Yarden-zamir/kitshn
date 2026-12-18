@@ -21,8 +21,23 @@ function fixture(autoOpen = true) {
   const send = vi.fn(async (): Promise<unknown> => ({ status: "delivered", body: "private" }));
   let listener: (event: Change) => void;
   const close = vi.fn();
+  const update = vi.fn(async () => {});
+  const stop = vi.fn();
+  const submitPatch = vi.fn(async () => ({ status: "committed", id: "note" }));
   const sdk = async () =>
     ({
+      watchRelease(offer: (next: unknown) => void, preserve: () => boolean) {
+        offer({
+          from: "one",
+          to: "two",
+          update: async () => {
+            if (preserve()) await update();
+          },
+        });
+        return { stop, check: async () => {} };
+      },
+      prepare: async (action: string, name: string) => ({ action, name, id: "saved", expires: 100 }),
+      collection: () => ({ submitPatch }),
       onEvent(callback: (event: Change) => void) {
         listener = callback;
         if (autoOpen) queueMicrotask(() => callback({ type: "connected" }));
@@ -50,6 +65,9 @@ function fixture(autoOpen = true) {
     site,
     visitor,
     send,
+    submitPatch,
+    stop,
+    update,
     hooks,
     requests,
     close,
@@ -683,3 +701,98 @@ it("keeps the connect check alive when the reader that started it leaves", async
   stop();
   client.clear();
 });
+
+it("recovers a lost reply, refreshes on submission and clears private status on identity change", async () => {
+  const { site, hooks, requests, submitPatch, switchUser } = fixture();
+  const handle = await site.prepare("patch", "notes");
+  const { result } = renderHook(() => ({
+    read: hooks.useStatus(handle),
+    write: hooks.useSubmitPatch("notes"),
+  }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]?.path).toBe("/_kitshn/recovery/check");
+  await act(async () => requests[0]!.answer({ status: "unknown" }));
+  submitPatch.mockRejectedValueOnce(new Error("lost reply"));
+  await act(async () => {
+    await expect(
+      result.current.write.mutate({ handle, patch: { title: "first" }, id: "note", ifRevision: "rev" }),
+    ).rejects.toThrow("lost reply");
+  });
+  expect(submitPatch).toHaveBeenCalledWith("note", { title: "first" }, handle, { ifRevision: "rev" });
+  await act(async () => requests[1]!.answer({ status: "committed", id: "note" }));
+  expect(result.current.read.data).toEqual({ status: "committed", id: "note" });
+  switchUser();
+  await act(async () => {
+    await site.me();
+  });
+  expect(result.current.read.data).toBeUndefined();
+});
+
+it("tracks the selected delivery in TanStack and cancels superseded status reads", async () => {
+  const { site, requests, emit } = fixture();
+  const api = createQueries(site);
+  const client = new QueryClient();
+  const stop = api.connect(client);
+  const opts = api.deliveryStatus("one");
+  const unsubscribe = new QueryObserver(client, opts).subscribe(() => {});
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]?.path).toBe("/_kitshn/delivery/one");
+  emit({ type: "hook", delivery: { id: "two" } });
+  expect(requests[0]!.signal.aborted).toBe(false);
+  emit({ type: "hook", delivery: { id: "one" } });
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[0]!.signal.aborted).toBe(true);
+  requests[1]!.answer({ status: "completed" });
+  await waitFor(() => expect(client.getQueryData(opts.queryKey)?.status).toBe("completed"));
+  expect(api.submitOp("restart").retry).toBe(false);
+  unsubscribe();
+  stop();
+  client.clear();
+});
+
+it("keeps a release prompt through renders and stops watching on unmount", async () => {
+  const { hooks, stop, update } = fixture();
+  const view = renderHook((safe: boolean) => hooks.useRelease(() => safe), { initialProps: false });
+  await waitFor(() => expect(view.result.current.offer?.to).toBe("two"));
+  await view.result.current.offer!.update();
+  expect(update).not.toHaveBeenCalled();
+  view.rerender(true);
+  await view.result.current.offer!.update();
+  expect(update).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+// Compile the same client and adapter calls an app makes with its generated declarations.
+export async function typedRecovery() {
+  const site = createSite<{
+    collections: { notes: { title: string }; tasks: { title: string } };
+    queries: {};
+    keys: never;
+    hooks: { send: string; ping: string };
+    queuedHooks: "send";
+    ops: { restart: { delay: number } };
+  }>();
+  const api = createQueries(site);
+  const h = await site.prepare("patch", "notes");
+  const p = await site.status(h);
+  if (p.status === "committed") p.id satisfies string;
+  // @ts-expect-error A patch must keep its original revision.
+  await site.collection("notes").submitPatch("row", {}, h, {});
+  // @ts-expect-error A receipt belongs to one collection.
+  await site.collection("tasks").submitPatch("row", {}, h, { ifRevision: "revision" });
+  // @ts-expect-error Only queue hooks have recoverable deliveries.
+  await site.prepare("hook", "ping");
+  // @ts-expect-error TanStack also excludes synchronous hooks.
+  api.submitHook("ping");
+  // @ts-expect-error An op cannot reuse a patch handle.
+  await site.submitOp("restart", { delay: 1 }, h);
+  const queued = await site.prepare("hook", "send");
+  (await site.submitHook("send", "hello", queued)).saved satisfies true;
+  const op = await site.prepare("op", "restart");
+  const result = await site.submitOp("restart", { delay: 1 }, op);
+  if (result.status === "pending") result.url satisfies string;
+  const upload = await site.prepare("upload");
+  const saved = await site.status(upload);
+  if (saved.status === "committed") saved.attachment satisfies "attached" | "unattached";
+}

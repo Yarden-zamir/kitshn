@@ -88,7 +88,7 @@ const Entry = Schema.Struct({
   updatedBy: Schema.NullOr(Schema.String),
 });
 
-const DeliveryStatus = Schema.Literals(["queued", "retrying", "delivered", "failed"]);
+const DeliveryStatus = Schema.Literals(["queued", "retrying", "delivered", "completed", "failed"]);
 const Delivery = Schema.Struct({
   id: Schema.String,
   hook: Schema.String,
@@ -193,7 +193,12 @@ export function sitePlugin(config: SiteConfig): Plugin {
     if (collections === undefined || !Object.hasOwn(collections, name))
       throw new PluginError("not-found", `The site ${cardId} has no collection ${name} (site.configure).`);
     const collection = collections[name]!;
-    return { rules: rulesOf(collection), indexes: collection.indexes ?? [], shape: collection.shape };
+    return {
+      rules: rulesOf(collection),
+      compoundIndexes: collection.compoundIndexes,
+      indexes: collection.indexes ?? [],
+      shape: collection.shape,
+    };
   }
 
   /**
@@ -313,7 +318,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       replay: callOp({
         description:
-          "Queue a delivered or failed hook call of an Active Site again with fresh attempts; it goes at once. Open pages see it live.",
+          "Retry a delivered, completed or failed Active Site hook immediately with fresh attempts. The caller and Site control see live updates.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           deliveryId: Schema.String.check(Schema.isMaxLength(64)),
@@ -329,7 +334,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           if (delivery === null)
             throw new PluginError(
               "not-found",
-              `${input.cardId} has no delivered or failed hook call ${input.deliveryId}.`,
+              `${input.cardId} has no delivered, completed or failed hook call ${input.deliveryId}.`,
             );
           return delivery;
         },
@@ -361,7 +366,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("view"),
         read: "rule",
         async run(context, input) {
-          const { rules, indexes } = collectionOf(input.cardId, input.collection);
+          const { rules, indexes, compoundIndexes } = collectionOf(input.cardId, input.collection);
           const caller = ruleCaller(context, input.cardId, "view");
           const scope = readScope(rules.read, caller);
           if (scope === "none")
@@ -381,6 +386,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             scope,
             principalId: caller.principalId,
             indexes,
+            compoundIndexes,
           });
           if ("problem" in page) throw new PluginError("invalid", page.problem);
           return { ...page, rows: [...page.rows] as SiteRow[] };
@@ -459,6 +465,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             case "rate-limited":
               throw new PluginError("invalid", "Collection create limit reached.");
             case "full":
+            case "recovery-limit":
             case "too-large":
             case "invalid":
               throw new PluginError("invalid", result.message);

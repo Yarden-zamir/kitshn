@@ -4,6 +4,7 @@ import {
   checkSite,
   checkTable,
   checkDiskQuotas,
+  checkCompoundIndexes,
 } from "../../../edge/test/site-conformance.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -47,6 +48,7 @@ beforeAll(async () => {
   upstream = createServer((req, res) => {
     if (req.url?.startsWith("/missing") || req.url?.startsWith("//")) res.statusCode = 404;
     if (req.url === "/offline") res.statusCode = 503;
+    res.setHeader("server-timing", "db;dur=10");
     res.end("<h1>static</h1>");
   });
   await new Promise<void>((done) => upstream.listen(0, "127.0.0.1", done));
@@ -125,6 +127,18 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(await sdk.text()).toBe(SDK_SOURCE);
   });
 
+  it("advertises only actions preview can recover", async () => {
+    expect(await (await call("GET", "me")).json()).toMatchObject({
+      recovery: { actions: ["row.create", "patch", "delete", "upload"] },
+    });
+    for (const action of [
+      { action: "hook", name: "agent" },
+      { action: "op", name: "restart" },
+    ]) {
+      for (const path of ["prepare", "check"])
+        expect((await call("POST", "recovery/" + path, action)).status).toBe(501);
+    }
+  });
   it("keeps the state document and KV keys with versions, merge patches and If-Match", async () => {
     expect(await (await call("GET", "state")).json()).toMatchObject({ value: null, version: 0 });
     const csrf = await fetch(`${base}/_kitshn/state`, { method: "PUT", body: "{}" });
@@ -185,6 +199,29 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(answer.truncated).toBe(false);
     expect(answer.rows.map((row: { id: string }) => row.id).sort()).toEqual(["t0", "t1"]);
     expect((await call("POST", "query/mine", { params: { other: 1 } })).status).toBe(400);
+  });
+
+  it("recovers an upload after a lost reply and guards cleanup against a saved reference", async () => {
+    const handle = (await (
+      await call("POST", "recovery/prepare", { action: "upload", name: "" })
+    ).json()) as { id: string };
+    const send = () =>
+      fetch(`${base}/_kitshn/recovery/upload`, {
+        method: "POST",
+        headers: { origin: base, "x-kitshn-requested": "1", "x-kitshn-request-id": handle.id },
+        body: "contents",
+      });
+    expect((await send()).status).toBe(201);
+    const status = async () => (await call("POST", "recovery/check", handle)).json();
+    const { upload } = (await status()) as { upload: { id: string; url: string } };
+    expect(await (await send()).json()).toEqual(upload);
+    expect((await call("POST", "data/todos?id=attachment", { photo: upload.url })).ok).toBe(true);
+    expect(await status()).toMatchObject({ attachment: "attached" });
+    const cleanup = () => call("DELETE", "recovery/cleanup/" + upload.id);
+    expect((await cleanup()).status).toBe(409);
+    expect((await call("DELETE", "data/todos/attachment")).ok).toBe(true);
+    expect((await cleanup()).status).toBe(204);
+    expect(await status()).toEqual({ status: "removed", id: upload.id });
   });
 
   it("stores uploads and serves them under a sandbox CSP, within maxBytes", async () => {
@@ -320,6 +357,89 @@ describe("local test identities", () => {
       const preview = await startActiveTry({ ...options("use"), dataDir: join(dataDir, "quota") });
       return { data: preview.site.data, writeRow: preview.site.writeRow, close: preview.close };
     });
+  });
+
+  it("returns the same pages with and without a compound index across value types", async () => {
+    const preview = await startActiveTry({ ...options("use"), dataDir: join(dataDir, "index-properties") });
+    try {
+      checkCompoundIndexes(preview.site.data);
+    } finally {
+      await preview.close();
+    }
+  });
+
+  it("keeps edit receipts across a preview restart while changing release and indexes", async () => {
+    const opts = {
+      ...options("use"),
+      dataDir: join(dataDir, "restart"),
+      config: { collections: { notes: {} } },
+    };
+    const first = await startActiveTry({
+      ...opts,
+      config: {
+        collections: { notes: { compoundIndexes: [{ where: ["priority", "status"], sort: "createdAt" }] } },
+      },
+    });
+    const origin = "http://127.0.0.1:" + first.port;
+    const release = async () => {
+      const reply = await fetch(origin, { method: "HEAD", headers: { connection: "close" } });
+      const id = reply.headers.get("x-kitshn-release");
+      expect(id).toBeTruthy();
+      const timing = reply.headers.get("server-timing")?.split(", ");
+      expect(timing?.[0]).toBe(`kitshn;desc="${id}"`);
+      expect(timing?.at(-1)).toBe("db;dur=10");
+      const page = await fetch(origin, { headers: { connection: "close" } });
+      expect(page.headers.get("x-kitshn-release")).toBe(id);
+      expect(page.headers.get("server-timing")).toBe(reply.headers.get("server-timing"));
+      await page.text();
+      return id;
+    };
+    const indexes = (server: ActiveTryServer) =>
+      server.site.data.sql.all(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'",
+      );
+    const send = async (path: string, body: unknown, method = "POST", headers = {}) => {
+      const response = await fetch(origin + "/_kitshn/" + path, {
+        method,
+        body: JSON.stringify(body),
+        headers: {
+          origin,
+          "content-type": "application/json",
+          "x-kitshn-requested": "1",
+          connection: "close",
+          ...headers,
+        },
+      });
+      expect(response.ok).toBe(true);
+      return (await response.json()) as Record<string, unknown>;
+    };
+    let preview: ActiveTryServer | undefined = first;
+    try {
+      const before = await release();
+      expect(indexes(first)).toHaveLength(1);
+      const row = await send("data/notes?id=task", { status: "open" });
+      const handle = await send("recovery/prepare", { action: "patch", name: "notes" });
+      const patch = () =>
+        send("recovery/edit/notes/task", { status: "closed" }, "PATCH", {
+          "x-kitshn-request-id": handle["id"],
+          "if-match": JSON.stringify(row["revision"]),
+        });
+      await patch();
+      await first.close();
+      preview = undefined;
+      preview = await startActiveTry({ ...opts, port: first.port });
+      expect(await release()).not.toBe(before);
+      expect(indexes(preview)).toHaveLength(0);
+      const receipt = { status: "committed", id: "task" };
+      expect(await send("recovery/check", handle)).toEqual(receipt);
+      expect(await patch()).toEqual(receipt);
+      expect(preview.site.data.getRow("notes", "task")).toMatchObject({
+        version: 2,
+        data: { status: "closed" },
+      });
+    } finally {
+      await preview?.close();
+    }
   });
 
   it("declines anonymous recovery before issuing a handle on plain HTTP", async () => {

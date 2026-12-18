@@ -216,6 +216,7 @@ export interface Caller {
   readonly plugin: PluginCaller | null;
   /** An op button of an Active Site (`/_kitshn/op/<name>`): the call may reach only this card (`siteButtonRefusal`). */
   readonly siteButton?: SiteButtonScope;
+  readonly siteAction?: { action: import("./site-actions.ts").SiteAction; approval: string | null };
   /**
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
@@ -1252,6 +1253,29 @@ export function gate(
   const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
+    if (caller.siteAction?.approval) {
+      // A longer approval installs a Wire. The graph already authorizes this call outright.
+      // Consume only its original Ask so two handles sharing it cannot both continue.
+      const approval = unusedApproval(
+        storage.sql,
+        { caller: caller.memberId, op: call.op, argsHash: call.hash },
+        now,
+      );
+      if (
+        !approval ||
+        approval.id !== caller.siteAction.approval ||
+        !decodeSpec(approval.spec).answer?.grants?.length
+      )
+        throw new OpFailure("refused", "The button approval changed.");
+      const { action } = caller.siteAction;
+      storage.transactionSync(() => {
+        markUsed(storage.sql, approval.id as AskId, now);
+        action.started(approval.id);
+      });
+      // Dispatch must still require the Wire if the graph changes before a Job starts.
+      return { kind: "run", approval: null };
+    }
+    caller.siteAction?.action.started();
     return { kind: "run", approval: null };
   }
   call.beforeAsk?.();
@@ -1270,8 +1294,12 @@ export function gate(
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
   if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire)) {
     command?.requireExactAsk(approval.id);
+    if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
+      throw new OpFailure("refused", "The button approval changed.");
+    caller.siteAction?.action.started(approval.id);
     return { kind: "run", approval };
   }
+  if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval is no longer valid.");
   if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
   if (anonymous && retry) {
     const pending = store.findPendingAsk(
@@ -1600,6 +1628,7 @@ async function withJob(
   };
   const save = (next: store.Job) => {
     store.putJob(storage.sql, next);
+    if (next.state === "running") caller.siteAction?.action.trackJob(next.id);
     const { id: jobId, state, cardId, kind, progress } = next;
     const line = typeof progress === "string" ? progress : null;
     publish([
@@ -1883,7 +1912,10 @@ export function createAsk(
       },
       now,
     );
-    if (result.kind !== "capped") ask.onAsk?.(result.ask.id);
+    if (result.kind !== "capped") {
+      ask.onAsk?.(result.ask.id);
+      caller.siteAction?.action.asked(result.ask.id);
+    }
     const recovery = result.kind !== "capped" && command?.associate(result.ask.id);
     return { created: result, recovery };
   });
@@ -2567,6 +2599,7 @@ async function answer(
     try {
       const originalReview = reviewKey(graph, ask, spec, now, recorded);
       const proof = {
+        askId,
         argsHash: spec.runHash ?? ask.argsHash,
         recheck(current: Graph) {
           if (
@@ -2600,12 +2633,7 @@ async function answer(
       if (isJsonObject(value) && value.kind === "started" && typeof value.jobId === "string") {
         const job = `Job ${value.jobId} started. Check Jobs for the outcome.`;
         storage.transactionSync(() => {
-          sql.exec(
-            "UPDATE asks SET spec=json_set(spec, '$.job', ?, '$.jobId', ?) WHERE id=?",
-            job,
-            value.jobId,
-            askId,
-          );
+          sql.exec("UPDATE asks SET spec=json_set(spec, '$.job', ?) WHERE id=?", job, askId);
           command?.confirmApprovedJob(job);
         });
         return { result: { ok: true, data: { ...data, job } }, events };

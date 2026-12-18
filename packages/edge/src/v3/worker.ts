@@ -57,11 +57,13 @@ import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
   ACTIVE_PREFIX,
+  releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
   uploadsPrefix,
   type CronSchedule,
   type ShapeChange,
+  type SiteIndex,
 } from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
@@ -502,6 +504,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return sites.getByName(cardId).checkShapes(shapes);
   }
 
+  protected override async syncEdgeIndexes(cardId: CardId, indexes: readonly SiteIndex[]) {
+    const sites = this.env.SITE_DO;
+    return sites ? sites.getByName(cardId).syncIndexes(indexes) : false;
+  }
   protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {
     const sites = this.env.SITE_DO;
     if (sites !== undefined) await sites.getByName(cardId).syncCrons(cardId, crons);
@@ -666,7 +672,7 @@ async function fromBucket(
   const tags = condition?.split(",").map((value) => value.trim().replace(/^W\//, "")) ?? [];
   const single = tags.length === 1 && /^"[a-f0-9-]+"$/.test(tags[0]!) ? tags[0]!.slice(1, -1) : null;
   const revisionHeaders = (headers: Headers) => {
-    if (answer.revision) headers.set("x-kitshn-release", answer.revision);
+    if (answer.revision) releaseHeaders(headers, answer.revision);
     if (answer.fallbackKey) headers.set("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
   };
   for (const key of keys) {
@@ -735,6 +741,7 @@ export async function serveHost(
   request: Request,
   env: V3Env,
   stub: DurableObjectStub<ProductionKitshnV3>,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   const url = new URL(request.url);
   const library = env.KITSHN_ZONE
@@ -761,19 +768,21 @@ export async function serveHost(
       const sites = env.SITE_DO;
       return routeActiveSite(request, site, {
         login: viewer,
+        ...(ctx ? { waitUntil: (work: Promise<unknown>) => ctx.waitUntil(work) } : {}),
         backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
         bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
         // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the kernel methods are the contract.
-        runOp: (button, given) =>
-          (stub as unknown as Pick<ProductionKitshnV3, "siteOp">).siteOp(
-            site.cardId,
-            button,
-            // K-1723: kernel ops under a passkey Wire need a fresh 10-minute `/op/passkey/*` login, never the 24h site cookie (K-415).
-            { leafId: site.caller.leafId, passkey: false },
-            given,
-          ),
+        runOp: (button, given, action) => {
+          const kernel = stub as unknown as Pick<ProductionKitshnV3, "siteOp" | "siteOpWithReceipt">;
+          // K-1723: a Site cookie never replaces a fresh `/op/passkey/*` login.
+          const caller = { leafId: site.caller.leafId, passkey: false };
+          return action
+            ? kernel.siteOpWithReceipt(site.cardId, button, caller, given, action)
+            : kernel.siteOp(site.cardId, button, caller, given);
+        },
+        opProgress: (button, id) => stub.siteOpProgress(site.cardId, button, site.caller.leafId, id),
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
         inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
         notify: (message) => stub.siteNotify(site.cardId, message),
@@ -1120,7 +1129,7 @@ export async function githubWebhook(
 }
 
 export default {
-  async fetch(request: Request, env: V3Env): Promise<Response> {
+  async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
       return new Response(null, { status: 404, headers: MCP_RESPONSE_HEADERS });
@@ -1128,7 +1137,7 @@ export default {
     if (verify === undefined) verifiers.set(env, (verify = v3Verifier(env)));
     const stub = env.KITSHN.getByName("kitshn");
     if (!isLocalhost(request) && !adminHosts(env).includes(url.hostname))
-      return serveHost(request, env, stub);
+      return serveHost(request, env, stub, ctx);
     // K-625: the Windows join script, below the public Access path `/join`, so the bootstrap needs no new application.
     if (url.pathname === "/join/windows.ps1" && request.method === "GET")
       return serveAssets(new Request(new URL("/join.ps1", url.origin)), env.ASSETS);

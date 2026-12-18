@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import {
   affected,
   SiteError,
+  recoveryMutations,
+  type Handle,
+  type Action,
+  type QueuedHook,
+  type Preserve,
+  type ReleaseOffer,
+  type ReleaseWatch,
   type Site,
   type SiteContract,
   type Read,
@@ -44,6 +51,7 @@ interface Store {
 }
 
 export function createHooks<C extends SiteContract>(site: Site<C>) {
+  const send = recoveryMutations(site);
   const stores = new Map<string, Store>();
   let stop: (() => void) | undefined;
   let presence: Presence | undefined;
@@ -162,7 +170,50 @@ export function createHooks<C extends SiteContract>(site: Site<C>) {
     }
     return { ...state, mutate };
   }
+  function useRelease(preserve: Preserve) {
+    const current = useRef(preserve);
+    useEffect(() => {
+      current.current = preserve;
+    }, [preserve]);
+    const [offer, setOffer] = useState<ReleaseOffer>();
+    const [error, setError] = useState<unknown>();
+    const watch = useRef<ReleaseWatch | undefined>(undefined);
+    useEffect(() => {
+      let stopped = false;
+      void site
+        .watchRelease(
+          (next) => {
+            if (!stopped) setOffer(next);
+          },
+          () => current.current(),
+        )
+        .then(
+          (next) => {
+            if (stopped) next.stop();
+            else watch.current = next;
+          },
+          (reason) => {
+            if (!stopped) setError(reason);
+          },
+        );
+      return () => {
+        stopped = true;
+        watch.current?.stop();
+        watch.current = undefined;
+      };
+    }, []);
+    return { offer, error, check: () => watch.current?.check() };
+  }
   return {
+    useRelease,
+    useStatus: <A extends Action>(handle: Handle<A>) => useRead(site.reads.status(handle)),
+    useDeliveryStatus: (id: string) => useRead(site.reads.deliveryStatus(id)),
+    useSubmitPatch: <N extends Name<C["collections"]>>(name: N) => useMutation(send.patch(name)),
+    useSubmitDelete: <N extends Name<C["collections"]>>(name: N) => useMutation(send.delete(name)),
+    useSubmitUpload: () => useMutation(send.upload),
+    useCleanupUpload: () => useMutation(site.cleanupUpload),
+    useSubmitHook: <N extends QueuedHook<C>>(name: N) => useMutation(send.hook(name)),
+    useSubmitOp: <N extends Name<C["ops"]>>(name: N) => useMutation(send.op(name)),
     useMe: () => useRead(site.reads.me),
     useCollection: <N extends Name<C["collections"]>>(name: N, options?: List<C["collections"][N]>) =>
       useRead(site.reads.list(name, options)),

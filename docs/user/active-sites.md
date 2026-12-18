@@ -128,13 +128,21 @@ function Notes() {
 
 Use `{ live: false }` in `createSite` when the recipe omits live updates. The client reads from its own origin and loads `/_kitshn/sdk.js` there for writes and live events. The dynamic import targets Vite and needs no external module rule. With another bundler, check that it leaves the SDK URL for the browser to resolve at runtime. The Site checks every request against Wires, even when a button is visible.
 
-The typed client omits `upload`, `deleteUpload`, `notify` and the recovery helpers. For those calls, load the [plain browser SDK](#the-client-_kitshnsdkjs) from the Site host.
+Use `site.submitUpload()` and `site.cleanupUpload()` for recoverable uploads. Load the [plain browser SDK](#the-client-_kitshnsdkjs) for `upload`, `deleteUpload`, `notify`, debounced autosave and recoverable row creation.
 
 - Reads return `data`, `loading`, `error` and `refresh()`. Pass `page.data.cursor` to the next `useCollection` call through component state. A null cursor ends the list. Use `useRow(name, id)` for one row.
 - Use `useKv(key, "me")` for personal values, `useKv(key)` for shared keys, `useSiteState()` for the shared document and `usePresence()` for live visitors.
 - `useQuery(name, params)` checks declared parameters. Omit `:me` and pass `{}` for a query with no client parameters. Give computed columns simple SQL aliases for typed names. SQLite values can be strings, numbers or null. Collection shapes type reads and writes. Collections without shapes accept JSON objects.
 - `useHook(name)` and `useOp(name)` return a mutation with `mutate(input)`. Hooks take JSON. Op inputs expose the keys the browser can set. Recipe inbound targets suggest known KV keys. Other keys remain valid.
 - Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. A mutation rejects on error. Check uncertain outcomes before repeating a write.
+
+### Recover a mutation in React
+
+Prepare and save the handle before the first submission, as in [the recovery examples](#recover-an-edit-upload-queued-call-or-button-press). For a patch, call `const edit = useSubmitPatch("notes")` during render. In the event handler, prepare and save `await site.prepare("patch", "notes")` and call `edit.mutate({ id, patch, handle, ifRevision })`. Mount `useStatus(handle)` with the saved handle on return. It refreshes after submission, including a lost reply. Use `refresh()` to check an Ask again. Use `useDeliveryStatus(id)` to follow a queued delivery by ID.
+
+`useSubmitDelete(name)` takes `{ id, handle, ifRevision }`, `useSubmitUpload()` takes `{ file, handle, filename? }` and `useCleanupUpload()` takes an upload ID. Use `useSubmitHook(name)` with `{ payload, handle, headers? }` or `useSubmitOp(name)` with `{ input, handle }`. Generated `queuedHooks` limits recoverable calls to queue hooks. `KitshnSites["board"]["compoundIndexes"]["notes"]` describes the declared filter fields and sort keys.
+
+`useRelease(preserve)` returns `offer`, `error` and `check()`. Show a button for `offer.update()` when `offer` is present. The hook stops watching on unmount. [Confirm the draft is safe](#offer-an-update-to-a-stale-tab) in `preserve`.
 
 ## TanStack Query
 
@@ -155,6 +163,8 @@ function useNotes() {
 ```
 
 Call `disconnect()` when disposing of that client. Query factories also cover `me`, `row`, `kv`, `state` and `query`. Use `api.hook(name)` and `api.op(name)` with `useMutation`. Live events invalidate matching reads. Each adapter uses a fresh key namespace so a restored cache cannot supply another visitor's results during startup. Account changes reset Site queries and remove Site mutations from the cache. Keep the `["kitshn", "site"]` key prefix out of persistence and use a principal key for forms that hold mutation results.
+
+Pass `api.status(handle)` or `api.deliveryStatus(id)` to `useQuery`. The `submitPatch`, `submitDelete`, `submitUpload`, `cleanupUpload`, `submitHook` and `submitOp` mutation factories take the same names and mutation arguments as their React hooks. Automatic mutation retries are off. Save handles separately from the query cache. Use `site.watchRelease(offer, preserve)` for updates and call `stop()` on the returned watcher after awaiting it.
 
 ## The client: `/_kitshn/sdk.js`
 
@@ -203,6 +213,27 @@ await draft.delete({ ifRevision: entry.revision });
 - `flush()` sends pending changes now. A full value replaces pending patches in its window and can absorb later patches with the same condition. Separate merge patches run in order so that removing and recreating an object drops its old fields. When patches share a condition, each subsequent request checks the revision returned by the previous write. A concurrent change stops the sequence. Earlier successful writes remain committed. A different condition during the same window is refused. Wait for the first save before editing its result.
 - Call `cancel()` on unmount. It returns the number of unsent requests removed and rejects their promises with `AbortError`. Leaving the page or calling the SDK login or logout methods also cancels pending work. A request already sent can still commit.
 - A debounced key’s `delete()` cancels unsent changes, waits for an in-flight save and checks the revision before deleting. A lost save reply blocks deletion. Keep your draft, check the saved value through a new handle and resolve any uncertainty before retrying. Use a new handle after deletion or failure.
+
+#### Offer an update to a stale tab
+
+Install the watcher when the page opens. It compares the document’s release with a fresh `X-Kitshn-Release` on load, window focus, unhandled rejections and failed script or stylesheet loads. Focus on an element and failed images never probe. Focus and unhandled rejections probe at most once every 30 s. A failed script or stylesheet, Vite’s `vite:preloadError` and a page restored from the back-forward cache always probe. Call `watch.check()` after a caught lazy import failure. It always probes, also when you pass it as an event handler. A connection error alone cannot prove the release changed.
+
+```js
+const button = document.querySelector("#update");
+const watch = kitshn.watchRelease(({ update }) => {
+  button.hidden = false;
+  button.textContent = "Save and update";
+  button.onclick = async () => {
+    try {
+      await update();
+    } catch {
+      button.textContent = "Keep this tab open. Check unsaved changes.";
+    }
+  };
+}, () => !document.querySelector("[data-unsaved]"));
+```
+
+Mark work outside debounced state and KV with `data-unsaved` until saved. The SDK offers the update and waits for a click in this example. It flushes debounced editors first. The second callback must confirm with `true` that other work is safe. A failed save, a new edit during the flush or a missing confirmation prevents reload. Use `watch.stop()` on unmount. In `kitshn try`, a new preview process has a new release ID.
 
 ## Five kinds of Active Site
 
@@ -302,7 +333,7 @@ export default defineApp(
         const ask = Object.assign(document.createElement("button"), { textContent: "Ask the agent" });
         ask.onclick = async () => {
           const call = await kitshn.hook("agent", { id: row.id, title: row.data.title });
-          call.onStatus((delivery) => (ask.textContent = delivery.status)); // queued, retrying, delivered, failed
+          call.onStatus((delivery) => (ask.textContent = delivery.status)); // queued, retrying, delivered, completed, failed
         };
         item.append(done, ask);
         return item;
@@ -323,7 +354,7 @@ export default defineApp(
 - `laptop-agent` is a card on your laptop, such as a `local-port` card or a Compose app, that takes `POST /todo`. kitshn calls it with its own Access service token, `kitshn hook laptop-agent`. A Worker, Compose or native `service` target gets the client ID of that token as `KITSHN_HOOK_CLIENT_ID`, so it can tell a hook call from other callers (see [know who opens your app](app-identity.md#know-that-a-call-came-from-your-sites-hook)).
 - The target gets the `kitshn` envelope: `{ actor, cardId, hook, at, payload }`. Set `envelope: "raw"` to send the payload alone.
 - A `queue` hook retries after 10 s, 20 s, 40 s and so on, at most every hour, up to `maxAttempts` (default 10). While the machine is offline, a call waits without spending attempts, for at most 7 days.
-- Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. A call that carries the card's hook token also sends `X-Kitshn-Site` (the sending Site) and `X-Kitshn-Envelope` (`kitshn` or `raw`, the kind of the body it carries, fixed when the call was made). A call queued before kitshn kept that kind goes as `raw`, also when replayed. `site.deliveries` lists the queue, and `site.replay` sends a delivered or failed call again.
+- Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. A call that carries the card's hook token also sends `X-Kitshn-Site` (the sending Site) and `X-Kitshn-Envelope` (`kitshn` or `raw`, the kind of the body it carries, fixed when the call was made). A call queued before kitshn kept that kind goes as `raw`, also when replayed. `site.deliveries` lists the queue, and `site.replay` sends a delivered, completed or failed call again.
 
 #### Check a submission after a lost reply
 
@@ -369,7 +400,47 @@ async function checkSubmission() {
 
 A committed result confirms creation and includes the original row ID. The row may have changed or been deleted since then. An identical retry with the same handle returns that ID without creating another row or submission event. Changed input is refused. An unknown result cannot establish whether the write landed. If the result is unknown and you still have the original data, call `submitTask(originalData, true)` to reuse the handle. After expiry or loss of the original data, verify the outcome with the recipient. Once resolved, clear the handle with `sessionStorage.removeItem(pending)` before starting another submission.
 
-The handle belongs to one Site, origin, collection and signed-in leaf. Anonymous submissions require HTTPS and the same browser’s secure HttpOnly cookie. On a plain HTTP LAN or anonymous local preview, use ordinary `add()` if recovery is optional. Check `(await kitshn.me()).recovery` before offering recovery. Preparation, status and submission each allow 30 calls per visitor per collection per minute. Replays count toward the submission limit and leave the collection’s create quota unchanged. Current create permission is required. Handles expire seven days after issuance. A Site retains at most 20,000 receipts, and a full Site refuses new recoverable writes. Ordinary `add()` remains available without recovery.
+The handle belongs to one Site, origin, collection and signed-in leaf. Anonymous submissions require HTTPS and the same browser’s secure HttpOnly cookie. On a plain HTTP LAN or anonymous local preview, use ordinary `add()` if recovery is optional. Check `(await kitshn.me()).recovery` before offering recovery. Preparation, status and submission each allow 30 calls per visitor per collection per minute. Edits, deletions, uploads, queued hooks and buttons each have their own submission limit of the same size, per action and name. All visitors together get 10 times that, 300 calls a minute per route and name. A visitor is a signed-in principal, or for guests an IPv4 address or IPv6 /64. Replays count toward the submission limit and leave the collection’s create quota unchanged. Current create permission is required. Handles expire seven days after issuance. A Site retains at most 20,000 receipts, and a full Site refuses new recoverable writes. One visitor holds at most 1,000 of them. A visitor at that share gets 429 `recovery-limit` for new recoverable actions until its receipts expire. Other visitors are unaffected only while the Site holds fewer than 20,000 receipts. A sender with many addresses, such as several IPv6 /64s, can still fill the Site-wide cap. Each committed action writes two more rows for this share, and pruning an expired receipt writes two or three. Ordinary `add()` remains available without recovery.
+
+#### Recover an edit, upload, queued call or button press
+
+Save the handle before sending. Give each independent action a separate slot, scoped to the account. Keep sensitive inputs out of browser storage. Read the saved handle on return and check `await kitshn.status(handle)` before offering a retry.
+
+```js
+const slot = "tasks.edit." + (await kitshn.me()).leafId;
+const saved = localStorage.getItem(slot);
+if (saved) {
+  const handle = JSON.parse(saved);
+  console.log(await kitshn.status(handle));
+} else {
+  const row = await todos.get("buy-milk");
+  const handle = await kitshn.prepare("patch", "todos");
+  localStorage.setItem(slot, JSON.stringify(handle));
+  await todos.submitPatch(row.id, { done: true }, handle, { ifRevision: row.revision });
+}
+```
+
+| Prepare with `kitshn.prepare(...)` | Send with the same handle | What to check |
+| --- | --- | --- |
+| `"patch", "todos"` | `todos.submitPatch(id, patch, handle, { ifRevision })` | `committed` confirms the original edit. Read again for current data. |
+| `"delete", "todos"` | `todos.submitDelete(id, handle, { ifRevision })` | `committed` still identifies that deletion if the ID was reused. |
+| `"upload"` | `kitshn.submitUpload(file, handle)` | `committed` includes `upload` and `attachment`. An identical retry returns the original file. |
+| `"hook", "agent"` | `kitshn.submitHook("agent", payload, handle)` | `saved: true` confirms the queue accepted one delivery. |
+| `"op", "restart"` | `kitshn.submitOp("restart", input, handle)` | `pending` includes the Ask URL. Only `approved` asks you to submit the same handle and input to continue. |
+
+Use the original row revision on every retry. A fresh revision could apply the intent to a different row. Changed input is refused. Clear the slot after resolving the outcome. The same seven-day lifetime, receipt cap and caller binding apply as for creates. `unknown` gives no proof either way. Never switch to an ordinary write or a new handle to recover a lost reply. Older servers reject recovery routes.
+
+**Uploads.** Save the returned ID or URL in row data. `attachment` is `attached` if a stored row ID matches or its JSON contains the upload ID, including nested URLs. Otherwise it is `unattached`. Use `kitshn.cleanupUpload(upload.id)` only after resolving outstanding row submissions. Cleanup checks all collections again in the deletion transaction. Both cleanup and ordinary deletion return 409 while any row references the file. Remove references first. A removed file stays `removed` on the original handle. Interrupted transfers and pending file removals share 32 slots. Transfers use at most 24, so file removals always keep 8. One visitor stages at most 4 transfers at a time and gets 429 `busy` beyond that. A visitor is a signed-in principal, or for a guest the client address (one IPv6 /64). Guests whose requests carry no client address, such as on a machine Site reached without Cloudflare, or behind one IPv4 NAT, share one allowance. Six visitors who stall their transfers can fill all 24 transfer slots for up to an hour: recoverable uploads then get 409 `full`, while file removals and ordinary uploads keep working. A file awaiting removal counts toward the byte limit until storage confirms deletion. An unfinished transfer counts toward its own visitor’s uploads at its declared size, and toward everyone else’s once it commits. Concurrent uploads from different visitors can each start within the limit, and the commit checks the limit again: a transfer that loses that race gets 409 `quota` after sending its body. kitshn did not store that file, so check the handle and retry the same handle once there is room. Until those losing files are deleted, which happens in the same request, the bucket can briefly hold up to 24 unfinished files beyond the limit. A body shorter or longer than its `Content-Length` frees its slot at once, so the retry fits. After a storage error the file may still exist, so its slot and bytes stay held until a delete succeeds, usually within the same request. A transfer that ended without any reply holds its slot for up to an hour. When such a transfer blocks a retry with the same handle, the retry fences it and removes its file, and the earlier transfer can no longer commit. Later uploads and cleanups retry removal in batches of four. Keys, external links and encoded IDs do not count as row references. Checking references reads every row of the Site, up to 320,000 rows. A status check reuses its answer until the Site changes, so repeated polls of a quiet Site read almost nothing. Each cleanup or deletion always reads every row again.
+
+**Queued hooks.** The current status is `queued`, `retrying`, `delivered`, `completed` or `failed`. A successful response confirms delivery. To confirm completion, the receiver must finish the work and echo the exact delivery ID as `X-Kitshn-Completed` on a successful response other than 202. Deduplicate by delivery ID even after a restart. Status omits the response body. The sender and Site control can also use `kitshn.deliveryStatus(deliveryId)` while the delivery log retains the call. Guests need the original handle and cookie. Live delivery events go to the signed-in sender and control.
+
+**Op buttons.** `saved` records the request. `checking` means the kernel claimed it. An Ask can be `pending`, `denied`, `expired` or `approved`. Approval alone does not confirm dispatch. `started` indicates an operation started. Check again for `completed` or `failed`. Detached Jobs that start on approval report their own outcome. Lost confirmation can leave the last observed step or `unknown`. Check the target before starting a new action. Only the original signed-in caller can recover the button outcome. Queues and buttons require the edge because it owns delivery alarms, Asks and Jobs.
+
+Known limits of button recovery:
+
+- If the kernel stops after it claims a press and before it records an Ask or a start, the handle stays at `checking` until it expires. Treat a `checking` that lasts like `unknown`. Check the target before you press again with a new handle.
+- The R2 state export leaves out button receipts (`command_receipts`). After a restore from that export, an earlier handle reads `saved`, and submitting it again can run the op a second time. Check the target first.
+- When `site.configure` itself waits for an Ask and the approver grants a longer approval, which installs a Wire, the configuration fails at its final recheck with “Site authority changed during validation”. Run `site.configure` again. The new Wire now authorizes it without an Ask.
 
 #### Page through open tasks
 
@@ -389,6 +460,12 @@ The page and total use the same read and the same row permissions. A filtered or
 
 Keep the same reader, filters and sort while paging. Each page sees current data. Refresh from the first page after changes to the sort order. A cursor from an older release using offsets, a replaced dataset or a moved or deleted boundary for a mutable sort returns a restart instruction. Discard the old pages and request the first page again without a cursor.
 
+#### Index a filtered list
+
+Add `compoundIndexes: [{ where: ["status", "priority"], sort: "createdAt" }]` to the collection recipe. Use `list({ where: { status: "open", priority: 1 }, sort: "createdAt", dir: "desc" })`. The index supports both directions. Each index covers one collection, one to three distinct equality fields and either `createdAt` or `updatedAt`. A Site may declare up to four. Each text key keeps its first 64 characters, at most 256 bytes. The query still compares full values, including empty strings. Installing an index writes one index entry per row of its collection. In the worst case that is about 10,001 row writes for a full collection of 10,000 rows, and about 40,000 for four indexes. The Durable Objects free plan allows 100,000 rows written per day, so install indexes on large collections one at a time or on a quiet day. Each later row write also updates every index of its collection.
+
+Kitshn applies indexes after approved configuration changes, when a machine opens or updates its Site database and when local preview starts. If installation fails, the same query still works and can scan more rows. A local Worker measured 1,001 writes to index 1,000 rows. With one index, a subsequent insert used five writes instead of four in Site storage, excluding the submission event.
+
 ### 3. Private ops dashboard with op buttons
 
 A button restarts a Compose app. kitshn runs the op as the person who pressed it, under their own Wires, so an Ask or a passkey applies as anywhere else. Wires: your team with `use` on `ops`.
@@ -407,32 +484,57 @@ export default defineApp(
 
 ```html
 <!doctype html>
-<button id="restart">Restart the app service</button>
-<a id="approve" hidden>Approve the restart</a>
+<button id="restart" disabled>Restart the app service</button>
+<button id="check">Check status</button>
+<a id="approve" hidden>Review the Ask</a>
+<output></output>
 <script type="module">
   import kitshn from "/_kitshn/sdk.js";
 
-  document.querySelector("#restart").onclick = async () => {
-    const input = { service: "app" };
-    const result = await kitshn.op("restart", input);
-    if (result.status === "ask") {
-      const link = document.querySelector("#approve");
-      Object.assign(link, { href: result.url, hidden: false });
-      // After an approval, send the same op with the same input again: it runs once.
-      if ((await result.wait()) === "approved") await kitshn.op("restart", input);
+  const me = await kitshn.me();
+  const slot = `restart:app:${me.leafId}`;
+  const button = document.querySelector("#restart");
+  const link = document.querySelector("#approve");
+  const output = document.querySelector("output");
+  const read = () => JSON.parse(localStorage.getItem(slot));
+  async function refresh() {
+    const handle = read();
+    const result = handle && await kitshn.status(handle);
+    output.textContent = result?.status ?? "Ready";
+    link.hidden = result?.status !== "pending";
+    if (!link.hidden) link.href = result.url;
+    button.disabled = !me.signedIn || (handle && result.status !== "approved");
+    button.textContent = result?.status === "approved" ? "Continue approved restart" : "Restart the app service";
+  }
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await navigator.locks.request(slot, async () => {
+        let handle = read();
+        if (!handle) {
+          handle = await kitshn.prepare("op", "restart");
+          localStorage.setItem(slot, JSON.stringify(handle));
+        } else if ((await kitshn.status(handle)).status !== "approved") return;
+        await kitshn.submitOp("restart", { service: "app" }, handle);
+      });
+    } finally {
+      await refresh();
     }
   };
+  document.querySelector("#check").onclick = refresh;
+  await refresh();
 </script>
 ```
 
 - `compose.restart` needs `control` on `web`. The deploy identity (the Member who configures the button) must hold `compose.restart` outright on `web` with no Ask and no passkey. For an approval on each press by teammates, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
-- An Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
+- This example keeps one restart per signed-in account. The browser lock serializes presses across tabs. After confirming the result, clear the slot with `localStorage.removeItem(slot)` before offering a new restart. Keep the handle while the outcome is uncertain.
+- For the ordinary `kitshn.op` helper, an Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
 - An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export` and `site.sql`. The caller must be signed in.
 
 ### 4. Media gallery or drop box
 
-Signed-in Members upload photos. Each person deletes their own; `control` deletes any. Wires: `everyone` with `view`, your family with `use`.
+Signed-in Members upload photos. Once no row references a photo, its author or a Member with `control` can delete it. Wires: `everyone` with `view`, your family with `use`.
 
 ```ts
 import { defineApp, site } from "kitshn";
@@ -551,6 +653,13 @@ kitshn.kv("status").subscribe(({ value }) => {
 - A cron is a 5-field schedule in UTC. Each run calls its hook with `{ cron, scheduledAt, payload }`.
 - `notify` reaches only the Members in `recipients`, by Member id. A page names only the title, the body and a path of the site.
 
+## Breaking changes
+
+Two changes with recoverable actions protect visitors’ data and files. Sites written for earlier releases may need to change.
+
+- **Guests no longer follow queued hook calls live.** Live `hook` events go only to the signed-in sender and to Site control. `GET /_kitshn/delivery/<id>` (`kitshn.deliveryStatus(id)`) answers 404 to a guest, as it does for any delivery the caller did not send. On a public Site, `kitshn.hook(...).onStatus(...)` no longer fires for a guest. To show progress to guests, prepare a handle with `kitshn.prepare("hook", name)`, send with `kitshn.submitHook(name, payload, handle)` and poll `kitshn.status(handle)`. It answers with the delivery’s status in the same browser, which holds the recovery cookie. Signed-in senders can keep using `onStatus`.
+- **A referenced file cannot be deleted.** `DELETE /_kitshn/uploads/<id>` (`kitshn.deleteUpload(id)`) answers 409 `attached` while any row’s ID or JSON contains the upload ID. Remove or replace the reference in the row first, then delete the file.
+
 ## Security and access notes
 
 - Every write sends `X-Kitshn-Requested: 1` from a page of the same origin. The SDK does it. No route sends CORS headers, so no other site reads an answer.
@@ -568,7 +677,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 | --- | --- |
 | Keys | 500 per scope (shared, and each person); a key name has at most 128 characters and no `/` |
 | Value or row | 256 KiB of JSON |
-| Collections | 32 per site, 10,000 rows each, 8 indexes each |
+| Collections | 32 per site, 10,000 rows each, 8 single-field indexes each and 4 compound indexes per Site |
 | List | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly |
 | Queries | 32 per site, 500 rows per answer |
 | Uploads | 10,000 files; `maxBytes` and `maxTotalBytes` above |

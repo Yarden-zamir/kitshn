@@ -28,6 +28,8 @@ import {
   SLUG_PATTERN,
   MAX_COLLECTIONS,
   rowShapes,
+  releaseHeaders,
+  siteIndexes,
   type ShapeChange,
 } from "@kitshn/core/active-site";
 import { siteFallback, siteNavigation, type SiteSpa } from "@kitshn/core/paths";
@@ -287,10 +289,12 @@ export function sitePlugin({
   // A preflight of a new static Site must not create an empty database or backup.
   const pendingFile = (cardId: CardId) => join(siteFolderOf(data, cardId), "pending-shapes.json");
   const pendingEmpty = (cardId: CardId) => readJson<ShapeChange | null>(pendingFile(cardId), null);
-  function settle(cardId: CardId, backend: MachineSiteBackend) {
+  function settle(cardId: CardId, backend: MachineSiteBackend, refreshIndexes = true) {
     const pending = backend.data.pendingShapes;
-    if (!pending) return;
     const latest = activeConfigOfGrants(grants, cardId);
+    if (refreshIndexes && latest && !backend.data.syncIndexes(siteIndexes(latest)))
+      log("Site compound indexes unavailable");
+    if (!pending) return;
     if (latest && pending.policyRevision !== undefined && grants.policyRevision > pending.policyRevision)
       backend.data.settleShapes(pending, rowShapes(latest), grants.policyIssuedAt);
   }
@@ -348,7 +352,7 @@ export function sitePlugin({
     const visit = await visitOf(grants, access, cardId, config, visible, keys);
     if (visit === null) return null;
     const backend = backendOf(cardId);
-    settle(cardId, backend);
+    if (backend.data.pendingShapes) settle(cardId, backend, false);
     const response = await serveActive(visible, visit, backend);
     const viewer = upgradeOf(response);
     if (viewer === undefined) return response;
@@ -394,7 +398,7 @@ export function sitePlugin({
           if (current === null || revision === null)
             return new Response("This site has no release yet.", { status: 503 });
           const response = serveSite(current, join(releasesOf(data, cardId), revision), request);
-          response.headers.set("x-kitshn-release", revision);
+          releaseHeaders(response.headers, revision);
           if (current.spa) response.headers.append("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
           return response;
         },

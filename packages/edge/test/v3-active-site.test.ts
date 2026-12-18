@@ -7,7 +7,8 @@ import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
+import { SiteAction } from "../src/v3/kernel/site-actions.ts";
+import { getCard, putCard, putMeta, putJob } from "../src/v3/db/store.ts";
 import { claimSitePurge } from "../src/v3/kernel/site-retention.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
@@ -1076,7 +1077,28 @@ describe("an Active Site hook", () => {
       );
 
     // The machine is offline: the site still takes the call, and the alarm waits without spending an attempt.
-    const first = await queue("submit");
+    const proof = (await (
+      await write(host, "/_kitshn/recovery/prepare", emails.ana, "POST", { action: "hook", name: "submit" })
+    ).json()) as { id: string };
+    const submit = (n: number) =>
+      write(
+        host,
+        "/_kitshn/recovery/hook/submit",
+        emails.ana,
+        "POST",
+        { n },
+        { "x-kitshn-request-id": proof.id },
+      );
+    const check = async (who: Who) =>
+      (await write(host, "/_kitshn/recovery/check", who, "POST", proof)).json();
+    const other = await openLive(host, emails.bob);
+    const first = String((await json(await submit(1))).body["deliveryId"]);
+    await runDurableObjectAlarm(site);
+    expect(await check(emails.ana)).toMatchObject({ saved: true, status: "queued", deliveryId: first });
+    expect(await check(emails.bob)).toEqual({ status: "unknown" });
+    expect((await visit(host, "/_kitshn/delivery/" + first, emails.bob)).status).toBe(404);
+    expect((await json(await submit(1))).body["deliveryId"]).toBe(first);
+    expect((await submit(2)).status).toBe(409);
     expect(await listed(first)).toMatchObject({ status: "queued", attempts: 0, targetPlace: "vps-1" });
     expect(String((await listed(first))["lastError"])).toContain("offline");
     expect(seen).toHaveLength(0);
@@ -1131,6 +1153,9 @@ describe("an Active Site hook", () => {
     await dueNow(first);
     await runDurableObjectAlarm(site);
     await until(() => statusOf(first).includes("delivered"), "delivered after reconnect");
+    expect(await check(emails.ana)).toMatchObject({ status: "delivered", attempts: 1 });
+    expect(other.messages.filter((m) => m["type"] === "hook")).toEqual([]);
+    other.socket.close();
     expect(seen.at(-1)?.headers.get("x-kitshn-delivery-id")).toBe(first);
     expect(seen.at(-1)?.headers.get("cf-access-client-id")).toBe(tokenOf("app-queue").clientId);
 
@@ -1188,6 +1213,49 @@ describe("an Active Site hook", () => {
     socket.close();
   });
 
+  it("keeps explicit receiver confirmation after the delivery log rotates", async () => {
+    await appCard("app-result");
+    await hookToken("app-result");
+    const { host, cardId, emails } = await board("hook-result", {
+      hooks: { submit: toApp("app-result", { delivery: "queue" }) as never },
+    });
+    const seen = targets(
+      (request) =>
+        new Response("private upstream reply", {
+          headers: { "x-kitshn-completed": request.headers.get("x-kitshn-delivery-id")! },
+        }),
+    );
+    const handle = (await (
+      await write(host, "/_kitshn/recovery/prepare", emails.ana, "POST", { action: "hook", name: "submit" })
+    ).json()) as { id: string };
+    const post = () =>
+      write(
+        host,
+        "/_kitshn/recovery/hook/submit",
+        emails.ana,
+        "POST",
+        { n: 1 },
+        { "x-kitshn-request-id": handle.id },
+      );
+    const status = async () =>
+      (await write(host, "/_kitshn/recovery/check", emails.ana, "POST", handle)).json();
+    const result = await json(await post());
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    await runDurableObjectAlarm(site);
+    const final = await status();
+    expect(final).toMatchObject({ status: "completed", deliveryId: result.body["deliveryId"] });
+    expect(JSON.stringify(final)).not.toContain("private");
+    await runInDurableObject(site, (_, state) => {
+      state.storage.sql.exec("DELETE FROM hook_deliveries");
+    });
+    expect(await status()).toEqual(final);
+    expect(await (await post()).json()).toEqual({
+      saved: true,
+      status: "completed",
+      deliveryId: result.body["deliveryId"],
+    });
+    expect(seen).toHaveLength(1);
+  });
   it("shows the delivery log to control only, never through the public op path", async () => {
     const { cardId } = await board("hook-log", {
       hooks: { submit: toApp("groceries", { delivery: "queue" }) } as never,
@@ -1584,6 +1652,72 @@ describe("an Active Site collection", () => {
     expect(restore.error?.message).toContain("data.title");
     expect((await json(await visit(host, path + "/old", emails.ana))).body).toEqual(row);
   });
+  it("installs and removes indexes when the approved configuration changes", async () => {
+    const { cardId, host, emails } = await board("index-config", { collections: { tasks: {} } });
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    const installed = () =>
+      runInDurableObject(
+        site,
+        (_, state) =>
+          state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name GLOB 'site_compound_*'").toArray()
+            .length,
+      );
+    const configure = (compoundIndexes: unknown[]) =>
+      op("site.configure", { cardId, active: { collections: { tasks: { compoundIndexes } } } });
+    expect(await installed()).toBe(0);
+    const index = { where: ["status", "priority"], sort: "createdAt" };
+    expect((await configure([index])).ok).toBe(true);
+    expect(await installed()).toBe(1);
+    expect((await configure([{ ...index, where: ["bad.field"] }])).ok).toBe(false);
+    expect(await installed()).toBe(1);
+    const data = { status: "ready", priority: 1 };
+    expect((await write(host, "/_kitshn/data/tasks", emails.ana, "POST", data)).ok).toBe(true);
+    const path = "/_kitshn/data/tasks?where=" + encodeURIComponent(JSON.stringify(data));
+    expect(await (await visit(host, path, emails.ana)).json()).toMatchObject({ rows: [{ data }] });
+    expect((await configure([])).ok).toBe(true);
+    expect(await installed()).toBe(0);
+  });
+  it("recovers edits across newer writes, deletion and recreation without exposing them to a peer", async () => {
+    const { host, emails } = await board("edit-recovery", { collections: { tasks: {} } });
+    const path = "/_kitshn/data/tasks";
+    const add = async () =>
+      (await (await write(host, path + "?id=a", emails.ana, "POST", { n: 0 })).json()) as {
+        revision: string;
+      };
+    const current = async () =>
+      (await (await visit(host, path + "/a", emails.ana)).json()) as { revision: string; version: number };
+    await add();
+    for (const action of ["patch", "delete"] as const) {
+      const handle = (await (
+        await write(host, "/_kitshn/recovery/prepare", emails.ana, "POST", { action, name: "tasks" })
+      ).json()) as { id: string };
+      const status = async (who: Who) =>
+        (await write(host, "/_kitshn/recovery/check", who, "POST", handle)).json();
+      const { revision } = await current();
+      const submit = (rev: string | null) =>
+        write(
+          host,
+          "/_kitshn/recovery/edit/tasks/a",
+          emails.ana,
+          action === "patch" ? "PATCH" : "DELETE",
+          action === "patch" ? { n: 1 } : undefined,
+          { "x-kitshn-request-id": handle.id, ...(rev ? { "if-match": rev } : {}) },
+        );
+      expect((await submit(null)).status).toBe(400);
+      expect((await submit("r" + "0".repeat(32))).status).toBe(409);
+      expect(await status(emails.ana)).toEqual({ status: "unknown" });
+      expect((await submit(revision)).ok).toBe(true);
+      if (action === "delete") await add();
+      else expect((await write(host, path + "/a", emails.ana, "PATCH", { n: 2 })).ok).toBe(true);
+      const next = await current();
+      const proof = { status: "committed", id: "a" };
+      expect(await status(emails.ana)).toEqual(proof);
+      expect(await status(emails.bob)).toEqual({ status: "unknown" });
+      expect(await (await submit(revision)).json()).toEqual(proof);
+      expect((await submit(next.revision)).status).toBe(400);
+      expect(await current()).toEqual(next);
+    }
+  });
   it("recovers a lost create reply for the issuing leaf after deletion and refuses changed intent", async () => {
     const { host, emails } = await board("recover-row", {
       collections: { tasks: { createRateLimit: { max: 1, windowSec: 60 } }, other: {} },
@@ -1649,7 +1783,7 @@ describe("an Active Site collection", () => {
       write(host, "/_kitshn/" + path, null, "POST", body, headers);
     const collection = "inbox";
     expect(await (await visit(host, "/_kitshn/me", null)).json()).toMatchObject({
-      recovery: { actions: ["row.create"] },
+      recovery: { actions: ["row.create", "patch", "delete"] },
     });
     expect((await send("recovery/init", { collection: "missing" })).status).toBe(404);
     expect((await send("recovery/status", { collection })).status).toBe(400);
@@ -2012,6 +2146,52 @@ const send = (host: string, who: Who, bytes: Uint8Array, headers: Record<string,
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 
 describe("Active Site uploads", () => {
+  it("recovers one file, protects nested row references and never revives a cleaned upload", async () => {
+    const { host, cardId, emails } = await board("upload-retry", {
+      uploads: { enabled: true },
+      collections: { photos: {} },
+    });
+    const handle = (await (
+      await write(host, "/_kitshn/recovery/prepare", emails.ana, "POST", { action: "upload", name: "" })
+    ).json()) as { id: string };
+    const status = async (who: Who) =>
+      (await write(host, "/_kitshn/recovery/check", who, "POST", handle)).json();
+    const upload = (text: string) =>
+      visit(host, "/_kitshn/recovery/upload", emails.ana, {
+        method: "POST",
+        headers: {
+          origin: "https://" + host,
+          "x-kitshn-requested": "1",
+          "x-kitshn-request-id": handle.id,
+          "content-length": String(text.length),
+        },
+        body: bytesOf(text),
+      });
+    const [one, two] = await Promise.all([upload("abc"), upload("abc")]);
+    const file = (await one.json()) as { id: string; url: string };
+    expect(file.id).toBeTruthy();
+    expect(await two.json()).toEqual(file);
+    expect(await status(emails.bob)).toEqual({ status: "unknown" });
+    expect(await status(emails.ana)).toEqual({ status: "committed", attachment: "unattached", upload: file });
+    expect(await (await upload("abc")).json()).toEqual(file);
+    expect((await upload("def")).status).toBe(409);
+    expect((await op("site.uploads_stats", { cardId })).data).toEqual({ count: 1, totalBytes: 3 });
+    const cleanup = (who: Who) => write(host, "/_kitshn/recovery/cleanup/" + file.id, who, "DELETE");
+    expect((await cleanup(emails.bob)).status).toBe(403);
+    const path = "/_kitshn/data/photos";
+    expect((await write(host, path + "?id=a", emails.ana, "POST", { files: [{ url: file.url }] })).ok).toBe(
+      true,
+    );
+    expect(await status(emails.ana)).toMatchObject({ attachment: "attached" });
+    expect((await cleanup(emails.ana)).status).toBe(409);
+    expect((await write(host, file.url, emails.ana, "DELETE")).status).toBe(409);
+    expect(await (await visit(host, file.url, emails.ana)).text()).toBe("abc");
+    expect((await write(host, path + "/a", emails.ana, "DELETE")).ok).toBe(true);
+    expect((await cleanup(emails.ana)).status).toBe(204);
+    expect(await status(emails.ana)).toEqual({ status: "removed", id: file.id });
+    expect((await upload("abc")).status).toBe(409);
+    expect((await visit(host, file.url, emails.ana)).status).toBe(404);
+  });
   it("streams files to R2 and serves them sandboxed, under the upload rules", async () => {
     const { host, cardId, emails, identity } = await board("uploads", {
       uploads: { enabled: true, maxBytes: 64 },
@@ -2485,6 +2665,28 @@ describe("an Active Site op button", () => {
         })
       ).ok,
     ).toBe(true);
+    const prepare = async () =>
+      (await (
+        await write(host, "/_kitshn/recovery/prepare", emails.bob, "POST", { action: "op", name: "status" })
+      ).json()) as { id: string };
+    let handle = await prepare();
+    const submit = (value = "amber") =>
+      write(
+        host,
+        "/_kitshn/recovery/op/status",
+        emails.bob,
+        "POST",
+        { value },
+        { "x-kitshn-request-id": handle.id },
+      );
+    const check = async (who: Who) =>
+      (await write(host, "/_kitshn/recovery/check", who, "POST", handle)).json();
+    const pending = await (await submit()).json();
+    expect(pending).toMatchObject({ status: "pending", url: expect.any(String) });
+    expect(await check(emails.bob)).toEqual(pending);
+    expect(await check(emails.ana)).toEqual({ status: "unknown" });
+    expect(await (await submit()).json()).toEqual(pending);
+    expect((await submit("blue")).status).toBe(409);
     const asked = await json(await press(host, "status", emails.bob, { value: "amber" }));
     expect(asked).toMatchObject({ status: 202, body: { status: "ask" } });
     const askId = String(asked.body["askId"]);
@@ -2507,12 +2709,117 @@ describe("an Active Site op button", () => {
       ).ok,
     ).toBe(true);
     expect(await json(await status(emails.bob))).toEqual({ status: 200, body: { status: "approved" } });
-    // The same call again runs once on the approval.
-    expect(await json(await press(host, "status", emails.bob, { value: "amber" }))).toMatchObject({
-      status: 200,
-      body: { status: "ok" },
-    });
+    expect(await check(emails.bob)).toMatchObject({ status: "approved", askId });
+    await Promise.all([submit(), submit()]);
+    const finished = { status: "completed", approved: true, askId };
+    expect(await check(emails.bob)).toEqual(finished);
+    expect(await (await submit()).json()).toEqual(finished);
+    expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 1 });
     expect(await targetKey(target, "status")).toBe("amber");
+    for (const decision of ["denied", "expired"]) {
+      handle = await prepare();
+      const { askId } = (await (await submit("blue")).json()) as { askId: string };
+      if (decision === "denied") expect((await op("ask.answer", { askId, answer: "deny" })).ok).toBe(true);
+      else
+        await runInDurableObject(kernel(), (_, state) => {
+          state.storage.sql.exec("UPDATE asks SET expires_at=1 WHERE id=?", askId);
+        });
+      const expected = { askId, status: decision };
+      expect(await check(emails.bob)).toEqual(expected);
+      expect(await (await submit("blue")).json()).toEqual(expected);
+      expect(await targetKey(target, "status")).toBe("amber");
+    }
+    // A longer approval installs a Wire. The original handle can still continue exactly once.
+    handle = await prepare();
+    const grant = (await (await submit("green")).json()) as { askId: string };
+    const original = handle;
+    handle = await prepare();
+    expect(await (await submit("green")).json()).toEqual(grant);
+    const duplicate = handle;
+    handle = original;
+    expect(
+      (
+        await op("ask.answer", {
+          askId: grant.askId,
+          answer: "approve",
+          duration: "1h",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).ok,
+    ).toBe(true);
+    expect(await check(emails.bob)).toMatchObject({ status: "approved", askId: grant.askId });
+    await Promise.all([submit("green"), submit("green")]);
+    expect(await check(emails.bob)).toEqual({ status: "completed", approved: true, askId: grant.askId });
+    handle = duplicate;
+    expect(await (await submit("green")).json()).toEqual({
+      status: "unknown",
+      approved: true,
+      askId: grant.askId,
+    });
+    expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 2 });
+  });
+
+  it("reopens an interrupted button claim and follows its Job without dispatching twice", async () => {
+    await dev("/");
+    await runInDurableObject(kernel(), (_, state) => {
+      const sql = state.storage.sql;
+      const open = () =>
+        new SiteAction(sql, "attempt", "owner" as import("@kitshn/core").MemberId, "board", "restart", null);
+      expect(open().claim()).toBeNull();
+      expect(open().claim()).toBe(false);
+      expect(open().progress()).toEqual({ status: "checking" });
+      open().started();
+      const job = {
+        id: "job",
+        placeId: null,
+        cardId: null,
+        kind: "restart",
+        caller: "owner",
+        progress: null,
+        summary: null,
+        createdAt: Date.now(),
+      } as const;
+      putJob(sql, { ...job, state: "running" });
+      open().trackJob(job.id);
+      for (const [state, status] of [
+        ["queued", "unknown"],
+        ["running", "started"],
+        ["lost", "unknown"],
+        ["failed", "failed"],
+        ["succeeded", "completed"],
+      ] as const) {
+        putJob(sql, { ...job, state });
+        expect(open().progress()).toEqual({ status });
+        expect(open().claim()).toBe(false);
+      }
+    });
+  });
+
+  it("applies and removes compound indexes on committed configuration changes", async () => {
+    const { cardId } = await board("index-changes", { collections: { notes: {} } });
+    const installed = () =>
+      runInDurableObject(v3Env.SITE_DO!.getByName(cardId), (_, state) =>
+        state.storage.sql
+          .exec("SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'")
+          .toArray(),
+      );
+    const configure = (where: string[]) =>
+      op("site.configure", {
+        cardId,
+        active: { collections: { notes: { compoundIndexes: [{ where, sort: "createdAt" }] } } },
+      });
+    expect(await installed()).toHaveLength(0);
+    expect((await configure(["status", "priority"])).ok).toBe(true);
+    const original = await installed();
+    expect(original).toHaveLength(1);
+    expect((await configure(["duplicate", "duplicate"])).ok).toBe(false);
+    expect(await installed()).toEqual(original);
+    expect((await configure(["priority"])).ok).toBe(true);
+    expect(await installed()).not.toEqual(original);
+    expect(await installed()).toHaveLength(1);
+    await made("site.configure", { cardId, active: { collections: { notes: {} } } }, "changeId");
+    expect(await installed()).toHaveLength(0);
   });
 
   it("checks op button configs: the card exists and the configurer uses it", async () => {

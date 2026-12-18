@@ -102,7 +102,18 @@ export async function deliver(
       error: "The target answered with a redirect, which kitshn does not follow.",
       body: "",
     };
-  if (response.ok) return { ok: true, retryable: false, status: response.status, error: null, ...answer };
+  if (response.ok) {
+    const id = dispatch.headers[DELIVERY_ID_HEADER];
+    const confirmed = id && response.status !== 202 && response.headers.get("x-kitshn-completed") === id;
+    return {
+      ok: true,
+      retryable: false,
+      status: response.status,
+      error: null,
+      ...answer,
+      ...(confirmed ? { completed: true } : {}),
+    };
+  }
   return {
     ok: false,
     retryable: retryableStatus(response.status) || (hasAccessToken && response.status === 403),

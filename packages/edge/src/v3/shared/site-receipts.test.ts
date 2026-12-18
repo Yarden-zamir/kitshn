@@ -2,7 +2,14 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, onTestFinished } from "vitest";
 import { RECEIPT_TTL, REQUEST_ID } from "@kitshn/core/client";
 import { SiteData, type SiteSql } from "./site-data.ts";
-import { checkRequest, commitRequest, issueRequest, PRUNE_BATCH, RECEIPT_LIMIT } from "./site-receipts.ts";
+import {
+  checkRequest,
+  commitRequest,
+  issueRequest,
+  PRUNE_BATCH,
+  RECEIPT_ACTOR_LIMIT,
+  RECEIPT_LIMIT,
+} from "./site-receipts.ts";
 
 const owner = { site: "board", origin: "https://board.example.com", actor: "leaf-a", collection: "tasks" };
 const now = 1700000000000;
@@ -98,4 +105,26 @@ it("refuses before dispatch at capacity, then prunes only a bounded batch of exp
   expect(checkRequest(sql, owner, id, now + 1, intent)).toMatchObject({ status: "new" });
   expect(sql.all("SELECT items FROM site_receipt_state")).toEqual([{ items: RECEIPT_LIMIT - PRUNE_BATCH }]);
   expect(sql.all("SELECT count(*) n FROM site_receipts")).toEqual([{ n: RECEIPT_LIMIT - PRUNE_BATCH }]);
+});
+
+it("refuses only the actor that holds its share of receipts, until its receipts expire", () => {
+  const { sql } = setup();
+  const commit = (quota: string, at = now) => {
+    const { id } = issueRequest(sql, owner, at);
+    const check = checkRequest(sql, owner, id, at, intent, quota);
+    if (check.status === "new") commitRequest(sql, id, check, { kind: "op" });
+    return check.status;
+  };
+  for (let n = 0; n < RECEIPT_ACTOR_LIMIT; n++) expect(commit("ip:one")).toBe("new");
+  expect(commit("ip:one")).toBe("limit");
+  expect(commit("ann")).toBe("new");
+  // The actor key is keyed with the Site secret, so storage never holds the address.
+  expect(JSON.stringify(sql.all("SELECT * FROM site_receipts_actors"))).not.toContain("ip:one");
+  // Pruning an expired receipt releases its actor's share.
+  const later = now + RECEIPT_TTL;
+  for (let n = 0; n < RECEIPT_ACTOR_LIMIT / PRUNE_BATCH + 1; n++) commit("ann", later);
+  expect(commit("ip:one", later)).toBe("new");
+  expect(sql.all("SELECT count(*) n FROM site_receipts_owners")).toEqual(
+    sql.all("SELECT count(*) n FROM site_receipts"),
+  );
 });

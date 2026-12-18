@@ -456,6 +456,10 @@ type SiteConfig = {
         readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
         readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
       };
+      readonly compoundIndexes?: ReadonlyArray<{
+        readonly where: ReadonlyArray<string>;
+        readonly sort: "createdAt" | "updatedAt";
+      }>;
       readonly indexes?: ReadonlyArray<string>;
       readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
       readonly maxCreateBodyBytes?: number;

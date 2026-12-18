@@ -179,8 +179,9 @@ function patched(value, patch) {
   }
   return out;
 }
-const drafts = new Set();
-const discard = () => drafts.forEach(cancel => cancel());
+const drafts = new Map();
+let edits = 0, failedSave = false;
+const discard = () => drafts.forEach((_,cancel) => cancel());
 globalThis.addEventListener?.("pagehide", discard);
 
 function autosave(path, delay, empty) {
@@ -190,7 +191,7 @@ function autosave(path, delay, empty) {
   const cancel = () => {
     clearTimeout(timer);
     epoch++;
-    drafts.delete(cancel);
+    if (!running) drafts.delete(cancel);
     const work = queue.splice(0);
     for (const job of work) job.reject(failure || new DOMException("Save canceled", "AbortError"));
     return work.length;
@@ -235,6 +236,7 @@ function autosave(path, delay, empty) {
         last = previous = await call(job.method, "autosave/" + path, job.value, opts);
         job.resolve(last);
       } catch (e) {
+        failedSave = true;
         failure = e || new Error("Save outcome unknown.");
         job.reject(e);
         cancel();
@@ -289,7 +291,8 @@ function autosave(path, delay, empty) {
       job.promise = new Promise((resolve, reject) => Object.assign(job, {resolve, reject}));
       queue.push(job);
     }
-    drafts.add(cancel);
+    edits++;
+    drafts.set(cancel,flush);
     clearTimeout(timer);
     if (method === "DELETE") flush().catch(() => {});
     else timer = setTimeout(() => flush().catch(() => {}), delay);
@@ -298,11 +301,58 @@ function autosave(path, delay, empty) {
   return { get, flush, cancel, set: (v,o) => write("PUT",v,o), patch: (v,o) => write("PATCH",v,o), delete: o => write("DELETE",undefined,o) };
 }
 
+// The app owns the update prompt and must confirm that any work outside autosave is safe.
+export function watchRelease(offer, preserve) {
+  let from = performance.getEntriesByType("navigation")[0]?.serverTiming?.find(t=>t.name==="kitshn")?.description;
+  let offered, stopped, pending;
+  const update = async () => {
+    const before = edits;
+    await Promise.all([...drafts.values()].map(flush=>flush()));
+    if (failedSave || stopped || await preserve?.() !== true || failedSave || stopped || before !== edits || drafts.size)
+      throw new Error("Keep this tab open until your work is saved.");
+    location.reload();
+  };
+  async function probe() {
+    let res;
+    try { res = await fetch(location.href,{method:"HEAD",cache:"no-store",redirect:"error"}); }
+    catch { return; }
+    const to = res.headers.get("x-kitshn-release");
+    if (stopped || !to || (!res.ok && res.status !== 404)) return;
+    from ||= to;
+    if (to !== from && to !== offered) {
+      offered = to;
+      offer({from,to,update});
+    }
+  }
+  // Element focus and failed images never prompt a probe. Failed chunks and a restored page always do.
+  let last = 0;
+  const seen = e => {
+    const own = e?.target === e?.currentTarget, chunk = /^(SCRIPT|LINK)$/.test(e?.target?.tagName);
+    if (e && (e.type == "focus" && !own || e.type == "error" && !chunk ||
+      !chunk && !e.persisted && e.type != "vite:preloadError" && Date.now() - last < 3e4)) return pending;
+    last = Date.now();
+    return pending ||= probe().finally(()=>{ pending = null; });
+  };
+  const events = ["pageshow","focus","error","unhandledrejection","vite:preloadError"];
+  // The public check ignores its argument, so it always probes even as an event handler.
+  const check = () => seen();
+  events.forEach(name=>addEventListener(name,seen,true));
+  check();
+  return {check,stop(){stopped=true; events.forEach(name=>removeEventListener(name,seen,true));}};
+}
+
 export const state = (opts) => entry("state", "state", false, opts && opts.debounceMs);
 
 export function kv(key, opts) {
   const mine = !!opts && opts.scope === "me";
   return entry((mine ? "kv/me/" : "kv/") + enc(key), key, mine, opts && opts.debounceMs);
+}
+
+export const prepare = (action, name = "") => call("POST","recovery/prepare",{action,name});
+export const status = handle => call("POST","recovery/check",handle);
+function proof(handle, action, name, opts) {
+  if (!handle?.id || handle.action !== action || handle.name !== name) throw new Error("Prepare this action first.");
+  return {...opts,headers:{...opts?.headers,"x-kitshn-request-id":handle.id}};
 }
 
 export function collection(name) {
@@ -328,6 +378,8 @@ export function collection(name) {
       if (!action || typeof action.id !== "string") throw new Error("Prepare this submission first.");
       return call("POST","recovery/create/"+enc(name)+(opts?.id ? "?id="+enc(opts.id) : ""),data,{...opts,headers:{...opts?.headers,"x-kitshn-request-id":action.id}});
     },
+    submitPatch: (id, patch, handle, opts) => call("PATCH","recovery/edit/"+enc(name)+"/"+enc(id),patch,proof(handle,"patch",name,opts)),
+    submitDelete: (id, handle, opts) => call("DELETE","recovery/edit/"+enc(name)+"/"+enc(id),undefined,proof(handle,"delete",name,opts)),
     add: (data, opts) => call("POST", path + (opts && opts.id ? "?id=" + enc(opts.id) : ""), data, opts),
     patch: (id, patch, opts) => call("PATCH", row(id), patch, opts),
     delete: (id, opts) => call("DELETE", row(id), undefined, opts),
@@ -338,24 +390,31 @@ export function collection(name) {
 
 export const query = (name, params) => call("POST", "query/" + enc(name), { params: params || {} });
 
-export function upload(file, opts) {
+export const cleanupUpload = id => call("DELETE","recovery/cleanup/"+enc(id));
+export const submitUpload = (file, handle, opts) => sendFile("recovery/upload",file,proof(handle,"upload","",opts));
+export const upload = (file, opts) => sendFile("uploads",file,opts);
+function sendFile(path,file, opts) {
   const name = (opts && opts.filename) || file.name || "file";
-  return call("POST", "uploads", file, {
+  return call("POST", path, file, {
     raw: true,
-    headers: { "content-type": file.type || "application/octet-stream", "x-kitshn-filename": enc(name) },
+    headers: { ...opts?.headers, "content-type": file.type || "application/octet-stream", "x-kitshn-filename": enc(name) },
   });
 }
 
 export const deleteUpload = (id) => call("DELETE", "uploads/" + enc(id));
 
 // A queue hook answers {deliveryId, status}; onStatus follows that call live.
-export async function hook(name, payload, opts) {
-  const result = await call("POST", "hook/" + enc(name), payload === undefined ? {} : payload, opts);
+export const deliveryStatus = id => call("GET","delivery/"+enc(id));
+export const submitHook = (name,payload,handle,opts) => sendHook("recovery/hook/",name,payload,proof(handle,"hook",name,opts));
+export const hook = (name,payload,opts) => sendHook("hook/",name,payload,opts);
+async function sendHook(path,name, payload, opts) {
+  const result = await call("POST", path + enc(name), payload === undefined ? {} : payload, opts);
   if (result && result.deliveryId)
     result.onStatus = (cb) => listen((m) => m.type === "hook" && m.delivery.id === result.deliveryId && cb(m.delivery));
   return result;
 }
 
+export const submitOp = (name,input,handle) => call("POST","recovery/op/"+enc(name),input || {},proof(handle,"op",name));
 export const askStatus = (askId) => call("GET", "ask/" + enc(askId));
 
 // An op that needs an approval answers {status: "ask", askId, url}; wait() resolves with the final state of the Ask.
@@ -376,7 +435,7 @@ export async function op(name, input) {
 export const notify = (message) => call("POST", "notify", message);
 
 const kitshn = {
-  me, login, logout, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
+  watchRelease, submitOp, submitHook, deliveryStatus, submitUpload, cleanupUpload, prepare, status, me, login, logout, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
   KitshnError,
 };
 export default kitshn;

@@ -1189,6 +1189,10 @@ export type AdapterOperations = {
                 readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
+              readonly compoundIndexes?: globalThis.ReadonlyArray<{
+                readonly where: globalThis.ReadonlyArray<string>;
+                readonly sort: "createdAt" | "updatedAt";
+              }>;
               readonly indexes?: globalThis.ReadonlyArray<string>;
               readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly maxCreateBodyBytes?: number;
@@ -1317,6 +1321,10 @@ export type AdapterOperations = {
                 readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
+              readonly compoundIndexes?: globalThis.ReadonlyArray<{
+                readonly where: globalThis.ReadonlyArray<string>;
+                readonly sort: "createdAt" | "updatedAt";
+              }>;
               readonly indexes?: globalThis.ReadonlyArray<string>;
               readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly maxCreateBodyBytes?: number;
@@ -1445,6 +1453,10 @@ export type AdapterOperations = {
                 readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
+              readonly compoundIndexes?: globalThis.ReadonlyArray<{
+                readonly where: globalThis.ReadonlyArray<string>;
+                readonly sort: "createdAt" | "updatedAt";
+              }>;
               readonly indexes?: globalThis.ReadonlyArray<string>;
               readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly maxCreateBodyBytes?: number;
@@ -1729,6 +1741,10 @@ export type AdapterOperations = {
               readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
               readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
             };
+            readonly compoundIndexes?: globalThis.ReadonlyArray<{
+              readonly where: globalThis.ReadonlyArray<string>;
+              readonly sort: "createdAt" | "updatedAt";
+            }>;
             readonly indexes?: globalThis.ReadonlyArray<string>;
             readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
             readonly maxCreateBodyBytes?: number;
@@ -1792,14 +1808,14 @@ export type AdapterOperations = {
     readonly input: {
       readonly cardId: string;
       readonly hook?: string;
-      readonly status?: "queued" | "retrying" | "delivered" | "failed";
+      readonly status?: "queued" | "retrying" | "delivered" | "completed" | "failed";
       readonly limit?: number;
     };
     readonly output: {
       readonly deliveries: globalThis.ReadonlyArray<{
         readonly id: string;
         readonly hook: string;
-        readonly status: "queued" | "retrying" | "delivered" | "failed";
+        readonly status: "queued" | "retrying" | "delivered" | "completed" | "failed";
         readonly attempts: number;
         readonly maxAttempts: number;
         readonly nextRetryAt: number | null;
@@ -1924,7 +1940,7 @@ export type AdapterOperations = {
     readonly output: {
       readonly id: string;
       readonly hook: string;
-      readonly status: "queued" | "retrying" | "delivered" | "failed";
+      readonly status: "queued" | "retrying" | "delivered" | "completed" | "failed";
       readonly attempts: number;
       readonly maxAttempts: number;
       readonly nextRetryAt: number | null;

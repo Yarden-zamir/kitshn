@@ -1,5 +1,17 @@
 import { mutationOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
-import { affected, type Site, type SiteContract, type Read, type Key, type List, type Name } from "./site.js";
+import {
+  affected,
+  recoveryMutations,
+  type Handle,
+  type Action,
+  type QueuedHook,
+  type Site,
+  type SiteContract,
+  type Read,
+  type Key,
+  type List,
+  type Name,
+} from "./site.js";
 
 // Multiple live adapters can share a QueryClient. Only purge namespaces left by earlier sessions.
 const active = new WeakMap<QueryClient, Set<unknown>>();
@@ -9,6 +21,7 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
   const root = ["kitshn", "site"] as const;
   const prefix = [...root, crypto.getRandomValues(new Uint32Array(4)).join("-")] as const;
   const pending = new Set<{ key: readonly unknown[]; refresh: () => void }>();
+  const send = recoveryMutations(site);
   function options<T>(read: Read<T>) {
     return queryOptions({
       queryKey: [...prefix, ...read.key] as const,
@@ -106,6 +119,14 @@ export function createQueries<C extends SiteContract>(site: Site<C>) {
     });
   return {
     connect,
+    status: <A extends Action>(handle: Handle<A>) => options(site.reads.status(handle)),
+    deliveryStatus: (id: string) => options(site.reads.deliveryStatus(id)),
+    submitPatch: <N extends Name<C["collections"]>>(name: N) => mutation("patch", name, send.patch(name)),
+    submitDelete: <N extends Name<C["collections"]>>(name: N) => mutation("delete", name, send.delete(name)),
+    submitUpload: () => mutation("upload", "", send.upload),
+    cleanupUpload: () => mutation("cleanup", "", site.cleanupUpload),
+    submitHook: <N extends QueuedHook<C>>(name: N) => mutation("submitHook", name, send.hook(name)),
+    submitOp: <N extends Name<C["ops"]>>(name: N) => mutation("submitOp", name, send.op(name)),
     me: () => options(site.reads.me),
     collection: <N extends Name<C["collections"]>>(name: N, list?: List<C["collections"][N]>) =>
       options(site.reads.list(name, list)),

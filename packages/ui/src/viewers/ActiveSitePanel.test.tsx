@@ -207,12 +207,13 @@ describe("ActiveSitePanel", () => {
       "retrying",
       "queued",
       "delivered",
+      "completed",
       "failed",
     ]);
     expect(list.textContent).toContain("riffle answered 503 Service Unavailable");
-    // Only a delivered or failed call replays.
+    expect(within(items[3]!).getByRole("button", { name: /Replay/ })).toBeTruthy();
     expect(within(items[0]!).queryByRole("button", { name: /Replay/ })).toBeNull();
-    await userEvent.click(within(items[3]!).getByRole("button", { name: "Replay signup call d-101" }));
+    await userEvent.click(within(items[4]!).getByRole("button", { name: "Replay signup call d-101" }));
     expect(replay).toHaveBeenCalledWith(SITE, "d-101");
     await waitFor(() => expect(within(list).getAllByRole("listitem")[0]!.textContent).toContain("queued"));
   });

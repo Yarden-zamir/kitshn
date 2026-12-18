@@ -1,6 +1,12 @@
 import { describe, it } from "vitest";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core/client";
-import { testConfig, scenarios, checkSite, checkDiskQuotas } from "../../../edge/test/site-conformance.ts";
+import {
+  testConfig,
+  scenarios,
+  checkSite,
+  checkDiskQuotas,
+  checkCompoundIndexes,
+} from "../../../edge/test/site-conformance.ts";
 import { MachineSiteBackend, serveActive } from "./plugins/site-active.ts";
 import { C, tempFolder } from "./testkit.ts";
 
@@ -8,6 +14,10 @@ describe("Bun Active Site", () => {
   it("upgrades quota accounting and rolls back a failed import", async () => {
     const directory = tempFolder();
     await checkDiskQuotas(async () => new MachineSiteBackend(directory, C("board")));
+  });
+
+  it("returns the same pages with and without a compound index across value types", () => {
+    checkCompoundIndexes(new MachineSiteBackend(tempFolder(), C("board")).data);
   });
 
   it.each(scenarios)("applies the shared policy to $identity", async (scenario) => {

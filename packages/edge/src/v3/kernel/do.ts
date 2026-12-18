@@ -1,4 +1,5 @@
 import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
+import { SiteAction } from "./site-actions.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -177,6 +178,8 @@ import {
   secretsEqual,
   type ActiveConfig,
   rowShapes,
+  siteIndexes,
+  type SiteIndex,
   machineDataProblem,
   type RowShape,
   type ShapeChange,
@@ -2169,6 +2172,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bucket: this.releaseBucket(),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
+        await this.installSiteIndexes(cardId);
         if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
         await this.syncSiteCrons(
           cardId,
@@ -2502,11 +2506,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Wires, Asks and passkey, and may reach only the card of the button while its configurer still holds the call
    * (`siteButtonRefusal`). The router checked CSRF, Pause and the level on the site.
    */
+  siteOpProgress(siteId: string, button: string, leaf: MemberId, id: string) {
+    return new SiteAction(
+      this.ctx.storage.sql,
+      id,
+      leaf,
+      siteId,
+      button,
+      this.deployment()?.host ?? null,
+    ).progress();
+  }
+  // A Worker must fail against a kernel predating recoverable buttons, even during a rolling rollback.
+  async siteOpWithReceipt(
+    siteId: string,
+    button: string,
+    caller: { readonly leafId: MemberId; readonly passkey: boolean },
+    given: Json,
+    recovery: { id: string; config: string },
+  ) {
+    return this.siteOp(siteId, button, caller, given, recovery);
+  }
   async siteOp(
     siteId: string,
     button: string,
     caller: { readonly leafId: MemberId; readonly passkey: boolean },
     given: Json,
+    recovery?: { id: string; config: string },
   ): Promise<SiteOpAnswer> {
     const fail = (httpStatus: number, code: string, message: string): SiteOpAnswer => ({
       status: "error",
@@ -2524,8 +2549,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (config.grantedBy === undefined)
       return fail(403, "refused", `The op button ${button} has no grant; run site.configure again.`);
     if (!isJsonObject(given)) return fail(400, "invalid", "The input of an op button is a JSON object.");
+    if (recovery && canonicalJson(config) !== recovery.config)
+      return fail(409, "changed", "The button changed.");
+    const action = recovery
+      ? new SiteAction(
+          this.ctx.storage.sql,
+          recovery.id,
+          caller.leafId,
+          siteId,
+          button,
+          this.deployment()?.host ?? null,
+        )
+      : null;
+    const approval = action?.claim();
+    if (approval === false && action) return { status: "progress", progress: action.progress() };
     const outcome = await this.op(
       {
+        ...(action ? { siteAction: { action, approval: approval || null } } : {}),
         memberId: caller.leafId,
         passkey: caller.passkey,
         preview: false,
@@ -2542,6 +2582,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       opButtonInput(config, given),
     );
     const { result } = outcome;
+    if (action) {
+      if (result.ok) {
+        const data = result.data;
+        const job =
+          isJsonObject(data) && data["kind"] === "started" && typeof data["jobId"] === "string"
+            ? data["jobId"]
+            : undefined;
+        action.finish("completed", job);
+      } else if ("askId" in result) {
+        if (action.progress().status === "checking") action.asked(result.askId);
+      } else action.finish(result.error.unconfirmed ? "unknown" : "failed");
+      return { status: "progress", progress: action.progress() };
+    }
     if (result.ok) return { status: "ok", data: result.data };
     if ("askId" in result)
       return {
@@ -2685,7 +2738,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return shapes.deadline;
   }
 
-  /** Subclasses with a `SITE_DO` binding override this to hand the crons of a site to its `SiteDO`. */
+  protected async syncEdgeIndexes(_cardId: CardId, _indexes: readonly SiteIndex[]) {
+    return false;
+  }
+
+  private async installSiteIndexes(cardId: CardId) {
+    const card = store.getCard(this.ctx.storage.sql, cardId);
+    if (card?.placeId !== PLACE_EDGE_ID) return;
+    const indexes = siteIndexes(activeConfigOf(card) ?? {});
+    if (!(await this.syncEdgeIndexes(cardId, indexes).catch(() => false)))
+      console.warn("Site compound indexes unavailable", cardId);
+  }
+
+  /** Subclasses with a `SITE_DO` binding hand the crons of a site to its `SiteDO`. */
   protected syncSiteCrons(_cardId: CardId, _crons: readonly CronSchedule[]): Promise<void> {
     return Promise.resolve();
   }
@@ -2716,6 +2781,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const now = Date.now();
     let hadCrons = false;
+    let hadIndexes = false;
     let applied: ReturnType<typeof commit> | null = null;
     const changeId = this.ctx.storage.transactionSync(() =>
       authorize(() => {
@@ -2726,6 +2792,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("refused", "The Site changed during validation. Review it again.");
         if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
         const before = activeConfigOf(card);
+        hadIndexes = siteIndexes(before ?? {}).length > 0;
         hadCrons = Object.keys(before?.crons ?? {}).length > 0;
         const writer = new Writer(sql);
         // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
@@ -2742,6 +2809,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       name,
       schedule: cron.schedule,
     }));
+    if (hadIndexes || siteIndexes(active).length) await this.installSiteIndexes(cardId);
     if (hadCrons || crons.length > 0)
       await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);
@@ -4146,7 +4214,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
-    if (outcome.storedAskReference) await this.scheduleAlarm(null);
+    if (outcome.storedAskReference || (caller.siteAction && !outcome.result.ok))
+      await this.scheduleAlarm(null);
     // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
     if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
