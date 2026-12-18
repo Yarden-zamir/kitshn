@@ -31,6 +31,7 @@ import {
 } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { hasLibrary, isLibraryId, objectKey, singleFileKey } from "./library.ts";
+import { siteFileState } from "./site-file.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
@@ -225,6 +226,8 @@ function hostContent(
       ...(head?.redirects ? { redirectsFile: head.redirects } : {}),
       ...objects,
     };
+  // A staged first publication serves nothing until it activates (kernel/site-file.ts).
+  if (siteFileState(sql, card.id).staging !== null) return NONE;
   return { kind: "objects", keys: [singleFileKey(sql, card.id, data.file)], fileName: data.file, ...objects };
 }
 

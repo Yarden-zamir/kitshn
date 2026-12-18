@@ -1,7 +1,9 @@
 // The `files` edge plugin: `site` cards on the edge in R2 with an `r2` exposure, the ops `publish` and `delete`, and
 // `drop_offline` (drops.ts), which queues a file for a machine.
-// Imported files retain two library slots. Ordinary files and mutable sites replace their object in place.
+// Imported files retain two library slots. Ordinary files and mutable sites replace their object in place. A verified
+// first publication of an ordinary file stays hidden until activation (kernel/site-file.ts).
 import { replaceLibraryFile } from "../kernel/library-replacement.ts";
+import { discardStaged, publishFirstFile, type SiteFileWrites } from "../kernel/site-file.ts";
 import type { libraryUpload } from "../kernel/library.ts";
 import { revisionPrefix } from "../kernel/release-store.ts";
 import { isRelativePath } from "@kitshn/core/paths";
@@ -126,6 +128,8 @@ export class SitePublications {
 export interface FilesConfig {
   readonly publications?: SitePublications;
   readonly library?: (id: CardId) => ReturnType<typeof libraryUpload>;
+  /** The write record of an ordinary single-file Site. Missing turns off verified first publication. */
+  readonly siteFile?: (id: CardId) => SiteFileWrites;
   readonly bucket: Bucket;
   readonly cards: CardReader;
   readonly revision?: (cardId: CardId) => string | null;
@@ -276,7 +280,28 @@ export function filesPlugin(config: FilesConfig): Plugin {
             const { cardId, replacement } = input;
             return exclusive(cardId, async () => {
               const upload = config.library?.(cardId);
-              if (!upload || !context.canActivate?.() || destination(cardId, null).file !== upload.fileName)
+              if (!upload) {
+                const target = destination(cardId, null);
+                const writes = config.siteFile?.(cardId);
+                if (!writes || target.file === undefined || !context.canActivate?.())
+                  throw new PluginError(
+                    "refused",
+                    "The file or its access changed. Review the destination again.",
+                  );
+                return publishFirstFile(
+                  bucket,
+                  writes,
+                  body,
+                  {
+                    ...replacement,
+                    key: target.key,
+                    ...(target.address ? { address: target.address } : {}),
+                    contentType: input.contentType,
+                  },
+                  context.canActivate,
+                );
+              }
+              if (!context.canActivate?.() || destination(cardId, null).file !== upload.fileName)
                 throw new PluginError(
                   "refused",
                   "The file or its access changed. Review the destination again.",
@@ -295,6 +320,14 @@ export function filesPlugin(config: FilesConfig): Plugin {
           const options = { httpMetadata: { contentType: input.contentType } };
           if (!library) {
             const body = context.body;
+            const writes = file === undefined ? undefined : config.siteFile?.(input.cardId);
+            if (writes)
+              return exclusive(input.cardId, async () => {
+                await discardStaged(bucket, key, writes);
+                writes.bump();
+                await bucket.put(key, body, options);
+                return address ? { key, address } : { key };
+              });
             const write = () => bucket.put(key, body, options);
             if (file === undefined && config.publications)
               await config.publications.publish(input.cardId, write);
@@ -325,10 +358,15 @@ export function filesPlugin(config: FilesConfig): Plugin {
         lowersAccess: true,
         async run(_context, input) {
           if (input.path === null) {
-            edgeSite(input.cardId);
+            const { card } = edgeSite(input.cardId);
             const prefix = cardPrefix(input.cardId);
+            const writes = siteFile(card) === null ? undefined : config.siteFile?.(input.cardId);
             // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
-            await exclusive(input.cardId, () => deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`));
+            await exclusive(input.cardId, async () => {
+              await deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`);
+              const { staging } = writes?.state() ?? { staging: null };
+              if (staging !== null) writes!.clear(staging);
+            });
           } else await bucket.delete(destination(input.cardId, input.path).key);
           return {};
         },

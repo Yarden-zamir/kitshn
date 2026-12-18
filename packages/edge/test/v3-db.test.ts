@@ -1714,6 +1714,7 @@ describe("state export", () => {
                 "site_drops",
                 "site_releases",
                 "site_heads",
+                "site_file_publications",
               ].includes(name),
           )
           .toSorted(),
