@@ -1,0 +1,685 @@
+// @vitest-environment happy-dom
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { dehydrate, hydrate, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { afterEach, expect, it, vi } from "vitest";
+import { createSite, type Change, type loadSdk } from "./site.ts";
+import { createHooks } from "./react.ts";
+import { createQueries } from "./tanstack.ts";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function fixture(autoOpen = true) {
+  const requests: { path: string; signal: AbortSignal; answer: (body: unknown, status?: number) => void }[] =
+    [];
+  let principal = "alice";
+  const visitor = vi.fn(async (_signal: AbortSignal): Promise<Response> =>
+    Response.json({ signedIn: true, principalId: principal, level: "use" }),
+  );
+  const send = vi.fn(async (): Promise<unknown> => ({ status: "delivered", body: "private" }));
+  let listener: (event: Change) => void;
+  const close = vi.fn();
+  const sdk = async () =>
+    ({
+      onEvent(callback: (event: Change) => void) {
+        listener = callback;
+        if (autoOpen) queueMicrotask(() => callback({ type: "connected" }));
+        return close;
+      },
+      hook: send,
+    }) as unknown as Awaited<ReturnType<typeof loadSdk>>;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      if (path === "/_kitshn/me") return visitor(init.signal!);
+      const pending = Promise.withResolvers<Response>();
+      init.signal?.addEventListener("abort", () => pending.reject(init.signal!.reason), { once: true });
+      requests.push({
+        path,
+        signal: init.signal!,
+        answer: (body, status = 200) => pending.resolve(Response.json(body, { status })),
+      });
+      return pending.promise;
+    }),
+  );
+  const site = createSite({ sdk });
+  const hooks = createHooks(site);
+  return {
+    site,
+    visitor,
+    send,
+    hooks,
+    requests,
+    close,
+    switchUser: () => {
+      principal = "bob";
+    },
+    emit: (event: Change) => listener(event),
+  };
+}
+
+it("shares equivalent pages, ignores late answers and aborts only after the last reader leaves", async () => {
+  const { hooks, requests, emit, close } = fixture();
+  const a = renderHook(() => hooks.useCollection("notes", { limit: 3, where: { a: 1, b: 2 } }));
+  const b = renderHook(() => hooks.useCollection("notes", { where: { b: 2, a: 1 }, limit: 3 }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  expect(a.result.current.loading).toBe(true);
+  await act(async () => emit({ type: "row", collection: "other" }));
+  expect(requests).toHaveLength(1);
+  await act(async () => emit({ type: "row", collection: "notes" }));
+  expect(requests[0]!.signal.aborted).toBe(true);
+  await act(async () => requests[1]!.answer({ rows: [], cursor: "next" }));
+  await act(async () => requests[0]!.answer({ rows: [], cursor: "old" }));
+  expect(a.result.current.data?.cursor).toBe("next");
+  expect(b.result.current.data?.cursor).toBe("next");
+  await act(async () => emit({ type: "connected" }));
+  expect(requests).toHaveLength(3);
+  a.unmount();
+  expect(requests[2]!.signal.aborted).toBe(false);
+  b.unmount();
+  expect(requests[2]!.signal.aborted).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("distinguishes pages, clears a failed read and retries on reconnect", async () => {
+  const { hooks, requests, emit } = fixture();
+  const page = renderHook((cursor: string | null) => hooks.useCollection("notes", { cursor }), {
+    initialProps: null as string | null,
+  });
+  await waitFor(() => expect(requests).toHaveLength(1));
+  page.rerender("two /");
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[1]!.path).toContain("cursor=two+%2F");
+  await act(async () => requests[1]!.answer({ error: { code: "invalid", message: "Bad cursor" } }, 400));
+  expect(page.result.current.error?.message).toBe("Bad cursor");
+  await act(async () => emit({ type: "connected" }));
+  await act(async () => requests[2]!.answer({ rows: [], cursor: null }));
+  expect(page.result.current.error).toBeNull();
+  expect(page.result.current.data?.rows).toEqual([]);
+});
+
+it("drops all private snapshots and replaces the socket before publishing a changed principal", async () => {
+  const { hooks, requests, emit, switchUser, close } = fixture();
+  const page = renderHook(() => ({
+    me: hooks.useMe(),
+    note: hooks.useKv("draft", "me"),
+    row: hooks.useRow("notes", "one"),
+    query: hooks.useQuery("mine", {}),
+    presence: hooks.usePresence(),
+    send: hooks.useHook("send"),
+  }));
+  await waitFor(() => expect(requests).toHaveLength(3));
+  await act(async () => {
+    for (const req of requests) req.answer({ value: "alice" });
+    emit({ type: "presence", anonymous: 0, members: [] });
+    await page.result.current.send.mutate({});
+  });
+  expect(page.result.current.note.data?.value).toBe("alice");
+  expect(page.result.current.send.data).toBeDefined();
+  expect(page.result.current.presence.data).toBeDefined();
+  switchUser();
+  await act(async () => page.result.current.me.refresh());
+  expect(page.result.current.me.data?.principalId).toBe("bob");
+  for (const key of ["note", "row", "query", "presence", "send"] as const)
+    expect(page.result.current[key].data).toBeUndefined();
+  expect(close).toHaveBeenCalledOnce();
+  expect(requests).toHaveLength(6);
+  await act(async () => requests.findLast((req) => req.path.includes("kv/me"))!.answer({ value: "bob" }));
+  expect(page.result.current.note.data?.value).toBe("bob");
+});
+
+it("invalidates matching TanStack queries, purges inactive private answers and preserves unrelated app data", async () => {
+  const { site, requests, emit, switchUser } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const stop = api.connect(client);
+  const list = api.collection("notes", { limit: 2 });
+  const observer = new QueryObserver(client, list);
+  const unsubscribe = observer.subscribe(() => {});
+  await waitFor(() => expect(requests).toHaveLength(1));
+  emit({ type: "row", collection: "notes" });
+  await waitFor(() => expect(requests).toHaveLength(2));
+  expect(requests[0]!.signal.aborted).toBe(true);
+  requests[1]!.answer({ rows: [], cursor: "next" });
+  await waitFor(() =>
+    expect(client.getQueryData(api.collection("notes", { limit: 2 }).queryKey)?.cursor).toBe("next"),
+  );
+  client.setQueryData(["app"], "other");
+  const privateKey = api.kv("draft", "me").queryKey;
+  client.setQueryData(privateKey, { value: "alice", version: 1, updatedBy: null, updatedAt: null });
+  switchUser();
+  await site.me();
+  expect(client.getQueryData(privateKey)).toBeUndefined();
+  expect(client.getQueryData(list.queryKey)).toBeUndefined();
+  expect(client.getQueryData(["app"])).toBe("other");
+  unsubscribe();
+  stop();
+  client.clear();
+});
+
+it("checks the identity before sending a mutation and refuses an old account's draft", async () => {
+  const { site, switchUser } = fixture();
+  await site.me();
+  switchUser();
+  await expect(site.hook("send", { draft: "alice" })).rejects.toThrow("before sending");
+});
+
+it("clears inactive TanStack data on return even without a mounted me query", async () => {
+  const { site, switchUser, emit } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const stop = api.connect(client);
+  await site.me();
+  const key = api.kv("mine", "me").queryKey;
+  client.setQueryData(key, { value: "private", version: 1, updatedAt: 0, updatedBy: null });
+  switchUser();
+  emit({ type: "connected" });
+  await waitFor(() => expect(client.getQueryData(key)).toBeUndefined());
+  stop();
+  client.clear();
+});
+
+it("never exposes a persisted visitor's answers before or after the first identity check", async () => {
+  const prior = new QueryClient();
+  const old = createQueries(fixture().site);
+  prior.setQueryData(old.kv("draft", "me").queryKey, {
+    value: "alice",
+    version: 1,
+    updatedAt: null,
+    updatedBy: null,
+  });
+  const saved = dehydrate(prior);
+  const { site, requests, switchUser, visitor } = fixture();
+  switchUser();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockReturnValueOnce(gate.promise);
+  const api = createQueries(site);
+  const client = new QueryClient();
+  hydrate(client, saved);
+  const stop = api.connect(client);
+  const draft = api.kv("draft", "me");
+  const observer = new QueryObserver(client, draft);
+  const values: unknown[] = [];
+  const off = observer.subscribe((result) => values.push(result.data?.value));
+  try {
+    expect(observer.getCurrentResult().data).toBeUndefined();
+    // Persistence can also finish restoring after startup.
+    hydrate(client, saved);
+    expect(client.getQueryData(draft.queryKey)).toBeUndefined();
+    gate.resolve(Response.json({ signedIn: true, principalId: "bob", level: "use" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(values).not.toContain("alice");
+    requests[0]!.answer({ value: "bob" });
+    await waitFor(() => expect(observer.getCurrentResult().data?.value).toBe("bob"));
+  } finally {
+    off();
+    stop();
+    client.clear();
+    prior.clear();
+  }
+});
+
+it.each(["ensureQueryData", "fetchQuery"] as const)(
+  "keeps an unobserved %s alive across open and row events",
+  async (method) => {
+    const { site, requests, emit } = fixture(false);
+    const api = createQueries(site);
+    const client = new QueryClient();
+    const stop = api.connect(client);
+    const list = api.collection("notes");
+    try {
+      const pending = (
+        method === "fetchQuery" ? client.fetchQuery(list) : client.ensureQueryData(list)
+      ).catch((error: unknown) => error);
+      await Promise.resolve();
+      await act(async () => emit({ type: "connected" }));
+      await waitFor(() => expect(requests).toHaveLength(1));
+      emit({ type: "row", collection: "notes" });
+      expect(requests[0]!.signal.aborted).toBe(false);
+      requests[0]!.answer({ cursor: "old" });
+      await waitFor(() => expect(requests).toHaveLength(2));
+      requests[1]!.answer({ cursor: "fresh" });
+      await expect(pending).resolves.toEqual({ cursor: "fresh" });
+      expect(client.getQueryData(list.queryKey)?.cursor).toBe("fresh");
+    } finally {
+      stop();
+      client.clear();
+    }
+  },
+);
+
+it("last hook cleanup leaves the identity check owned by direct reads and writes running", async () => {
+  const { site, hooks, visitor, requests, send } = fixture();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockReturnValueOnce(gate.promise);
+  const hook = renderHook(() => hooks.useMe());
+  const write = site.hook("send", {});
+  const read = site
+    .collection("notes")
+    .list()
+    .catch((error: unknown) => error);
+  hook.unmount();
+  gate.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+  await expect(write).resolves.toMatchObject({ status: "delivered" });
+  expect(send).toHaveBeenCalledOnce();
+  await waitFor(() => expect(requests).toHaveLength(1));
+  requests[0]!.answer({ cursor: null });
+  await expect(read).resolves.toEqual({ cursor: null });
+  expect(visitor).toHaveBeenCalledOnce();
+});
+
+it("waits for the socket before reading once, ignores ordinary pageshow, and refreshes on restore and reopen", async () => {
+  vi.useFakeTimers();
+  try {
+    const { hooks, requests, visitor, emit } = fixture(false);
+    const me = renderHook(() => hooks.useMe());
+    await act(async () => {});
+    expect(me.result.current.data).toBeDefined();
+    renderHook(() => hooks.useCollection("notes"));
+    const show = (persisted: boolean) =>
+      (globalThis as unknown as EventTarget).dispatchEvent(
+        Object.assign(new Event("pageshow"), { persisted }),
+      );
+    await act(async () => {
+      show(false);
+    });
+    expect(requests).toHaveLength(0);
+    await act(async () => emit({ type: "connected" }));
+    expect(requests).toHaveLength(1);
+    expect(visitor).toHaveBeenCalledOnce();
+    await act(async () => {
+      show(true);
+    });
+    expect(requests).toHaveLength(2);
+    expect(visitor).toHaveBeenCalledTimes(2);
+    await act(async () => emit({ type: "connected" }));
+    expect(requests).toHaveLength(3);
+    expect(visitor).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("uses one focus refresh path in TanStack", () => {
+  const { site } = fixture();
+  expect(createQueries(site).collection("notes").refetchOnWindowFocus).toBe(false);
+});
+
+it("retains the visitor, data, socket and pending write on a transient identity failure", async () => {
+  const { hooks, site, requests, visitor, send, close } = fixture();
+  const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  await act(async () => requests[0]!.answer({ value: "private" }));
+  const pending = Promise.withResolvers<unknown>();
+  send.mockReturnValueOnce(pending.promise);
+  const write = site.hook("send", {});
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  visitor.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await act(async () => view.result.current.me.refresh());
+  pending.resolve({ status: "delivered" });
+  await expect(write).resolves.toMatchObject({ status: "delivered" });
+  expect(view.result.current.me.data?.principalId).toBe("alice");
+  expect(view.result.current.me.error).toBeDefined();
+  expect(view.result.current.note.data?.value).toBe("private");
+  expect(close).not.toHaveBeenCalled();
+});
+
+it.each([404, 405, 408, 429])("keeps private data and writes on a %i identity check", async (status) => {
+  const { hooks, site, requests, visitor, close } = fixture();
+  const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  await act(async () => requests[0]!.answer({ value: "private" }));
+  visitor.mockResolvedValueOnce(Response.json({}, { status }));
+  const calls = visitor.mock.calls.length;
+  act(() => view.result.current.me.refresh());
+  await waitFor(() => expect(visitor.mock.calls.length).toBeGreaterThan(calls));
+  await act(async () => {});
+  expect(view.result.current.note.data?.value).toBe("private");
+  expect(close).not.toHaveBeenCalled();
+  // The next check answers again and the earlier session goes on, with no reset.
+  await expect(site.hook("send", {})).resolves.toMatchObject({ status: "delivered" });
+  expect(view.result.current.note.data?.value).toBe("private");
+});
+
+it("checks the visitor when TanStack connects, so a prefetch from another account never shows", async () => {
+  const { site, switchUser, visitor } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const draft = api.kv("draft", "me");
+  // A router loader cached alice's entry before the app connected the adapter.
+  await site.me();
+  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
+  switchUser();
+  const before = visitor.mock.calls.length;
+  const stop = api.connect(client);
+  const observer = new QueryObserver(client, { ...draft, staleTime: 60_000 });
+  const seen: unknown[] = [];
+  const off = observer.subscribe((result) => seen.push(result.data?.value));
+  await waitFor(() => expect(visitor.mock.calls.length).toBeGreaterThan(before));
+  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
+  expect(seen).not.toContain("alice");
+  off();
+  stop();
+  client.clear();
+});
+
+it.each([401, 403])("clears private data on a refused identity check (%i)", async (status) => {
+  const { hooks, requests, visitor, close } = fixture();
+  const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  await act(async () => requests[0]!.answer({ value: "private" }));
+  visitor.mockResolvedValue(Response.json({}, { status }));
+  await act(async () => view.result.current.me.refresh());
+  expect(view.result.current.note.data).toBeUndefined();
+  expect(view.result.current.me.data).toBeUndefined();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("aborts an identity request once all its readers have left", () => {
+  const { hooks, visitor } = fixture();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockReturnValueOnce(gate.promise);
+  const me = renderHook(() => hooks.useMe());
+  const page = renderHook(() => hooks.useCollection("notes"));
+  const signal = visitor.mock.calls[0]![0];
+  me.unmount();
+  expect(signal.aborted).toBe(false);
+  page.unmount();
+  expect(signal.aborted).toBe(true);
+  gate.resolve(Response.json({ signedIn: true }));
+});
+
+it("gives a replaced identity request its own time window, within an overall cap", async () => {
+  const { site, visitor } = fixture();
+  vi.useFakeTimers();
+  try {
+    // Every identity request hangs until it is aborted.
+    visitor.mockImplementation(
+      (signal) =>
+        new Promise<Response>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        ),
+    );
+    const outcome = site.me().then(
+      () => "answered",
+      (error: DOMException) => error.name,
+    );
+    await vi.advanceTimersByTimeAsync(9_000);
+    // A focus replaces the request at 9 s; it must not die at 10 s with the first one's timer.
+    (globalThis as unknown as EventTarget).dispatchEvent(new Event("focus"));
+    const unwatch = site.watch(() => {});
+    (globalThis as unknown as EventTarget).dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.race([outcome, Promise.resolve("pending")])).toBe("pending");
+    // The shared check still ends: at most 30 s in all.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await outcome).toBe("TimeoutError");
+    unwatch();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("still settles an identity check when a listener throws during the reset", async () => {
+  const { site, hooks, visitor } = fixture();
+  const view = renderHook(() => hooks.useKv("draft", "me"));
+  await act(async () => {});
+  const unwatch = site.watch((event) => {
+    if (event.type === "reset") throw new Error("broken listener");
+  });
+  const thrown: unknown[] = [];
+  const report = (error: unknown) => thrown.push(error);
+  process.on("uncaughtException", report);
+  try {
+    await site.me();
+    visitor.mockResolvedValue(Response.json({}, { status: 401 }));
+    await expect(site.me()).rejects.toMatchObject({ status: 401 });
+    await act(async () => {});
+    expect(view.result.current.data).toBeUndefined();
+    await waitFor(() => expect(thrown).toHaveLength(1));
+  } finally {
+    unwatch();
+    process.off("uncaughtException", report);
+  }
+});
+
+it("falls back to HTTP while the first socket stalls and refreshes on late open", async () => {
+  const { hooks, requests, emit } = fixture(false);
+  vi.useFakeTimers();
+  try {
+    renderHook(() => hooks.useCollection("notes"));
+    await act(async () => vi.advanceTimersByTimeAsync(1000).then(() => {}));
+    expect(requests).toHaveLength(1);
+    await act(async () => emit({ type: "connected" }));
+    expect(requests).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps an observer and a loader started before connect live across reconnects", async () => {
+  const { site, requests, emit } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const list = api.collection("notes");
+  const other = createQueries(site);
+  const draft = api.kv("draft", "me");
+  client.setQueryData(draft.queryKey, { value: "fresh", version: 1, updatedBy: null, updatedAt: null });
+  const observer = new QueryObserver(client, list);
+  const off = observer.subscribe(() => {});
+  const cache = client.getMutationCache();
+  const own = cache.build(client, { mutationKey: api.add("notes").mutationKey });
+  cache.build(client, { mutationKey: other.add("notes").mutationKey });
+  let stop = api.connect(client);
+  try {
+    expect(cache.getAll()).toEqual([own]);
+    expect(client.getQueryData(draft.queryKey)?.value).toBe("fresh");
+    await waitFor(() => expect(requests).toHaveLength(1));
+    requests[0]!.answer({ cursor: "first" });
+    await waitFor(() => expect(observer.getCurrentResult().data?.cursor).toBe("first"));
+    stop();
+    stop = api.connect(client);
+    const end = other.connect(client);
+    await act(async () => {});
+    try {
+      emit({ type: "row", collection: "notes" });
+      await waitFor(() => expect(requests).toHaveLength(2));
+      requests[1]!.answer({ cursor: "second" });
+      await waitFor(() => expect(observer.getCurrentResult().data?.cursor).toBe("second"));
+    } finally {
+      end();
+    }
+  } finally {
+    off();
+    stop();
+    client.clear();
+  }
+});
+
+it.each(["redirect", "login", "invalid JSON", "missing visitor"])(
+  "drops private snapshots on a restored %s response and reconnects on login",
+  async (kind) => {
+    const { hooks, site, requests, visitor, close } = fixture();
+    const view = renderHook(() => ({ me: hooks.useMe(), note: hooks.useKv("draft", "me") }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await act(async () => requests[0]!.answer({ value: "private" }));
+    const expired = new Response("<html>Sign in</html>", { headers: { "content-type": "text/html" } });
+    if (kind === "redirect") Object.defineProperty(expired, "type", { value: "opaqueredirect" });
+    visitor.mockResolvedValueOnce(
+      kind === "missing visitor"
+        ? Response.json({})
+        : kind === "invalid JSON"
+          ? new Response("{", { headers: { "content-type": "application/json" } })
+          : expired,
+    );
+    await act(async () => {
+      (globalThis as unknown as EventTarget).dispatchEvent(
+        Object.assign(new Event("pageshow"), { persisted: true }),
+      );
+    });
+    expect(view.result.current.note.data).toBeUndefined();
+    expect(view.result.current.me.data).toBeUndefined();
+    expect(vi.mocked(fetch).mock.calls.find(([path]) => path === "/_kitshn/me")?.[1]?.redirect).toBe(
+      "manual",
+    );
+    const before = close.mock.calls.length;
+    await act(async () => {
+      await site.me();
+    });
+    expect(close.mock.calls.length).toBeGreaterThan(before);
+  },
+);
+
+it.each(["focus", "pageshow", "connected"])(
+  "replaces a pre-%s check before releasing a pending write",
+  async (event) => {
+    const { site, emit, visitor, send, switchUser } = fixture();
+    const stop = site.watch(() => {});
+    try {
+      await site.me();
+      const old = Promise.withResolvers<Response>();
+      visitor.mockReturnValueOnce(old.promise);
+      const result = site.hook("send", {}).catch((error: unknown) => error);
+      switchUser();
+      if (event === "connected") emit({ type: "connected" });
+      else
+        (globalThis as unknown as EventTarget).dispatchEvent(
+          Object.assign(new Event(event), { persisted: true }),
+        );
+      old.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+      expect(await result).toMatchObject({ message: expect.stringContaining("before sending") });
+      expect(send).not.toHaveBeenCalled();
+      expect(visitor.mock.calls[1]![0].aborted).toBe(true);
+      expect(visitor).toHaveBeenCalledTimes(3);
+    } finally {
+      stop();
+    }
+  },
+);
+
+it("keeps a pending write until the replacement check confirms the same visitor", async () => {
+  const { site, emit, visitor, send } = fixture();
+  const stop = site.watch(() => {});
+  try {
+    await site.me();
+    const old = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
+    visitor.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+    const result = site.hook("send", {});
+    emit({ type: "connected" });
+    old.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+    await act(async () => {});
+    expect(send).not.toHaveBeenCalled();
+    fresh.resolve(Response.json({ signedIn: true, principalId: "alice", level: "use" }));
+    await expect(result).resolves.toMatchObject({ status: "delivered" });
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+  }
+});
+
+it("times out a stalled visitor check and allows a fresh check", async () => {
+  vi.useFakeTimers();
+  try {
+    const { site, visitor, send } = fixture();
+    visitor.mockReturnValueOnce(new Promise(() => {}));
+    const result = site.hook("send", {}).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(visitor.mock.calls[0]![0].aborted).toBe(true);
+    expect(await result).toMatchObject({ name: "TimeoutError" });
+    expect(send).not.toHaveBeenCalled();
+    await expect(site.me()).resolves.toMatchObject({ principalId: "alice" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([true, false])("settles fetchQuery under continuous events with observer=%s", async (observed) => {
+  const { site, requests, emit } = fixture();
+  const api = createQueries(site);
+  const client = new QueryClient();
+  const stop = api.connect(client);
+  const list = api.collection("notes");
+  const off = observed ? new QueryObserver(client, list).subscribe(() => {}) : undefined;
+  try {
+    const result = vi.fn();
+    const loader = client.fetchQuery(list).then(result, result);
+    for (let n = 0; n < 3 && !result.mock.calls.length; n++) {
+      await waitFor(() => expect(requests[n]).toBeDefined());
+      await act(async () => {
+        emit({ type: "row", collection: "notes" });
+        requests[n]!.answer({ cursor: String(n) });
+      });
+    }
+    expect(result).toHaveBeenCalledWith({ cursor: "2" });
+    await loader;
+    // Edits arrived after the last read: the cached answer is stale even when no reader is mounted.
+    if (!observed) await waitFor(() => expect(client.getQueryState(list.queryKey)?.isInvalidated).toBe(true));
+  } finally {
+    off?.();
+    stop();
+    client.clear();
+  }
+});
+
+it("shows progress during continuous live edits and catches up after the burst", async () => {
+  const { hooks, requests, emit } = fixture();
+  const view = renderHook(() => hooks.useCollection("notes"));
+  await waitFor(() => expect(requests).toHaveLength(1));
+  for (let n = 0; n < 3; n++) {
+    await act(async () => {
+      emit({ type: "row", collection: "notes" });
+      requests[n]!.answer({ cursor: String(n) });
+    });
+  }
+  expect(view.result.current.data?.cursor).toBe("2");
+  await waitFor(() => expect(requests[3]).toBeDefined());
+  await act(async () => requests[3]!.answer({ cursor: "latest" }));
+  expect(view.result.current.data?.cursor).toBe("latest");
+});
+
+it("delivers a reset missed while nothing watched once TanStack connects", async () => {
+  const { site, switchUser, visitor } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const draft = api.kv("draft", "me");
+  await site.me();
+  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
+  switchUser();
+  // Another unwatched check sees bob first, so the reset happens with no listener.
+  await site.me();
+  const calls = visitor.mock.calls.length;
+  const stop = api.connect(client);
+  const observer = new QueryObserver(client, { ...draft, staleTime: 60_000 });
+  const off = observer.subscribe(() => {});
+  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
+  expect(visitor.mock.calls.length - calls).toBeLessThanOrEqual(1);
+  off();
+  stop();
+  client.clear();
+});
+
+it("keeps the connect check alive when the reader that started it leaves", async () => {
+  const { site, switchUser, visitor } = fixture();
+  const client = new QueryClient();
+  const api = createQueries(site);
+  const draft = api.kv("draft", "me");
+  await site.me();
+  client.setQueryData(draft.queryKey, { value: "alice", version: 1, updatedAt: 0, updatedBy: null });
+  switchUser();
+  const gate = Promise.withResolvers<Response>();
+  visitor.mockImplementationOnce(() => gate.promise);
+  const reader = new AbortController();
+  const pending = site.me(reader.signal).catch(() => {});
+  const stop = api.connect(client);
+  reader.abort();
+  gate.resolve(Response.json({ signedIn: true, principalId: "bob", level: "use" }));
+  await pending;
+  const off = new QueryObserver(client, { ...draft, staleTime: 60_000 }).subscribe(() => {});
+  await waitFor(() => expect(client.getQueryData(draft.queryKey)).toBeUndefined());
+  off();
+  stop();
+  client.clear();
+});

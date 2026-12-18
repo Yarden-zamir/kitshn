@@ -37,6 +37,7 @@ import {
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" } as const;
 
 export interface ActiveTryOptions {
+  readonly proxyUpgrades?: boolean;
   readonly fallback?: Uint8Array;
   readonly localHooks?: ReadonlyMap<string, HookDispatch>;
   readonly config: ActiveConfig;
@@ -337,6 +338,37 @@ function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL, fallbac
   req.pipe(out);
 }
 
+/** Preserve Vite's token, subprotocol and any bytes already read on either side of the upgrade. */
+function proxyUpgrade(req: IncomingMessage, socket: Socket, head: Buffer, upstream: URL) {
+  const out = httpRequest({
+    host: upstream.hostname,
+    port: upstream.port,
+    method: req.method,
+    path: req.url,
+    headers: req.headers,
+  });
+  socket.once("close", () => out.destroy());
+  out.on("error", () => socket.destroy());
+  out.on("response", (answer) => {
+    answer.resume();
+    socket.end(`HTTP/1.1 ${answer.statusCode ?? 502} Upgrade refused\r\nConnection: close\r\n\r\n`);
+  });
+  out.on("upgrade", (answer, peer, first) => {
+    if (socket.destroyed) return peer.destroy();
+    peer.on("error", () => socket.destroy());
+    peer.on("close", () => socket.destroy());
+    socket.on("close", () => peer.destroy());
+    socket.write("HTTP/1.1 101 Switching Protocols\r\n");
+    for (let i = 0; i < answer.rawHeaders.length; i += 2)
+      socket.write(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}\r\n`);
+    socket.write("\r\n");
+    if (first.length) socket.write(first);
+    if (head.length) peer.write(head);
+    peer.pipe(socket).pipe(peer);
+  });
+  out.end();
+}
+
 /** Static Sites need only the HTTP front end, without an identity or a local database. */
 export async function startStaticTry(port: number, upstream: URL, fallback: Uint8Array) {
   const server = createServer((req, res) => proxy(req, res, upstream, fallback));
@@ -394,6 +426,11 @@ export async function startActiveTry(
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     const refuse = (status: number, text: string) =>
       socket.end(`HTTP/1.1 ${status} ${text}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    if (options.proxyUpgrades && !url.pathname.startsWith(ACTIVE_PREFIX)) {
+      upgraded.add(socket);
+      socket.on("close", () => upgraded.delete(socket));
+      return proxyUpgrade(req, socket, head, upstream);
+    }
     if (url.pathname !== `${ACTIVE_PREFIX}live`) return refuse(404, "Not Found");
     const key = req.headers["sec-websocket-key"];
     if (typeof key !== "string" || req.headers.upgrade?.toLowerCase() !== "websocket")

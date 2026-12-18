@@ -23,6 +23,7 @@ import {
   queryLevel,
   type Apps,
 } from "./recipe.ts";
+import { siteTypes } from "./site-types.ts";
 import { buildRecipeDeclarations } from "./recipe-dts.macro.ts";
 
 /** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
@@ -340,6 +341,7 @@ export function typesText(
   declarations: string,
   services: readonly string[],
   context: DeployContext | null,
+  sites = "",
 ): string {
   const body = declarations
     .replaceAll("export declare ", "export ")
@@ -373,6 +375,7 @@ export function typesText(
     "// It holds names only, never a secret or a value. Keep it out of a public repo if its names are private.",
     'declare module "kitshn" {',
     body.trimEnd(),
+    ...(sites ? [sites] : []),
     `  export interface KitshnFacts {${facts.map((fact) => `\n    ${fact}`).join("")}\n  }`,
     "}",
     "",
@@ -380,14 +383,23 @@ export function typesText(
 }
 
 /** `kitshn types`: writes `kitshn-env.d.ts` in `dir`. */
-export async function types(dir: string, io: CliIo, client: OpClient | null): Promise<void> {
+export async function types(
+  dir: string,
+  io: CliIo,
+  client: OpClient | null,
+  includeSites = false,
+): Promise<void> {
   const context = client === null ? null : await deployContext(client);
   const compose = ["compose.yaml", "compose.yml"]
     .map((name) => join(dir, name))
     .find((path) => existsSync(path));
   const services = compose === undefined ? [] : composeServices(readFileSync(compose, "utf8"));
   const file = join(dir, TYPES_FILE);
-  writeFileSync(file, typesText(recipeDeclarations(), services, context));
+  if (includeSites && context) await warnUntrusted(dir, io, context);
+  const sites = includeSites
+    ? await siteTypes(loadRecipe(dir, io, context ? contextZones(context, io) : offlineZones(io.env)).apps)
+    : "";
+  writeFileSync(file, typesText(recipeDeclarations(), services, context, sites));
   io.out(file);
   io.err(
     `kitshn: wrote ${TYPES_FILE}. An editor without a tsconfig.json that includes it needs /// <reference path="./${TYPES_FILE}" /> at the top of ${RECIPE_FILE}.`,

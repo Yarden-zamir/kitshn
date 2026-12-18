@@ -160,10 +160,10 @@ kitshn check --dir apps/web --server https://kitshn.example.com
 ### `types` (npm and daemon)
 
 ~~~text
-kitshn types [--dir <app>] [--server <url>]
+kitshn types [--sites] [--dir <app>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--sites`, `--server <url>`, `-h, --help`
 
 **Examples**
 
@@ -175,10 +175,10 @@ kitshn types --server https://kitshn.example.com
 ### `try` (npm and daemon)
 
 ~~~text
-kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--server <url>]
+kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--upstream <url>] [--server <url>]
 ~~~
 
-**Flags**  `--dir <app>`, `--app <key>`, `--port <n>`, `--env <KEY=VALUE>...`, `--check`, `--no-build`, `--server <url>`, `-h, --help`
+**Flags**  `--dir <app>`, `--app <key>`, `--port <n>`, `--env <KEY=VALUE>...`, `--check`, `--upstream <url>`, `--no-build`, `--server <url>`, `-h, --help`
 
 **Examples**
 

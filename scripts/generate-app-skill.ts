@@ -44,6 +44,8 @@ const guides: Record<string, string[]> = {
   places: ["Which machine a deploy picks: sets and `runsOn`"],
   "active-sites": [
     "The recipe",
+    "React, Vite and TypeScript",
+    "TanStack Query",
     "Save a draft without racing a delete",
     "2. Personal checklist with an agent hook",
     "Try it locally",

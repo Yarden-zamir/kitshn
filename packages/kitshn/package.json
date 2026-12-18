@@ -20,7 +20,10 @@
     "./install-hint": "./src/v3/install-hint.ts",
     "./process-io": "./src/v3/process-io.ts",
     "./recipe-callback": "./src/v3/recipe-callback.ts",
-    "./v3": "./src/v3/index.ts"
+    "./v3": "./src/v3/index.ts",
+    "./site": "./src/site.ts",
+    "./react": "./src/react.ts",
+    "./tanstack": "./src/tanstack.ts"
   },
   "imports": {
     "#recipe-runtime": {
@@ -41,6 +44,18 @@
       "./discovery": {
         "types": "./dist/discovery/discovery.d.ts",
         "default": "./dist/discovery/discovery.js"
+      },
+      "./site": {
+        "types": "./dist/site.d.ts",
+        "default": "./dist/site.js"
+      },
+      "./react": {
+        "types": "./dist/react.d.ts",
+        "default": "./dist/react.js"
+      },
+      "./tanstack": {
+        "types": "./dist/tanstack.d.ts",
+        "default": "./dist/tanstack.js"
       }
     }
   },
@@ -62,9 +77,29 @@
   },
   "devDependencies": {
     "@kitshn/core": "workspace:*",
+    "@tanstack/react-query": "5.108.7",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
     "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "effect": "4.2.1",
+    "happy-dom": "21.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "@tanstack/react-query": "^5.108.7",
+    "react": "^18.2.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@tanstack/react-query": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
   }
 }

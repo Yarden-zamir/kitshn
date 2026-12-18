@@ -53,6 +53,7 @@ export interface TryDeps {
 }
 
 export interface TryOptions {
+  readonly upstream?: string | undefined;
   readonly dir: string;
   /** `--app`; null takes the only app of the file. */
   readonly app: string | null;
@@ -469,6 +470,24 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       ? null
       : Schema.decodeUnknownSync(ActiveConfigSchema)(config.hooks ? { ...config, hooks } : config);
   const active = hasActiveFeatures(decoded) ? decoded : null;
+  let upstream: URL | undefined;
+  if (options.upstream !== undefined) {
+    if (!active) return usage("--upstream needs an Active Site.");
+    const url = URL.parse(options.upstream);
+    if (
+      !url ||
+      url.protocol !== "http:" ||
+      !["localhost", "127.0.0.1"].includes(url.hostname) ||
+      url.username ||
+      url.password ||
+      url.pathname !== "/" ||
+      url.search ||
+      url.hash
+    )
+      return usage("--upstream takes a local HTTP origin such as http://127.0.0.1:5173.");
+    if (Number(url.port || 80) === options.port) return usage("--upstream and --port need separate ports.");
+    upstream = url;
+  }
   const values =
     active === null ? localEnv(key, app, envText, options.env) : localValues(envText, options.env);
   // Check `.dev.vars` quoting before running any build or esbuild step (K-815).
@@ -528,7 +547,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     io.err(`kitshn: ${dead} stopped.`);
     return true;
   };
-  const reserved = new Set([options.port]);
+  const reserved = new Set([options.port, upstream && Number(upstream.port || 80)]);
   async function nextPort() {
     for (let attempt = 0; attempt < 4; attempt++) {
       const port = await deps.freePort();
@@ -574,13 +593,14 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
           localHooks.set(hook, { url: origin + target.path, method: target.method ?? "POST", headers: {} });
       }
     }
-    const build = !options.build
-      ? undefined
-      : field === "site"
-        ? app.site!.build
-        : field === "cf-app"
-          ? app["cf-app"]!.build
-          : undefined;
+    const build =
+      upstream || !options.build
+        ? undefined
+        : field === "site"
+          ? app.site!.build
+          : field === "cf-app"
+            ? app["cf-app"]!.build
+            : undefined;
     if (build !== undefined) {
       io.err(`kitshn: building with: ${build}`);
       await step(run, "the build", ["sh", "-c", build]);
@@ -589,14 +609,14 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     if (interrupted()) return false;
     // An Active Site: kitshn answers /_kitshn/* on the port of try and passes the rest to wrangler on a port of its own.
     let fallback: Uint8Array | undefined;
-    if (app.site) {
+    if (app.site && !upstream) {
       const folder = insideRepo(options.dir, app.site.output, "the site folder");
       const issue = siteOutputProblem(folder, siteFiles(folder), app.site.spa);
       if (issue) fail(issue);
       const path = siteFallback(app.site.spa);
       if (path) fallback = readFileSync(join(folder, path));
     }
-    const wranglerPort = active !== null || fallback ? await nextPort() : port;
+    const wranglerPort = !upstream && (active !== null || fallback) ? await nextPort() : port;
     if (interrupted()) return false;
     if (active === null && fallback)
       run.cleanups.push(await startStaticTry(port, new URL("http://127.0.0.1:" + wranglerPort), fallback));
@@ -611,7 +631,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
         secrets: values,
         log: (line) => io.err(`kitshn: ${key}: ${line}`),
         port,
-        upstream: `http://127.0.0.1:${wranglerPort}`,
+        upstream: upstream?.origin ?? `http://127.0.0.1:${wranglerPort}`,
+        proxyUpgrades: !!upstream,
       });
       run.cleanups.push(front.close);
       io.out(
@@ -620,8 +641,9 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     }
     if (interrupted()) return false;
     const cf = app["cf-app"];
-    const proc =
-      field === "compose"
+    const proc = upstream
+      ? null
+      : field === "compose"
         ? await startCompose(run, key, app, port, values)
         : cf === undefined
           ? startWrangler(
@@ -642,12 +664,17 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
               varsText,
             );
     const address = `http://127.0.0.1:${port}/`;
-    track(key, proc);
+    if (proc) track(key, proc);
     const exited = Promise.race(exits);
     const answer = await firstAnswer(deps, address, Promise.race([exited, stopped]));
     if (interrupted()) return false;
     if (answer === null) {
-      if (!stopping.signal.aborted) io.err(`kitshn: ${address} gave no answer.`);
+      if (!stopping.signal.aborted)
+        io.err(
+          upstream
+            ? `kitshn: ${upstream.origin} is not reachable. Start the dev server or check --upstream.`
+            : `kitshn: ${address} gave no answer.`,
+        );
       return false;
     }
     io.out(`kitshn: route check: ${answer.status} ${answer.contentType}`);
