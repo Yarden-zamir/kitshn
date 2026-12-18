@@ -552,7 +552,7 @@ describe("the refusal of a first deploy", () => {
     expect(message).toContain(ZONE);
     expect(message).toContain("suggest.room names no Room that exists here");
     expect(message).toContain("default Room Private");
-    expect(message).toContain("Everyone is a Member, not a Room");
+    expect(message).toContain("Everyone is a Member. Choose a Room for placement.");
     expect(message).toContain("The Private Room holds no Wires");
     expect(message).not.toContain(HIDDEN_ROOM);
   });

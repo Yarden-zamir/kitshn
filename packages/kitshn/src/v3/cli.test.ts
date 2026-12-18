@@ -117,6 +117,19 @@ describe("kitshn check", () => {
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
   });
 
+  it("reports shared write permissions and presence only when enabled", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        '{ web: site({output:"dist",kv:true,live:true}), plain: site({output:"other"}) }',
+      ),
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+    const report = out.join("\n");
+    expect(report).toContain("web.kv: use can write");
+    expect(report).toContain("web.live: anonymous viewers");
+    expect(report).not.toMatch(/plain\.(kv|live)/);
+  });
+
   it("shows named query audiences without printing SQL or inferring policy from :me", async () => {
     files({
       "kitshn.recipe.ts": recipe(

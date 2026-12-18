@@ -44,7 +44,7 @@ import {
   machineDataProblem,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import { EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
 import { fileProblem, releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
@@ -475,7 +475,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         .toArray()[0];
     if (prior) {
       if (prior.manifest !== digest)
-        throw new PluginError("invalid", "This request id already names another release.");
+        throw new PluginError(
+          "invalid",
+          "This request ID already names a release with a different manifest. To resume it, use the original build and settings. For changed files or settings, start a new workflow run or use a new request ID. A GitHub rerun reuses the run ID.",
+        );
       if (!prior.current && prior.state !== "staging" && prior.state !== "activating") changed();
       verify(caller, prior);
       return outcome(prior);
@@ -723,8 +726,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const rules: Record<string, string> = {};
     for (const name of ["_headers", "_redirects"]) {
       if (!manifest.files.some((file) => file.path === name)) continue;
-      const file = await bucket.get(prefix + name, { range: { length: 16385 } });
-      if (!file || file.size > 16384) throw new PluginError("invalid", name + " must be at most 16 KiB.");
+      const file = await bucket.get(prefix + name, { range: { length: EDGE_SITE_RULES_MAX_BYTES + 1 } });
+      if (!file || file.size > EDGE_SITE_RULES_MAX_BYTES)
+        throw new PluginError("invalid", name + " must be at most 16 KiB.");
       rules[name] = await file.text();
       if (name === "_redirects" && hasSiteRewrite(rules[name]))
         throw new PluginError(

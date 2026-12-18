@@ -1,6 +1,12 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { isHiddenName, siteFallback, hasSiteRewrite, type SiteSpa } from "@kitshn/core/paths";
+import {
+  EDGE_SITE_RULES_MAX_BYTES,
+  isHiddenName,
+  siteFallback,
+  hasSiteRewrite,
+  type SiteSpa,
+} from "@kitshn/core/paths";
 import { fail } from "../cli-error.ts";
 
 /** The files of a site folder, without dot files (K-805), as paths relative to the folder with `/`. */
@@ -21,9 +27,6 @@ export function siteOutputProblem(folder: string, paths: readonly string[], spa:
     return "Site redirects do not support 200 rewrites. Use spa for document navigation.";
   return null;
 }
-
-/** The most bytes of a root `_headers` or `_redirects` that place-edge reads when it activates a Site release. */
-export const EDGE_SITE_RULES_MAX_BYTES = 16 * 1024;
 
 /**
  * A root `_headers` or `_redirects` over the edge limit. Only place-edge reads these files. A machine Site applies none

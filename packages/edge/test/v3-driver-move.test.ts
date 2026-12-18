@@ -498,6 +498,22 @@ describe("moving a card to a site (release.deploy)", () => {
     ]);
   });
 
+  it("keeps the original release recoverable when a GitHub rerun builds different bytes", async () => {
+    const object = await seed();
+    const input = { ...toSite("web", ["web.example.com"]), requestId: "github-123" };
+    const first = await op(object, ana, "release.deploy", input);
+    expect(first.body.data?.["state"]).toBe("staging");
+    const changed = await op(object, ana, "release.deploy", {
+      ...input,
+      manifest: {
+        ...input.manifest,
+        files: input.manifest.files.map((file) => ({ ...file, sha256: "a".repeat(64) })),
+      },
+    });
+    expect(changed.body.error?.message).toContain("new workflow run");
+    expect((await op(object, ana, "release.deploy", input)).body).toEqual(first.body);
+  });
+
   it("refuses authority revoked after the upload", async () => {
     const object = await seed();
     const input = toSite("web", ["web.example.com"]);

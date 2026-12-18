@@ -539,7 +539,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       );
       if (missingRoom.trim().toLowerCase() === "everyone")
         notes.push(
-          "Everyone is a Member, not a Room: open the app with a suggest.wires entry whose who is everyone.",
+          "Everyone is a Member. Choose a Room for placement. Only for public apps, suggest a Wire with who set to everyone and level set to view.",
         );
       notes.push("Name an existing Room in suggest.room, or remove it.");
     }
@@ -547,10 +547,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       const refused = (need: Requirement) => runs(graph, caller, need, now).verdict === "refuse";
       const recovery = refused(needs.room)
         ? roomId === PRIVATE_ROOM_ID
-          ? "The Private Room holds no Wires, so no grant there helps: an owner chooses a Room for deploys, and suggest.room names it."
-          : `Least access: an owner gives this repo a Wire on that Room with level control, only the op ${ENSURE_OP}, and an approver in asks. Each first deploy then waits for approval, and its Ask also covers the zone cards.`
+          ? "The Private Room holds no Wires, so choose an existing deploy Room and name it in suggest.room."
+          : `For this deploy, an owner can give this repo a Wire on that Room with level control, only the op ${ENSURE_OP}, and an approver in asks. Each first deploy then waits for approval, and its Ask also covers the zone cards.`
         : needs.zones.some(refused)
-          ? `Least access: an owner gives this repo a Wire on each listed zone card with level use and only the op ${ENSURE_OP}.`
+          ? `For this deploy, an owner can give this repo a Wire on each listed zone card with level use and only the op ${ENSURE_OP}.`
           : null;
       if (recovery !== null) notes.push(recovery, "It needs no grant on the Room kitshn.");
     }

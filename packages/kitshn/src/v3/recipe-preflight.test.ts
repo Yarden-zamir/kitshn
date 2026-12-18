@@ -8,7 +8,8 @@ import { EXIT, runCli } from "./cli.ts";
 import type { DeployContext } from "./context.ts";
 import { contextPreflight, insideZones } from "./recipe-preflight.ts";
 import type { Apps } from "./recipe.ts";
-import { EDGE_SITE_RULES_MAX_BYTES, edgeSiteRulesProblem } from "./site-output.ts";
+import { EDGE_SITE_RULES_MAX_BYTES } from "@kitshn/core/paths";
+import { edgeSiteRulesProblem } from "./site-output.ts";
 import { fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let dir: string;

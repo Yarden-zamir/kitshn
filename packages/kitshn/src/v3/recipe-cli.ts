@@ -221,6 +221,14 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
           `${key}: a machine Site applies no rules of _headers or _redirects. Use headers and spa in the recipe.`,
         );
     }
+    if (app.site?.active?.kv)
+      io.out(
+        `${key}.kv: use can write shared keys. For editor-only writes, use a collection with control write rules.`,
+      );
+    if (app.site?.active?.live)
+      io.out(
+        `${key}.live: anonymous viewers on a public Site can see signed-in participants' names and IDs through presence.`,
+      );
     for (const [name, query] of Object.entries(app.site?.active?.queries ?? {}))
       io.out(
         `${key}.queries.${name}: requires ${queryLevel(query)}${query.level === undefined ? " (default)" : ""}. Collection rules do not filter named SQL. Use collection.list for scoped rows.`,
