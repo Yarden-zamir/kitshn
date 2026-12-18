@@ -2,7 +2,7 @@
 import type { OpError } from "@kitshn/core/client";
 import { openAsBlob } from "node:fs";
 import { join } from "node:path";
-import { errorText, fail } from "../cli-error.ts";
+import { fail } from "../cli-error.ts";
 import { TransientHttpError, type OpAnswer, type OpClient } from "./client.ts";
 import { dataOf } from "./common.ts";
 
@@ -20,7 +20,6 @@ export interface SiteUpload {
   readonly sleep: (ms: number) => Promise<void>;
   /** Progress for a person: one line per retry. */
   readonly note: (line: string) => void;
-  readonly concurrency?: number;
 }
 
 /**
@@ -29,17 +28,11 @@ export interface SiteUpload {
  * (`onlyIf: { etagDoesNotMatch: "*" }`) with the approved SHA-256, so a repeat after a lost reply finds the object and
  * answers the same path. Denials, Asks, invalid or stale releases and cancellation are final.
  */
-function transient(error: unknown): boolean {
-  if (error instanceof TransientHttpError) return true;
-  // fetch of Bun and Node throws a TypeError when the connection fails. An abort is a DOMException.
-  return error instanceof TypeError;
-}
-
 const retryableAnswer = (answer: OpAnswer): answer is { readonly ok: false; readonly error: OpError } =>
   !answer.ok && "error" in answer && answer.error.code === "internal";
 
 /**
- * Uploads `paths` with at most `concurrency` calls in flight. The first final failure stops new uploads and retries.
+ * Uploads `paths` with at most `SITE_UPLOAD_CONCURRENCY` calls in flight. The first final failure stops new uploads and retries.
  * The calls in flight end before it is thrown, so nothing writes after the deploy reports. Activate only after this
  * resolves.
  */
@@ -52,6 +45,7 @@ export async function uploadSiteFiles(upload: SiteUpload): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       // A missing or unreadable file is final. Open it only for this call, so open files stay bounded.
       const body = await openAsBlob(join(folder, path));
+      if (failure !== null) return;
       let reason: string;
       try {
         const answer = await client.call("release.upload", { ...ref, path }, { body });
@@ -61,8 +55,8 @@ export async function uploadSiteFiles(upload: SiteUpload): Promise<void> {
         }
         reason = `release.upload: ${answer.error.message} (${answer.error.code})`;
       } catch (error) {
-        if (!transient(error)) throw error;
-        reason = error instanceof TransientHttpError ? error.message.trim() : errorText(error);
+        if (!(error instanceof TransientHttpError)) throw error;
+        reason = error.message.trim();
       }
       if (failure !== null) return;
       if (attempt >= SITE_UPLOAD_ATTEMPTS)
@@ -88,7 +82,7 @@ export async function uploadSiteFiles(upload: SiteUpload): Promise<void> {
       }
     }
   };
-  const width = Math.max(1, Math.min(upload.concurrency ?? SITE_UPLOAD_CONCURRENCY, paths.length));
+  const width = Math.min(SITE_UPLOAD_CONCURRENCY, paths.length);
   await Promise.all(Array.from({ length: width }, worker));
   if (failure !== null) throw (failure as { readonly error: unknown }).error;
 }

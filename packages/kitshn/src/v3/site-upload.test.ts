@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
-import { SITE_UPLOAD_ATTEMPTS, SITE_UPLOAD_CONCURRENCY } from "./site-upload.ts";
+import { opClient } from "./client.ts";
+import { uploadSiteFiles, SITE_UPLOAD_ATTEMPTS, SITE_UPLOAD_CONCURRENCY } from "./site-upload.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let dir: string;
@@ -117,6 +118,26 @@ const internal: Reply = {
 const dropped: Reply = { json: null, drop: true };
 
 describe("edge Site upload", () => {
+  it("does not retry a credential lookup failure", async () => {
+    const paths = site(1);
+    let calls = 0;
+    const client = opClient("https://example.com", async () => {
+      calls++;
+      throw new TypeError("credentials unavailable");
+    });
+    await expect(
+      uploadSiteFiles({
+        client,
+        paths,
+        ref: { cardId: "docs", revision: "rev-1" },
+        folder: join(dir, "dist"),
+        sleep: async () => {},
+        note: () => {},
+      }),
+    ).rejects.toThrow("credentials unavailable");
+    expect(calls).toBe(1);
+  });
+
   it("uploads hundreds of files with bounded parallelism and activates after the last one", async () => {
     const paths = site(300);
     expect(await deploy(ok)).toBe(EXIT.ok);
