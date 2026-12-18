@@ -46,12 +46,20 @@ export const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** The answer's data, or a `CliError` that names the Ask link or the error. */
 export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknown {
   if (answer.ok) return answer.data;
-  if ("askId" in answer)
+  if ("askId" in answer) {
+    const scope =
+      name === "card.create"
+        ? "This decision covers card creation only. Check upload permission and public access separately.\n"
+        : name === "wire.set" || name === "wire.delete" || name === "member.set"
+          ? "Finish this change before requesting another for the same audience. An access change can invalidate a pending approval.\n"
+          : "";
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
+        scope +
         (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
         `Check the decision before repeating the call. Approval can start a Job.\n  kitshn asks wait ${answer.askId}`,
     );
+  }
   const hint =
     answer.error.code === "passkey"
       ? "\nSign in with your passkey, then run the same command again with --passkey:\n  kitshn login --passkey"

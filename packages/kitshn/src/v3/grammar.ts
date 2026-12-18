@@ -282,7 +282,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   if (name === "share" && has("card") && has("wait-for-approval"))
     return "--wait-for-approval only works for temporary port shares.";
   if (name === "share" && has("card") && ["ttl", "room", "public", "machine"].some(has))
-    return "--ttl, --public, --room and --machine only work without --card.";
+    return SHARE_CARD_FLAGS;
   if (name === "ssh-agent") {
     if (has("ask-timeout") && !(Number.isFinite(Number(v["ask-timeout"])) && Number(v["ask-timeout"]) > 0))
       return "--ask-timeout takes positive seconds.";
@@ -317,3 +317,6 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   return null;
 }
+
+export const SHARE_CARD_FLAGS =
+  "Only temporary port shares accept --ttl, --public, --room and --machine. With --card, upload first. If public access was requested, review a separate everyone view grant with kitshn access grant <card-id> everyone --level view --until <expiry> --preview.";

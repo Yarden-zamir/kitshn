@@ -547,8 +547,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "machine", value: "name", about: "the machine that runs the port", completes: "machine" },
       { name: "room", value: "room", about: "the Room of the temporary card", completes: "room" },
       { name: "hostname", value: "name", about: "the hostname of the share" },
-      { name: "public", about: "let anyone open it" },
-      { name: "card", value: "id", about: "publish to this card for good", completes: "card" },
+      { name: "public", about: "let anyone open the temporary port share" },
+      {
+        name: "card",
+        value: "id",
+        about: "publish to an existing card without changing its access",
+        completes: "card",
+      },
     ],
     examples: [
       "kitshn share 3000",

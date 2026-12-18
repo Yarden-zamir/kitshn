@@ -82,7 +82,7 @@ kitshn access revoke wire-123 --preview
 
 Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. An operation filter alone does not grant Site editor sign-in.
 
-Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Check each Ask separately and verify remaining access after each change. Other Wires can still grant access.
+Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
 
 ## Call ops and handle approvals
 
@@ -287,7 +287,12 @@ kitshn jobs stop box job-123
 
 ## Replace a file at its existing address
 
-Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. For an imported file on a supporting server, the CLI binds the request to the current file revision, address, access and SHA-256 digest. If approval is required, wait for the decision and repeat the same command with the same file. The Worker verifies the staged bytes and rechecks access before switching the original link. A changed file or destination needs a new review. Imported pages cannot use this path. Ordinary uploads require direct access. Older servers may replace files without checking the revision or digest. Check the destination before retrying an interrupted upload. Check the returned address before announcing a release.
+Use `kitshn share report.pdf --card <card-id>` for one file. The Card controls the file name, address and access. Omit `--hostname`. The `--public` flag belongs to temporary port shares.
+
+1. Reuse the Card ID if creation succeeded but a later step failed. An approval of `card.create` covers only that step.
+2. On a server that offers a verified file destination, the CLI binds the request to the file revision, access, size and SHA-256 digest. If the upload needs approval, wait for the decision. Repeat the exact command with the same file only on `retryExact`. Changed bytes or a changed destination require a new review. Imported pages cannot use this path.
+3. A raw `files.publish` call without a binding requires direct access. For an ordinary file on an older server, ask a controller to review temporary `control` limited to `files.publish` on this Card. If you can propose that grant, use `kitshn access grant report <member-id> --level control --op files.publish --until <expiry> --preview` with the exact ID from `kitshn whoami` and a future timestamp with timezone. Check existing Wires before submitting. A direct grant allows multiple uploads until expiry.
+4. Verify the file before requesting public access. Only if requested, preview `kitshn access grant report everyone --level view --until <expiry> --preview`. Choose the intended lifetime and remove `--preview` to submit. Check the resulting access and download the file signed out before sharing its address. A missing address or interrupted reply needs verification before a retry.
 
 For a new download, create a single-file Site with the workload `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}` in your zone. Upload the file before granting Everyone view access. Check inherited Wires first.
 

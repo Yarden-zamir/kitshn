@@ -2065,6 +2065,49 @@ describe("kitshn share", () => {
       return publish;
     });
 
+  const ordinary = { kind: "ordinary", cardId: "clip", revision: 0, binding: "first upload" };
+  it("binds an approved first upload to its bytes without claiming the file is public", async () => {
+    files({ "clip.mp4": "video" });
+    expect(await shareFile(run(ordinary), ask("upload"))).toBe(EXIT.asked);
+    const input = {
+      cardId: "clip",
+      contentType: "video/mp4",
+      replacement: {
+        binding: ordinary.binding,
+        expectedRevision: 0,
+        size: 5,
+        sha256: createHash("sha256").update("video").digest("hex"),
+      },
+    };
+    expect(op("files.publish")?.input).toEqual(input);
+    expect(out).toEqual([]);
+    await server.close();
+    expect(await shareFile(run(ordinary), run({ key: "files/clip/clip.mp4", revision: 1 }))).toBe(EXIT.ok);
+    expect(op("files.publish")?.input).toEqual(input);
+    expect(out).toEqual(["Uploaded to clip. The server returned no web address."]);
+    expect(op("wire.set")).toBeUndefined();
+  });
+
+  it.each([
+    { binding: "missing revision" },
+    { revision: 0 },
+    { ...ordinary, binding: "" },
+    { ...ordinary, address: "http://insecure.example.com" },
+  ])("never falls back to an unverified upload with a partial binding %j", async (fields) => {
+    files({ "clip.mp4": "video" });
+    expect(await shareFile(run({ kind: "ordinary", cardId: "clip", ...fields }), run(receipt))).toBe(
+      EXIT.failed,
+    );
+    expect(op("files.publish")).toBeUndefined();
+  });
+
+  it("distinguishes an existing file card from a public port share", async () => {
+    expect(await cli([...argv, "--public"], () => run({}))).toBe(EXIT.usage);
+    expect(err.join(" ")).toContain("everyone");
+    expect(err.join(" ")).toContain("view");
+    expect(server.calls).toEqual([]);
+  });
+
   it("binds the imported destination and exact binary content before publishing once", async () => {
     const bytes = Buffer.alloc(150_000, 0xff);
     writeFileSync(join(dir, "clip.mp4"), bytes);
@@ -2214,6 +2257,39 @@ describe("kitshn share", () => {
 });
 
 describe("kitshn op", () => {
+  it.each([
+    [null, "kitshn share <file> --card clip"],
+    ["index.html", "kitshn deploy"],
+  ])(
+    "keeps the card ID and next step in the last line after a refused raw upload to %s",
+    async (path, next) => {
+      files({ "data.bin": "data" });
+      const payload = { cardId: "clip", path, contentType: "application/octet-stream" };
+      expect(
+        await cli(["op", "files.publish", JSON.stringify(payload), "--body", "data.bin"], () =>
+          refuse("A one-time approval cannot verify the uploaded bytes. This upload needs direct access."),
+        ),
+      ).toBe(EXIT.failed);
+      expect(server.calls).toHaveLength(1);
+      const last = err.join("\n").trim().split("\n").at(-1);
+      expect(last).toContain("clip");
+      expect(last).toContain(next);
+      expect(last).toContain("refused");
+    },
+  );
+
+  it.each(["wire.set", "member.set"])("warns before overlapping access approvals for %s", async (name) => {
+    expect(await cli(["op", name, "{}"], () => ask("first"))).toBe(EXIT.asked);
+    expect(err.join(" ")).toContain("Finish this change");
+    expect(err.join(" ")).toContain("/ask/first");
+  });
+
+  it("explains what a create approval covers", async () => {
+    expect(await cli(["op", "card.create", "{}"], () => ask("create"))).toBe(EXIT.asked);
+    expect(err.join(" ")).toContain("upload");
+    expect(err.join(" ")).toContain("public access");
+  });
+
   it("calls any op and prints its data", async () => {
     const code = await cli(["op", "card.move", `{"cardId":"a","toRoomId":"r"}`], () =>
       run({ changeId: "c" }),

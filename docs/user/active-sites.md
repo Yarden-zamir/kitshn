@@ -27,10 +27,10 @@ Put the features on `site()` next to `output`. Every field is optional.
 
 | Field | Route | What it gives |
 | --- | --- | --- |
-| `state: true` | `/_kitshn/state` | One shared JSON document. |
-| `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys, and keys of the signed-in person. |
+| `state: true` | `/_kitshn/state` | One shared JSON document. Readers need `view` and writers need `use`. |
+| `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys are readable with `view` and writable with `use`. Personal keys require sign-in and `use`. For editor-only writes, use a collection with `control` write rules. |
 | `visitorChoices: true` | `/_kitshn/live?table=<id>` | Visitors at one table share temporary picks. Each tab controls its own pick. |
-| `live: true` | `/_kitshn/live` | A WebSocket with `kv`, `row`, `hook` and `presence` events. |
+| `live: true` | `/_kitshn/live` | Live updates include presence. Connected viewers, including anonymous visitors on a public Site, can see the names and IDs of signed-in participants. Leave live updates off if those identities must stay private. |
 | `collections` | `/_kitshn/data/<name>` | JSON rows with row rules, filters, sorts and pages. |
 | `queries` | `/_kitshn/query/<name>` | Named read-only SQL over the tables `rows`, `kv` and `uploads`. |
 | `uploads` | `/_kitshn/uploads` | Files in R2, served with a sandbox CSP and byte ranges. |

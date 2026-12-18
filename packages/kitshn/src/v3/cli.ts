@@ -48,6 +48,7 @@ import {
   isRecord,
   missing,
   nameWithId,
+  safeText,
   usage,
   type CliIo,
 } from "./common.ts";
@@ -102,8 +103,8 @@ import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
 import { discover, discoverySupport, supportsPassive } from "./discover.ts";
-import { logLimitError, validateCommand } from "./grammar.ts";
-import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
+import { logLimitError, validateCommand, SHARE_CARD_FLAGS } from "./grammar.ts";
+import { commandHelp, overview, shellQuote, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
@@ -1660,21 +1661,22 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 
 const LOCALHOST = "localhost:";
 
-async function importedDestination(client: OpClient, mcp: McpTarget, cardId: string) {
+async function fileDestination(client: OpClient, mcp: McpTarget, cardId: string) {
   if (!supportsPassive(await discoverySupport(mcp), "state.file_destination")) return null;
 
   const data = await callData(client, "state.file_destination", { _passive: true, cardId });
   if (!isRecord(data) || data.cardId !== cardId)
     return fail("state.file_destination did not confirm the requested card.");
-  if (data.kind === "ordinary") return null;
+  if (data.kind === "ordinary" && !("binding" in data) && !("revision" in data) && !("address" in data))
+    return null;
   if (data.kind === "unsupported" && typeof data.reason === "string")
     return fail(`Cannot replace this file. ${data.reason}`);
   const { address, revision, binding } = data;
   if (
-    data.kind !== "imported" ||
-    typeof address !== "string" ||
-    !URL.canParse(address) ||
-    new URL(address).protocol !== "https:" ||
+    (data.kind !== "imported" && data.kind !== "ordinary") ||
+    (address === undefined
+      ? data.kind === "imported"
+      : typeof address !== "string" || !URL.canParse(address) || new URL(address).protocol !== "https:") ||
     typeof revision !== "number" ||
     !Number.isSafeInteger(revision) ||
     revision < 0 ||
@@ -1720,7 +1722,7 @@ async function share(
   }
   const file = resolve(io.cwd, target);
   if (!existsSync(file)) return usage(`${target} does not exist.`);
-  const destination = await importedDestination(client, mcp, cardId);
+  const destination = await fileDestination(client, mcp, cardId);
   const body = await openAsBlob(file);
   const input = {
     cardId,
@@ -1746,7 +1748,7 @@ async function share(
       "files.publish did not confirm the existing address and next revision. Check the file before retrying.",
     );
   if (typeof address === "string") io.out(address);
-  else if (hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
+  else if (!destination && hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
   else io.out(`Uploaded to ${cardId}. The server returned no web address.`);
   return EXIT.ok;
 }
@@ -1779,7 +1781,27 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
+  const answer = await client.call(name, input, options);
+  // A publishing client may have created the card before this call and display only the last error line.
+  if (
+    name === "files.publish" &&
+    !answer.ok &&
+    "error" in answer &&
+    answer.error.code === "refused" &&
+    isRecord(input) &&
+    typeof input.cardId === "string" &&
+    !("replacement" in input)
+  ) {
+    const id = shellQuote(safeText(input.cardId));
+    const next =
+      input.path === null
+        ? `Use kitshn share <file> --card ${id} to check for an exact-file approval.`
+        : "For a Site folder, use kitshn deploy with this card in the recipe. Raw path uploads require direct files.publish access.";
+    return fail(
+      `files.publish: ${safeText(answer.error.message)} (refused). Check card ${id} before creating another. ${next}`,
+    );
+  }
+  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
   return EXIT.ok;
 }
 
@@ -2138,7 +2160,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
             values.room !== undefined ||
             values.machine !== undefined
           )
-            return usage("--ttl, --public, --room and --machine only work without --card.");
+            return usage(SHARE_CARD_FLAGS);
           return await share(client, mcp, io, what, required("card"), values.hostname);
         }
         return await shareEphemeral(target, {
