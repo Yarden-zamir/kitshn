@@ -1,12 +1,15 @@
 // Recipe callbacks run outside the daemon, which only loads bundled JavaScript. The child gets the
 // release module over IPC and resolves the bare import "kitshn" in the checkout without an install.
+import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
+import { NO_RECIPE_RUNTIME } from "@kitshn/core";
 import { NODE_RECIPE_HOOKS, RECIPE_FILE } from "./evaluate.ts";
 
 /** The environment of a recipe run without the credentials of its parent, for the daemon to start the child with. */
 export { recipeChildEnv, runtimeModule } from "./evaluate.ts";
+export { NO_RECIPE_RUNTIME };
 
 /**
  * The child, for `bun -e` and `node --input-type=module --eval`; its folder is the checkout. It talks to the daemon over
@@ -77,27 +80,67 @@ export interface RecipeRuntime {
   readonly path: string;
 }
 
-/** The runtime of a recipe function on this machine: Bun on PATH or in its install folder, else Node; null for none. */
+const MIN_NODE_MAJOR = 24;
+const NODE_VERSION_TIMEOUT_MS = 2_000;
+const nodeVersionCache = new Map<
+  string,
+  { readonly mtimeMs: number; readonly size: number; readonly ino: number; readonly supported: boolean }
+>();
+
+/** Whether `path` is Node 24 or later (`registerHooks` + type stripping). Cached per binary stat to avoid re-spawning. */
+export function isSupportedNode(path: string): boolean {
+  let stat: ReturnType<typeof statSync>;
+  try {
+    stat = statSync(path);
+  } catch {
+    return false;
+  }
+  const cached = nodeVersionCache.get(path);
+  if (
+    cached !== undefined &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.size === stat.size &&
+    cached.ino === stat.ino
+  )
+    return cached.supported;
+  const result = spawnSync(path, ["--version"], {
+    encoding: "utf8",
+    timeout: NODE_VERSION_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (result.error !== undefined && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT")
+    return false;
+  const match = result.status === 0 ? /^v(\d+)\./.exec(result.stdout.trim()) : null;
+  const supported = match !== null && Number.parseInt(match[1]!, 10) >= MIN_NODE_MAJOR;
+  if (nodeVersionCache.size >= 32) nodeVersionCache.clear();
+  nodeVersionCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, supported });
+  return supported;
+}
+
+/** The runtime of a recipe function on this machine: Bun on PATH or in its install folder, else Node 24+; null for none. */
 export function recipeRuntime(
   env: Readonly<Record<string, string | undefined>>,
   platform: NodeJS.Platform = process.platform,
   home: string = homedir(),
   executable: (path: string) => boolean = isExecutable,
+  nodeSupported: (path: string) => boolean = executable === isExecutable ? isSupportedNode : () => true,
 ): RecipeRuntime | null {
   const windows = platform === "win32";
   const { delimiter, isAbsolute, join } = windows ? win32 : posix;
   const search = env["PATH"] ?? (windows ? env["Path"] : undefined) ?? "";
   // Service managers often omit installer paths. Ignore relative entries because the child starts in the checkout.
   const folders = [
-    ...search.split(delimiter).filter(isAbsolute),
-    join(home, ".bun", "bin"),
-    ...(windows ? ["C:\\Program Files\\nodejs"] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]),
+    ...new Set([
+      ...search.split(delimiter).filter(isAbsolute),
+      join(home, ".bun", "bin"),
+      ...(windows ? ["C:\\Program Files\\nodejs"] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]),
+    ]),
   ];
   const suffix = windows ? ".exe" : "";
   for (const kind of ["bun", "node"] as const)
     for (const folder of folders) {
       const path = join(folder, kind + suffix);
-      if (executable(path)) return { kind, path };
+      if (executable(path) && (kind === "bun" || nodeSupported(path))) return { kind, path };
     }
   return null;
 }
@@ -116,7 +159,3 @@ export const recipeChildArgv = (runtime: RecipeRuntime): readonly [string, ...st
   runtime.kind === "bun"
     ? [runtime.path, "--no-install", "-e", RECIPE_CHILD]
     : [runtime.path, "--input-type=module", "--no-warnings", "--eval", RECIPE_CHILD];
-
-/** The reason of the `term` of a delivery on a machine with no runtime for recipe functions. */
-export const NO_RECIPE_RUNTIME =
-  "Recipe functions need Bun or Node 24 or later. Install one on this machine and run the delivery again.";

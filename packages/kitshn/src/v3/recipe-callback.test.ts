@@ -1,9 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { recipeChildArgv, recipeRuntime, runtimeModule, type RecipeRuntime } from "./recipe-callback.ts";
+import {
+  isSupportedNode,
+  recipeChildArgv,
+  recipeRuntime,
+  runtimeModule,
+  type RecipeRuntime,
+} from "./recipe-callback.ts";
 
 const RECIPE = `import { defineApp, service, snooze, subscribe } from "kitshn";
 export default defineApp(service({
@@ -118,4 +124,41 @@ describe("recipeRuntime", () => {
     });
     expect(recipeRuntime({}, "linux", "/h", only())).toBeNull();
   });
+
+  it("skips Node older than 24 and picks a later supported Node, or returns null when none qualifies", () => {
+    const oldNode = "/usr/bin/node";
+    const newNode = "/usr/local/bin/node";
+    const supported = (path: string) => path === newNode;
+    expect(
+      recipeRuntime({ PATH: "/usr/bin:/usr/local/bin" }, "linux", "/h", only(oldNode, newNode), supported),
+    ).toEqual({ kind: "node", path: newNode });
+    expect(recipeRuntime({ PATH: "/usr/bin" }, "linux", "/h", only(oldNode), supported)).toBeNull();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "probes --version for Node 24+, caches per stat, and re-probes when the binary changes",
+    () => {
+      dir = mkdtempSync(join(tmpdir(), "kitshn-node-ver-"));
+      const shim = join(dir, "node");
+      const countFile = join(dir, "calls");
+      const writeShim = (version: string) => {
+        writeFileSync(shim, `#!/bin/sh\necho x >> "${countFile}"\necho "${version}"\n`);
+        chmodSync(shim, 0o755);
+      };
+      writeShim("v20.11.0");
+      expect(isSupportedNode(shim)).toBe(false);
+      expect(isSupportedNode(shim)).toBe(false);
+      expect(spawnSync("wc", ["-l", countFile], { encoding: "utf8" }).stdout.trim().split(/\s+/)[0]).toBe(
+        "1",
+      );
+
+      // Replacing with a Node 24 binary (different size/mtime) invalidates the cache.
+      writeShim("v24.0.0-rc.1");
+      expect(isSupportedNode(shim)).toBe(true);
+      expect(isSupportedNode(shim)).toBe(true);
+      expect(spawnSync("wc", ["-l", countFile], { encoding: "utf8" }).stdout.trim().split(/\s+/)[0]).toBe(
+        "2",
+      );
+    },
+  );
 });

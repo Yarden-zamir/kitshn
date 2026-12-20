@@ -4236,6 +4236,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const exec = this.execRuntime();
     const bridge = this.bridge();
     const registry = this.registryFor(name, input);
+    let recipeCapabilityDropped = false;
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       requestId,
@@ -4256,6 +4257,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       events: {
         engine: this.events(),
         isOnline: (placeId) => this.machineStatus(placeId).online,
+        canRunRecipes: (placeId) =>
+          this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
+        onRecipeCapability: (placeId, pinnedRecipes) => {
+          if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
+        },
         runAs: (memberId, op, opInput) => this.op(subscriberCaller(memberId), op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
@@ -4291,7 +4297,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (name.startsWith("release.") && name !== "release.upload" && !registry.ops.get(name)?.op.read) ||
         (isEventOpName(name) && !eventOps[name].read))
     ) {
-      if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
+      if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
       const reconcile = (impact === null || !!impact?.cloudflare) && this.cloudflare() !== null;
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.
