@@ -6,7 +6,7 @@ import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
 import { REQUEST_ID, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
@@ -351,19 +351,26 @@ export function openSession(
   key: SessionKey,
   route: SessionRoute,
 ): Promise<Session> {
-  return Session.open(grant, key, route, remote.io.openSocket ?? webSocket, async (failure) => {
-    switch (route.kind) {
-      case "direct":
-        return directProblem(grant.direct, route.headers, remote.fetch, grant.placeId);
-      case "relay": {
-        // The probe asks the relay with the credentials of the dial, so it hears the same refusal.
-        const { url, headers } = await dialOf(grant, route);
-        return relayProblem(url, headers, remote.fetch, grant.placeId);
+  return Session.open(
+    grant,
+    key,
+    route,
+    remote.io.openSocket ?? webSocket,
+    async (failure) => {
+      switch (route.kind) {
+        case "direct":
+          return directProblem(grant.direct, route.headers, remote.fetch, grant.placeId);
+        case "relay": {
+          // The probe asks the relay with the credentials of the dial, so it hears the same refusal.
+          const { url, headers } = await dialOf(grant, route);
+          return relayProblem(url, headers, remote.fetch, grant.placeId);
+        }
+        case "link":
+          return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
       }
-      case "link":
-        return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
-    }
-  });
+    },
+    remote.io.env["KITSHN_SESSION_DIAGNOSTICS"] === "1" ? (line) => remote.io.err(line) : undefined,
+  );
 }
 
 const decoder = () => new TextDecoder();
@@ -926,6 +933,7 @@ function channel() {
   const items: Item[] = [];
   let ended = false;
   let stopped = false;
+  let failure: unknown;
   let wake: (() => void) | null = null;
   const dropped = () => new CliError("the copy stopped, because the side that unpacks it ended first.");
   return {
@@ -940,7 +948,11 @@ function channel() {
       wake?.();
     },
     /** Ends the channel from the side that takes the bytes. True when the side that pushes had not ended yet. */
-    stop: () => {
+    get finished() {
+      return ended && !stopped;
+    },
+    stop: (error?: unknown) => {
+      failure ??= error;
       const cut = !ended;
       stopped = ended = true;
       for (const item of items.splice(0)) item.dropped(dropped());
@@ -955,6 +967,7 @@ function channel() {
           yield item.bytes;
           continue;
         }
+        if (failure) throw failure;
         if (ended) return;
         await new Promise<void>((done) => (wake = done));
         wake = null;
@@ -991,8 +1004,106 @@ function valueOf<T>(result: PromiseSettledResult<T>): T {
   return result.value;
 }
 
+// The source identifies folders before a receiver starts. Each regular-file endpoint runs once,
+// under its own fresh Pass. Only a successful source exit becomes EOF at the receiver.
+async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: SessionRoute) {
+  const { COPY_COMMAND, copyEndpoint } = await import("./send.ts");
+  const sourcePlace = source.kind === "remote" ? await machineOf(remote.client, source.target) : null;
+  const paths = (sourcePlace ? onWindows(sourcePlace, source.path) : process.platform === "win32")
+    ? win32
+    : posix;
+  const name = paths.basename(source.path);
+  const binding = createHash("sha256")
+    .update(JSON.stringify([remote.client.server, sourcePlace?.placeId ?? "local", source.path]))
+    .digest("hex");
+  const data = channel();
+  const reply = channel();
+  const sessions: Session[] = [];
+  const abort = new AbortController();
+  const run = async (
+    place: Place | null,
+    argv: string[],
+    stdin: AsyncIterable<Uint8Array>,
+    stdout: (bytes: Uint8Array) => Promise<void>,
+  ) => {
+    if (!place) return copyEndpoint(argv, remote.io.cwd, stdin, stdout, () => abort.signal.throwIfAborted());
+    const key = await sessionKey();
+    const grant = grantOf(
+      "exec.run",
+      await callData(remote.client, "exec.run", {
+        cardId: place.placeId,
+        argv,
+        stdin: true,
+        key: key.thumbprint,
+      }),
+    );
+    abort.signal.throwIfAborted();
+    const session = await openSession(remote, grant, key, route);
+    sessions.push(session);
+    abort.signal.throwIfAborted();
+    const exit = await pumpJob(session, { stdin, stdout, stderr: stderrOf(remote.io) });
+    if (exit.code !== 0 || exit.error !== undefined)
+      throw new CliError(
+        exit.error ?? "The file copy failed. Check that the machine runs a current kitshn daemon.",
+      );
+  };
+  const first = Promise.withResolvers<boolean>();
+  let identified = false;
+  let awaitingOffset = false;
+  const read = run(sourcePlace, [COPY_COMMAND, "read", source.path], reply, async (bytes) => {
+    if (!identified) {
+      identified = true;
+      const folder = Buffer.from(bytes).toString() === "null";
+      first.resolve(!folder);
+      if (folder) return;
+    } else if (awaitingOffset) {
+      const answer: unknown = JSON.parse(Buffer.from(bytes).toString());
+      if (isRecord(answer) && typeof answer["start"] === "number" && answer["start"] > 0)
+        remote.io.err(`kitshn: verified ${answer["start"]} bytes. Resuming the copy.`);
+      awaitingOffset = false;
+    }
+    await data.push(bytes);
+  }).then(() => {
+    if (!identified) throw new CliError("The source closed without identifying the file.");
+    data.end();
+  });
+  const stop = (error: unknown) => {
+    abort.abort(error);
+    first.reject(error);
+    data.stop(error);
+    reply.stop(error);
+    for (const session of sessions) session.close();
+  };
+  void read.catch(stop);
+  let write: Promise<void> | undefined;
+  try {
+    if (!(await first.promise)) {
+      await read;
+      return false;
+    }
+    const sinkPlace = sink.kind === "remote" ? await machineOf(remote.client, sink.target) : null;
+    abort.signal.throwIfAborted();
+    write = run(sinkPlace, [COPY_COMMAND, "write", sink.path, name, binding], data, async (bytes) => {
+      awaitingOffset = true;
+      await reply.push(bytes);
+      reply.end();
+    }).then(() => {
+      if (!data.finished) throw new CliError("The receiver ended before the source.");
+    });
+    await Promise.all([read, write]);
+    return true;
+  } catch (error) {
+    stop(error);
+    await Promise.allSettled([read, write]);
+    if (error instanceof CliError) throw error;
+    throw new CliError(`The file copy stopped. ${errorText(error)}`);
+  } finally {
+    for (const session of sessions) session.close();
+  }
+}
+
 /**
- * `kitshn cp <from> <to>`: copies a file or a folder into the folder `to`, as a tar stream. Each machine side is one
+ * `kitshn cp <from> <to>`: copies a verified file, or falls back to tar for a folder or link. Each tar side is one
  * `exec.run` Session. When the side that unpacks ends first, the side that packs stops, and only the code of the side
  * that unpacks counts. Known limit: from one machine to another, the bytes pass through this client; revisit with a
  * direct stream between the two machines if large copies need it.
@@ -1003,6 +1114,7 @@ export async function cp(remote: Remote, from: string, to: string) {
   if (source.kind === "local" && sink.kind === "local")
     return usage("kitshn cp copies to or from a machine: name one side as <machine>:<path>.");
   const route = await sessionRoute(remote);
+  if (await copyRegular(remote, source, sink, route)) return EXIT.ok;
   // Both calls first, so an Ask of either opens no Session; both Passes then open within their 60 s.
   const start = async (end: Extract<CpEnd, { kind: "remote" }>, stdin: boolean) => {
     const place = await machineOf(remote.client, end.target);

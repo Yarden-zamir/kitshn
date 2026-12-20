@@ -2,9 +2,21 @@
 // (`beam.send`, plugins/beam.ts of the daemon). Nothing goes through R2; the machine must be online.
 // `--offline` queues the file in kitshn instead (`files.drop_offline`), for at most `--ttl`, and the daemon of the
 // machine takes it into the same inbox when it connects.
-import { createHash } from "node:crypto";
-import { createReadStream, openAsBlob, statSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { open } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  createReadStream,
+  openAsBlob,
+  statSync,
+} from "node:fs";
+import { basename, join, resolve } from "node:path";
 import {
   BEAM_OP,
   DROP_DEFAULT_TTL_SECONDS,
@@ -188,4 +200,221 @@ async function sendOffline(
     `Queued ${safeText(file.filename)} (${sizeText(file.size)}) for ${machine.name} (expires in ${ttlText(ttlSeconds)}, drop ${safeText(dropId)})`,
   );
   return EXIT.ok;
+}
+
+// The two halves of a regular-file copy use the same code locally and inside an authorized run Session.
+// Each small control message fits in one frame of the initial window. Only the source sends bulk data.
+export const COPY_COMMAND = "kitshn-cp-v1";
+const DAY_MS = 86_400_000;
+const STAGING = ".kitshn-cp-v1";
+const SHA = /^[a-f0-9]{64}$/;
+const keyOf = (...fields: unknown[]) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+type Check = () => void;
+type Write = (bytes: Uint8Array) => Promise<void>;
+
+function stamp(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error("Regular-file copy needs a regular file.");
+  return keyOf(stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs);
+}
+
+async function digest(path: string, size: number, check: Check) {
+  const hash = createHash("sha256");
+  let count = 0;
+  if (size)
+    for await (const chunk of createReadStream(path, { start: 0, end: size - 1 })) {
+      check();
+      hash.update(chunk as Uint8Array);
+      count += (chunk as Uint8Array).byteLength;
+    }
+  if (count !== size) throw new Error("File changed during checksum verification.");
+  return hash.digest("hex");
+}
+
+function validSize(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+
+async function header(input: AsyncIterator<Uint8Array>) {
+  const frame = await input.next();
+  if (frame.done || frame.value.length > 1024) throw new Error("Missing copy header.");
+  const data: unknown = JSON.parse(Buffer.from(frame.value).toString());
+  if (!isRecord(data)) throw new Error("Invalid copy header.");
+  return data;
+}
+
+async function copySource(path: string, input: AsyncIterator<Uint8Array>, write: Write, check: Check) {
+  const stat = lstatSync(path);
+  if (!stat.isFile()) {
+    if (!stat.isDirectory() && !stat.isSymbolicLink()) throw new Error("Cannot copy this file type.");
+    await write(Buffer.from("null"));
+    return;
+  }
+  const before = stamp(path);
+  const size = stat.size;
+  const sha256 = await digest(path, size, check);
+  const unchanged = () => {
+    check();
+    if (stamp(path) !== before) throw new Error("The source changed during the copy.");
+  };
+  unchanged();
+  await write(Buffer.from(JSON.stringify({ size, sha256, mode: stat.mode & 0o777 })));
+  const { offset, prefix } = await header(input);
+  if (!validSize(offset) || offset > size || typeof prefix !== "string" || !SHA.test(prefix))
+    throw new Error("Invalid resume request.");
+  // A damaged prefix starts a clean copy. Never append until both ends agree on the offset.
+  const start =
+    offset && (offset === size ? sha256 : await digest(path, offset, check)) === prefix ? offset : 0;
+  unchanged();
+  await write(Buffer.from(JSON.stringify({ start })));
+  if (start < size)
+    for await (const chunk of createReadStream(path, { start, end: size - 1 })) {
+      check();
+      await write(chunk as Uint8Array);
+    }
+  unchanged();
+}
+
+// A private directory on the destination filesystem. Only our regular, single-link partials are
+// eligible. A process keeps its own inode while writing, even if another copy starts concurrently.
+function stageFor(dir: string, key: string) {
+  const folder = join(dir, STAGING);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const root = lstatSync(folder);
+  if (!root.isDirectory() || (process.getuid && (root.uid !== process.getuid() || (root.mode & 0o077) !== 0)))
+    throw new Error("The copy staging directory must be private.");
+  const parts: { path: string; mtime: number; matches: boolean }[] = [];
+  for (const name of readdirSync(folder)) {
+    const match = /^([a-f0-9]{64})\.(\d+)\.([a-f0-9-]{36})\.part$/.exec(name);
+    if (!match) continue;
+    const path = join(folder, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.nlink !== 1) continue;
+    const pid = Number(match[2]);
+    if (pid !== 0) {
+      try {
+        process.kill(pid, 0);
+        continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+      }
+    }
+    parts.push({ path, mtime: stat.mtimeMs, matches: match[1] === key });
+  }
+  const id = randomUUID();
+  const path = join(folder, `${key}.${process.pid}.${id}.part`);
+  let claimed = false;
+  let kept = 0;
+  for (const part of parts.sort((a, b) => b.mtime - a.mtime)) {
+    if (Date.now() - part.mtime > DAY_MS || kept >= 15 || (part.matches && claimed)) {
+      rmSync(part.path, { force: true });
+    } else if (part.matches) {
+      renameSync(part.path, path);
+      chmodSync(path, 0o600);
+      claimed = true;
+    } else kept++;
+  }
+  if (!claimed) writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+  return { path, idle: join(folder, `${key}.0.${id}.part`) };
+}
+
+async function copySink(
+  dir: string,
+  name: string,
+  binding: string,
+  input: AsyncIterator<Uint8Array>,
+  write: Write,
+  check: Check,
+) {
+  if (
+    !name ||
+    basename(name) !== name ||
+    name === "." ||
+    name === ".." ||
+    name === STAGING ||
+    !SHA.test(binding) ||
+    (process.platform === "win32" && name.includes(":"))
+  )
+    throw new Error("Invalid copy destination.");
+  const { size, sha256, mode } = await header(input);
+  if (!validSize(size) || typeof sha256 !== "string" || !SHA.test(sha256) || !validSize(mode) || mode > 0o777)
+    throw new Error("Invalid source description.");
+  check();
+  mkdirSync(dir, { recursive: true });
+  const final = join(dir, name);
+  const before = stamp(final);
+  // A previous publish may have succeeded without its reply. Reconcile it without replacing the file.
+  const complete =
+    before !== null && statSync(final).size === size && (await digest(final, size, check)) === sha256;
+  const stage = complete ? null : stageFor(dir, keyOf(binding, final, before, size, sha256, mode));
+  const path = stage?.path ?? final;
+  let published = false;
+  try {
+    let offset = statSync(path).size;
+    if (offset > size) offset = 0;
+    const prefix = complete ? sha256 : await digest(path, offset, check);
+    await write(Buffer.from(JSON.stringify({ offset, prefix })));
+    const { start } = await header(input);
+    if (!validSize(start) || (start !== 0 && start !== offset)) throw new Error("Invalid resume offset.");
+    if (complete && start !== size) throw new Error("Source and destination disagree.");
+    let count = start;
+    const file = stage ? await open(path, "r+") : null;
+    try {
+      if (file) await file.truncate(count);
+      for (let next = await input.next(); !next.done; next = await input.next()) {
+        check();
+        const bytes = next.value;
+        if (!file || count + bytes.length > size) throw new Error("The copy exceeded its declared length.");
+        for (let at = 0; at < bytes.length;) {
+          const { bytesWritten } = await file.write(bytes, at, bytes.length - at, count);
+          if (!bytesWritten) throw new Error("The destination stopped accepting bytes.");
+          at += bytesWritten;
+          count += bytesWritten;
+        }
+      }
+      await file?.sync();
+    } finally {
+      await file?.close();
+    }
+    const verified = stamp(path);
+    if (
+      count !== size ||
+      statSync(path).size !== size ||
+      (!complete && (await digest(path, size, check)) !== sha256) ||
+      stamp(path) !== verified
+    )
+      throw new Error("Copy length or SHA-256 mismatch. The destination was not replaced.");
+    check();
+    if (stamp(final) !== before) throw new Error("The destination changed during the copy.");
+    if (stage) {
+      chmodSync(path, mode & ~process.umask());
+      renameSync(path, final);
+    }
+    published = true;
+  } finally {
+    if (stage && !published) renameSync(path, stage.idle);
+  }
+}
+
+export async function copyEndpoint(
+  argv: readonly string[],
+  home: string,
+  stdin: AsyncIterable<Uint8Array>,
+  write: Write,
+  check: Check,
+) {
+  const [command, role, path, name, binding] = argv;
+  if (command !== COPY_COMMAND || !path) throw new Error("Invalid copy command.");
+  const input = stdin[Symbol.asyncIterator]();
+  try {
+    check();
+    if (role === "read" && argv.length === 3)
+      return await copySource(resolve(home, path), input, write, check);
+    if (role === "write" && argv.length === 5 && name && binding)
+      return await copySink(resolve(home, path), name, binding, input, write, check);
+    throw new Error("Invalid copy role.");
+  } finally {
+    await input.return?.();
+  }
 }

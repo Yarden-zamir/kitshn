@@ -8,20 +8,26 @@ import {
   decodeFrame,
   encodeFrame,
   newSessionKey,
+  newPassId,
   parseHandshake,
   proveSession,
 } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { Session as ClientSession, sessionKey } from "../../../kitshn/src/v3/session.ts";
+import { runCli } from "kitshn/v3";
+import { fakeKitshn, run as answer, refuse } from "../../../kitshn/src/v3/testkit.ts";
+import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { UpdateHub, UPDATE_WAIT_MS } from "./update.ts";
+import { recoveryFiles } from "./connect.ts";
 import { selfCommand } from "./self.ts";
 import { type JobEvent, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
 import type { JobSpec, Redeemed } from "./protocol.ts";
-import { type RedeemRequest, SessionServer, processOf } from "./sessions.ts";
+import { type RedeemRequest, Session, SessionServer, processOf } from "./sessions.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
 
 const PASS = "p".repeat(43);
@@ -63,6 +69,7 @@ function endpoint(
   answer: (request: RedeemRequest) => Redeemed | Error | Promise<Redeemed>,
   host = new PluginHost([demo]),
   authorized: () => boolean = () => true,
+  diagnostics?: string[],
 ) {
   const data = tempFolder();
   const reports: Array<{ jobId: string; event: JobEvent }> = [];
@@ -87,7 +94,8 @@ function endpoint(
       if (result instanceof Error) throw result;
       return result;
     },
-    log: () => {},
+    log: (line) => diagnostics?.push(line),
+    env: { ...process.env, KITSHN_SESSION_DIAGNOSTICS: diagnostics ? "1" : "0" },
     home: data,
   });
   server.listen({ port: 0 });
@@ -232,6 +240,326 @@ describe("processOf", () => {
 });
 
 describe("the session endpoint", () => {
+  it.each([-1, 0])(
+    "handles Bun send status %i without skipping a frame or sending a false exit",
+    async (status) => {
+      const { jobs } = endpoint(() => new Error("unused"));
+      const frames: SessionFrame[] = [];
+      const logs: string[] = [];
+      let closed = 0;
+      const socket = {
+        data: { passId: PASS },
+        sendText: () => 1,
+        getBufferedAmount: () => 10,
+        sendBinary: (raw: Uint8Array) => {
+          const frame = decodeFrame(raw);
+          frames.push(frame);
+          return frame.channel === "stdout" ? status : 1;
+        },
+        close: (code: number) => {
+          closed = code;
+        },
+      } as unknown as ConstructorParameters<typeof Session>[0];
+      const session = new Session(
+        socket,
+        {
+          jobs,
+          host: new PluginHost([demo]),
+          home: tempFolder(),
+          log: (line) => logs.push(line),
+          env: { KITSHN_SESSION_DIAGNOSTICS: "1" },
+          redeem: async () => ({
+            jobId: J("send"),
+            spec: { kind: "op", op: "demo.tail", cardId: C("test"), caller: owner, input: {} },
+          }),
+        },
+        () => {},
+      );
+      const proof = await proveSession(await newSessionKey(), {
+        passId: PASS,
+        jobId: "j",
+        placeId: "m1",
+        nonce: session.nonce,
+      });
+      session.message(JSON.stringify(proof));
+      await until(() => frames.some((f) => f.channel === "stdout"), "first write");
+      expect(frames.some((f) => f.channel === "exit")).toBe(false);
+      if (status === -1) {
+        expect(closed).toBe(0);
+        session.drain();
+        await until(() => closed === 1000, "exit after drain");
+        expect(frames.at(-1)).toMatchObject({ channel: "exit", code: 0 });
+      } else expect(closed).toBe(1011);
+      expect(frames.filter((f) => f.channel === "stdout")).toHaveLength(1);
+      expect(JSON.parse(logs[0]!)).toMatchObject({
+        side: "daemon",
+        backpressure: status === -1 ? 1 : 0,
+        dropped: status === 0 ? 1 : 0,
+        closeCode: closed,
+      });
+    },
+  );
+
+  it.each([1, 2])(
+    "compares %i concurrent echo streams and both endpoint counts across the credit windows",
+    async (count) => {
+      const echo = createServer((socket) => socket.pipe(socket));
+      await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+      onTestFinished(() => void echo.close());
+      const tcp = (echo.address() as { port: number }).port;
+      const logs: string[] = [];
+      const { port } = endpoint(
+        () => ({ jobId: J("echo"), spec: { kind: "forward", ports: [tcp] } }),
+        undefined,
+        undefined,
+        logs,
+      );
+      const key = await sessionKey();
+      const session = await ClientSession.open(
+        {
+          jobId: J("echo"),
+          placeId: C("box"),
+          pass: PASS,
+          direct: `ws://127.0.0.1:${port}/session?pass=${PASS}`,
+        },
+        key,
+        { kind: "direct", headers: {} },
+        undefined,
+        undefined,
+        (line) => logs.push(line),
+      );
+      const size = 2 * STREAM_WINDOW_BYTES + 13;
+      await Promise.all(
+        Array.from({ length: count }, async (_, index) => {
+          const stream = session.nextStream();
+          const data = Buffer.alloc(size, index + 8);
+          const checksum = createHash("sha256");
+          const end = Promise.withResolvers<void>();
+          session.on(stream, (frame) => {
+            if (frame.channel === "stdout") {
+              checksum.update(frame.bytes);
+              session.grant(stream, frame.bytes.length);
+            }
+            if (frame.channel === "close") end.resolve();
+          });
+          session.send({ channel: "dial", stream, port: tcp });
+          session.grant(stream, STREAM_WINDOW_EXTRA);
+          await session.write(stream, data);
+          session.send({ channel: "close", stream });
+          await end.promise;
+          expect(checksum.digest("hex")).toBe(createHash("sha256").update(data).digest("hex"));
+        }),
+      );
+      session.close(1000, "private reason");
+      await session.ended;
+      await until(() => logs.length === 2, "client and daemon close records");
+      for (const line of logs) {
+        expect(line).not.toContain("private reason");
+        expect(line).not.toContain(PASS);
+        expect(JSON.parse(line)).toMatchObject({
+          streams: count,
+          receivedBytes: count * size,
+          sentBytes: count * size,
+          closeCode: 1000,
+          reason: "ended",
+          startUtc: expect.stringMatching(/Z$/),
+          endUtc: expect.stringMatching(/Z$/),
+        });
+      }
+      expect(JSON.parse(logs.find((line) => line.includes('"client"'))!).creditWaits).toBeGreaterThan(0);
+    },
+    SHIM.timeout,
+  );
+
+  it(
+    "copies regular files in all directions across real Sessions, and rechecks access on retry",
+    async () => {
+      const grants = new Map<string, Redeemed>();
+      const records: string[] = [];
+      const { port, redeems } = endpoint(
+        ({ passId }) => grants.get(passId) ?? new Error("unknown Pass"),
+        undefined,
+        undefined,
+        records,
+      );
+      const dir = tempFolder();
+      const bytes = Buffer.alloc(2 * STREAM_WINDOW_BYTES + 19, 43);
+      writeFileSync(join(dir, "payload.bin"), bytes);
+      let revoked = false;
+      const api = await fakeKitshn((call) => {
+        if (call.path === "/op/state.read")
+          return answer({
+            places: [
+              { placeId: "box", name: "box" },
+              { placeId: "target", name: "target" },
+            ],
+          });
+        if (revoked) return refuse("access withdrawn");
+        const input = call.input as { argv: string[]; cardId: string };
+        const pass = newPassId();
+        const jobId = J("cp" + grants.size);
+        grants.set(pass, {
+          jobId,
+          spec: { kind: "run", argv: input.argv, cwd: null, env: {}, tty: false, stdin: true },
+        });
+        return answer({
+          kind: "session",
+          pass,
+          placeId: input.cardId,
+          jobId,
+          direct: `ws://127.0.0.1:${port}/session?pass=${pass}`,
+          relay: "",
+        });
+      });
+      onTestFinished(() => api.close());
+      const logs: string[] = [];
+      const copy = (from: string, to: string) =>
+        runCli(["cp", from, to], {
+          env: { KITSHN_SERVER: api.url, KITSHN_TOKEN: "id:secret", KITSHN_SESSION_DIAGNOSTICS: "1" },
+          cwd: dir,
+          out: () => {},
+          err: (line) => logs.push(line),
+          write: () => {},
+        });
+      const remote = join(dir, "remote");
+      const target = join(dir, "target");
+      for (const [from, to, file] of [
+        ["payload.bin", "box:" + remote, join(remote, "payload.bin")],
+        ["box:" + join(remote, "payload.bin"), "target:" + target, join(target, "payload.bin")],
+        ["target:" + join(target, "payload.bin"), "out", join(dir, "out", "payload.bin")],
+      ] as const) {
+        const result = await copy(from, to);
+        expect(result, logs.join("\n")).toBe(0);
+        expect(readFileSync(file).equals(bytes)).toBe(true);
+      }
+      expect(redeems).toHaveLength(4);
+      await until(() => records.length === 4, "file sink diagnostics");
+      expect(JSON.parse(records[0]!)).toMatchObject({
+        side: "daemon",
+        streams: 1,
+        exitCode: 0,
+        closeCode: 1000,
+      });
+      expect(JSON.parse(records[0]!).receivedBytes).toBeGreaterThan(bytes.length);
+      expect(JSON.parse(records[0]!).maxQueuedBytes).toBeGreaterThan(0);
+      expect(records.join(" ")).not.toContain(dir);
+      expect(logs.join(" ")).not.toContain("id:secret");
+      revoked = true;
+      expect(await copy("payload.bin", "box:" + remote)).not.toBe(0);
+      expect(redeems).toHaveLength(4);
+      expect(logs.join(" ")).toContain("access withdrawn");
+    },
+    SHIM.timeout,
+  );
+
+  it("defers a single update through the last credited byte and exit, then refuses new upgrades until release", async () => {
+    const { server, port, redeems } = endpoint(() => ({
+      jobId: J("transfer"),
+      spec: { kind: "op", op: "demo.count", cardId: C("box"), caller: owner, input: {} },
+    }));
+    const c = await client(port);
+    await c.ready();
+    const logs: string[] = [];
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, (line) => logs.push(line), server);
+    const chunk = new Uint8Array(INITIAL_CREDIT_BYTES);
+    c.send({ channel: "stdin", stream: 0, bytes: chunk });
+    let installs = 0;
+    const jobs = {
+      run: async () => {
+        expect(hub.admission().reserveUpdate()).toBe(true);
+        installs++;
+        return { ok: true, output: "" };
+      },
+    };
+    for (let i = 0; i < 2; i++) hub.enqueue(jobs, 100, { kind: "update", version: "bbbbbbbbbbbb" });
+    expect(logs).toEqual([expect.stringContaining("1 active Session")]);
+    await until(() => c.frames.some((frame) => frame.channel === "credit"), "window");
+    for (let i = 0; i < 10; i++) c.send({ channel: "stdin", stream: 0, bytes: chunk });
+    expect(installs).toBe(0);
+    c.send({ channel: "close", stream: 0 });
+    expect((await c.ended).code).toBe(1000);
+    expect(c.text("stdout")).toBe(`${chunk.length * 11}\n`);
+    expect(c.frames.at(-1)).toMatchObject({ channel: "exit", code: 0 });
+    await until(() => installs === 1, "one update");
+    const probe = () => fetch(`http://127.0.0.1:${port}/session?pass=${PASS}`);
+    expect((await probe()).status).toBe(503);
+    expect(redeems).toHaveLength(1);
+    server.releaseUpdate();
+    expect((await probe()).status).toBe(426);
+  });
+
+  it("a superseded download cannot reserve the idle server or erase its replacement", async () => {
+    const { server } = endpoint(() => new Error("unused"));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, () => {}, server);
+    const downloaded = Promise.withResolvers<void>();
+    const reserved: boolean[] = [];
+    const first = Promise.withResolvers<void>();
+    hub.enqueue(
+      {
+        run: async () => {
+          const gate = hub.admission();
+          first.resolve();
+          await downloaded.promise;
+          reserved.push(gate.reserveUpdate());
+          return { ok: false, output: "superseded" };
+        },
+      },
+      1,
+      { kind: "update", version: "aaaaaaaaaaaa" },
+    );
+    await first.promise;
+    hub.enqueue(
+      {
+        run: async () => {
+          expect(JSON.parse(readFileSync(join(files.folder, "waiting-update.json"), "utf8")).id).toBe(2);
+          reserved.push(hub.admission().reserveUpdate());
+          return { ok: true, output: "installed" };
+        },
+      },
+      2,
+      { kind: "update", version: "bbbbbbbbbbbb" },
+    );
+    downloaded.resolve();
+    await until(() => reserved.length === 2, "both attempts");
+    expect(reserved).toEqual([false, true]);
+    expect(readdirSync(files.folder)).not.toContain("waiting-update.json");
+  });
+
+  it("cancels a deferred attempt on stop and reports it after restart without installing it", async () => {
+    const { server, port } = endpoint(() => ({ jobId: J("busy"), spec: { kind: "forward", ports: [80] } }));
+    const c = await client(port);
+    await c.ready();
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const logs: string[] = [];
+    const hub = new UpdateHub(files, (line) => logs.push(line), server);
+    let installs = 0;
+    hub.enqueue(
+      {
+        run: async () => {
+          installs++;
+          return { ok: true, output: "" };
+        },
+      },
+      100,
+      { kind: "update", version: "bbbbbbbbbbbb" },
+    );
+    expect(await server.waitForIdle(1)).toBe(false);
+    expect(server.size).toBe(1);
+    const waiting = server.waitForIdle(UPDATE_WAIT_MS);
+    server.stop();
+    expect(await waiting).toBe(false);
+    await c.ended;
+    const recovered = new UpdateHub(files, (line) => logs.push(line), server);
+    expect(logs.at(-1)).toContain("restarted while waiting");
+    expect(JSON.parse(readFileSync(files.results, "utf8"))).toMatchObject([
+      { id: 100, updateVersion: "bbbbbbbbbbbb", result: { ok: false } },
+    ]);
+    recovered.acknowledge(100);
+    expect(readdirSync(files.folder)).not.toContain("waiting-update.json");
+    expect(installs).toBe(0);
+  });
   it("confirms only this connection while the lease is valid without redeeming a Pass", async () => {
     let fresh = true;
     const { port, redeems, reports } = endpoint(

@@ -20,7 +20,12 @@ import {
   runStep,
   writeMarker,
 } from "../update.ts";
-import type { JobOutcome } from "./connect.ts";
+import { join } from "node:path";
+import { JobHub, type JobOutcome, type JobRunner, type recoveryFiles } from "./connect.ts";
+import type { SessionServer } from "./sessions.ts";
+import type { JobCommand } from "./protocol.ts";
+import { writeJsonFile } from "./job-shim.ts";
+import { readJson } from "./plugins/common.ts";
 import { isRelease } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
@@ -49,6 +54,134 @@ export interface UpdateTarget {
   readonly arch: string;
 }
 
+export type UpdateSessions = Pick<SessionServer, "size" | "waitForIdle" | "reserveUpdate" | "releaseUpdate">;
+
+// The Worker guards one attempt per release. Keep the newest request outside the serial backup/restore
+// queue while waiting, then let JobHub persist and replay any failure under the original attempt id.
+export const UPDATE_WAIT_MS = 24 * 60 * 60_000;
+
+function waiting(version: string, count: number) {
+  return `Update to edge-${version} waiting for ${count} active Session(s) to finish. Will retry when idle.`;
+}
+
+export class UpdateHub extends JobHub {
+  readonly #file: string;
+  #receipt: number | undefined;
+  #waiting: { id: number; stop: AbortController } | undefined;
+
+  constructor(
+    files: ReturnType<typeof recoveryFiles>,
+    private readonly report: (line: string) => void,
+    private readonly sessions: SessionServer,
+  ) {
+    super(files, report);
+    this.#file = join(files.folder, "waiting-update.json");
+    // Never install a stale release on restart. The Worker can reissue the current one after the failure.
+    let saved;
+    try {
+      saved = readJson<{ id: number; version: string } | null>(this.#file, null);
+    } catch {
+      this.report("Cannot read the waiting update receipt. No update was resumed.");
+      return;
+    }
+    if (
+      saved &&
+      Number.isSafeInteger(saved.id) &&
+      typeof saved.version === "string" &&
+      isRelease(saved.version)
+    ) {
+      this.#receipt = saved.id;
+      this.#fail(saved.id, saved.version, "The daemon restarted while waiting for Sessions.");
+    }
+  }
+
+  /** Capture the exact attempt starting now. A newer release can supersede a download, but
+   * once the marker can be written the rollback watch owns recovery, even after a crash. */
+  admission(): UpdateSessions {
+    const attempt = this.#waiting;
+    const sessions = this.sessions;
+    if (!attempt) throw new Error("No pending update.");
+    return {
+      get size() {
+        return sessions.size;
+      },
+      waitForIdle: (timeout) => sessions.waitForIdle(timeout, attempt.stop.signal),
+      reserveUpdate: () => {
+        if (attempt.stop.signal.aborted || !sessions.reserveUpdate()) return false;
+        try {
+          rmSync(this.#file, { force: true });
+          this.#receipt = undefined;
+          return true;
+        } catch (error) {
+          sessions.releaseUpdate();
+          throw error;
+        }
+      },
+      releaseUpdate: () => sessions.releaseUpdate(),
+    };
+  }
+
+  override acknowledge(id: number) {
+    super.acknowledge(id);
+    if (this.#receipt === id) {
+      try {
+        rmSync(this.#file, { force: true });
+        this.#receipt = undefined;
+      } catch {
+        this.report("Cannot remove the waiting update receipt.");
+      }
+    }
+  }
+
+  #fail(id: number, version: string, output: string) {
+    this.report(output);
+    super.enqueue({ run: async () => ({ ok: false, output }) }, id, { kind: "update", version });
+  }
+
+  override enqueue(jobs: JobRunner, id: number, command: JobCommand) {
+    if (command.kind !== "update") return super.enqueue(jobs, id, command);
+    if (this.#waiting?.id === id || this.#receipt === id) return;
+    this.#waiting?.stop.abort();
+    const stop = new AbortController();
+    this.#waiting = { id, stop };
+    const { version } = command;
+    try {
+      writeJsonFile(this.#file, { id, version });
+      this.#receipt = id;
+    } catch {
+      this.#waiting = undefined;
+      return this.#fail(id, version, "Cannot save the pending update.");
+    }
+    if (this.sessions.size) this.report(waiting(version, this.sessions.size));
+    void this.sessions.waitForIdle(UPDATE_WAIT_MS, stop.signal).then((idle) => {
+      if (stop.signal.aborted)
+        return this.#fail(id, version, "A newer update superseded the waiting release.");
+      if (!idle) {
+        this.#waiting = undefined;
+        return this.#fail(
+          id,
+          version,
+          `Update cancelled on shutdown or after 24 hours with ${this.sessions.size} active Session(s). No Session was stopped.`,
+        );
+      }
+      super.enqueue(
+        {
+          run: async (cmd, progress) => {
+            if (stop.signal.aborted) return { ok: false, output: "Update superseded." };
+            try {
+              return await jobs.run(cmd, progress);
+            } finally {
+              if (this.#waiting?.id === id) this.#waiting = undefined;
+            }
+          },
+        },
+        id,
+        command,
+      );
+    });
+  }
+}
+
 /**
  * K-612, K-617, K-629: the `update` job. It downloads the daemon of `edge-<version>`, checks it against the release's
  * SHA256SUMS, swaps it in through `installUpdate` (start check, marker, previous binary kept), and restarts.
@@ -58,12 +191,13 @@ export function selfUpdater(
   io: UpdateIo,
   target: UpdateTarget,
   pending: () => boolean,
-): (version: string) => Promise<JobOutcome> {
+): (version: string, sessions?: UpdateSessions) => Promise<JobOutcome> {
   const failed = (output: string): JobOutcome => ({ ok: false, output });
   /** True from the start of a download until the restart, so two updates never share the `.new` file. */
   let busy = false;
 
-  async function install(version: string): Promise<JobOutcome> {
+  let reserved = false;
+  async function install(version: string, sessions?: UpdateSessions): Promise<JobOutcome> {
     const name = `${releaseAsset(target.os, target.arch)}.gz`;
     const download = await io.download(version, ["SHA256SUMS", name]);
     if (!download.ok) return failed(download.reason);
@@ -74,6 +208,20 @@ export function selfUpdater(
     const actual = createHash("sha256").update(packed).digest("hex");
     if (expected === null || expected !== actual)
       return failed(`${name} of edge-${version} does not match its SHA256SUMS.`);
+    // A Session may have arrived during the download. Do not start the marker clock or touch the
+    // executable until admission is closed. Bound this second wait because it holds the disk queue.
+    if (sessions) {
+      if (sessions.size) {
+        io.log(waiting(version, sessions.size));
+        if (!(await sessions.waitForIdle(5 * 60_000))) {
+          const output = `Update to edge-${version} cancelled while waiting after download. ${sessions.size} active Session(s) left running.`;
+          io.log(output);
+          return failed(output);
+        }
+      }
+      reserved = sessions.reserveUpdate();
+      if (!reserved) return failed("The daemon cannot reserve an idle update window.");
+    }
     const windows = target.os === "win32";
     const next = nextBinaryName(target.binary, windows);
     io.writeBinary(next, gunzipSync(packed));
@@ -100,7 +248,7 @@ export function selfUpdater(
     };
   }
 
-  return async (version) => {
+  return async (version, sessions) => {
     if (!isRelease(version)) return failed(`kitshn named no valid release (${version}).`);
     // A daemon run from source has the runtime as its binary; replacing that would break the runtime.
     if (target.version === "dev") return failed("This daemon runs from source; update it from the repo.");
@@ -109,13 +257,18 @@ export function selfUpdater(
     if (pending()) return failed("The last update of this daemon waits for its confirmation.");
     busy = true;
     try {
-      const outcome = await install(version);
+      const outcome = await install(version, sessions);
       // After a swap the daemon restarts, so it stays busy until it exits.
       if (!outcome.ok) busy = false;
       return outcome;
     } catch (error) {
       busy = false;
       return failed(`The update failed: ${errorText(error)}`);
+    } finally {
+      if (!busy && reserved) {
+        sessions?.releaseUpdate();
+        reserved = false;
+      }
     }
   };
 }
