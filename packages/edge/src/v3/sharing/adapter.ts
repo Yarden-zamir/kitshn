@@ -18,7 +18,6 @@ export function sweepSharing(sql: SqlStorage, now: number) {
 }
 type RecordRow = {
   owner: string;
-  request_id: string;
   binding: string;
   parent: string | null;
   session: string | null;
@@ -34,13 +33,8 @@ type Result = { state: "committed" | "stale" | "pending"; parent?: string; code?
 const stale: Result = { state: "stale" };
 const who = (memberId: MemberId): Identity => ({ memberId, plugin: null, preview: false });
 function enabled(s: Sessions, h: SharingHooks) {
-  return (
-    h.enabled() === true &&
-    identityEnabled(s.sql) &&
-    h.askKey.byteLength >= ASK_BINDING_KEY_BYTES &&
-    !!s.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sharing_receipts'").toArray()
-      .length
-  );
+  // migrateV3 verifies the private receipt table on activation and every wake.
+  return h.enabled() === true && identityEnabled(s.sql) && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
 function writable(s: Sessions, h: SharingHooks, now: number) {
   return (
@@ -97,7 +91,7 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   // Only a stored review can advance the optimistic write revision. Recompute its
   // exact scope below, without using map evidence from a dead login.
   const edit = ticket.frozen ? { ...p, revision: before.snapshot.revision } : p;
-  const { operation, after } = prepare(s, h, before, edit, session, now, subject);
+  const { operation, after } = prepare(s, h, before, edit, now, subject);
   // K-1714. The global revision is a separate storage precondition.
   const { revision: _, ...input } = p;
   const { op, text } = operation.spec;
@@ -144,17 +138,18 @@ function save(
   changeIdentity(s.store, edit.trust ? { ...edit, trust: after.snapshot.trust } : edit, {
     extendedWrites: true,
     supported: (w, row) =>
-      after.input.wires
+      after.source.input.wires
         .find((v) => v.id === w.id)
         ?.requirements?.some((r) => canonicalJson(r) === canonicalJson(row)) === true,
     authorize: (previous, actual) => {
       const result = current(s, h, actual);
-      const sort = (state: typeof result) => [...state.input.wires].sort((a, b) => (a.id < b.id ? -1 : 1));
+      const sorted = (state: typeof result) =>
+        state.source.input.wires.toSorted((a, b) => (a.id < b.id ? -1 : 1));
       return (
         previous.revision === before.snapshot.revision &&
         writable(s, h, s.now()) &&
-        canonicalJson(sort(result)) === canonicalJson(sort(after)) &&
-        result.policy.checkK105(s.now()).ok &&
+        canonicalJson(sorted(result)) === canonicalJson(sorted(after)) &&
+        result.checkK105(s.now()).ok &&
         h.changed(previous, actual, member) === undefined
       );
     },
@@ -262,7 +257,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     authenticate();
     const now = s.now();
     const state = current(s, h, identitySnapshot(s.sql));
-    const map = policyMap(state.snapshot, member, now, state.input);
+    const map = policyMap(state.snapshot, member, now, state.source.input);
     const manageTrust = viewer(state, member, now);
     const { revision: _, ...trust } = state.snapshot.trust;
     return {

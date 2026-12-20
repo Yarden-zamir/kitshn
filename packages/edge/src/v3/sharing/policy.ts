@@ -60,7 +60,7 @@ export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
               (m.id === methods.native || (m.id === methods.browser && !!h.browser)),
         ),
   };
-  const source: Source = {
+  const source = {
     input,
     settings,
     providers: (row, locator) =>
@@ -72,15 +72,19 @@ export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
             revision === trust.revision &&
             trust.providers.some((p) => canonicalJson(p) === canonicalJson(pin) && h.allowed(p) === true),
         ),
+  } satisfies Source;
+  return {
+    snapshot,
+    source,
+    checkK105: (now: number) => buildWirePolicy(input, settings).checkK105(now),
   };
-  return { snapshot, input, source, policy: buildWirePolicy(input, settings) };
 }
 type State = ReturnType<typeof current>;
 
 export function viewer(state: State, member: MemberId, now: number) {
   const person = state.source.input.members.find((m) => m.id === member);
   requireValid(person?.kind === "leaf" && person.verifier === "person");
-  const owners = state.policy.checkK105(now);
+  const owners = state.checkK105(now);
   return owners.ok && owners.owners.includes(member);
 }
 
@@ -196,16 +200,18 @@ export function prepare(
   h: SharingHooks,
   before: State,
   p: Proposal,
-  session: string,
   now: number,
-  reviewOwner = session,
+  reviewOwner: string,
 ) {
-  const snapshot = before.snapshot;
+  const {
+    snapshot,
+    source: { input },
+  } = before;
   requireValid(p.revision === snapshot.revision);
   const owner = viewer(before, p.viewer, now);
-  const map = policyMap(snapshot, p.viewer, now, before.input);
+  const map = policyMap(snapshot, p.viewer, now, input);
   const change = p.wires?.[0];
-  const old = before.input.wires.find((w) => w.id === change?.id);
+  const old = input.wires.find((w) => w.id === change?.id);
   const wire = change && !("delete" in change) ? toPolicyWire(change) : null;
   const op = wire ? "wire.set" : change ? "wire.delete" : "identity.trust";
   const targets = new Map<string, Target>();
@@ -242,7 +248,7 @@ export function prepare(
           [(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "),
         );
     }
-    for (const w of before.input.wires)
+    for (const w of input.wires)
       if (
         normalizeWireRequirements(w).some(
           (r) => r.kind === "signed-check" || (r.kind === "verification" && r.maxAgeMs === null),
@@ -254,7 +260,7 @@ export function prepare(
     if (old) {
       requireValid(map.sources.some((source) => source.id === old.id));
       add(old);
-      const holder = before.input.members.find((m) => m.id === old.who);
+      const holder = input.members.find((m) => m.id === old.who);
       if (holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)) {
         requireValid(!wire);
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
@@ -268,8 +274,7 @@ export function prepare(
         // A gated owner may address a known leaf by exact ID without a passive directory.
         const visibleLeaf = (id: MemberId) =>
           map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
-          (owner &&
-            before.input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
+          (owner && input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
         requireValid(visibleLeaf(wire.who));
         for (const row of normalizeWireRequirements(wire)) {
           if (row.kind === "approval") requireValid(visibleLeaf(row.memberId));
@@ -278,7 +283,7 @@ export function prepare(
       }
       const { id: _, ...scope } = wire;
       requireValid(
-        !before.input.wires.some(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other)),
+        !input.wires.some(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other)),
       );
       add(wire);
       labels.push("Grant " + describe(wire));
@@ -290,9 +295,9 @@ export function prepare(
     wires: change && !("delete" in change) ? [...remaining, change] : remaining,
     trust,
   });
-  const proposed = reviewGraphs(after.input, trust.defaultAgeMs);
+  const proposed = reviewGraphs(after.source.input, trust.defaultAgeMs);
   const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
-  const owners = after.policy.checkK105(now);
+  const owners = after.checkK105(now);
   requireValid(owners.ok);
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.

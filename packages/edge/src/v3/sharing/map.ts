@@ -14,7 +14,7 @@ import {
   type MemberId,
   type Wire,
 } from "@kitshn/core";
-import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { type identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
 import { graphEntities } from "../kernel/graph.ts";
 import { holdsTopRoom, READ_MAP, visibleGraph } from "../kernel/state.ts";
@@ -39,9 +39,14 @@ export function impactTargets(
 export function reviewGraphs(input: ReturnType<typeof policyInput>, defaultAgeMs: number) {
   const { wires: sources, ...entities } = input;
   const projection = externalProjection(input, defaultAgeMs);
+  const details = new Map<
+    Wire["id"],
+    { requirements: ReturnType<typeof normalizeWireRequirements>; defaultAgeMs: number }
+  >();
   const wires = sources.map((wire): Wire => {
     if (!("requirements" in wire)) return wire;
     const rows = normalizeWireRequirements(wire);
+    details.set(wire.id, { requirements: rows, defaultAgeMs });
     const { requirements: _, ...scope } = wire;
     return {
       ...scope,
@@ -49,14 +54,14 @@ export function reviewGraphs(input: ReturnType<typeof policyInput>, defaultAgeMs
       needsPasskey: rows.some((r) => r.kind === "verification"),
     };
   });
-  return { projection, display: buildGraph({ ...entities, wires }), wires };
+  return { projection, display: buildGraph({ ...entities, wires }), wires, details };
 }
 
 // Passive reads carry no action proof. Conditional Wires describe reach but cannot
 // confer whole-map access, control of a target, key visibility or route diagnostics.
 export function policyMap(snapshot: Snapshot, member: MemberId, now: number, input = policyInput(snapshot)) {
   const { wires: sources, ...entities } = input;
-  const { projection, display, wires } = reviewGraphs(input, snapshot.trust.defaultAgeMs);
+  const { projection, display, wires, details } = reviewGraphs(input, snapshot.trust.defaultAgeMs);
   const authority = buildGraph({ ...entities, wires: wires.filter((w) => projection.unconditional(w.id)) });
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
   const visible = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
@@ -78,15 +83,7 @@ export function policyMap(snapshot: Snapshot, member: MemberId, now: number, inp
     snapshot.trust.defaultAgeMs === INITIAL_VERIFICATION_AGE_MS &&
     !sources.some((wire) => "requirements" in wire) &&
     holdsTopRoom(authority, member, "member.set", now);
-  const details = new Map(
-    sources
-      .filter((w) => ids.has(w.id) && "requirements" in w)
-      .map((w) => [
-        w.id,
-        { requirements: normalizeWireRequirements(w), defaultAgeMs: snapshot.trust.defaultAgeMs },
-      ]),
-  );
-  const conditions = (id: Wire["id"]) => details.get(id) ?? {};
+  const conditions = (id: Wire["id"]) => (ids.has(id) ? (details.get(id) ?? {}) : {});
   return {
     canReview,
     canEdit: Object.values(reviewTargets).some((targets) => targets.size > 0),
