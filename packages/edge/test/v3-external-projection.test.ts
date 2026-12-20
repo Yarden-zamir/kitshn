@@ -5,7 +5,7 @@ import { CONTENT_MFA_MS, LEASE_MS, type CardId } from "@kitshn/core/client";
 import type { V3Env } from "../src/v3/worker.ts";
 import { changeIdentity, identitySnapshot, prepareIdentityRestore } from "../src/v3/db/identity-store.ts";
 import { IDENTITY_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
-import { identityEnabled, putCard, putMember, stateRows } from "../src/v3/db/store.ts";
+import { getMeta, identityEnabled, putCard, putMember, stateRows } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import {
   beginProjectionDrain,
@@ -26,7 +26,10 @@ it("fences every send through interrupted drain, retry and activation", async ()
     expect(machineProjectionMode(sql, "4.6.0", now)).toBe("legacy");
     expect(() => beginProjectionDrain(sql, now, false)).toThrow();
     expect(projectionReady(sql, now)).toBe(false);
-    return beginProjectionDrain(sql, now, true);
+    const epoch = getMeta(sql, "policy_epoch");
+    const deadline = beginProjectionDrain(sql, now, true);
+    expect(getMeta(sql, "policy_epoch")).not.toBe(epoch);
+    return deadline;
   });
   await runInDurableObject(stub, (_, { storage }) => {
     const sql = storage.sql;

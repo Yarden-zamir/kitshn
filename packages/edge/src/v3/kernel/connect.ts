@@ -971,8 +971,10 @@ export class ConnectBridge {
 
   private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
     if (
-      this.withheld(attachment) &&
-      !["status", "ping", "jobResult", "jobProgress", "result", "job-report"].includes(message.type)
+      !["status", "ping", "jobResult", "jobProgress", "result", "job-report", "policy-refresh"].includes(
+        message.type,
+      ) &&
+      this.withheld(attachment)
     )
       return;
     switch (message.type) {
@@ -1145,6 +1147,7 @@ export class ConnectBridge {
         const now = Date.now();
         const facts = () => currentProjection(this.ctx.storage.sql)?.facts ?? graph();
         if (!message.checkAccess && (await this.extend(socket, attachment, message.revision, now))) return;
+        if (this.withheld(attachment)) return;
         // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
         if (this.machineAccess && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
           if (message.checkAccess) this.machineAccess.recheck(now);
@@ -1642,7 +1645,6 @@ export class ConnectBridge {
     const expiresAt = now + LEASE_MS;
     if (
       !a.supportsLeaseExtend ||
-      machineProjectionMode(this.ctx.storage.sql, a.protocol ?? "", now) !== "legacy" ||
       revision === undefined ||
       a.applied !== revision ||
       a.revision !== revision ||
@@ -1654,8 +1656,7 @@ export class ConnectBridge {
       !a.policyEpoch ||
       this.pending.has(socket) ||
       this.socketOf(a.placeId)?.socket !== socket ||
-      a.policyConfig !== this.policyConfig() ||
-      policyEpoch(this.ctx.storage.sql) !== a.policyEpoch
+      a.policyConfig !== this.policyConfig()
     )
       return false;
     if (a.observeAccess) this.machineAccess?.refresh(now);
@@ -1682,13 +1683,13 @@ export class ConnectBridge {
         current.expiresAt >= leaseEnd ||
         leaseEnd < freshFloor ||
         access.evidence !== a.accessEvidence ||
-        machineProjectionMode(this.ctx.storage.sql, current.protocol ?? "", Date.now()) !== "legacy" ||
-        current.policyEpoch !== policyEpoch(this.ctx.storage.sql) ||
+        current.policyEpoch !== a.policyEpoch ||
         current.policyConfig !== this.policyConfig()
       )
         return false;
       a = current;
     }
+    if (policyEpoch(this.ctx.storage.sql) !== a.policyEpoch) return false;
     socket.serializeAttachment({ ...a, expiresAt: leaseEnd });
     send(socket, { type: "policy-lease", revision, expiresAt: leaseEnd });
     return true;
@@ -1859,7 +1860,8 @@ export class ConnectBridge {
     const base = { ...attachment, revision, expiresAt };
     const extended = {
       ...base,
-      policyEpoch: policyEpoch(sql),
+      // The drain and schema triggers invalidate every outstanding legacy lease.
+      policyEpoch: projection ? undefined : policyEpoch(sql),
       policyConfig: this.policyConfig(),
       observeAccess: !!this.machineAccess?.observing && !!teamDomain,
       accessEvidence,

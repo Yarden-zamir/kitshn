@@ -117,8 +117,6 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
     requests: views,
     sessions,
     devices,
-    // Older Desktop readers require this field. Wire details now load on demand through temporary/list.
-    temporary: [],
     bound: actor.device,
   });
 }

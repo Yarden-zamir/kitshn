@@ -136,11 +136,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
   const { sessions: s } = hooks;
   let result: OpOutcome | undefined;
   const stored = (id: string) => operationReference(s.sql, id);
-  const enabled = () =>
-    hooks.enabled() &&
-    identityEnabled(s.sql) &&
-    s.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_operation_refs'").toArray()
-      .length === 1;
+  const enabled = () => hooks.enabled() && identityEnabled(s.sql);
   const kernel: Kernel = {
     enabled,
     ...(hooks.browser ? { browser: hooks.browser } : {}),

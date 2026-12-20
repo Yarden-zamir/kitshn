@@ -24,7 +24,12 @@ import {
   LINK_RELATIONS,
 } from "@kitshn/core/client";
 import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
-import { identityMigration, IDENTITY_TABLES, PRIVATE_IDENTITY_TABLES } from "./identity-migration.ts";
+import {
+  identityMigration,
+  IDENTITY_TABLES,
+  PRIVATE_IDENTITY_TABLES,
+  PROJECTION_DRAIN_KEY,
+} from "./identity-migration.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 import { migrateExecutions } from "../kernel/execution-schema.ts";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
@@ -877,7 +882,7 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
 export const V3_VERSION_KEY = "v3_schema_version";
 
 // Separate from the minimum reader version. Advance this stamp with each compatible addition.
-const ADDITIONS = "sql-budget-2";
+const ADDITIONS = "sql-budget-3";
 export const RUNNING_SERVICE =
   "state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))";
 export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
@@ -908,7 +913,7 @@ function installPolicyEpoch(sql: SqlStorage) {
     capability_sync: "",
     plugin_kv: "row.plugin_kind='daemon-exposures'",
     jobs: "row.state IN ('queued','running') AND row.place_id IS NOT NULL AND json_type(row.progress,'$.sessions')='array'",
-    meta: "row.key IN ('pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'",
+    meta: `row.key IN ('${PROJECTION_DRAIN_KEY}','${V3_VERSION_KEY}','pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'`,
   };
   for (const [table, filter] of Object.entries(filters)) {
     for (const action of ["INSERT", "UPDATE", "DELETE"]) {
@@ -916,6 +921,7 @@ function installPolicyEpoch(sql: SqlStorage) {
       const when = filter
         ? "WHEN " + sides.map((side) => "(" + filter.replaceAll("row.", side + ".") + ")").join(" OR ")
         : "";
+      if (table === "meta") sql.exec(`DROP TRIGGER IF EXISTS policy_meta_${action}`);
       sql.exec(`CREATE TRIGGER IF NOT EXISTS policy_${table}_${action} AFTER ${action} ON ${table}
         ${when} BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch'; END`);
     }
