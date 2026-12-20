@@ -1,0 +1,1099 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { expect, it, vi } from "vitest";
+import {
+  REQUEST_HEADER,
+  EVERYONE_MEMBER_ID,
+  KEEPALIVE_MS,
+  KITSHN_ROOM_ID,
+  LEASE_MS,
+  PLACE_EDGE_ID,
+  POLICY_REFRESH_MS,
+} from "@kitshn/core";
+import { trackSql } from "../src/v3/db/cost.ts";
+import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
+import * as store from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
+import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
+import { projectionImpact } from "../src/v3/kernel/projections.ts";
+import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
+import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
+
+const DAY = 86_400_000;
+const machines = 5;
+const namespace = (env as unknown as TestEnv).KITSHN_V3;
+const wire = (id: string, overrides: Partial<store.Wire> = {}): store.Wire => ({
+  id,
+  who: "owner",
+  targetKind: "room",
+  targetId: KITSHN_ROOM_ID,
+  level: "control",
+  ops: null,
+  asks: null,
+  needsPasskey: false,
+  endsAt: null,
+  ...overrides,
+});
+const owner = { verifier: "person", externalId: "owner@example.com", passkey: false, preview: false };
+const config = { allowInPreviews: false };
+function seed(sql: SqlStorage, n: number) {
+  store.putRoom(sql, { id: "team", name: "Team", parentRoomId: null });
+  store.putMember(sql, {
+    id: "owner",
+    kind: "leaf",
+    verifier: "person",
+    externalId: owner.externalId,
+    body: {},
+  });
+  store.putWire(sql, wire("owner"));
+  for (let i = 0; i < machines; i++) {
+    store.putCard(
+      sql,
+      card("m" + i, {
+        roomId: "team",
+        capabilities: { place: { kind: "machine", machine: { clientId: "c" + i } } },
+      }),
+    );
+    store.putPluginKv(sql, "daemon-exposures", "m" + i + "/compose", new TextEncoder().encode("[]").buffer);
+  }
+  for (let i = 0; i < 100; i++) {
+    const id = "app" + i;
+    store.putCard(
+      sql,
+      card(id, {
+        roomId: "team",
+        placeId: "m" + (i % machines),
+        capabilities: { workload: { driver: "compose" } },
+      }),
+    );
+    store.putMember(sql, { id, kind: "leaf", verifier: "person", externalId: id + "@example.com", body: {} });
+    store.putWire(sql, wire(id, { who: id, targetKind: "card", targetId: id, level: "view" }));
+    sql.exec("INSERT INTO cf_objects(kind,key) VALUES('access_app',?)", id);
+  }
+  store.putCard(sql, card("vault", { roomId: "team", capabilities: { values_meta: config } }));
+  for (let i = 0; i < 12; i++) {
+    const id = "site" + i;
+    store.putCard(
+      sql,
+      card(id, {
+        roomId: "team",
+        placeId: PLACE_EDGE_ID,
+        capabilities: {
+          workload: {
+            driver: "site",
+            hostname: id + ".example.com",
+            ...(i === 0 ? { file: "report.txt" } : {}),
+          },
+        },
+      }),
+    );
+    store.putWire(
+      sql,
+      wire(id, { who: EVERYONE_MEMBER_ID, level: "view", targetKind: "card", targetId: id }),
+    );
+    if (i === 0) continue;
+    for (let j = 0; j < 12; j++) {
+      const revision = id + "-" + j;
+      sql.exec(
+        "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES (?,?,'owner',?,'{}','confirmed',?,'{}')",
+        revision,
+        id,
+        revision,
+        Number(j === 11),
+      );
+      if (j === 11) sql.exec("INSERT INTO site_heads VALUES(?,?)", id, revision);
+    }
+  }
+  const seq = "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<?) ";
+  const first = Date.now() - 60 * DAY;
+  sql.exec(
+    seq +
+      "INSERT INTO jobs(id,place_id,card_id,kind,caller,state,created_at) SELECT 'job'||i,'m'||(i%5),'app'||(i%100),'exec.run','owner','succeeded',?+i*300000 FROM seq",
+    n,
+    first,
+  );
+  sql.exec(
+    seq +
+      "INSERT INTO changes(at,member,summary,patch) SELECT ?+i*300000,'owner','card.set_capability app workload',CASE WHEN i%6=0 THEN ? ELSE '[]' END FROM seq",
+    n,
+    first,
+    JSON.stringify([
+      {
+        table: "card_capabilities",
+        id: "vault/values_meta",
+        cardId: "vault",
+        capability: "values_meta",
+        before: null,
+        after: { config, version: 1, grantedBy: null },
+      },
+    ]),
+  );
+  sql.exec(
+    "INSERT INTO jobs(id,place_id,card_id,kind,caller,state,created_at) VALUES('live','m0','app0','session','owner','running',0)",
+  );
+}
+
+// Recreate all JS state, including the graph cache. Only SQLite and the serialized socket survive.
+class Installation extends TestKitshnV3 {
+  protected override createConnect() {
+    return {
+      hosts: ["kit.example.com"],
+      zone: "example.com",
+      release: "test",
+      teamDomain: "example.com",
+      extraZones: [],
+      reservedHosts: [],
+    };
+  }
+}
+function socketFixture(placeId = "m0") {
+  let attachment = {
+    phase: "v3",
+    placeId,
+    protocol: "4.6.0",
+    plugins: [],
+    challenge: "",
+    grantsHash: null,
+    version: null,
+    updateSent: false,
+    revision: undefined as number | undefined,
+  };
+  const sent: { type: string; revision?: number; expiresAt?: number }[] = [];
+  const socket = {
+    readyState: WebSocket.OPEN,
+    deserializeAttachment: () => structuredClone(attachment),
+    serializeAttachment: (next: typeof attachment) => {
+      expect(JSON.stringify(next).length * 2).toBeLessThan(16384);
+      attachment = structuredClone(next);
+    },
+    send: (data: string) => sent.push(JSON.parse(data)),
+  } as unknown as WebSocket;
+  return { socket, sent, revision: () => attachment.revision };
+}
+
+it.each([-4000, 4000])(
+  "renews unchanged Access evidence across hibernation with a daemon clock offset of %i ms",
+  async (skew) => {
+    await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+      const sql = state.storage.sql;
+      let now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const domain = "local.example.com";
+      store.putMember(sql, {
+        id: "owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: owner.externalId,
+        body: {},
+      });
+      store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+      store.putCard(
+        sql,
+        card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+      );
+      store.putWire(
+        sql,
+        wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+      );
+      store.putCfObject(sql, {
+        kind: "access_app",
+        key: "local:" + domain,
+        desired: { domain, policyKeys: ["local:people-passkey"] },
+        applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+        error: null,
+        retryAt: null,
+      });
+      const updated_at = new Date(now - 5000).toISOString();
+      const host = {
+        type: "self_hosted",
+        id: "host",
+        name: "kitshn " + domain,
+        domain,
+        aud: "aud",
+        updated_at,
+        policies: [
+          {
+            id: "policy",
+            name: "kitshn local people-passkey",
+            updated_at,
+            decision: "allow",
+            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+          },
+        ],
+      };
+      const guest = {
+        type: "self_hosted",
+        id: "guest",
+        name: "guest",
+        domain: domain + "/guest",
+        aud: "guest-aud",
+        policies: [{ decision: "allow" }],
+      };
+      let apps: unknown[] = [host, guest];
+      const { socket, sent, revision } = socketFixture();
+      const tasks: Promise<unknown>[] = [];
+      const meter = trackSql(sql);
+      const ctx = {
+        storage: { sql: meter.sql },
+        getWebSockets: () => [socket],
+        waitUntil: (work: Promise<unknown>) => tasks.push(work),
+      } as unknown as DurableObjectState;
+      const wake = () =>
+        new ConnectBridge(
+          ctx,
+          {
+            hosts: ["kit.example.com"],
+            release: "test",
+            teamDomain: "example.com",
+            listAccessApps: async () => apps,
+          },
+          () => {},
+        );
+      let worker = wake();
+      const send = async (data: object) => {
+        sent.length = 0;
+        await worker.message(socket, JSON.stringify(data), () => loadGraph(meter.sql));
+        while (tasks.length) await Promise.all(tasks.splice(0));
+        return sent.map((item) => decodeWorkerMessage(item));
+      };
+      const refresh = () => send({ type: "policy-refresh", revision: revision() });
+      const grants = {
+        validUntil: 0,
+        authority: () => false,
+        policyTime: () => now,
+        replace: vi.fn(() => []),
+      };
+      const targets = {
+        grants,
+        reach: { authority: () => false, replace: vi.fn() },
+        access: { replace: vi.fn() },
+        close: vi.fn(),
+        sync: async () => {},
+        log: vi.fn(),
+      };
+      const start = now;
+      const policy = new MachinePolicy(
+        targets,
+        () => now + skew,
+        // Include a brief suspension. A lagging wall clock would otherwise be
+        // masked by the monotonic clock anchored to the first Worker snapshot.
+        () => Math.max(0, now - start - 4000),
+      );
+      try {
+        const [first] = await refresh();
+        if (first?.type !== "grants" || !first.policy || !first.places)
+          throw new Error("Missing initial policy");
+        expect(first.policy.cards[0]?.audiences[0]?.passkeyBefore).toBeDefined();
+        expect(first.policy.cards[0]?.paths).toHaveLength(1);
+        expect(
+          await policy.apply(first.policy, {
+            tables: first.tables,
+            places: first.places,
+            peers: first.policy.peers,
+            revoked: first.policy.revoked,
+          }),
+        ).toBe(true);
+        await send({ type: "policy-applied", revision: policy.appliedRevision(), supportsLeaseExtend: true });
+        const epoch = store.getMeta(sql, "policy_epoch");
+        const writes = meter.cost().rowsWritten;
+        for (const cold of [false, true, false]) {
+          const reads = meter.cost().rowsRead;
+          if (cold) worker = wake();
+          apps = [guest, host];
+          now += POLICY_REFRESH_MS;
+          const messages = await refresh();
+          expect(messages).toEqual([
+            { type: "policy-lease", revision: first.policy.revision, expiresAt: now + LEASE_MS },
+          ]);
+          const lease = messages[0]!;
+          if (lease.type !== "policy-lease") throw new Error("Missing renewal");
+          expect(policy.extend(lease.revision, lease.expiresAt)).toBe(true);
+          expect(grants.validUntil).toBe(Math.min(now, now + skew) + LEASE_MS);
+          expect(meter.cost().rowsRead - reads).toBeLessThanOrEqual(cold ? 6 : 4);
+          expect(store.getMeta(sql, "policy_epoch")).toBe(epoch);
+          expect(meter.cost().rowsWritten).toBe(writes);
+        }
+        expect(grants.replace).toHaveBeenCalledTimes(1);
+        // Losing either proof must publish the weaker policy immediately.
+        apps = skew < 0 ? [host] : [{ ...host, policies: [] }, guest];
+        now += POLICY_REFRESH_MS;
+        const [weaker] = await refresh();
+        if (weaker?.type !== "grants" || !weaker.policy) throw new Error("Expected a full revocation");
+        const card = weaker.policy.cards[0]!;
+        if (skew < 0) expect(card.paths).toBeUndefined();
+        else expect(card.audiences[0]?.passkeyBefore).toBeUndefined();
+        expect(store.getMeta(sql, "policy_epoch")).not.toBe(epoch);
+        now += LEASE_MS;
+        expect(policy.fresh()).toBe(false);
+        // A reconnect outlives the previous positive observation. The immediate
+        // snapshot is conservative, then this socket receives fresh evidence even
+        // though the durable digest is unchanged.
+        const currentEpoch = store.getMeta(sql, "policy_epoch");
+        sent.length = 0;
+        await worker.pushGrants(loadGraph(meter.sql), now);
+        while (tasks.length) await Promise.all(tasks.splice(0));
+        const grantsAfterIdle = sent
+          .map((item) => decodeWorkerMessage(item))
+          .filter((item) => item.type === "grants");
+        expect(grantsAfterIdle).toHaveLength(2);
+        const confirmed = grantsAfterIdle[1]?.policy?.cards[0];
+        if (skew < 0) expect(confirmed?.audiences[0]?.passkeyBefore).toBeDefined();
+        else expect(confirmed?.paths).toHaveLength(1);
+        expect(store.getMeta(sql, "policy_epoch")).toBe(currentEpoch);
+      } finally {
+        policy.clear();
+        clock.mockRestore();
+      }
+    });
+  },
+);
+
+it("tops up clipped Access evidence on mid-cycle pushes without lapsing or looping on short Wires", async () => {
+  for (const scenario of [
+    { change: "graph" as const, pushAfter: 45_000, skew: 4_000 },
+    { change: "graph" as const, pushAfter: 25_000, skew: 4_000 },
+    { change: "same-graph" as const, pushAfter: 45_000, skew: 1_500 },
+  ]) {
+    await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+      const sql = state.storage.sql;
+      const base = Math.floor(Date.now() / 1000) * 1000;
+      const tick0 = base + ((((10 - 30 - scenario.skew) % 1000) + 1000) % 1000);
+      let now = tick0 + scenario.skew;
+      const wall = () => now - scenario.skew;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const domain = "local.example.com";
+      store.putMember(sql, {
+        id: "owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: owner.externalId,
+        body: {},
+      });
+      store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+      store.putCard(
+        sql,
+        card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+      );
+      store.putWire(
+        sql,
+        wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+      );
+      store.putCfObject(sql, {
+        kind: "access_app",
+        key: "local:" + domain,
+        desired: { domain, policyKeys: ["local:people-passkey"] },
+        applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+        error: null,
+        retryAt: null,
+      });
+      const updated_at = new Date(now - 5000).toISOString();
+      const apps = [
+        {
+          type: "self_hosted",
+          id: "host",
+          name: "kitshn " + domain,
+          domain,
+          aud: "aud",
+          updated_at,
+          policies: [
+            {
+              id: "policy",
+              name: "kitshn local people-passkey",
+              updated_at,
+              decision: "allow",
+              mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+            },
+          ],
+        },
+      ];
+      let reads = 0;
+      const { socket, sent } = socketFixture("m0");
+      const tasks: Promise<unknown>[] = [];
+      const ctx = {
+        storage: { sql },
+        getWebSockets: () => [socket],
+        waitUntil: (work: Promise<unknown>) => tasks.push(work),
+      } as unknown as DurableObjectState;
+      const worker = new ConnectBridge(
+        ctx,
+        {
+          hosts: ["kit.example.com"],
+          release: "test",
+          teamDomain: "example.com",
+          listAccessApps: async () => {
+            reads++;
+            return apps;
+          },
+        },
+        () => {},
+      );
+      const drain = async () => {
+        while (tasks.length) await Promise.all(tasks.splice(0));
+      };
+      let lapsed = 0;
+      let finished = false;
+      const started = now;
+      const policy = new MachinePolicy(
+        {
+          grants: { validUntil: 0, authority: () => false, policyTime: () => now, replace: () => [] },
+          reach: { authority: () => false, replace: () => {} },
+          access: { replace: () => {} },
+          close: (ids, expired) => {
+            if (ids === null && expired && !finished) lapsed++;
+          },
+          sync: async () => {},
+          log: () => {},
+        },
+        wall,
+        () => now - started,
+      );
+      let refreshAt = wall() + POLICY_REFRESH_MS;
+      let leaseSentAt: number | null = null;
+      let pushed = false;
+      const toWorker = async (message: object) => {
+        now += 30;
+        await worker.message(socket, JSON.stringify(message), () => loadGraph(sql));
+        await drain();
+      };
+      const deliver = async () => {
+        if (!sent.length) return;
+        now += 30;
+        for (const raw of sent.splice(0)) {
+          const message = decodeWorkerMessage(raw);
+          policy.fresh();
+          if (message.type === "policy-lease") {
+            if (policy.extend(message.revision, message.expiresAt))
+              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+          } else if (message.type === "grants" && message.policy && message.places) {
+            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - KEEPALIVE_MS);
+            const applied = await policy.apply(message.policy, {
+              tables: message.tables,
+              places: message.places,
+              peers: message.policy.peers,
+              revoked: message.policy.revoked,
+            });
+            if (applied) {
+              const back = now;
+              await toWorker({
+                type: "policy-applied",
+                revision: message.policy.revision,
+                supportsLeaseExtend: true,
+              });
+              now = back;
+            }
+          }
+        }
+      };
+      try {
+        await toWorker({ type: "policy-refresh" });
+        await deliver();
+        for (let k = 1; k <= 12; k++) {
+          const at = tick0 + k * KEEPALIVE_MS;
+          const pushAt = leaseSentAt === null ? null : leaseSentAt + scenario.pushAfter;
+          if (!pushed && pushAt !== null && pushAt < at) {
+            pushed = true;
+            now = pushAt + scenario.skew;
+            if (scenario.change === "graph") store.putCard(sql, card("unrelated"));
+            await worker.pushGrants(loadGraph(sql), now);
+            await drain();
+            await deliver();
+            await drain();
+            await deliver();
+          }
+          now = at + scenario.skew;
+          if (wall() >= refreshAt) {
+            refreshAt = wall() + POLICY_REFRESH_MS;
+            const revision = policy.appliedRevision();
+            if (leaseSentAt === null) leaseSentAt = at;
+            await toWorker({ type: "policy-refresh", ...(revision === undefined ? {} : { revision }) });
+            await deliver();
+            await drain();
+            await deliver();
+          } else {
+            policy.fresh();
+          }
+        }
+        expect(lapsed).toBe(0);
+        // A short Wire expiry alongside fresh Access evidence must not trigger a top-up loop.
+        const readsBeforeShortWire = reads;
+        store.putWire(
+          sql,
+          wire("short", { targetKind: "card", targetId: "local", level: "use", endsAt: now + 45_000 }),
+        );
+        await worker.pushGrants(loadGraph(sql), now);
+        await drain();
+        expect(reads - readsBeforeShortWire).toBeLessThanOrEqual(1);
+      } finally {
+        finished = true;
+        policy.clear();
+        clock.mockRestore();
+      }
+    });
+  }
+});
+
+it("renews multiple evidence machines with leases and shares one read for concurrent renewals", async () => {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body: {},
+    });
+    const updated_at = new Date(now - 5000).toISOString();
+    const apps: unknown[] = [];
+    for (const place of ["m0", "m1"]) {
+      const domain = `${place}.example.com`;
+      const appId = `local-${place}`;
+      store.putCard(sql, card(place, { capabilities: { place: { kind: "machine" } } }));
+      store.putCard(
+        sql,
+        card(appId, { placeId: place, capabilities: { workload: { driver: "local-port" } } }),
+      );
+      store.putWire(
+        sql,
+        wire(`passkey-${place}`, { targetKind: "card", targetId: appId, needsPasskey: true, level: "use" }),
+      );
+      store.putCfObject(sql, {
+        kind: "access_app",
+        key: `${appId}:${domain}`,
+        desired: { domain, policyKeys: [`${appId}:people-passkey`] },
+        applied: {
+          id: `host-${place}`,
+          aud: `aud-${place}`,
+          revoke: false,
+          body: { domain, policies: [{ id: `pol-${place}` }] },
+        },
+        error: null,
+        retryAt: null,
+      });
+      apps.push({
+        type: "self_hosted",
+        id: `host-${place}`,
+        name: "kitshn " + domain,
+        domain,
+        aud: `aud-${place}`,
+        updated_at,
+        policies: [
+          {
+            id: `pol-${place}`,
+            name: `kitshn ${appId} people-passkey`,
+            updated_at,
+            decision: "allow",
+            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+          },
+        ],
+      });
+    }
+    const m0 = socketFixture("m0");
+    const m1 = socketFixture("m1");
+    const tasks: Promise<unknown>[] = [];
+    let reads = 0;
+    const ctx = {
+      storage: { sql },
+      getWebSockets: (tag?: string) =>
+        tag === placeTag("m0") ? [m0.socket] : tag === placeTag("m1") ? [m1.socket] : [m0.socket, m1.socket],
+      waitUntil: (work: Promise<unknown>) => tasks.push(work),
+    } as unknown as DurableObjectState;
+    const worker = new ConnectBridge(
+      ctx,
+      {
+        hosts: ["kit.example.com"],
+        release: "test",
+        teamDomain: "example.com",
+        listAccessApps: async () => {
+          reads++;
+          return apps;
+        },
+      },
+      () => {},
+    );
+    const send = async (conn: typeof m0, data: object) => {
+      conn.sent.length = 0;
+      await worker.message(conn.socket, JSON.stringify(data), () => loadGraph(sql));
+      while (tasks.length) await Promise.all(tasks.splice(0));
+      return conn.sent.map((item) => decodeWorkerMessage(item));
+    };
+    try {
+      for (const conn of [m0, m1]) {
+        const [first] = await send(conn, { type: "policy-refresh" });
+        if (first?.type !== "grants" || !first.policy) throw new Error("Missing initial grants");
+        await send(conn, {
+          type: "policy-applied",
+          revision: first.policy.revision,
+          supportsLeaseExtend: true,
+        });
+      }
+      // Staggered by 20s: both machines must get policy-lease on every cycle.
+      for (let cycle = 0; cycle < 3; cycle++) {
+        now += 70_000;
+        const [r0] = await send(m0, { type: "policy-refresh", revision: m0.revision() });
+        expect(r0?.type).toBe("policy-lease");
+        now += 20_000;
+        const [r1] = await send(m1, { type: "policy-refresh", revision: m1.revision() });
+        expect(r1?.type).toBe("policy-lease");
+      }
+      // Within 5s of each other: second machine shares the fresh observation without a second provider read.
+      now += 70_000;
+      const readsBefore = reads;
+      const [c0] = await send(m0, { type: "policy-refresh", revision: m0.revision() });
+      now += 1_000;
+      const [c1] = await send(m1, { type: "policy-refresh", revision: m1.revision() });
+      expect(c0?.type).toBe("policy-lease");
+      expect(c1?.type).toBe("policy-lease");
+      expect(reads - readsBefore).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+it("recovers Access evidence when a graph change supersedes a cold provider read", async () => {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const domain = "local.example.com";
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body: {},
+    });
+    store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+    store.putCard(
+      sql,
+      card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+    );
+    store.putWire(
+      sql,
+      wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+    );
+    store.putCfObject(sql, {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { domain, policyKeys: ["local:people-passkey"] },
+      applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+      error: null,
+      retryAt: null,
+    });
+    const updated_at = new Date(now - 5000).toISOString();
+    const apps = [
+      {
+        type: "self_hosted",
+        id: "host",
+        name: "kitshn " + domain,
+        domain,
+        aud: "aud",
+        updated_at,
+        policies: [
+          {
+            id: "policy",
+            name: "kitshn local people-passkey",
+            updated_at,
+            decision: "allow",
+            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+          },
+        ],
+      },
+    ];
+    let firstRead = Promise.withResolvers<unknown[]>();
+    let calls = 0;
+    const { socket, sent } = socketFixture("m0");
+    const tasks: Promise<unknown>[] = [];
+    const ctx = {
+      storage: { sql },
+      getWebSockets: () => [socket],
+      waitUntil: (work: Promise<unknown>) => tasks.push(work),
+    } as unknown as DurableObjectState;
+    const worker = new ConnectBridge(
+      ctx,
+      {
+        hosts: ["kit.example.com"],
+        release: "test",
+        teamDomain: "example.com",
+        listAccessApps: async () => {
+          calls++;
+          return calls === 1 ? firstRead.promise : apps;
+        },
+      },
+      () => {},
+    );
+    try {
+      // Cold push starts the first provider read; a graph change arrives before it settles.
+      await worker.pushGrants(loadGraph(sql), now);
+      store.putCard(sql, card("other"));
+      await worker.pushGrants(loadGraph(sql), now + 100);
+      firstRead.resolve(apps);
+      while (tasks.length) await Promise.all(tasks.splice(0));
+      const grants = sent.map((item) => decodeWorkerMessage(item)).filter((item) => item.type === "grants");
+      expect(grants.at(-1)?.policy?.cards[0]?.audiences[0]?.passkeyBefore).toBeDefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+async function measure(state: DurableObjectState, n: number) {
+  const original = state.storage;
+  const db = original.sql;
+  original.transactionSync(() => seed(db, n));
+  const connection = socketFixture();
+  const { socket, sent, revision } = connection;
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const costs: Record<string, { rowsRead: number; rowsWritten: number }> = {};
+  const alarms = vi.fn(async () => null);
+  function start() {
+    // A forwarding handle models a new SqlStorage after hibernation, including its WeakMap identity.
+    const measured = trackSql(
+      new Proxy(db, {
+        get: (target, key) => (key === "exec" ? target.exec.bind(target) : Reflect.get(target, key, target)),
+      }),
+    );
+    const storage = {
+      sql: measured.sql,
+      transactionSync: original.transactionSync.bind(original),
+      getAlarm: alarms,
+      setAlarm: async () => {},
+    };
+    const started: Promise<unknown>[] = [];
+    const overrides = {
+      storage,
+      setWebSocketAutoResponse: () => {},
+      getTags: () => [DAEMON_TAG, placeTag("m0")],
+      getWebSockets: (tag: string) => ([DAEMON_TAG, placeTag("m0")].includes(tag) ? [socket] : []),
+      blockConcurrencyWhile: (run: () => Promise<unknown>) => started.push(run()),
+      waitUntil: (task: Promise<unknown>) => started.push(task),
+    };
+    for (const [key, value] of Object.entries(overrides))
+      Object.defineProperty(state, key, { configurable: true, value });
+    const app = new Installation(state, env);
+    let read = 0,
+      written = 0;
+    const mark = (key: string) => {
+      const { rowsRead, rowsWritten } = measured.cost();
+      costs[key] = { rowsRead: rowsRead - read, rowsWritten: rowsWritten - written };
+      read = rowsRead;
+      written = rowsWritten;
+    };
+    const message = async (data: object) => {
+      sent.length = 0;
+      await app.webSocketMessage(socket, JSON.stringify(data));
+      return sent[0]?.type;
+    };
+    const ack = (support = true) =>
+      message({
+        type: "policy-applied",
+        revision: revision(),
+        ...(support ? { supportsLeaseExtend: true } : {}),
+      });
+    const refresh = (data: object = {}) => {
+      now += POLICY_REFRESH_MS;
+      return message({ type: "policy-refresh", revision: revision(), ...data });
+    };
+    return { app, mark, started, ack, refresh };
+  }
+  try {
+    const warm = start();
+    await Promise.all(warm.started);
+    warm.mark("wake");
+    expect(await warm.refresh()).toBe("grants");
+    await warm.ack();
+    warm.mark("fullPolicy");
+    expect(await warm.refresh()).toBe("policy-lease");
+    expect(sent).toEqual([{ type: "policy-lease", revision: revision(), expiresAt: now + LEASE_MS }]);
+    warm.mark("warmLease");
+    const cold = start();
+    await Promise.all(cold.started);
+    cold.mark("coldWake");
+    expect(await cold.refresh()).toBe("policy-lease");
+    cold.mark("coldLease");
+    const content = () =>
+      cold.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null);
+    expect(content().kind).toBe("objects");
+    cold.mark("coldContent");
+    expect(content().kind).toBe("objects");
+    cold.mark("content");
+    const request = async (path: string, input?: unknown, id?: string) => {
+      const response = await cold.app.fetch(
+        new Request("https://kit.example.com/" + path, {
+          headers: {
+            ...(id ? { [REQUEST_HEADER]: id } : {}),
+            [CALLER_HEADER]: JSON.stringify(owner),
+            "content-type": "application/json",
+          },
+          ...(input ? { method: "POST", body: JSON.stringify(input) } : {}),
+        }),
+      );
+      const body = await response.json();
+      expect(response.status, JSON.stringify(body).slice(0, 300)).toBe(200);
+      return body;
+    };
+    expect(await request("api/state")).toHaveProperty("recipeCards");
+    cold.mark("map");
+    expect(await request("api/history")).toHaveProperty("items");
+    cold.mark("history");
+    alarms.mockClear();
+    expect(await request("op/state.read", {})).toMatchObject({ ok: true });
+    expect(alarms).not.toHaveBeenCalled();
+    cold.mark("stateRead");
+    const publish = vi.spyOn(cold.app, "publish");
+    const close = vi.spyOn(cold.app as unknown as { disconnectActiveSites(): void }, "disconnectActiveSites");
+    const push = vi.spyOn(cold.app as unknown as { pushGrants(): void }, "pushGrants");
+    const op = (allowInPreviews: boolean, id?: string) =>
+      request(
+        "op/card.set_capability",
+        { cardId: "vault", capability: "values_meta", config: { allowInPreviews } },
+        id,
+      );
+    for (let i = 0; i < 100; i++)
+      expect(await op(false, "unchanged" + i)).toMatchObject({ ok: true, data: { changeId: "0" } });
+    cold.mark("noop100");
+    expect(db.exec("SELECT count(*) AS n FROM changes").one().n).toBe(n);
+    expect(publish.mock.calls.flatMap(([events]) => events)).toEqual([]);
+    expect(close).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(alarms).not.toHaveBeenCalled();
+    expect(await op(true)).toMatchObject({ ok: true });
+    await Promise.all(cold.started);
+    expect(push).toHaveBeenCalledTimes(1);
+    cold.mark("write");
+    expect(await op(false, "unchanged1")).toMatchObject({ ok: true, data: { changeId: "0" } });
+    expect(store.getCapability(db, "vault", "values_meta")?.config).toEqual({ allowInPreviews: true });
+    await cold.ack();
+    expect(await cold.refresh()).toBe("policy-lease");
+    for (const mutate of [
+      () => store.putWire(db, wire("other")),
+      () => store.putPluginKv(db, "daemon-exposures", "m0/compose", new TextEncoder().encode("[]").buffer),
+      () => db.exec("UPDATE jobs SET progress='{\"sessions\":[]}' WHERE id='live'"),
+      () => db.exec("UPDATE cf_objects SET error='offline' WHERE key='app0'"),
+      () => db.exec("INSERT INTO gateway_routes VALUES('m0','app1','m1','[]',0)"),
+      () => db.exec("DELETE FROM gateway_routes"),
+      () => db.exec("INSERT INTO client_connections VALUES('client','app1','owner',0,'pending','{}')"),
+      () => store.putMeta(db, "site-hook-client:app0", "hook"),
+      () => store.putMeta(db, "machine-path-audiences", "[]"),
+      () => store.putMeta(db, "signed_out_at", "1"),
+      () => store.putMeta(db, "pause_mode", "pause"),
+    ]) {
+      mutate();
+      expect(await cold.refresh()).toBe("grants");
+      await cold.ack();
+      expect(await cold.refresh()).toBe("policy-lease");
+    }
+    // A lost acknowledgement leaves pending capabilities and revoked sessions on disk.
+    db.exec(
+      "UPDATE jobs SET progress=? WHERE id='live'",
+      JSON.stringify({ sessions: [{ caller: "gone", passkey: false, requirements: [] }] }),
+    );
+    db.exec("INSERT INTO capability_sync(card_id,capability,desired_version) VALUES('app0','workload',1)");
+    expect(await cold.refresh()).toBe("grants");
+    const restarted = start();
+    await Promise.all(restarted.started);
+    await restarted.ack();
+    expect(await restarted.refresh()).toBe("grants");
+    await restarted.ack();
+    expect(
+      db.exec("SELECT applied_version FROM capability_sync WHERE card_id='app0'").one().applied_version,
+    ).toBe(1);
+    expect(store.getJob(db, "live")?.progress).toEqual({ sessions: [] });
+    expect(await restarted.refresh()).toBe("grants");
+    await restarted.ack();
+    expect(await restarted.refresh()).toBe("policy-lease");
+    expect(await restarted.refresh({ checkAccess: true })).toBe("grants");
+    await restarted.ack(false);
+    expect(await restarted.refresh()).toBe("grants");
+    await restarted.ack(false);
+    expect(await restarted.refresh({ revision: undefined })).toBe("grants");
+    await restarted.ack();
+    expect(await restarted.refresh({ revision: 1 })).toBe("grants");
+    await restarted.ack();
+    store.putWire(db, wire("timed", { endsAt: now + POLICY_REFRESH_MS + LEASE_MS + 1 }));
+    expect(await restarted.refresh()).toBe("grants");
+    await restarted.ack();
+    expect(await restarted.refresh()).toBe("grants");
+
+    const sweep = trackSql(db);
+    const batch = state.storage.transactionSync(() => store.pruneHistory(sweep.sql, now + DAY));
+    expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - store.CHANGES_KEPT_COUNT) });
+    const { rowsRead, rowsWritten } = sweep.cost();
+    costs.retention = { rowsRead, rowsWritten };
+    return costs;
+  } finally {
+    clock.mockRestore();
+    for (const key of [
+      "storage",
+      "getWebSockets",
+      "setWebSocketAutoResponse",
+      "getTags",
+      "waitUntil",
+      "blockConcurrencyWhile",
+    ])
+      Reflect.deleteProperty(state, key);
+  }
+}
+
+it("rolls back failed retention and backs off across unrelated alarms", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), async (app, state) => {
+    app.offlineZones = true;
+    const sql = state.storage.sql;
+    sql.exec(
+      "INSERT INTO jobs(id,kind,caller,state,created_at) VALUES('finished','session','owner','succeeded',0)",
+    );
+    store.addChange(sql, { at: 0, member: "owner", summary: "audit", patch: [], undoes: null });
+    store.putMeta(sql, "history_retention_due", "0");
+    sql.exec(
+      "CREATE TRIGGER fail_retention BEFORE DELETE ON changes BEGIN SELECT RAISE(ABORT,'retry later'); END",
+    );
+    const now = Date.now();
+    await app.alarm();
+    sql.exec("DROP TRIGGER fail_retention");
+    const due = store.nextRetention(sql, now);
+    expect(due).toBeGreaterThanOrEqual(now + DAY / 4);
+    await app.alarm();
+    expect(store.getJob(sql, "finished")).not.toBeNull();
+    expect(store.nextRetention(sql, now)).toBe(due);
+    expect(state.storage.transactionSync(() => store.pruneHistory(sql, due))).toEqual({
+      jobs: 1,
+      changes: 1,
+    });
+  }));
+
+it("runs due retention in the alarm, preserves a live Pass and skips a second sweep", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), async (app, state) => {
+    app.offlineZones = true;
+    const sql = state.storage.sql;
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body: {},
+    });
+    store.putCard(sql, card("host", { capabilities: { place: { kind: "machine" } } }));
+    sql.exec(
+      "INSERT INTO jobs(id,kind,caller,state,created_at) VALUES('finished','session','owner','succeeded',0),('held','session','owner','succeeded',0)",
+    );
+    sql.exec(
+      "INSERT INTO passes VALUES('p','held','host','owner','op','key','{}','hash','{}',?,NULL)",
+      Date.now() + DAY,
+    );
+    const id = store.addChange(sql, { at: 0, member: "owner", summary: "audit", patch: [], undoes: null });
+    expect(projectionImpact(sql, String(id))).toEqual({
+      sites: new Set(),
+      previouslyLive: new Set(),
+      grants: false,
+      schedules: false,
+    });
+    expect(projectionImpact(sql, null)).toBeNull();
+    store.putMeta(sql, "history_retention_due", "0");
+    const before = Date.now();
+    await app.alarm();
+    expect(projectionImpact(sql, String(id))).toBeNull();
+    expect(store.getJob(sql, "finished")).toBeNull();
+    expect(store.getJob(sql, "held")).not.toBeNull();
+    const due = store.nextRetention(sql, Date.now());
+    expect(due).toBeGreaterThanOrEqual(before + DAY);
+    sql.exec("DELETE FROM passes");
+    await app.alarm();
+    expect(store.nextRetention(sql, Date.now())).toBe(due);
+    expect(store.getJob(sql, "held")).not.toBeNull();
+  }));
+
+it("keeps an aged five-machine installation under the daily SQLite budget", async () => {
+  const run = (n: number) =>
+    runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => measure(state, n));
+  const baseline = await run(5000);
+  const costs = await run(10000);
+  console.log("SQL costs", JSON.stringify({ baseline, costs }));
+  for (const key of [
+    "wake",
+    "coldWake",
+    "warmLease",
+    "coldLease",
+    "coldContent",
+    "content",
+    "map",
+    "history",
+    "noop100",
+    "stateRead",
+  ])
+    expect(costs[key]!.rowsRead, key).toBeLessThanOrEqual(baseline[key]!.rowsRead);
+  for (const key of ["warmLease", "coldLease"]) {
+    expect(costs[key]!.rowsRead).toBeLessThanOrEqual(4);
+    expect(costs[key]!.rowsWritten).toBe(0);
+  }
+  expect(costs.wake!.rowsWritten).toBe(0);
+  const refreshes = (machines * DAY) / POLICY_REFRESH_MS;
+  const calls = {
+    wake: 3000,
+    coldLease: 3000,
+    warmLease: refreshes - 3000,
+    fullPolicy: 200,
+    coldContent: 500,
+    content: 10000,
+    map: 500,
+    history: 100,
+    stateRead: 100,
+    noop100: 10,
+    write: 100,
+    retention: 4,
+  };
+  const daily = (metric: "rowsRead" | "rowsWritten") =>
+    Object.entries(calls).reduce((sum, [key, count]) => sum + costs[key]![metric] * count, 0);
+  console.log("Daily SQL", daily("rowsRead"), daily("rowsWritten"));
+  expect(daily("rowsRead")).toBeLessThan(1_500_000);
+  // Include headroom for index maintenance, alarm writes and eventual receipt deletion.
+  expect(daily("rowsWritten") * 10 + calls.wake).toBeLessThan(100_000);
+}, 60000);
+
+it("uses partial indexes for service recovery, placements, active History and Ask deduplication", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
+    const db = state.storage.sql;
+    const plan = (query: string) =>
+      db
+        .exec<{ detail: string }>("EXPLAIN QUERY PLAN " + query)
+        .toArray()
+        .map((row) => row.detail);
+    const queries = {
+      jobs_running_service: "SELECT id FROM jobs WHERE " + RUNNING_SERVICE,
+      jobs_placement:
+        "SELECT id FROM jobs WHERE " +
+        PLACEMENT_JOBS +
+        " AND card_id IN (SELECT value FROM json_each('[]')) ORDER BY card_id,COALESCE(ended_at,created_at),rowid",
+      jobs_active:
+        "SELECT * FROM jobs WHERE state IN ('queued','running') ORDER BY created_at DESC,id DESC LIMIT 100",
+      changes_answers: "SELECT summary FROM changes WHERE summary GLOB 'ask.answer *'",
+      site_visible:
+        "SELECT revision FROM site_releases WHERE (current=1 OR state IN ('staging','activating')) AND (current=1 OR NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL)",
+    };
+    const after = Object.fromEntries(Object.entries(queries).map(([key, query]) => [key, plan(query)]));
+    for (const [name, details] of Object.entries(after)) expect(details.join(" ")).toContain(name);
+    for (const index of [
+      "jobs_running_service",
+      "jobs_placement",
+      "jobs_active",
+      "jobs_card_created",
+      "changes_answers",
+    ])
+      db.exec("DROP INDEX " + index);
+    const before = {
+      ...queries,
+      jobs_placement:
+        "SELECT id,card_id,place_id,kind,state FROM jobs WHERE " +
+        PLACEMENT_JOBS +
+        " ORDER BY COALESCE(ended_at,created_at),rowid",
+      changes_answers: "SELECT summary FROM changes WHERE summary LIKE 'ask.answer %'",
+      site_visible:
+        "SELECT current,state,CASE WHEN json_valid(plan) THEN json_extract(plan,'$.placeId') END AS place FROM site_releases WHERE card_id='site1' AND (current=1 OR state='activating') AND (current=1 OR NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL)",
+    };
+    for (const [key, query] of Object.entries(before)) console.log(key, plan(query), after[key]);
+  }));

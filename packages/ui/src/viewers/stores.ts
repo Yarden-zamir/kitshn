@@ -86,7 +86,7 @@ export interface StoresSource {
   /** `preview: true` deletes only the preview override value. */
   readonly delete: (cardId: CardId, key: string, preview: boolean, secret: boolean) => Promise<void>;
   /** `stores.check`: every env key of an app card in production and in previews. */
-  readonly check: (input: EnvCheckInput) => Promise<AppEnvCheck>;
+  readonly check: (input: EnvCheckInput, signal?: AbortSignal) => Promise<AppEnvCheck>;
   /** `stores.set_bindings`: the stores wired to an app card, its pins, aliases and convention opt-out. */
   readonly setBindings: (cardId: CardId, bindings: EnvBindings) => Promise<void>;
   /** `actions.configure`: the Actions of a card, such as the hidden test Action of a key; null removes them all. */
@@ -173,7 +173,12 @@ export const httpStores: StoresSource = {
     );
   },
   // Passive background check on map load/hover: never prompt for a passkey.
-  check: async (input) => decodeEnvCheck(pluginData(await callPluginOp("stores.check", input))),
+  check: async (input, signal) =>
+    decodeEnvCheck(
+      pluginData(
+        await callPluginOp("stores.check", input, null, { silent: true, ...(signal ? { signal } : {}) }),
+      ),
+    ),
   async setBindings(cardId, bindings) {
     pluginData(await callPluginOpWithPasskey("stores.set_bindings", { cardId, bindings }));
   },

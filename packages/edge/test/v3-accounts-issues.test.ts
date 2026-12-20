@@ -699,6 +699,7 @@ describe("the push of a new issue (K-1907)", () => {
       expect(V3_SCHEMA_VERSION).toBe(20);
       expect(migrateV3(storage)).toBe(19);
       // Simulate a pre-4.6 v19 database whose card_capabilities CHECK did not yet list 'accounts'.
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
       sql.exec("DROP TABLE card_capabilities");
       sql.exec(`
         CREATE TABLE card_capabilities (

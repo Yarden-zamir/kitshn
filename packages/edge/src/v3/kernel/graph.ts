@@ -14,6 +14,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
+import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
 
@@ -147,9 +148,9 @@ export const toMember = (
 const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
 export function loadGraph(sql: SqlStorage): Graph {
   const revision = store.getMeta(sql, "graph_revision");
-  const previous = snapshots.get(sql);
+  const previous = snapshots.get(storageKey(sql));
   if (previous && previous.revision === revision) return previous.graph;
-  const { rooms, cards, members, edges, wires } = store.graphRows(sql);
+  const { rooms, cards, members, edges, wires } = sampleSql(sql, "graph.load", store.graphRows);
   const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
   const graph = buildGraph({
     rooms: rooms.map(toRoom),
@@ -159,7 +160,7 @@ export function loadGraph(sql: SqlStorage): Graph {
       toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
     ),
   });
-  if (revision !== null) snapshots.set(sql, { revision, graph });
+  if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
 }
 

@@ -361,12 +361,18 @@ describe("Rooms map", () => {
   it("pans and zooms via wheel and pointer drag without re-rendering the map tree", async () => {
     const onRender = vi.fn();
     const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "check");
     render(
       <Profiler id="app" onRender={onRender}>
         <App demo source={source} />
       </Profiler>,
     );
     await room("Games");
+    // Let the debounced initial badges land before attributing renders to camera input.
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.all(check.mock.results.map((result) => result.value));
+    });
     const mapEl = screen.getByRole("application", { name: "Rooms map" });
     Object.defineProperty(mapEl, "clientWidth", { configurable: true, value: 1200 });
     Object.defineProperty(mapEl, "clientHeight", { configurable: true, value: 800 });
@@ -1097,6 +1103,30 @@ describe("canvas lenses", () => {
     fireEvent.pointerMove(window, { clientX: 300, clientY: 300 });
     expect(document.querySelector(".marquee")).toBeNull();
     fireEvent.pointerUp(window, { clientX: 300, clientY: 300 });
+  });
+
+  it("keeps the same check round across machine and health badges and aborts it on a map change", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "check");
+    const subscribe = vi.spyOn(source, "subscribe");
+    renderApp(source);
+    await room("Games");
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    const signal = check.mock.calls[0]![1]!;
+    const notify = subscribe.mock.calls.at(-1)![0];
+    check.mockClear();
+    act(() => {
+      notify({ type: "place.status", placeId: "home", status: null });
+      notify({ type: "card.health", cardId: "notes", health: null });
+      notify({ type: "card.issue", cardId: "notes", issues: [] });
+    });
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    expect(signal.aborted).toBe(false);
+    expect(check).not.toHaveBeenCalled();
+    await source.call("room.create", { name: "New room", parentRoomId: null });
+    act(() => notify({ type: "graph.changed", changeId: null }));
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
   });
 
   it("runs stores.check once per map, not again each time a lens that needs it comes back", async () => {

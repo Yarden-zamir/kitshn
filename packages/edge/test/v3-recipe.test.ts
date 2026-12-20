@@ -764,7 +764,7 @@ describe("stored compiled recipes (K-803)", () => {
     );
     const needsOf = async (who: Identity) => (await stateRecipes(object, who)).recipeNeeds;
     expect((await stateRecipes(object, ana)).recipeCards?.sort()).toEqual(["api", "docs", "web", "web-pr-5"]);
-    expect(await stateRecipes(object, bob)).not.toHaveProperty("recipeCards");
+    expect((await stateRecipes(object, bob)).recipeCards).toEqual(["web"]);
     // `later` has no card yet, so it draws no pair.
     expect(await needsOf(ana)).toEqual({ web: ["docs", "api"] });
     // bob views web only: a pair with a card that bob does not see stays out.
