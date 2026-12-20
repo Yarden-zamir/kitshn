@@ -39,7 +39,6 @@ function fixture(id = "r", caller = "sam"): Snapshot {
     ],
     sessions: [],
     devices: [],
-    temporary: [],
     bound: null,
   };
 }

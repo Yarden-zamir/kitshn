@@ -1,3 +1,4 @@
+import { TemporaryAccess } from "./TemporaryAccess.tsx";
 import { useEffect, useMemo, useState } from "react";
 import type { RequestResponse } from "@kitshn/core/client";
 import { Button } from "../primitives/Button.tsx";
@@ -314,6 +315,17 @@ function Connected({
   return (
     <div className="request-inbox">
       {source && <RequestInbox source={source} {...(opened && { opened })} />}
+      {controller && (
+        <TemporaryAccess
+          account={client.account}
+          subscribe={client.subscribe}
+          changed={client.invalidate}
+          send={async (body) => {
+            await client.refresh(controller.signal);
+            return client.send("temporary", body, controller.signal);
+          }}
+        />
+      )}
       {prompt && <Verification prompt={prompt} client={client} />}
       <div className="request-account">
         <strong>

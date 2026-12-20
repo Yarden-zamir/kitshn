@@ -1,3 +1,4 @@
+import { TemporaryAccess } from "../../ui/src/ask/TemporaryAccess.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -133,11 +134,7 @@ function Connection({
   }, [initial.id, run]);
   useEffect(() => {
     if (!snapshot) return;
-    const end = Math.min(
-      account.expiresAt,
-      ...snapshot.requests.map((r) => r.expiresAt),
-      ...snapshot.temporary.map((t) => t.expiresAt ?? Infinity),
-    );
+    const end = Math.min(account.expiresAt, ...snapshot.requests.map((r) => r.expiresAt));
     const timer = setTimeout(
       () => {
         setSnapshot(null);
@@ -283,15 +280,15 @@ function Connection({
               Create device key
             </Button>
           )}
-          {(["temporary", "devices", "sessions"] as const).map((kind) => (
+          <TemporaryAccess
+            account={account}
+            snapshot={snapshot}
+            changed={() => void run({ type: "refresh" })}
+            send={(body) => invoke("temporary", { id: account.id, version: account.version, body })}
+          />
+          {(["devices", "sessions"] as const).map((kind) => (
             <div key={kind}>
-              <h3>
-                {
-                  { temporary: "Temporary access", devices: "Trusted devices", sessions: "Other sessions" }[
-                    kind
-                  ]
-                }
-              </h3>
+              <h3>{{ devices: "Trusted devices", sessions: "Other sessions" }[kind]}</h3>
               {snapshot[kind].length === 0 && <p className="muted">None</p>}
               {snapshot[kind].map((entry) => (
                 <div key={entry.id} className="line">

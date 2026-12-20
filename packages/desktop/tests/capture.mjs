@@ -45,6 +45,21 @@ try {
             window.sent++;
             return;
           }
+          if (cmd === "temporary") {
+            const { action } = args.body;
+            if (action === "list")
+              return {
+                revision: "one",
+                writable: true,
+                grants: [{ id: "t", label: "Alex · Garden · edit", expiresAt: deadline }],
+                suggestions: [
+                  { id: "offer", label: "Lee · Garden · card.set_tags", count: 3, expiresAt: deadline },
+                ],
+              };
+            if (action === "review")
+              return { effects: ["Grant Lee permission to edit tags on Garden."], binding: "reviewed" };
+            throw new Error(action);
+          }
           if (cmd === "act") {
             const account = people.find((a) => a.id === args.id);
             if (args.action.type === "signOut") {
@@ -92,7 +107,6 @@ try {
                     ]
                   : [],
               sessions: [{ id: "s", label: "Phone" }],
-              temporary: [{ id: "t", label: "Garden · edit", expiresAt: Date.now() + 3600000 }],
               devices: [],
             };
           }
@@ -139,10 +153,16 @@ try {
     });
     await first.getByText("Publish the garden notes").waitFor();
     await first.getByText("Manage access").click();
-    await first.getByText("Garden · edit").waitFor();
+    await first.getByText("Temporary access").click();
+    await first.getByText("Alex · Garden · edit").waitFor();
     await page.setViewportSize({ width: 340, height: 620 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 340);
     await page.screenshot({ path: out + "/settings-" + colorScheme + ".png", fullPage: true });
+    await first.getByText("Review temporary grant").click();
+    await first.getByText("Grant access").waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 340);
+    await page.screenshot({ path: out + "/temporary-" + colorScheme + ".png", fullPage: true });
+    await first.getByText("Cancel", { exact: true }).click();
     await page.evaluate(() => {
       window.mode = "offline";
       window.dispatchEvent(new Event("focus"));

@@ -9,17 +9,24 @@ Only Rust accesses the network and protected storage. All HTTP calls use POST wi
 | Route | Request | Required reply and enforcement |
 | --- | --- | --- |
 | capabilities | `{version:1}` without a handle | `{person,expiresAt,handle}` from a fresh authenticated session. Person is `{kind:"person",origin,installation,member,email}` for the exact leaf. Use the earliest session expiry. |
-| inbox | `{}` | `{person,requests,sessions,temporary,devices,bound}`. Requests are eligible core RequestView records, including reviewed effects, verification lifetime and matching instructions. Send only supported actions. Each list entry is `{id,label,expiresAt:number|null}`. Use stable scoped public revocation references, never private session IDs. Exclude the current session. Devices use fingerprint IDs. Bound is the current native fingerprint or null. |
+| inbox | `{}` | `{person,requests,sessions,devices,bound}`. Requests are eligible core RequestView records, including reviewed effects, verification lifetime and matching instructions. Send only supported actions. Each list entry is `{id,label,expiresAt:number|null}`. Use stable scoped public revocation references, never private session IDs. Exclude the current session. Devices use fingerprint IDs. Bound is the current native fingerprint or null. |
 | challenge | `{purpose,key:{algorithm,spki},response:RequestResponse|null}` | `{nonce,purpose,expires}`. Reserve the exact attempt, parent and scope server-side. For registration retain the matching public key. Bind challenges use the new login. Verification requires the exact response and any required code match. Never offer native signing when a separate matching step is outstanding. |
 | enroll | `{purpose,nonce,signature,response:null}` | `{review}` with a short-lived opaque lookup ID. Retain possession evidence pending independent review. Open GET `/op/passkey/identity/desktop?review=…` under K-1723. Display origin, person, fingerprint and trust limits. Require explicit confirmation via protected POST, verify same leaf and independent assertion, then call enrollNative atomically. Expire abandoned reviews with the nonce. |
 | bind | Same proof envelope for `bind:<fingerprint>` | Call bindNative. |
 | respond | `{response}` for approve or deny. For verify add `purpose,nonce,signature` for `key:<fingerprint>`. | Recheck eligibility, binding, exact effects and original deadline. Consume the challenge and record the answer atomically. Only the originating session may consume proof. |
-| revoke | `{kind,target}` for sessions, temporary or devices | Recheck the caller and target. Invalidate evidence and connected clients immediately. |
+| revoke | `{kind,target}` for sessions or devices | Recheck the caller and target. Invalidate evidence and connected clients immediately. |
+| temporary | `{installation,viewer,action,...}` | List visible expiring Wires on demand. Review one change by ID, revision, request UUID and expiry (null for removal). Commit only after confirmation with the returned binding. Recover by request UUID with status on the original login. |
 | logout | `{}` | Revoke this assertion digest across handles. Return an idempotent acknowledgement on exact retry even if the original reply was lost. |
 
 Bind, respond, revoke and logout return `{accepted:true}` only on commit. Never send the initiating caller’s result. Sign the decoded 32-byte nonce. Use ES256 P1363 on Secure Enclave and RS256 PKCS#1 v1.5 on Hello. The ID is base64url SHA-256 of the compact JSON array of algorithm and base64url SPKI. The server must enforce key parameters and authorization. Device verification trusts enrollment, with no remote hardware or biometric attestation.
 
 Upgrade `/api/identity/events` to WSS with both headers. Send invalidation hints only. Close on expiry, logout, membership or trust change. Reads after hints, focus, reconnect and before actions must be write-free. An OS banner can remain after resolution. Opening it refreshes the inbox. The desktop notification backend cannot retract macOS or Windows banners.
+
+## Temporary access
+
+With Identity enabled, open **Manage access → Temporary access** on Desktop or **Temporary access** in the web inbox. Choose **Off**, **2** or **3** approvals for this account on this device. The default is three. Kitshn checks the latest 128 closed requests from the past day. Only requests you approved that ran count. A suggestion covers one operation on one directly shared Card for one Member. It keeps other requirements and lasts up to an hour, ending earlier if the source Wire expires.
+
+Review the effects before you grant access. The Member can repeat that operation with different inputs. To withdraw a Wire, choose **Review revocation** and check which other paths remain. After an interruption, reopen **Temporary access** on the original login to check the receipt. A pending change needs explicit confirmation again after approval or verification. External enforcement can lag behind a saved map change.
 
 ## Build and distribution
 

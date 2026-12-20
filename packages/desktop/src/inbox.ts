@@ -16,13 +16,12 @@ export interface Snapshot {
   requests: RequestView[];
   sessions: Entry[];
   devices: Entry[];
-  temporary: Entry[];
   bound: string | null;
 }
 export type Action =
   | { type: "refresh" | "reconnect" | "signOut" | "prepare" | "cancelKey" }
   | { type: "bind" | "enroll"; fingerprint: string }
-  | { type: "revoke"; kind: "sessions" | "devices" | "temporary"; target: string }
+  | { type: "revoke"; kind: "sessions" | "devices"; target: string }
   | { type: "respond"; reviewed: RequestView; response: RequestResponse; code?: string };
 
 export function visible(snapshot: Snapshot, now: number) {

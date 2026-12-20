@@ -256,6 +256,28 @@ async fn connect(state: tauri::State<'_, Desktop>, site: String) -> Result<Accou
     store::save(&state.dir, id, &l)?;
     Ok(l.account(id))
 }
+// One fixed authenticated endpoint. The authority reconstructs the exact edit and
+// requires the review binding before commit. Never accept a URL from the webview.
+#[tauri::command]
+async fn temporary(
+    state: tauri::State<'_, Desktop>,
+    id: Uuid,
+    version: Uuid,
+    body: Value,
+) -> Result<Value> {
+    enabled()?;
+    let lock = state.locks.lock().await.entry(id).or_default().clone();
+    let _guard = lock.lock().await;
+    let l = store::load(&state.dir, id)?;
+    if l.version != version || l.signing_out || l.expires_at <= now() {
+        return Err(RECONNECT);
+    }
+    let inbox = l.snapshot().await?;
+    if inbox.bound.is_some() && inbox.bound != l.key.as_ref().map(Device::fingerprint) {
+        return Err(RECONNECT);
+    }
+    l.call("temporary", body).await
+}
 #[tauri::command]
 async fn act(
     app: AppHandle,
@@ -355,7 +377,6 @@ async fn act(
         }
         Action::Revoke { kind, target } => {
             let options = match kind.as_str() {
-                "temporary" => inbox.temporary,
                 "devices" => inbox.devices,
                 "sessions" => inbox.sessions,
                 _ => return Err(INVALID),
@@ -425,7 +446,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
-            accounts, connect, act, browser, notify
+            accounts, connect, act, temporary, browser, notify
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
