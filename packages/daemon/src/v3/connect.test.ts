@@ -26,6 +26,7 @@ import {
   connect,
   connectLoop,
   redeemOverLink,
+  transportErrorCode,
   wsTransport,
   FAST_RETRY_MS,
   FAST_RETRY_WINDOW_MS,
@@ -244,6 +245,13 @@ describe("/connect handshake (K-1704)", () => {
     const logs: string[] = [];
     expect(await connect({ ...deps, identity, log: (line) => logs.push(line) })).toBe(1006);
     expect(logs).toEqual(["The kitshn WebSocket failed (ECONNREFUSED)."]);
+    // TLS certificate failures do not start with `E`; non-identifier messages stay out of logs.
+    expect(transportErrorCode({ code: "CERT_HAS_EXPIRED" })).toBe("CERT_HAS_EXPIRED");
+    expect(transportErrorCode({ code: "DEPTH_ZERO_SELF_SIGNED_CERT" })).toBe("DEPTH_ZERO_SELF_SIGNED_CERT");
+    expect(transportErrorCode({ code: "ECONNREFUSED" })).toBe("ECONNREFUSED");
+    expect(transportErrorCode({ code: "https://secret.example/connect" })).toBeNull();
+    expect(transportErrorCode({ code: "A".repeat(65) })).toBeNull();
+    expect(transportErrorCode(null)).toBeNull();
   });
 
   it("sends nothing on a socket that is not open yet, instead of throwing", async () => {

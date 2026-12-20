@@ -1,6 +1,7 @@
 // Builds one kitshn binary per platform with Bun (K-601), for the edge release and the join script.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
+import { DAEMON_COMPILE_FLAGS } from "./compile-flags.ts";
 
 const version = (process.env["KITSHN_SHA"] ?? process.env["GITHUB_SHA"])?.slice(0, 12) ?? "dev";
 // K-618: the skill of this release goes into the binary, so `kitshn skill install` writes the matching text.
@@ -25,8 +26,7 @@ for (const [target, name] of targets) {
     [
       "build",
       entry,
-      "--compile",
-      "--trim",
+      ...DAEMON_COMPILE_FLAGS,
       `--target=${target}`,
       `--define=KITSHN_VERSION="${version}"`,
       `--define=KITSHN_SKILL=${JSON.stringify(skill)}`,
