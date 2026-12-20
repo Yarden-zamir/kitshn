@@ -1,3 +1,4 @@
+import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { CALLS_PER_RUN } from "../reconcile/engine.ts";
 import { operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
@@ -990,7 +991,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private wakeDaemons(now: number): void {
     const bridge = this.bridge();
     if (bridge === null) return;
-    for (const placeId of this.events().wakePlaces(now, () => loadGraph(this.ctx.storage.sql)))
+    for (const placeId of this.events().wakePlaces(now, () => unattendedGraph(this.ctx.storage.sql)))
       bridge.wakeDeliveries(placeId);
   }
 
@@ -1031,7 +1032,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // K-1504: a Pause halts dispatch; the Resume drains again.
       if (pauseModeOf(sql) !== "off") return runs;
       const leased = engine.claim(
-        loadGraph(sql),
+        unattendedGraph(sql),
         PLACE_EDGE_ID,
         Date.now(),
         (place) => place === PLACE_EDGE_ID,
@@ -1083,7 +1084,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const keep = setInterval(() => {
       try {
-        this.events().heartbeat(loadGraph(sql), PLACE_EDGE_ID, lease, Date.now());
+        this.events().heartbeat(unattendedGraph(sql), PLACE_EDGE_ID, lease, Date.now());
       } catch (heartbeatError) {
         console.warn(`v3 lease of delivery ${lease.deliveryId} not kept`, heartbeatError);
       }
@@ -1107,7 +1108,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async pushDelivery(ended: EndedDelivery): Promise<void> {
     const sql = this.ctx.storage.sql;
-    const batch = deliveryPush(sql, loadGraph(sql), ended, Date.now());
+    const batch = deliveryPush(sql, unattendedGraph(sql), ended, Date.now());
     if (batch !== null)
       await this.deliverPush(batch.targets, batch.message, {
         urgency: "normal",
@@ -4832,7 +4833,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 key expiry not swept", expiryError);
       }
       try {
-        this.events().tick(now, () => loadGraph(this.ctx.storage.sql));
+        this.events().tick(now, () => unattendedGraph(this.ctx.storage.sql));
       } catch (eventError) {
         console.error("v3 deliveries not swept", eventError);
       }

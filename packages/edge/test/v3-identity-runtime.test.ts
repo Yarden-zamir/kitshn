@@ -1,3 +1,4 @@
+import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
@@ -470,5 +471,15 @@ scenario(
       expect(await (await page(path)).text()).not.toContain("kitshn-identity");
     flags.enabled = false;
     expect(await (await page("/")).text()).not.toContain("kitshn-identity");
+  },
+);
+
+scenario(
+  "unattended jobs keep unconditional authority and never inherit an interactive grant",
+  async ({ map, grant, sql }) => {
+    await grant([approval, verification]);
+    const graph = unattendedGraph(sql);
+    expect([...graph.wires.values()].map((w) => w.id)).toEqual(["admin"]);
+    await map.runActionSchedules(Date.now());
   },
 );
