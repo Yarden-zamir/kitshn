@@ -4999,7 +4999,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const askId = (asked.body as { askId?: string }).askId;
       const job = "Start unconfirmed. Check Jobs before retrying.";
       const button = (sql: SqlStorage) =>
-        new SiteAction(sql, "lost-ack", "partner" as MemberId, "board", "backup", null);
+        new SiteAction(sql, inFlight, "lost-ack", "partner" as MemberId, "board", "backup", null);
       await inObject((sql) => {
         expect(button(sql).claim()).toBeNull();
         button(sql).asked(askId!);
@@ -5094,6 +5094,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         data: {},
       });
       expect(daemon.messages.find((message) => message.type === "job-stop")).toMatchObject({
+      const inFlight = new Set<string>();
         jobId,
         signal: "TERM",
       });
