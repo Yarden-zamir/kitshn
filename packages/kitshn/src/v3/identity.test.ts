@@ -504,13 +504,25 @@ it("recovers a lost reply by receipt and reads the receipt independently", async
   expect(f.paths.filter((p) => p === "status")).toHaveLength(2);
   expect(f.commits).toHaveLength(1);
 });
-it("rechecks the parent before consuming an answered sharing request exactly once", async () => {
-  const f = sharingFixture();
-  f.mode.pending = true;
-  expect(await f.run(await f.preview()), f.err.join(" ")).toBe(0);
-  expect(f.paths.slice(-6)).toEqual(["commit", "inbox", "status", "commit", "snapshot", "state.access"]);
-  expect(f.commits[1]).toEqual(f.commits[0]);
-});
+it.each([false, true])(
+  "consumes the reviewed parent once even with a lost final reply (%s)",
+  async (lose) => {
+    const f = sharingFixture();
+    Object.assign(f.mode, { pending: true, lose });
+    expect(await f.run(await f.preview()), f.err.join(" ")).toBe(0);
+    expect(f.paths.slice(f.paths.indexOf("commit"))).toEqual([
+      "commit",
+      "inbox",
+      "status",
+      "commit",
+      ...(lose ? ["status"] : []),
+      "snapshot",
+      "state.access",
+    ]);
+    expect(f.commits).toHaveLength(2);
+    expect(f.commits[1]).toEqual(f.commits[0]);
+  },
+);
 it("distinguishes stale reviews from committed changes hidden on readback", async () => {
   for (const change of [{ stale: true }, { hidden: true }]) {
     const f = sharingFixture();

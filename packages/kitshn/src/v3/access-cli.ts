@@ -52,6 +52,8 @@ function wireRecord(view: Record<string, unknown>): Wire {
   return fail("The visible Wire is incomplete.");
 }
 
+const completeWires = (view: Card) => view.directWiresComplete === true || !view.partial;
+
 function asInput({ id, ...fields }: Card["wires"][number]) {
   return { ...fields, wireId: id };
 }
@@ -95,16 +97,7 @@ function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "target
             case "approval":
               return "approval by " + row.memberId;
             case "signed-check":
-              return (
-                "signed check " +
-                row.predicate +
-                " for " +
-                row.subject +
-                " by " +
-                row.issuers.join(" or ") +
-                " " +
-                canonicalJson(row.parameters)
-              );
+              return `signed check ${row.predicate} for ${row.subject} by ${row.issuers.join(" or ")} ${canonicalJson(row.parameters)}`;
             case "verification": {
               const age = row.maxAgeMs ?? ("defaultAgeMs" in w ? w.defaultAgeMs : undefined);
               const duration =
@@ -237,7 +230,7 @@ async function personalAccess(
   const source = await snapshot();
   if (!source.writable) return fail("Personal sharing is unavailable for this login. No change submitted.");
   // One UUID also gives a new Wire a stable ID across preview, confirmation and recovery.
-  const requestId = flags.confirm?.split(".")[0] ?? crypto.randomUUID();
+  const [requestId = crypto.randomUUID(), revision = source.revision] = flags.confirm?.split(".") ?? [];
   const before = command.kind === "grant" ? undefined : source.wires.find((w) => w.id === command.wireId);
   if (
     command.kind !== "grant" &&
@@ -275,7 +268,6 @@ async function personalAccess(
   const wire = change();
   // Only a reserved request can retain an older revision. The authority still
   // reproduces its original scoped effects and the CLI checks the complete digest.
-  const revision = flags.confirm?.split(".")[1] ?? source.revision;
   if (revision !== source.revision && (await identity.sharingStatus(requestId)).state !== "pending")
     return fail("Sharing review changed. Preview again before confirming.");
   const proposal = { viewer: source.viewer, revision, requestId, wires: [wire] };
@@ -294,12 +286,8 @@ async function personalAccess(
   )
     return fail("The server did not review this exact Wire change.");
   // The confirmation carries no proof. Rebuild the review under the original login on each invocation.
-  const confirm =
-    requestId +
-    "." +
-    revision +
-    "." +
-    createHash("sha256").update(canonicalJson({ person, review })).digest("hex");
+  const digest = createHash("sha256").update(canonicalJson({ person, review })).digest("hex");
+  const confirm = [requestId, revision, digest].join(".");
   const context = {
     server: person.origin,
     installation: person.installation,
@@ -329,7 +317,7 @@ async function personalAccess(
     const visible = observed.wires.find((w) => w.id === wire.id);
     verified =
       "delete" in wire
-        ? !saved && !visible && (observed.directWiresComplete === true || !observed.partial)
+        ? !saved && !visible && completeWires(observed)
         : !!saved && !!visible && same(normalizedWire(saved), wire) && same(normalizedWire(visible), wire);
   } catch {
     /* Losing visibility cannot undo a committed change. */
@@ -338,20 +326,11 @@ async function personalAccess(
   if (observed) showCard(observed, line);
   if (!verified)
     io.err(
-      "Committed. Could not verify the current Wire. Check kitshn access " +
-        safeText(cardId) +
-        " before retrying.",
+      `Committed. Could not verify the current Wire. Check kitshn access ${safeText(cardId)} before retrying.`,
     );
   else line("Verified the Wire. Other Wires can still grant access.");
-  if (flags.json)
-    io.out(
-      JSON.stringify({
-        ...context,
-        kind: "committed",
-        verification: verified ? "verified" : "unconfirmed",
-        observed,
-      }),
-    );
+  const verification = verified ? "verified" : "unconfirmed";
+  if (flags.json) io.out(JSON.stringify({ ...context, kind: "committed", verification, observed }));
   return verified ? EXIT.ok : EXIT.failed;
 }
 
@@ -473,7 +452,7 @@ export async function access(
     return finish(EXIT.failed, { verification: "unavailable" });
   }
   const wireId = "wireId" in answer.data ? answer.data.wireId : null;
-  const complete = observed.directWiresComplete === true || !observed.partial;
+  const complete = completeWires(observed);
   const wireConfirmed =
     mutation.op === "wire.delete"
       ? complete && !observed.wires.some((w) => w.id === mutation.input.wireId)
