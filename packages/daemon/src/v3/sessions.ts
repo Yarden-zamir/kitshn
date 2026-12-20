@@ -30,7 +30,7 @@ import {
   sessionHostname,
 } from "@kitshn/core/client";
 import { secretValuesOf } from "@kitshn/core";
-import { SessionDiagnostics } from "../../../kitshn/src/v3/session.ts";
+import { SessionDiagnostics, StreamWaiters } from "../../../kitshn/src/v3/session.ts";
 import { COPY_COMMAND, copyEndpoint } from "../../../kitshn/src/v3/send.ts";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
@@ -181,7 +181,7 @@ export class Session {
   readonly #recvLeft = new Map<number, number>();
   /** Streams that ended: their output goes nowhere, and a write that waits for their credit ends. */
   readonly #dropped = new Set<number>();
-  readonly #waiters = new Set<() => void>();
+  readonly #waiters = new StreamWaiters();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #keepalive: ReturnType<typeof setInterval> | undefined;
 
@@ -229,7 +229,7 @@ export class Session {
     if (this.passthrough) return this.#kind?.frame(frame, data);
     if (frame.channel === "credit") {
       this.#sendCredit.set(frame.stream, this.#credit(frame.stream) + frame.bytes);
-      return this.#wake();
+      return this.#waiters.wake(frame.stream);
     }
     if (frame.channel === "stdin" && !this.#take(frame.stream, frame.bytes.byteLength))
       return this.close(
@@ -369,17 +369,11 @@ export class Session {
 
   drain() {
     this.#backpressured = false;
-    this.#wake();
+    this.#waiters.wakeAll();
   }
 
   #credit(stream: number) {
     return this.#sendCredit.get(stream) ?? INITIAL_CREDIT_BYTES;
-  }
-
-  #wake() {
-    const waiters = [...this.#waiters];
-    this.#waiters.clear();
-    for (const wake of waiters) wake();
   }
 
   /** Sends output on a stream within the credit of the client. Resolves when all of it went out, or on close. */
@@ -392,13 +386,7 @@ export class Session {
     ) {
       const credit = this.#credit(stream);
       if (credit <= 0 || this.#backpressured) {
-        const end = credit <= 0 ? this.diagnostics?.waiting() : undefined;
-        await new Promise<void>((resolve) =>
-          this.#waiters.add(() => {
-            end?.();
-            resolve();
-          }),
-        );
+        await this.#waiters.wait(stream, credit <= 0 ? this.diagnostics : undefined);
         continue;
       }
       const size = Math.min(credit, CHUNK_BYTES, bytes.byteLength - offset);
@@ -428,7 +416,7 @@ export class Session {
     this.#dropped.add(stream);
     this.#sendCredit.delete(stream);
     this.#recvLeft.delete(stream);
-    this.#wake();
+    this.#waiters.wake(stream);
   }
 
   /** Gives the client `size` more bytes on a stream, once its input went on. */
@@ -452,7 +440,7 @@ export class Session {
     clearTimeout(this.#timer);
     clearInterval(this.#keepalive);
     this.#abort.abort();
-    this.#wake();
+    this.#waiters.wakeAll();
     this.diagnostics?.close(code, local);
     this.#kind?.closed();
     if (this.jobId !== null && this.ownStatus !== null)

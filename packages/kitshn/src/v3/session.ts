@@ -234,6 +234,34 @@ export class SessionDiagnostics {
   }
 }
 
+/** Only a socket drain or close can unblock every stream. Credit belongs to one stream. */
+export class StreamWaiters {
+  readonly #streams = new Map<number, Array<() => void>>();
+
+  wait(stream: number, diagnostics?: SessionDiagnostics) {
+    const end = diagnostics?.waiting();
+    return new Promise<void>((resolve) => {
+      const group = this.#streams.get(stream) ?? [];
+      group.push(() => {
+        end?.();
+        resolve();
+      });
+      this.#streams.set(stream, group);
+    });
+  }
+
+  wake(stream: number) {
+    const group = this.#streams.get(stream);
+    if (!group) return;
+    this.#streams.delete(stream);
+    for (const wake of group) wake();
+  }
+
+  wakeAll() {
+    for (const stream of this.#streams.keys()) this.wake(stream);
+  }
+}
+
 export class Session {
   readonly diagnostics: SessionDiagnostics | undefined;
   #closing = false;
@@ -245,7 +273,7 @@ export class Session {
   readonly #known = new Set<number>();
   /** What this client may still send on each stream; a stream starts with `INITIAL_CREDIT_BYTES`. */
   readonly #credit = new Map<number, number>();
-  readonly #waiting = new Set<() => void>();
+  readonly #waiters = new StreamWaiters();
   #keepalive: ReturnType<typeof setInterval> | undefined;
   #end: { readonly code: number; readonly reason: string } | null = null;
   #nextStream = 1;
@@ -361,7 +389,7 @@ export class Session {
   off(stream: number) {
     this.#streams.delete(stream);
     this.#credit.delete(stream);
-    this.#wake();
+    this.#waiters.wake(stream);
   }
 
   send(frame: SessionFrame) {
@@ -384,13 +412,7 @@ export class Session {
       if (!this.#streams.has(stream)) throw new SessionError(`the stream ${stream} of the Session ended.`);
       const credit = this.#credit.get(stream) ?? INITIAL_CREDIT_BYTES;
       if (credit === 0) {
-        const end = this.diagnostics?.waiting();
-        await new Promise<void>((wake) =>
-          this.#waiting.add(() => {
-            end?.();
-            wake();
-          }),
-        );
+        await this.#waiters.wait(stream, this.diagnostics);
         continue;
       }
       const size = Math.min(credit, FRAME_BYTES, bytes.byteLength - offset);
@@ -425,7 +447,7 @@ export class Session {
       if (this.#known.has(frame.stream) && !this.#streams.has(frame.stream)) return;
       const credit = this.#credit.get(frame.stream) ?? INITIAL_CREDIT_BYTES;
       this.#credit.set(frame.stream, credit + frame.bytes);
-      return this.#wake();
+      return this.#waiters.wake(frame.stream);
     }
     const handler = this.#streams.get(frame.stream);
     if (handler !== undefined) return handler(frame);
@@ -435,16 +457,10 @@ export class Session {
     this.#early.set(frame.stream, early);
   }
 
-  #wake() {
-    const waiting = [...this.#waiting];
-    this.#waiting.clear();
-    for (const wake of waiting) wake();
-  }
-
   #closed(code: number, reason: string) {
     this.#end = { code, reason };
     clearInterval(this.#keepalive);
-    this.#wake();
+    this.#waiters.wakeAll();
     this.diagnostics?.close(code, this.#closing);
     this.#resolveEnded(this.#end);
   }

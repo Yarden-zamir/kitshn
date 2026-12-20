@@ -1478,6 +1478,23 @@ describe("Session", () => {
     });
   });
 
+  it("does not wake a credit waiter for a grant on another stream", async () => {
+    const machine = fakeMachine(() => ({}));
+    const logs: string[] = [];
+    const session = await openOn(machine, (line) => logs.push(line));
+    const [peer] = machine.sessions;
+    session.on(1, () => {});
+    session.on(2, () => {});
+    const write = session.write(1, new Uint8Array(INITIAL_CREDIT_BYTES + 1));
+    peer!.send({ channel: "credit", stream: 2, bytes: 1 });
+    await new Promise((resolve) => setImmediate(resolve));
+    peer!.send({ channel: "credit", stream: 1, bytes: 1 });
+    await write;
+    session.close();
+    await session.ended;
+    expect(JSON.parse(logs[0]!).creditWaits).toBe(1);
+  });
+
   it("widens stream 0 and each dial stream to STREAM_WINDOW_BYTES with one credit, after the dial", async () => {
     const machine = fakeMachine(() => ({
       frame(session, frame) {
