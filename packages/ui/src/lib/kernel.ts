@@ -1,5 +1,6 @@
 // The JSON reads of the KitshnV3 Durable Object (packages/edge/src/v3/kernel/do.ts) and their decoders. The
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
+import { identityEnabled } from "./identity-enabled.ts";
 import {
   LEVELS,
   STANDARD_VERIFIERS,
@@ -149,7 +150,11 @@ export class KernelReadError extends Error {
 }
 
 export async function getJson(path: string): Promise<unknown> {
-  const response = await fetch(path, { credentials: "same-origin", redirect: "manual" });
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    redirect: "manual",
+    ...(path === "/api/state" && identityEnabled() && { headers: { "Kitshn-Identity": "1" } }),
+  });
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
   }

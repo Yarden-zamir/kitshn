@@ -1,5 +1,6 @@
 // The typed op client (docs/v3/architecture.md section 6.1). The core client entry has no `effect`, so the client
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
+import { identityEnabled } from "./identity-enabled.ts";
 import {
   INTENT_HEADER,
   REQUEST_HEADER,
@@ -441,9 +442,11 @@ export const isPasskeyRefusal = (result: PluginOpResult) =>
   !result.ok && "error" in result && result.error.code === "passkey";
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
-function headersOf(init: RequestInit, intent: string | undefined, requestId: string): Headers {
+function headersOf(name: string, init: RequestInit, intent: string | undefined, requestId: string): Headers {
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
+  if ((name === "state.read" || name === "state.access") && identityEnabled())
+    headers.set("Kitshn-Identity", "1");
   const text = intent?.trim() ?? "";
   if (text !== "") headers.set(INTENT_HEADER, encodeURIComponent(text));
   return headers;
@@ -454,7 +457,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opPath(name, opts.passkey),
     {
       ...init,
-      headers: headersOf(init, opts.intent, opts.requestId ?? crypto.randomUUID()),
+      headers: headersOf(name, init, opts.intent, opts.requestId ?? crypto.randomUUID()),
       method: "POST",
       keepalive: opts.keepalive ?? false,
       signal: opts.signal ?? null,

@@ -7,7 +7,16 @@ import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putMeta, getRoom, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
+import {
+  addMemberEdge,
+  removeMemberEdge,
+  getRoom,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+} from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
@@ -131,7 +140,18 @@ async function fixture(state: DurableObjectState) {
       return { requestId, rowId: row.id, nonce: row.nonce!, action };
     }
     const legacy = (path: string, body: unknown) => post(path, body, {}, false);
-    return { post, op, inbox, action, legacy };
+    const state = (marked = true) =>
+      worker.fetch(
+        new Request(origin + "/api/state", {
+          headers: {
+            "cf-access-jwt-assertion": token,
+            ...(browser && { cookie: headers.cookie! }),
+            ...(marked && { "Kitshn-Identity": "1" }),
+          },
+        }),
+        bindings,
+      );
+    return { post, op, inbox, action, legacy, state };
   }
   const admin = await login("owner");
   const snapshot = async () =>
@@ -180,6 +200,190 @@ function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) =
     ),
   );
 }
+
+scenario(
+  "signed map, access and sharing reads agree on partial sources across revocation",
+  async ({ sql, login, grant, admin, flags }) => {
+    const sam = await login("sam", true);
+    putCard(
+      sql,
+      card("orchard", {
+        roomId: "garden",
+        capabilities: { values_meta: { keys: { PRIVATE_KEY_NAME: {} } } },
+      }),
+    );
+    putMember(sql, { id: "team", kind: "set", body: {} });
+    addMemberEdge(sql, "team", "sam");
+    addMemberEdge(sql, "team", "jo");
+    putWire(sql, {
+      ...owner,
+      id: "shared",
+      who: "team",
+      level: "view",
+      targetKind: "card",
+      targetId: "orchard",
+    });
+    putWire(sql, { ...owner, id: "private-grant", who: "jo", targetKind: "card", targetId: "orchard" });
+    await grant([approval, verification]);
+    const read = async () => {
+      const state = await sam.state();
+      expect(state.status).toBe(200);
+      expect(state.headers.get("cache-control")).toBe("no-store");
+      const map = await state.json<{ wires: { id: string }[] }>();
+      const snapshot = await (await sam.post("sharing/snapshot")).json<{ wires: { id: string }[] }>();
+      const summary = await (await sam.op("state.read", { _passive: true })).json();
+      const access = await (await sam.op("state.access", { _passive: true, cardId: "orchard" })).json();
+      for (const value of [map, snapshot, summary, access])
+        expect(JSON.stringify(value)).not.toMatch(
+          /PRIVATE_KEY_NAME|private-grant|"jo"|jo@example|"admin":true/,
+        );
+      expect(snapshot.wires.map((w) => w.id)).toEqual(map.wires.map((w) => w.id));
+      expect(snapshot).toMatchObject({ extendedWrites: false, manageTrust: false });
+      expect(summary).toMatchObject({
+        ok: true,
+        data: {
+          admin: false,
+          cards: [{ id: "orchard" }],
+          rooms: expect.arrayContaining([expect.objectContaining({ id: "garden" })]),
+        },
+      });
+      expect(access).toMatchObject({
+        ok: true,
+        data: {
+          kind: "card",
+          partial: true,
+          directWiresComplete: false,
+          site: null,
+          inheritedWires: [{ requirements: expect.arrayContaining([approval, verification]) }],
+        },
+      });
+      return { map, summary, access };
+    };
+    const before = await read();
+    expect(before.map.wires).toHaveLength(2);
+    expect(before.access).toMatchObject({
+      data: { wires: [{ id: "shared" }], grants: [{ leafId: "sam" }, { leafId: "sam" }] },
+    });
+    expect(
+      await (await admin.op("state.access", { _passive: true, cardId: "orchard" })).json(),
+    ).toMatchObject({
+      data: {
+        partial: false,
+        directWiresComplete: true,
+        wires: expect.arrayContaining([expect.objectContaining({ id: "private-grant" })]),
+      },
+    });
+    removeMemberEdge(sql, "team", "sam");
+    const after = await read();
+    expect(after.map.wires).toHaveLength(1);
+    expect(JSON.stringify(after)).not.toContain('"shared"');
+    for (const cardId of ["app", "missing"])
+      expect(await (await sam.op("state.access", { _passive: true, cardId })).json()).toMatchObject({
+        data: { kind: "unavailable", partial: true },
+      });
+    expect((await sam.state(false)).status).toBe(403);
+    expect(
+      (await sam.op("state.access", { _passive: true, cardId: "orchard", roomId: "garden" })).status,
+    ).toBe(403);
+    expect((await sam.op("state.access", { cardId: "orchard" })).status).toBe(403);
+    expect((await sam.op("state.read", { viewer: "owner" })).status).toBe(403);
+    flags.enabled = false;
+    expect((await sam.state()).status).toBe(403);
+    expect((await sam.op("state.read", {})).status).toBe(403);
+  },
+);
+
+scenario(
+  "direct control never discloses inherited grants or expands someone else's set",
+  async ({ sql, login, grant }) => {
+    const sam = await login("sam");
+    await grant([]);
+    putMember(sql, { id: "team", kind: "set", body: {} });
+    addMemberEdge(sql, "team", "jo");
+    putWire(sql, { ...owner, id: "mine", who: "sam", targetKind: "card", targetId: "app" });
+    putWire(sql, { ...owner, id: "team-wire", who: "team", targetKind: "card", targetId: "app" });
+    putWire(sql, { ...owner, id: "guarded", who: "sam", needsPasskey: true, ops: ["state.read"] });
+    const access = await (await sam.op("state.access", { _passive: true, cardId: "app" })).json();
+    const summary = await (await sam.op("state.read", {})).json();
+    const snapshot = await (await sam.post("sharing/snapshot")).json();
+    const map = await (await sam.state()).json();
+    for (const result of [access, summary, snapshot, map]) {
+      expect(JSON.stringify(result)).not.toMatch(/"jo"|jo@example|"owner"|"admin":true/);
+      expect(JSON.stringify(result)).toContain("team-wire");
+    }
+    expect(access).toMatchObject({
+      data: {
+        partial: true,
+        directWiresComplete: true,
+        canInvite: false,
+        canRemove: false,
+        grants: [{ wireId: "mine" }, { wireId: "guarded" }],
+      },
+    });
+    expect(snapshot).toMatchObject({ manageTrust: false, extendedWrites: false });
+  },
+);
+
+scenario(
+  "activated Site access reports projected routes separately from kernel grants",
+  async ({ sql, grant, admin }) => {
+    putCard(
+      sql,
+      card("orchard", {
+        roomId: "garden",
+        capabilities: {
+          workload: { driver: "site", file: "orchard" },
+          data: { queries: { items: { sql: "SELECT 1", level: "view" } } },
+        },
+      }),
+    );
+    await grant([verification]);
+    putWire(sql, {
+      ...owner,
+      id: "legacy",
+      who: "jo",
+      targetKind: "card",
+      targetId: "orchard",
+      needsPasskey: true,
+    });
+    const result = await (await admin.op("state.access", { _passive: true, roomId: "garden" })).json();
+    expect(result).toMatchObject({
+      data: {
+        kind: "room",
+        partial: false,
+        descendants: [
+          {
+            grants: expect.arrayContaining([
+              expect.objectContaining({ leafId: "sam", requirements: [verification] }),
+            ]),
+            site: { public: false, passkeyLogin: ["jo"], queries: [{ name: "items", publicRead: false }] },
+          },
+        ],
+      },
+    });
+    putWire(sql, {
+      ...owner,
+      id: "public",
+      targetKind: "card",
+      targetId: "orchard",
+      who: "everyone",
+      level: "view",
+    });
+    const summary = async () => (await admin.op("state.read", {})).json();
+    expect(await summary()).toMatchObject({
+      data: { cards: expect.arrayContaining([expect.objectContaining({ id: "orchard", publicView: true })]) },
+    });
+    putMeta(sql, "pause_mode", "lockdown");
+    expect(await summary()).toMatchObject({
+      data: {
+        cards: expect.arrayContaining([expect.objectContaining({ id: "orchard", publicView: false })]),
+      },
+    });
+    expect(
+      await (await admin.op("state.access", { _passive: true, cardId: "orchard" })).json(),
+    ).toMatchObject({ data: { canRemove: false, canInvite: false, site: { public: false } } });
+  },
+);
 
 scenario(
   "signed HTTP binds answers, passkey, retry and lost reply to one command",
@@ -249,7 +453,12 @@ scenario(
     putWire(sql, { ...owner, id: "share", targetKind: "card", targetId: "app", who: "jo", asks: "owner" });
     const jo = await login("jo");
     const sam = await login("sam");
-    expect((await sam.post("sharing/snapshot")).status).toBe(409);
+    expect(await (await sam.post("sharing/snapshot")).json()).toMatchObject({
+      viewer: "sam",
+      wires: [],
+      manageTrust: false,
+      extendedWrites: false,
+    });
     flags.writes = false;
     expect((await snapshot()).extendedWrites).toBe(false);
     flags.writes = true;

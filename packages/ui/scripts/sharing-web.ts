@@ -88,21 +88,14 @@ try {
           verified = true;
           return route.fulfill({ json: { accepted: true } });
         }
-        if (path === "/api/state") return route.fulfill({ json: state });
+        if (path === "/api/state") {
+          assert.equal(req.headers()["kitshn-identity"], enabled ? "1" : undefined);
+          return route.fulfill({ json: state });
+        }
         if (path.startsWith("/api/asks")) return route.fulfill({ json: { asks: [] } });
-        if (path === "/op/state.access" && req.postDataJSON().call) {
-          const { op, input } = req.postDataJSON().call;
-          assert.equal(op, "wire.set");
-          assert.equal(input.wireId, null);
-          assert.equal(input.needsPasskey, false);
-          assert.equal(input.asks, null);
-          assert.equal("requirements" in input, false);
-          return route.fulfill({
-            json: {
-              ok: true,
-              data: { kind: "blocked", reason: "above-caller", caller: "alice", partial: false },
-            },
-          });
+        if (path === "/op/state.access" && enabled) {
+          assert.equal(req.headers()["kitshn-identity"], "1");
+          assert.equal(req.postDataJSON().call, undefined);
         }
         if (path === "/op/state.access")
           return route.fulfill({
@@ -151,6 +144,12 @@ try {
                 },
               });
             case "sharing/review":
+              if (body.wires?.[0].requirements.length === 0) {
+                const invite = body.wires[0];
+                assert.equal(invite.who, "bob");
+                assert.equal("asks" in invite || "needsPasskey" in invite, false);
+                return route.fulfill({ status: 409, json: {} });
+              }
               return route.fulfill({
                 json: {
                   proposal: body,
@@ -251,7 +250,7 @@ try {
         await click("Invite someone");
         await click("bob");
         await click("Review access");
-        await page.getByText(/This exceeds your access/).waitFor();
+        await page.getByText(/Could not review this change/).waitFor();
         assert.equal(commits, 0);
         await page.reload();
         await shareDoc();

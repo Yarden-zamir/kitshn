@@ -3,13 +3,8 @@ import { isRecord } from "../lib/kernel.ts";
 import { identityLogin } from "../lib/op.ts";
 import { connectLive } from "../lib/ws.ts";
 
-// Only enabled HTML from this installation may start a login. Push paths carry no authority.
-export function identityEnabled() {
-  return (
-    location.protocol === "https:" &&
-    document.querySelector('meta[name="kitshn-identity"]')?.getAttribute("content") === "1"
-  );
-}
+import { identityEnabled } from "../lib/identity-enabled.ts";
+export { identityEnabled };
 
 export function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("Identity unavailable");

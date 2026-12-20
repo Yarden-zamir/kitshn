@@ -625,18 +625,37 @@ it("reviews combinations and reconciles a lost reply without replaying the write
   expect(identity.commit).toHaveBeenCalledTimes(1);
   expect(runCall).not.toHaveBeenCalled();
 });
-it("keeps ordinary sharing on its existing review path", async () => {
-  const identity = identityFixture();
-  const { open, click, read } = fixture();
-  open(graph, identity);
-  await click(/^bob ends/);
-  await click("USE");
-  await click("Review access");
-  expect(read).toHaveBeenCalledWith(
-    expect.objectContaining({ call: expect.objectContaining({ op: "wire.set" }) }),
-  );
-  expect(identity.review).not.toHaveBeenCalled();
-});
+it.each(["invite", "edit", "remove"])(
+  "reviews an ordinary %s through identity and commits once",
+  async (kind) => {
+    const identity = identityFixture();
+    const { open, click, read, runCall } = fixture();
+    open(graph, identity);
+    if (kind === "invite") {
+      await click("Invite someone");
+      await click("bob");
+    } else {
+      await click(/^bob ends/);
+      if (kind === "edit") await click("USE");
+    }
+    await click(kind === "remove" ? "Review removal" : "Review access");
+    const proposal = vi.mocked(identity.review).mock.calls[0]![0];
+    expect(proposal).toMatchObject({
+      revision: "r1",
+      viewer: "alice",
+      wires: [
+        kind === "remove"
+          ? { id: direct.id, delete: true }
+          : { who: "bob", level: kind === "invite" ? "view" : "use", requirements: [] },
+      ],
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(identity.commit).not.toHaveBeenCalled();
+    await click("Confirm changes");
+    expect(identity.commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ proposal }));
+    expect(runCall).not.toHaveBeenCalled();
+  },
+);
 it("keeps explicit empty Wires off legacy writes and refuses mismatched review", async () => {
   const identity = identityFixture();
   const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
@@ -782,13 +801,14 @@ it("stops an ordinary review if the source becomes explicit before confirmation"
   await click(/^bob ends/);
   await click("USE");
   await click("Review access");
-  const confirm = await screen.findByRole("button", { name: "Share until expiry" });
+  const confirm = await screen.findByRole("button", { name: "Confirm changes" });
   const wires = new Map(identity.wires);
   const { asks: _asks, needsPasskey: _needsPasskey, ...base } = direct;
   wires.set(direct.id, { ...base, requirements: [] });
   view.rerender(matrix(graph, { ...identity, wires, revision: "r2" }));
   fireEvent.click(confirm);
-  expect(await screen.findByText("This Wire changed. Check access again.")).toBeTruthy();
+  expect(await screen.findByText("Access changed. Check access again.")).toBeTruthy();
+  expect(identity.commit).not.toHaveBeenCalled();
   expect(runCall).not.toHaveBeenCalled();
 });
 
@@ -797,13 +817,13 @@ it("offers the system share sheet only after confirming access and retains a cop
   Object.defineProperty(navigator, "share", { configurable: true, value: share });
   try {
     const { open, click, runCall } = fixture();
-    open(graph, identityFixture());
+    const identity = identityFixture();
+    open(graph, identity);
     await click(/^bob ends/);
     await click("USE");
     await click("Review access");
     expect(screen.queryByText("Copy invitation")).toBeNull();
-    runCall.mockResolvedValueOnce({ ok: true, data: { wireId: direct.id, changeId: "one" as ChangeId } });
-    await click("Share until expiry");
+    await click("Confirm changes");
     await click("Share invitation…");
     expect(share).toHaveBeenCalledWith({
       text: expect.stringContaining("Sign in"),
@@ -811,7 +831,8 @@ it("offers the system share sheet only after confirming access and retains a cop
     });
     expect(await screen.findByText(/Sharing unavailable/)).toBeTruthy();
     await click("Copy invitation");
-    expect(runCall).toHaveBeenCalledTimes(1);
+    expect(identity.commit).toHaveBeenCalledTimes(1);
+    expect(runCall).not.toHaveBeenCalled();
   } finally {
     Reflect.deleteProperty(navigator, "share");
   }

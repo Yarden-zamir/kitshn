@@ -9,6 +9,7 @@ import { pauseModeOf } from "../kernel/op.ts";
 import { requestAdapter, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { live } from "../requests/evidence.ts";
 import { index, type Identity } from "../requests/planning.ts";
+import { policyMap } from "./map.ts";
 import { current, prepare, viewer, type SharingHooks } from "./policy.ts";
 import { checkKeys, decodeProposal, uuid, type Proposal } from "./proposal.ts";
 
@@ -220,15 +221,16 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     const session = authenticate(),
       now = s.now();
     const state = current(s, h, identitySnapshot(s.sql));
-    const manageTrust = viewer(state, h, member, session, now);
+    const map = policyMap(state.snapshot, member, now);
+    const manageTrust = map.admin && viewer(state, h, member, session, now);
     const { revision: _, ...trust } = state.snapshot.trust;
     return {
       viewer: member,
       revision: state.snapshot.revision,
-      trust,
-      wires: state.source.input.wires,
+      trust: map.admin ? trust : { ...trust, providers: [] },
+      wires: map.sources,
       methods: state.source.settings.methods(member),
-      extendedWrites: writable(s, h, now),
+      extendedWrites: map.admin && writable(s, h, now),
       manageTrust,
     };
   }

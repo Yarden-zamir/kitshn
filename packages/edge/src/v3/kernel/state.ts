@@ -135,13 +135,18 @@ export const READ_MAP = "state.read";
  * Known limit: a viewer who controls a Room sees the sets wired to it, but not the leaves of those sets. Revisit when the
  * Access Matrix of such a viewer needs them.
  */
-export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
+export function visibleGraph(graph: Graph, viewer: MemberId, now: number, authority = graph) {
   const controlled = new Set<string>();
   const leaves = callerLeaves(graph, viewer);
   const reach = (target: Target) => {
     const audience = effectiveAudience(graph, target, now);
     const mine = audience.grants.filter((grant) => leaves.has(grant.leafId));
-    if (mine.some((grant) => hasFullControl(grant) && grant.asks === null)) controlled.add(targetKey(target));
+    if (
+      mine.some(
+        (grant) => authority.wires.has(grant.source.wireId) && hasFullControl(grant) && grant.asks === null,
+      )
+    )
+      controlled.add(targetKey(target));
     return mine.length > 0;
   };
   const cards = [...graph.cards.values()].filter((card) => reach(cardTarget(card.id)));
@@ -171,7 +176,13 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
     rooms: [...graph.rooms.values()].filter((room) => roomIds.has(room.id)),
     cards,
     wires,
-    members: [...graph.members.values()].filter((member) => memberIds.has(member.id)),
+    members: [...graph.members.values()]
+      .filter((member) => memberIds.has(member.id))
+      .map((member) => {
+        if (member.kind === "leaf" || authority === graph) return member;
+        const children = childrenOf(member).filter((id) => id === viewer);
+        return member.kind === "set" ? { ...member, memberIds: children } : { ...member, leafIds: children };
+      }),
   };
 }
 
@@ -302,17 +313,20 @@ export function readState(
   viewer: MemberId,
   now: number,
   liveOf?: (placeId: CardId) => PlaceLive | null,
+  map?: import("../sharing/map.ts").PolicyMap,
 ): V3State {
   const grants = topRoomGrants(graph, viewer, READ_MAP, now);
   const admin = grants.length > 0;
-  const { rooms, cards, wires, members } = admin
-    ? {
-        rooms: [...graph.rooms.values()],
-        cards: [...graph.cards.values()],
-        wires: [...graph.wires.values()],
-        members: [...graph.members.values()],
-      }
-    : visibleGraph(graph, viewer, now);
+  const { rooms, cards, wires, members } =
+    map?.visible ??
+    (admin
+      ? {
+          rooms: [...graph.rooms.values()],
+          cards: [...graph.cards.values()],
+          wires: [...graph.wires.values()],
+          members: [...graph.members.values()],
+        }
+      : visibleGraph(graph, viewer, now));
   const shown = new Set(members.map((member) => member.id));
   const pauseMode = pauseModeOf(sql);
   // Known limit: a layout body is opaque grid data that names cards and Rooms, so only a reader of the whole map gets it. Revisit
@@ -358,7 +372,7 @@ export function readState(
     reservedSites: shownCards.filter((card) => reserved.has(card.id)).map((card) => card.id),
     siteReleases: visibleReleases(sql, shownCards),
     placements: Object.fromEntries(
-      [...placements(sql, shownCards)].map(([id, placement]) => [
+      [...placements(sql, shownCards, undefined, graph)].map(([id, placement]) => [
         id,
         placement.lastDeploy &&
         placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&

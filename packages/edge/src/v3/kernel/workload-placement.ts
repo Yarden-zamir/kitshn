@@ -158,6 +158,7 @@ export function placements(
   sql: SqlStorage,
   cards: readonly WorkloadCard[],
   excludeJob?: string,
+  graph = loadGraph(sql),
 ): Map<string, Placement> {
   const results = new Map<string, Placement>();
   const busy = new Set<string>();
@@ -226,7 +227,7 @@ export function placements(
   }
   // A place change immediately drops accepted routes, even for legacy workloads without a release record.
   const visible = new Set(cards.map((card) => card.id));
-  for (const { cardId } of daemonTunnels(sql, loadGraph(sql))) {
+  for (const { cardId } of daemonTunnels(sql, graph)) {
     if (!visible.has(cardId) || results.has(cardId)) continue;
     results.set(cardId, { lastDeploy: null, deployed: false, busy: false, tunnelReported: true });
   }
