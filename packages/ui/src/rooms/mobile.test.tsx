@@ -119,7 +119,7 @@ describe("phone map", () => {
     await screen.findByRole("region", { name: "Room Games" });
     const tile = (name: RegExp) => screen.getByRole("button", { name });
     fireEvent.pointerDown(tile(/^minecraft/), finger(1, 50, 50));
-    act(() => vi.advanceTimersByTime(400));
+    await act(() => vi.advanceTimersByTime(400));
     fireEvent.pointerUp(window, finger(1, 50, 50));
     const bar = screen.getByRole("toolbar", { name: "Selection" });
     expect(within(bar).getByText("1 card selected")).toBeTruthy();

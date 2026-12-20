@@ -56,6 +56,18 @@ describe("the binary swap of an update (K-620)", () => {
     expect(files.files.has("k.old-1.exe")).toBe(false);
   });
 
+  it("restores the old binary when a rename throws null", async () => {
+    const files = folder(["k.exe", "k.exe.new"]);
+    const rename = (from: string, to: string) => {
+      if (from === "k.exe.new") throw null;
+      files.rename(from, to);
+    };
+    await expect(swapBinary({ rename }, "k.exe", "k.exe.new", "k.old-1.exe", 1, none)).rejects.toThrow(
+      "the old one is back",
+    );
+    expect(files.files.has("k.exe")).toBe(true);
+  });
+
   it("finds only the old copies of its own binary, and keeps the newest as the way back (K-629)", () => {
     expect(
       oldBinaries("/p/kitshn.exe", [

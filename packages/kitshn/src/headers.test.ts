@@ -21,6 +21,9 @@ describe("_redirects limits (K-805)", () => {
     expect(redirectsWarnings(site)).toEqual([]);
     const dynamic = Array.from({ length: 101 }, (_, index) => `/p${index}/* /q 301`).join("\n");
     expect(redirectsWarnings(dynamic)).toEqual([expect.stringContaining("101 dynamic rules")]);
+    expect(redirectsWarnings(dynamic.replaceAll("/p", "/🍲"))).toEqual([
+      expect.stringContaining("101 dynamic rules"),
+    ]);
     const staticRules = Array.from({ length: 2001 }, (_, index) => `/p${index} /q 301`).join("\n");
     expect(redirectsWarnings(staticRules)).toEqual([expect.stringContaining("2001 static rules")]);
     expect(redirectsWarnings(`/a /${"x".repeat(1000)} 301`)).toEqual([expect.stringContaining("line 1")]);

@@ -880,7 +880,7 @@ async function agentUser(
   const key = await newMachineKey();
   const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
   await serveDaemon(m.folder, key, (async (url: URL, init: RequestInit) => {
-    const body = init.body instanceof Blob ? await init.body.text() : String(init.body);
+    const body = await new Response(init.body).text();
     sent.push({ url: url.href, headers: Object.fromEntries(new Headers(init.headers)), body });
     return answers[url.pathname]?.() ?? Response.json({ ok: true, data: { done: 1 } });
   }) as typeof fetch);

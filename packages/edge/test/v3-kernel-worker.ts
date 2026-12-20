@@ -196,7 +196,7 @@ export class TestKitshnV3 extends KitshnV3 {
   valueReads = 0;
   protected override storesConfig(sql: SqlStorage) {
     const stores = super.storesConfig(sql)!;
-    const get = stores.rows.get;
+    const get = stores.rows.get.bind(stores.rows);
     stores.rows.get = (cardId, key) => {
       this.valueReads++;
       return get(cardId, key);

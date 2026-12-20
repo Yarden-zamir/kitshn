@@ -1,3 +1,4 @@
+import { jsonBody } from "../lib/kernel-fixture.ts";
 import type { CardId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { StrictMode } from "react";
@@ -51,7 +52,7 @@ const navigate = vi.fn();
 const click = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
 const select = () => fireEvent.click(screen.getByRole("checkbox", { name: "Desk" }));
 const tick = (ms = 250) => act(async () => vi.advanceTimersByTimeAsync(ms));
-const requests = () => fetch.mock.calls.map(([url, init]) => [url, JSON.parse(String(init.body))]);
+const requests = () => fetch.mock.calls.map(([url, init]) => [url, jsonBody(init.body)]);
 async function mount(review: Review = pending) {
   fetch.mockImplementation(async () => ok(review));
   const page = render(

@@ -3889,7 +3889,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await rename("thread-2", "family")).toBe(200);
     expect(await rename("thread-2", "dev")).toBe(403);
     const leaf2 = await subLeaf("thread-2");
-    expect([...(await inDurable((sql) => membersOf(sql, groupId)))].sort()).toEqual([leaf1, leaf2].sort());
+    const members = await inDurable((sql) => membersOf(sql, groupId));
+    expect(members).toHaveLength(2);
+    expect(members).toEqual(expect.arrayContaining([leaf1, leaf2]));
     // An owner takes thread-1 out; its next calls never put it back.
     await inDurable((sql) => removeMemberEdge(sql, groupId, leaf1!));
     expect(await rename("thread-1", "family")).toBe(403);
@@ -5743,7 +5745,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     };
     try {
       await inObject(async (sql) => {
-        writeSecret(
+        await writeSecret(
           sql,
           await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
           "session-relay-token",

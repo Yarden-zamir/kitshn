@@ -352,7 +352,7 @@ describe("primitives", () => {
     });
   });
 
-  it("Tooltip shows 300 ms after hover, at once on focus, from a portal", () => {
+  it("Tooltip shows 300 ms after hover, at once on focus, from a portal", async () => {
     vi.useFakeTimers();
     const { container } = render(
       <Tooltip content="Copies the address">
@@ -365,9 +365,9 @@ describe("primitives", () => {
     expect(tip().hidden).toBe(true);
 
     fireEvent.pointerEnter(button.parentElement!);
-    act(() => vi.advanceTimersByTime(TOOLTIP_DELAY_MS - 1));
+    await act(() => vi.advanceTimersByTime(TOOLTIP_DELAY_MS - 1));
     expect(tip().hidden).toBe(true);
-    act(() => vi.advanceTimersByTime(1));
+    await act(() => vi.advanceTimersByTime(1));
     expect(tip().hidden).toBe(false);
     expect(container.contains(tip())).toBe(false);
     fireEvent.pointerLeave(button.parentElement!);

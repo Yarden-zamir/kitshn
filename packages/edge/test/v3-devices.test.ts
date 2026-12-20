@@ -112,7 +112,7 @@ const call = (object: string, who: Identity | null, path: string, init: RequestI
       headers: {
         [TEST_OBJECT_HEADER]: object,
         ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }) }),
-        ...init.headers,
+        ...Object.fromEntries(new Headers(init.headers)),
       },
     }),
     testEnv,

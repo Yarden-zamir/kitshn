@@ -59,7 +59,7 @@ export function tailLines(event: unknown): LogLine[] {
     {
       at,
       source: trigger,
-      text: `${String(field(event, "outcome") ?? "")}${status === undefined ? "" : ` ${String(status)}`}`,
+      text: `${asText(field(event, "outcome") ?? "")}${status === undefined ? "" : ` ${asText(status)}`}`,
     },
   ];
   const list = (key: string): unknown[] => {
@@ -74,7 +74,7 @@ export function tailLines(event: unknown): LogLine[] {
     const message = field(log, "message");
     lines.push({
       at: stamp(log),
-      source: `${trigger} ${String(field(log, "level") ?? "log")}`,
+      source: `${trigger} ${asText(field(log, "level") ?? "log")}`,
       text: (Array.isArray(message) ? message : [message]).map(asText).join(" "),
     });
   }
@@ -82,7 +82,7 @@ export function tailLines(event: unknown): LogLine[] {
     lines.push({
       at: stamp(exception),
       source: `${trigger} exception`,
-      text: `${String(field(exception, "name") ?? "Error")}: ${String(field(exception, "message") ?? "")}`,
+      text: `${asText(field(exception, "name") ?? "Error")}: ${asText(field(exception, "message") ?? "")}`,
     });
   return lines;
 }

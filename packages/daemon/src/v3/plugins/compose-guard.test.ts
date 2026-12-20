@@ -34,6 +34,10 @@ const risksOf = (services: Record<string, unknown>, top: Record<string, unknown>
 };
 
 describe("composeRisks (K-818)", () => {
+  it("requires a string container name even if an array would stringify to the app's own name", () => {
+    expect(risksOf({ web: { container_name: ["shop-b-web"] } })).toContain("container_name");
+  });
+
   it("lets an app with only its own folders, volumes and networks through", () => {
     const { roots, source, data } = app();
     expect(

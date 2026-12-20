@@ -21,7 +21,7 @@ import {
   type SetMember,
   type Target,
 } from "@kitshn/core/client";
-import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { RoomDirectory } from "./RoomDirectory.tsx";
 import { roomPath } from "../primitives/room-path.tsx";
@@ -1343,7 +1343,7 @@ function DraftRow(props: {
   const approvers = [...graph.members.values()]
     .filter((member) => member.id !== EVERYONE_MEMBER_ID && canAssignMember(member))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const summary: ReactNode[] = [
+  const summary = [
     ...(draft.expiry === "permanent" ? [] : [draft.expiry]),
     ...(draft.asks === null ? [] : [`asks ${graph.members.get(draft.asks)?.name ?? draft.asks}`]),
     ...(draft.needsPasskey && passkeyOk ? ["key"] : []),
@@ -1364,7 +1364,7 @@ function DraftRow(props: {
         <Button size="sm" aria-expanded={props.open} onClick={props.onToggle}>
           Options ▾
           {summary.map((each) => (
-            <span key={String(each)} className="chip-tag">
+            <span key={each} className="chip-tag">
               {each}
             </span>
           ))}

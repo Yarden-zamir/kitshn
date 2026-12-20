@@ -317,9 +317,9 @@ async function main() {
       // The help module imports only the command registry, so help answers fast and with no login.
       const help = await import("kitshn/help");
       const color = help.wantsColor(process.stdout, process.env);
-      if (command.command === null) return void console.log(help.overview("daemon", color));
+      if (command.command === null) return console.log(help.overview("daemon", color));
       const text = help.commandHelp(command.command, "daemon", color);
-      if (text !== null) return void console.log(text);
+      if (text !== null) return console.log(text);
       console.error(`kitshn: ${help.unknownCommand(command.command, "daemon")}`);
       process.exit(2);
       return;

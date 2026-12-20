@@ -130,6 +130,7 @@ export interface ExposureBucket {
 
 /** Decode at the host boundary as well as on the socket. The host keeps a snapshot of the declared scope. */
 function validateManifest(external: ExternalPlugin): ExternalManifest {
+  // oxlint-disable-next-line typescript/unbound-method -- Discard the handlers before decoding manifest data.
   const { name: plugin, call: _call, openSession: _open, ...fields } = external;
   const manifest = Schema.decodeUnknownSync(ExternalManifest, { onExcessProperty: "error" })({
     ...fields,

@@ -48,8 +48,8 @@ export function fakeRunner(answer: (command: string, call: Call) => Partial<Ran>
       const call = { argv, options };
       calls.push(call);
       const ran = answer(argv.join(" "), call) ?? {};
-      if (ran.stdout) onChunk(new TextEncoder().encode(ran.stdout), "stdout");
-      if (ran.stderr) onChunk(new TextEncoder().encode(ran.stderr), "stderr");
+      if (ran.stdout) await onChunk(new TextEncoder().encode(ran.stdout), "stdout");
+      if (ran.stderr) await onChunk(new TextEncoder().encode(ran.stderr), "stderr");
       if (signal.aborted) return null;
       return ran.code === undefined ? 0 : ran.code;
     },

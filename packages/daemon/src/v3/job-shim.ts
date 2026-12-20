@@ -316,7 +316,7 @@ export async function runJobShim(folder: string): Promise<void> {
         socket.pause();
         stdinChain = stdinChain
           .then(async () => {
-            sink.write(frame.bytes);
+            await sink.write(frame.bytes);
             await sink.flush();
           })
           .catch(() => {})

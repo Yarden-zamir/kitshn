@@ -1,3 +1,4 @@
+import { jsonBody } from "../lib/kernel-fixture.ts";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
@@ -99,7 +100,7 @@ it("lists available zones as rows that turn from Check to Add once eligible", as
   await screen.findByRole("button", { name: "Detach garden.example" });
   const [path, init] = send.mock.calls[2] ?? [];
   expect(path).toBe("/op/passkey/infrastructure");
-  expect(JSON.parse(String(init?.body))).toMatchObject({ action: "attach", name: zone.name, id: zone.id });
+  expect(jsonBody(init?.body)).toMatchObject({ action: "attach", name: zone.name, id: zone.id });
 });
 
 it("collapses a domain with dozens of addresses and filters them on demand", async () => {
@@ -197,7 +198,7 @@ it("shows a few addresses as chips and detaches an unused domain", async () => {
   const [path, init] = send.mock.calls[1] ?? [];
   expect(path).toBe("/op/passkey/infrastructure");
   expect(init?.method).toBe("POST");
-  expect(JSON.parse(String(init?.body))).toMatchObject({ action: "detach", name: "spare.example" });
+  expect(jsonBody(init?.body)).toMatchObject({ action: "detach", name: "spare.example" });
 });
 
 it("shows permission checks as status rows and many affected apps behind a disclosure", async () => {

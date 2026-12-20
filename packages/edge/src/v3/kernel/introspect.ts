@@ -204,10 +204,10 @@ const wireView = (graph: Graph, wire: Wire): typeof WireView.Type => ({
 
 /** The card status from the `summarize` of the plugin of its look, else the `status` of its runtime config (imported v2 cards). */
 function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type | null {
-  const summarize = registry.looks.get(cardLook(card))?.card.summarize;
-  if (summarize !== undefined) {
+  const definition = registry.looks.get(cardLook(card))?.card;
+  if (definition?.summarize !== undefined) {
     try {
-      return summarize(card);
+      return definition.summarize(card);
     } catch (error) {
       // One broken config must not hide the rest of the map from a diagnosis, so it is reported, not thrown.
       return {

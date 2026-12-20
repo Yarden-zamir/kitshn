@@ -38,7 +38,7 @@ describe("History", () => {
   const rows = (panel: HTMLElement) =>
     within(within(panel).getByRole("list", { name: "History" }))
       .getAllByRole("listitem")
-      .map((item) => item.getAttribute("aria-label"));
+      .map((item) => item.getAttribute("aria-label")!);
 
   it("lists changes, jobs and Asks by day, and filters by search, category and status", async () => {
     renderApp();
@@ -63,7 +63,7 @@ describe("History", () => {
     // A failed and a lost run, a failed deploy, a denied and an expired Ask, a failed backup; never the Ask that its
     // caller canceled.
     await waitFor(() =>
-      expect(rows(panel).sort()).toEqual([
+      expect(rows(panel).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
         "Asked to run exec.run on riffle",
         "Asked to run values.set on config",
         "Backed up photos",

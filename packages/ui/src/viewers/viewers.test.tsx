@@ -93,7 +93,7 @@ describe("SessionViewer", () => {
       clientHeight: { value: 200, configurable: true },
     });
     log.scrollTop = 100;
-    act(() => log.dispatchEvent(new Event("scroll")));
+    await act(() => log.dispatchEvent(new Event("scroll")));
     expect(follow.checked).toBe(false);
     unmount();
     expect(stream.stop).toHaveBeenCalledOnce();

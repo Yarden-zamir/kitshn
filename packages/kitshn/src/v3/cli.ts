@@ -1561,15 +1561,24 @@ function printLogs(io: CliIo, data: unknown) {
 /** A live tail that the plugin hands out as a WebSocket address, such as a Cloudflare tail (`cf-app`). */
 async function followSocket(url: string, io: CliIo, signal: AbortSignal | undefined) {
   const socket = new WebSocket(url, "trace-v1");
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("message", (event) => {
-      if (typeof event.data === "string") io.out(event.data);
-      else io.write(new Uint8Array(event.data as ArrayBuffer));
+  socket.binaryType = "arraybuffer";
+  let output = Promise.resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("message", ({ data }) => {
+        // Keep text and binary frames in order even when stdout needs time to drain.
+        output = output.then(() =>
+          typeof data === "string" ? io.out(data) : io.write(new Uint8Array(data)),
+        );
+        void output.catch(reject);
+      });
+      socket.addEventListener("close", () => resolve(output));
+      socket.addEventListener("error", () => reject(new CliError(`The live tail at ${url} failed.`)));
+      signal?.addEventListener("abort", () => socket.close());
     });
-    socket.addEventListener("close", () => resolve());
-    socket.addEventListener("error", () => reject(new CliError(`The live tail at ${url} failed.`)));
-    signal?.addEventListener("abort", () => socket.close());
-  });
+  } finally {
+    socket.close();
+  }
 }
 
 async function logs(target: remote.Remote, cardId: string, kind: string, live: boolean, tail: number) {
