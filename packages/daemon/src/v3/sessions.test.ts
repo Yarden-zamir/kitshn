@@ -16,6 +16,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { UpdateHub, UPDATE_WAIT_MS } from "./update.ts";
+import { recoveryFiles } from "./connect.ts";
 import { selfCommand } from "./self.ts";
 import { type JobEvent, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
@@ -232,6 +234,76 @@ describe("processOf", () => {
 });
 
 describe("the session endpoint", () => {
+  it("defers a single update through the last credited byte and exit, then refuses new upgrades until release", async () => {
+    const { server, port, redeems } = endpoint(() => ({
+      jobId: J("transfer"),
+      spec: { kind: "op", op: "demo.count", cardId: C("box"), caller: owner, input: {} },
+    }));
+    const c = await client(port);
+    await c.ready();
+    const logs: string[] = [];
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, (line) => logs.push(line), server);
+    const chunk = new Uint8Array(INITIAL_CREDIT_BYTES);
+    c.send({ channel: "stdin", stream: 0, bytes: chunk });
+    let installs = 0;
+    const jobs = {
+      run: async () => {
+        expect(server.reserveUpdate()).toBe(true);
+        installs++;
+        return { ok: true, output: "" };
+      },
+    };
+    for (let i = 0; i < 2; i++) hub.enqueue(jobs, 100, { kind: "update", version: "bbbbbbbbbbbb" });
+    expect(logs).toEqual([expect.stringContaining("1 active Session")]);
+    await until(() => c.frames.some((frame) => frame.channel === "credit"), "window");
+    for (let i = 0; i < 10; i++) c.send({ channel: "stdin", stream: 0, bytes: chunk });
+    expect(installs).toBe(0);
+    c.send({ channel: "close", stream: 0 });
+    expect((await c.ended).code).toBe(1000);
+    expect(c.text("stdout")).toBe(`${chunk.length * 11}\n`);
+    expect(c.frames.at(-1)).toMatchObject({ channel: "exit", code: 0 });
+    await until(() => installs === 1, "one update");
+    const probe = () => fetch(`http://127.0.0.1:${port}/session?pass=${PASS}`);
+    expect((await probe()).status).toBe(503);
+    expect(redeems).toHaveLength(1);
+    server.releaseUpdate();
+    expect((await probe()).status).toBe(426);
+  });
+
+  it("cancels a deferred attempt on stop and reports it after restart without installing it", async () => {
+    const { server, port } = endpoint(() => ({ jobId: J("busy"), spec: { kind: "forward", ports: [80] } }));
+    const c = await client(port);
+    await c.ready();
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const logs: string[] = [];
+    const hub = new UpdateHub(files, (line) => logs.push(line), server);
+    let installs = 0;
+    hub.enqueue(
+      {
+        run: async () => {
+          installs++;
+          return { ok: true, output: "" };
+        },
+      },
+      100,
+      { kind: "update", version: "bbbbbbbbbbbb" },
+    );
+    expect(await server.waitForIdle(1)).toBe(false);
+    expect(server.size).toBe(1);
+    const waiting = server.waitForIdle(UPDATE_WAIT_MS);
+    server.stop();
+    expect(await waiting).toBe(false);
+    await c.ended;
+    const recovered = new UpdateHub(files, (line) => logs.push(line), server);
+    expect(logs.at(-1)).toContain("restarted while waiting");
+    expect(JSON.parse(readFileSync(files.results, "utf8"))).toMatchObject([
+      { id: 100, updateVersion: "bbbbbbbbbbbb", result: { ok: false } },
+    ]);
+    recovered.acknowledge(100);
+    expect(readdirSync(files.folder)).not.toContain("waiting-update.json");
+    expect(installs).toBe(0);
+  });
   it("confirms only this connection while the lease is valid without redeeming a Pass", async () => {
     let fresh = true;
     const { port, redeems, reports } = endpoint(

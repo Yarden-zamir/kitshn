@@ -35,7 +35,6 @@ import { oldBinaries } from "../update.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
 import {
   type Connection,
-  JobHub,
   recoveryFiles,
   type JobRunner,
   type MachineIdentity,
@@ -90,7 +89,7 @@ import {
 import { PLUGIN_NAME, SESSION_EXPOSURE_PLUGIN, type Service, V3_PROTOCOL } from "./protocol.ts";
 import type { DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
-import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
+import { UpdateHub, UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
 /** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, and the self-update. */
 export function jobRunner(
@@ -124,7 +123,7 @@ export interface DaemonOptions {
   /** The private data folder of the daemon (mode 0700). */
   readonly data: string;
   readonly publicAddresses: () => Promise<PublicAddresses>;
-  readonly update: (version: string) => Promise<{ ok: boolean; output: string }>;
+  readonly update: (version: string, sessions: SessionServer) => Promise<{ ok: boolean; output: string }>;
   readonly log: (text: string) => void;
   readonly runner?: Runner;
   /** How often the daemon probes shared localhost ports. Local only: the Worker never polls. */
@@ -992,8 +991,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       reach,
       states,
       exposures,
-      jobs: jobRunner(host, env, options.update),
-      jobHub: new JobHub(recovery, log),
+      jobs: jobRunner(host, env, (version) => options.update(version, sessions)),
+      jobHub: new UpdateHub(recovery, log, sessions),
       acknowledge: (id) => jobs.acknowledge(id),
       policy,
       tunnelPort: gate.port,

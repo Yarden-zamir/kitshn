@@ -732,6 +732,42 @@ export type SessionListen = { readonly unix: string } | { readonly port: number 
 
 export class SessionServer {
   readonly #sessions = new Set<Session>();
+  #updating = false;
+  #stopped = false;
+  readonly #idle = new Set<() => void>();
+
+  /** Test and close admission in one turn. Already upgraded sockets also check this in open. */
+  reserveUpdate() {
+    if (this.#stopped || this.#updating || this.size !== 0) return false;
+    this.#updating = true;
+    return true;
+  }
+
+  releaseUpdate() {
+    this.#updating = false;
+  }
+
+  /** Wait without denying new work. Shutdown cancels the wait before it closes any Sessions. */
+  waitForIdle(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    if (this.#stopped || signal?.aborted) return Promise.resolve(false);
+    if (this.size === 0) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.#idle.delete(finish);
+        signal?.removeEventListener("abort", finish);
+        resolve(!this.#stopped && !signal?.aborted && this.size === 0);
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.#idle.add(finish);
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+  }
+
+  #wakeIdle() {
+    for (const finish of this.#idle) finish();
+  }
+
   #server: ReturnType<typeof Bun.serve<SessionData>> | null = null;
   #service: Service | null = null;
 
@@ -746,7 +782,11 @@ export class SessionServer {
   listen(where: SessionListen) {
     const websocket = {
       open: (ws: ServerWebSocket<SessionData>) => {
-        const session = new Session(ws, this.deps, (gone) => this.#sessions.delete(gone));
+        if (this.#updating || this.#stopped) return ws.close(1012, "daemon restarting, retry the Session");
+        const session = new Session(ws, this.deps, (gone) => {
+          this.#sessions.delete(gone);
+          if (this.size === 0) this.#wakeIdle();
+        });
         this.#sessions.add(session);
         sessionOf.set(ws, session);
       },
@@ -780,6 +820,11 @@ export class SessionServer {
       // only the tunnel and local processes reach it (of this user only, except on the loopback port of Windows), and
       // each Session still needs its Pass and key proof.
       if (!PASS_ID.test(passId)) return new Response("a Session needs a Pass", { status: 401 });
+      if (this.#updating || this.#stopped)
+        return new Response("daemon restarting, retry the Session", {
+          status: 503,
+          headers: { "retry-after": "5" },
+        });
       if (server.upgrade(request, { data: { passId } })) return undefined;
       return new Response("a Session is a WebSocket", { status: 426 });
     };
@@ -828,6 +873,8 @@ export class SessionServer {
   }
 
   stop() {
+    this.#stopped = true;
+    this.#wakeIdle();
     this.close(null, SESSION_CLOSE.ended, "the daemon stops");
     void this.#server?.stop(true);
   }
