@@ -3376,6 +3376,40 @@ describe("ordinary file first publication", () => {
     expect(await stored(object, "site-files/app/pending")).toBeUndefined();
   });
 
+  it("restores a verified file from the state export at its address, without an unfinished upload", async () => {
+    const object = await publicFile();
+    const { replacement } = await replacementFor(object, "ana", "report");
+    expect(await publish(object, "ana", "report", { replacement })).toMatchObject({ ok: true });
+    const active = await activeKey(object);
+    await inDb(object, (sql) =>
+      sql.exec("UPDATE site_file_publications SET staging='site-files/app/unverified' WHERE card_id='app'"),
+    );
+    const exported = await inDb(object, (sql) => store.stateRows(sql));
+    expect(exported.site_file_publications).toEqual([
+      { card_id: "app", revision: 1, staging: null, active, logical_key: "files/app/app.txt" },
+    ]);
+    expect(JSON.stringify(exported)).not.toContain("unverified");
+    // The restore replaces the Durable Object rows. The bucket keeps the active object.
+    await inDb(object, (sql) => {
+      sql.exec("DELETE FROM site_file_publications");
+      for (const row of exported.site_file_publications)
+        sql.exec(
+          "INSERT INTO site_file_publications(card_id,revision,staging,active,logical_key) VALUES (?,?,?,?,?)",
+          row["card_id"],
+          row["revision"],
+          row["staging"],
+          row["active"],
+          row["logical_key"],
+        );
+    });
+    expect(await served(object)).toMatchObject({ kind: "objects", keys: [active] });
+    expect(await stored(object, active)).toBe("report");
+    // The restored revision still refuses the spent first-version review.
+    expect((await destination(object, "agent")).data?.kind).toBe("unsupported");
+    expect(await publish(object, "ana", "report", { replacement })).toMatchObject({ ok: false });
+    expect(await stored(object, active)).toBe("report");
+  });
+
   it("tells Ask users that only a first version can be approved", async () => {
     const object = await publicFile();
     expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });

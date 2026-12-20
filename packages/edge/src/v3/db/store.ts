@@ -1279,7 +1279,6 @@ export const EXPORT_EXCLUDED = [
   "site_drops",
   "site_releases",
   "site_heads",
-  "site_file_publications",
 ] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;
@@ -1295,12 +1294,21 @@ const exportFilter: Partial<Record<ExportedTable, string>> = {
   asks: "WHERE id NOT IN (SELECT ask_id FROM oauth_auth_requests WHERE ask_id IS NOT NULL)",
 };
 
+// A restore serves a verified first upload from its pointer, and keeps the revision so an earlier approval cannot
+// match again. A staged key names unverified bytes, so it never leaves.
+const exportColumns: Partial<Record<ExportedTable, string>> = {
+  site_file_publications: "card_id, revision, NULL AS staging, active, logical_key",
+};
+
 export function stateRows(sql: SqlStorage): StateRows {
   const names = (Object.keys(TABLES) as Array<TableName>).filter(
     (name): name is ExportedTable => !excluded.has(name),
   );
   return Object.fromEntries(
-    names.map((name) => [name, sql.exec(`SELECT * FROM "${name}" ${exportFilter[name] ?? ""}`).toArray()]),
+    names.map((name) => [
+      name,
+      sql.exec(`SELECT ${exportColumns[name] ?? "*"} FROM "${name}" ${exportFilter[name] ?? ""}`).toArray(),
+    ]),
   ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
 }
 

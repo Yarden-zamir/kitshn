@@ -2862,7 +2862,10 @@ describe("hosts of the production Worker", () => {
       status: 200,
       text: "<h1>hello</h1>",
     });
-    expect(await get("https://missing.example.com/")).toEqual({ status: 503, text: "/offline.html" });
+    expect(await get("https://missing.example.com/")).toEqual({
+      status: 503,
+      text: "missing.example.com does not answer.",
+    });
 
     // Private passkey page refuses anonymous, plain login, wrong user, and files-app token.
     expect((await get("https://pages.example.com/notes")).status).toBe(403);
@@ -2973,6 +2976,99 @@ describe("hosts of the production Worker", () => {
     const winJoin = await worker.fetch(new Request("https://kit.example.com/join/windows.ps1"), workerEnv);
     expect(winJoin.status).toBe(200);
     expect(await winJoin.text()).toBe("# ps1 join\n");
+  });
+});
+
+describe("503 answers of a content host", () => {
+  const hostEnv = (assets: string[]): V3Env => ({
+    ...v3Env,
+    ASSETS: {
+      fetch: async (input: Request) => {
+        assets.push(new URL(input.url).pathname);
+        return new Response("<p>{{site}} is offline</p>");
+      },
+    } as Fetcher,
+  });
+  const serve = async (request: Request, answer: unknown, origin: Response | Error, env: V3Env) => {
+    const stub = { content: async () => answer } as unknown as Parameters<typeof serveHost>[2];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      origin instanceof Error ? Promise.reject(origin) : origin,
+    );
+    const logs = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await serveHost(request, env, stub);
+      const events = logs.mock.calls
+        .flat()
+        .filter((each) => (each as { event?: string })?.event === "kitshn-unavailable");
+      return { response, events, text: await response.text() };
+    } finally {
+      vi.restoreAllMocks();
+    }
+  };
+  const browser = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
+
+  it("shows the offline page to a browser and marks a sleeping machine as expected", async () => {
+    const assets: string[] = [];
+    const { response, events, text } = await serve(
+      new Request("https://laptop.example.com/", { headers: browser }),
+      { kind: "none" },
+      new Response("down", { status: 530 }),
+      hostEnv(assets),
+    );
+    expect(response.status).toBe(503);
+    expect(text).toBe("<p>laptop.example.com is offline</p>");
+    expect(Object.fromEntries(response.headers)).toMatchObject({
+      "content-type": "text/html; charset=utf-8",
+      "retry-after": "60",
+      "cache-control": "no-store",
+      "x-kitshn-unavailable": "origin-offline",
+    });
+    expect(assets).toEqual(["/offline.html"]);
+    expect(events).toEqual([{ event: "kitshn-unavailable", reason: "origin-offline", originStatus: 530 }]);
+  });
+
+  it("answers a probe or a preflight in plain text without the offline page", async () => {
+    for (const request of [
+      new Request("https://laptop.example.com/.well-known/t3/environment", { method: "OPTIONS" }),
+      new Request("https://laptop.example.com/.well-known/t3/environment", {
+        headers: { accept: "application/json" },
+      }),
+      new Request("https://laptop.example.com/api/pairing", { method: "POST", headers: browser, body: "{}" }),
+    ]) {
+      const assets: string[] = [];
+      const { response, events, text } = await serve(
+        request,
+        { kind: "none" },
+        new Error("offline"),
+        hostEnv(assets),
+      );
+      expect(response.status).toBe(503);
+      expect(text).toBe("laptop.example.com does not answer.");
+      expect(Object.fromEntries(response.headers)).toMatchObject({
+        "content-type": "text/plain; charset=utf-8",
+        "retry-after": "60",
+        "cache-control": "no-store",
+        "x-kitshn-unavailable": "origin-offline",
+      });
+      expect(assets).toEqual([]);
+      // The log names no host or path, and a refused connection has no origin status.
+      expect(events).toEqual([{ event: "kitshn-unavailable", reason: "origin-offline" }]);
+    }
+  });
+
+  it("marks a broken host as a kitshn incident, apart from an offline machine", async () => {
+    const assets: string[] = [];
+    const { response, events } = await serve(
+      new Request("https://twice.example.com/", { headers: browser }),
+      { kind: "broken", reason: "several cards claim twice.example.com" },
+      new Response("unused"),
+      hostEnv(assets),
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-kitshn-unavailable")).toBe("broken");
+    expect(events).toEqual([{ event: "kitshn-unavailable", reason: "broken" }]);
+    expect(assets).toEqual([]);
   });
 });
 
@@ -4998,8 +5094,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const asked = await op("partner", "exec.run", { cardId: "vps-1", argv: ["backup.sh"], detach: true });
       const askId = (asked.body as { askId?: string }).askId;
       const job = "Start unconfirmed. Check Jobs before retrying.";
+      const inFlight = new Set<string>();
       const button = (sql: SqlStorage) =>
-        new SiteAction(sql, "lost-ack", "partner" as MemberId, "board", "backup", null);
+        new SiteAction(sql, inFlight, "lost-ack", "partner" as MemberId, "board", "backup", null);
       await inObject((sql) => {
         expect(button(sql).claim()).toBeNull();
         button(sql).asked(askId!);

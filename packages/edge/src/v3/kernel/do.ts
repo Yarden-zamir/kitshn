@@ -548,6 +548,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
   private readonly clipboard = new ClipboardStore();
+  /** Site button claims this isolate still runs (`SiteAction`). A restart drops them, so their `checking` reads unknown. */
+  private readonly siteActions = new Set<string>();
   /** Events, subscriptions and deliveries (pubsub.ts), with the subscriptions cached in RAM. */
   private eventsOnce: EventEngine | undefined;
   /** The run of due `op` handler deliveries, one at a time (`drainOpDeliveries`), and whether it looks once more. */
@@ -2511,6 +2513,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   siteOpProgress(siteId: string, button: string, leaf: MemberId, id: string) {
     return new SiteAction(
       this.ctx.storage.sql,
+      this.siteActions,
       id,
       leaf,
       siteId,
@@ -2556,6 +2559,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const action = recovery
       ? new SiteAction(
           this.ctx.storage.sql,
+          this.siteActions,
           recovery.id,
           caller.leafId,
           siteId,
@@ -2582,7 +2586,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       config.op,
       opButtonInput(config, given),
-    );
+    ).finally(() => action?.release()); // Every later write below leaves `checking`.
     const { result } = outcome;
     if (action) {
       if (result.ok) {
@@ -2592,9 +2596,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             ? data["jobId"]
             : undefined;
         action.finish("completed", job);
-      } else if ("askId" in result) {
-        if (action.progress().status === "checking") action.asked(result.askId);
-      } else action.finish(result.error.unconfirmed ? "unknown" : "failed");
+      } else if ("askId" in result) action.asked(result.askId);
+      else action.finish(result.error.unconfirmed ? "unknown" : "failed");
       return { status: "progress", progress: action.progress() };
     }
     if (result.ok) return { status: "ok", data: result.data };
