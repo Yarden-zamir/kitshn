@@ -774,6 +774,20 @@ describe("the own mesh socket of a card", () => {
     expect(safeUnixSocketPath(inFolderLink)).toBeTruthy();
     expect(safeUnixSocketPath(escapingLink)).toBeNull();
 
+    const outsideLink = join(outsideDir, "return.sock");
+    symlinkSync(realSock, outsideLink);
+    const roundTrip = join(appDir, "round-trip.sock");
+    symlinkSync(outsideLink, roundTrip);
+    expect(safeUnixSocketPath(roundTrip)).toBeNull();
+
+    let previous = realSock;
+    for (let hop = 1; hop <= 9; hop++) {
+      const next = join(appDir, `link-${hop}.sock`);
+      symlinkSync(previous, next);
+      expect(safeUnixSocketPath(next) !== null).toBe(hop <= 8);
+      previous = next;
+    }
+
     const verifiedSock = await connectSafeUnixSocket(inFolderLink);
     verifiedSock.destroy();
     await expect(connectSafeUnixSocket(escapingLink)).rejects.toThrow();

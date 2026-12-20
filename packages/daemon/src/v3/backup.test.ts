@@ -290,7 +290,7 @@ describe("restore swap scripts", () => {
 
 describe("per-job proxy (K-1813)", () => {
   it("adds the machine's Access headers below a secret path, and refuses every other path", async () => {
-    const seen: Array<{ path: string; id: string | null; body: number }> = [];
+    const seen: Array<{ path: string; id: string | null; body: number; length: string | null }> = [];
     const upstream = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -299,6 +299,7 @@ describe("per-job proxy (K-1813)", () => {
           path: new URL(request.url).pathname,
           id: request.headers.get("cf-access-client-id"),
           body: (await request.arrayBuffer()).byteLength,
+          length: request.headers.get("content-length"),
         });
         return new Response("pack", { headers: { "content-type": "application/octet-stream" } });
       },
@@ -319,7 +320,14 @@ describe("per-job proxy (K-1813)", () => {
       body: pack,
     });
     expect(await answer.text()).toBe("pack");
-    expect(seen).toEqual([{ path: "/connect/backups/shop/data/abc", id: "machine", body: pack.byteLength }]);
+    expect(seen).toEqual([
+      {
+        path: "/connect/backups/shop/data/abc",
+        id: "machine",
+        body: pack.byteLength,
+        length: String(pack.byteLength),
+      },
+    ]);
     expect((await fetch("http://proxy/other/config", { unix: proxy.socket })).status).toBe(403);
     proxy.stop();
     expect(existsSync(proxy.socket)).toBe(false);
@@ -336,6 +344,8 @@ describe("per-job proxy (K-1813)", () => {
           `${request.method} ${url.pathname}${url.search} v2=${request.headers.get("accept")?.includes("restic") === true} range=${request.headers.get("range")}`,
         );
         if (request.method === "HEAD") return new Response(null, { headers: { "content-length": "12" } });
+        if (url.pathname.endsWith("/data/abc"))
+          return new Response(Bun.gzipSync("pack"), { headers: { "content-encoding": "gzip" } });
         if (url.pathname.endsWith("/data/"))
           return Response.json([{ name: "b".repeat(64), size: 5 }], {
             headers: { "content-type": "application/vnd.x.restic.rest.v2" },
@@ -357,6 +367,10 @@ describe("per-job proxy (K-1813)", () => {
     expect((await call("POST", "/?create=true")).status).toBe(206);
     // restic reads the size of a file from the Content-Length of a HEAD answer.
     expect((await call("HEAD", "/config")).headers.get("content-length")).toBe("12");
+    const pack = await call("GET", "/data/abc");
+    expect(pack.headers.get("content-encoding")).toBeNull();
+    expect(pack.headers.get("content-length")).toBe("4");
+    expect(await pack.text()).toBe("pack");
     const list = await call("GET", "/data/", { accept: "application/vnd.x.restic.rest.v2" });
     expect(list.headers.get("content-type")).toBe("application/vnd.x.restic.rest.v2");
     expect(await list.json()).toEqual([{ name: "b".repeat(64), size: 5 }]);
@@ -370,6 +384,7 @@ describe("per-job proxy (K-1813)", () => {
     expect(seen).toEqual([
       "POST /connect/backups/groceries/?create=true v2=false range=null",
       "HEAD /connect/backups/groceries/config v2=false range=null",
+      "GET /connect/backups/groceries/data/abc v2=false range=null",
       "GET /connect/backups/groceries/data/ v2=true range=null",
       "GET /connect/backups/groceries/config v2=false range=bytes=7-11",
       `DELETE /connect/backups/groceries/locks/${"e".repeat(64)} v2=false range=null`,

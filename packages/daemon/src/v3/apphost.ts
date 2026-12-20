@@ -93,8 +93,7 @@ export function safeUnixSocketPath(socketPath: string): string | null {
     const stat = lstatSync(socketPath);
     if (stat.isSocket()) return socketPath;
     if (!stat.isSymbolicLink()) return null;
-    // Resolve parent directories rather than calling `realpathSync` on the socket itself: macOS/Bun returns
-    // `EOPNOTSUPP` when `realpathSync` tries to open a Unix socket.
+    // Resolving the whole path would hide the hop count and links that leave the folder and come back.
     const folder = realpathSync(dirname(socketPath));
     let cur = socketPath;
     for (let hops = 0; hops < 8; hops += 1) {

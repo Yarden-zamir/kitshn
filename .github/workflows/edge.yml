@@ -163,7 +163,7 @@ jobs:
           # K-636: each release includes its bootstrap.
           cp packages/edge/public/install "$out/kitshn-install.sh"
           cp packages/edge/public/install.ps1 "$out/kitshn-install.ps1"
-          # Each daemon is a Bun binary with its runtime inside (85 to 105 MB); gzip takes it to about a third.
+          # Each daemon includes a trimmed Bun runtime. Compress it for downloads and updates.
           for daemon in packages/daemon/dist/v3/kitshn-*; do
             gzip -9 -n -c "$daemon" > "$out/${daemon##*/}.gz"
           done

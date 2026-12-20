@@ -26,6 +26,7 @@ import {
   connect,
   connectLoop,
   redeemOverLink,
+  transportErrorCode,
   wsTransport,
   FAST_RETRY_MS,
   FAST_RETRY_WINDOW_MS,
@@ -234,6 +235,23 @@ describe("/connect handshake (K-1704)", () => {
     keyless.worker.send({ type: "challenge", challenge: "c", fingerprint: null });
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(keyless.worker.seen.closed).toBeNull();
+  });
+
+  it("logs only the system error code when the WebSocket cannot connect", async () => {
+    const { deps } = await setup();
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const identity = { ...deps.identity, server: server.url.href };
+    await server.stop(true);
+    const logs: string[] = [];
+    expect(await connect({ ...deps, identity, log: (line) => logs.push(line) })).toBe(1006);
+    expect(logs).toEqual(["The kitshn WebSocket failed (ECONNREFUSED)."]);
+    // TLS certificate failures do not start with `E`; non-identifier messages stay out of logs.
+    expect(transportErrorCode({ code: "CERT_HAS_EXPIRED" })).toBe("CERT_HAS_EXPIRED");
+    expect(transportErrorCode({ code: "DEPTH_ZERO_SELF_SIGNED_CERT" })).toBe("DEPTH_ZERO_SELF_SIGNED_CERT");
+    expect(transportErrorCode({ code: "ECONNREFUSED" })).toBe("ECONNREFUSED");
+    expect(transportErrorCode({ code: "https://secret.example/connect" })).toBeNull();
+    expect(transportErrorCode({ code: "A".repeat(65) })).toBeNull();
+    expect(transportErrorCode(null)).toBeNull();
   });
 
   it("sends nothing on a socket that is not open yet, instead of throwing", async () => {
