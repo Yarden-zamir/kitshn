@@ -6,6 +6,7 @@ import { REQUEST_SCHEMA } from "./request-schema.ts";
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
 
 export const PRIVATE_IDENTITY_TABLES = [
+  "request_prompts",
   "sharing_receipts",
   "request_operation_refs",
   "request_answers",
@@ -61,6 +62,13 @@ export const identityMigration = [
     END`,
   ...identitySchema,
   ...REQUEST_SCHEMA,
+  `CREATE TABLE request_prompts (
+    parent TEXT NOT NULL, row_id TEXT NOT NULL, member TEXT NOT NULL, nonce TEXT NOT NULL,
+    pending TEXT NOT NULL CHECK(json_valid(pending)), due INTEGER,
+    PRIMARY KEY(parent,row_id,member),
+    FOREIGN KEY(parent,row_id) REFERENCES request_rows(parent,id) ON DELETE CASCADE
+  ) STRICT, WITHOUT ROWID`,
+  "CREATE INDEX request_prompt_due ON request_prompts(due) WHERE due IS NOT NULL",
   operationReferenceSchema,
   ...sharingSchema,
   `CREATE TRIGGER request_command_retention AFTER UPDATE OF closed ON request_parents

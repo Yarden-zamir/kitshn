@@ -2566,6 +2566,7 @@ describe("Identity reader and activation", () => {
     sql.exec("INSERT INTO request_operation_refs VALUES ('private-parent','{}')");
     sql.exec("INSERT INTO sharing_receipts VALUES ('private-owner','req','binding',NULL,NULL,NULL,2)");
     sql.exec("INSERT INTO request_rows VALUES ('private-parent','row','{}','private-nonce')");
+    sql.exec("INSERT INTO request_prompts VALUES ('private-parent','row','bob','private-nonce','[]',NULL)");
     sql.exec("INSERT INTO request_answers VALUES ('private-parent','row','bob','{}')");
     sql.exec("INSERT INTO request_receipts VALUES ('private-parent','committed')");
   }
