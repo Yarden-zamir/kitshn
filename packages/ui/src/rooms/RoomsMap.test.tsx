@@ -1207,7 +1207,7 @@ describe("canvas lenses", () => {
     fireEvent.pointerUp(window, { clientX: 300, clientY: 300 });
   });
 
-  it("keeps the same check round across machine and health badges and aborts it on a map change", async () => {
+  it("keeps the same check round across badges and Rooms and aborts it when the checked inputs change", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const check = vi.spyOn(source.stores, "check");
     const subscribe = vi.spyOn(source, "subscribe");
@@ -1225,7 +1225,19 @@ describe("canvas lenses", () => {
     await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
     expect(signal.aborted).toBe(false);
     expect(check).not.toHaveBeenCalled();
+    // A Room changes no env answer, so the round stays (budget: each check reads the kernel's SQLite).
     await source.call("room.create", { name: "New room", parentRoomId: null });
+    act(() => notify({ type: "graph.changed", changeId: null }));
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    expect(signal.aborted).toBe(false);
+    expect(check).not.toHaveBeenCalled();
+    await source.call("member.set", {
+      memberId: null,
+      kind: "leaf",
+      name: "Dana",
+      verifier: "person",
+      externalId: "dana@example.com",
+    });
     act(() => notify({ type: "graph.changed", changeId: null }));
     await waitFor(() => expect(signal.aborted).toBe(true));
     await waitFor(() => expect(check).toHaveBeenCalledTimes(2));

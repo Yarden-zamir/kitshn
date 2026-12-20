@@ -61,6 +61,8 @@ import {
   lensFilterSet,
   liveLens,
   needsEnvChecks,
+  envChecksKey,
+  ENV_RECHECK_MS,
   prepareLens,
   readLens,
   writeLens,
@@ -1032,8 +1034,10 @@ export function RoomsMap(props: RoomsMapProps) {
       (item.kind === "card" ? [item.card] : item.cards).some((card) => tileOf(card.id)?.tone === "hit"),
     );
 
-  // One `stores.check` per app card that the viewer may check with no Ask or passkey, once per map change, and only
-  // while a lens shows env. Partial snapshots omit the recipe index, so keep checking all eligible cards.
+  // One `stores.check` per app card that the viewer may check with no Ask or passkey, only while a lens shows env and
+  // the tab is visible. Partial snapshots omit the recipe index, so keep checking all eligible cards. Each check reads
+  // the kernel's SQLite, so the map checks again only when the cards, Wires or Members that the answers read change,
+  // or after ENV_RECHECK_MS: rechecking on every live update used up the Durable Objects free tier for the day.
   const recipeCards = useMemo(
     () => (snapshot.recipeCards === undefined ? null : new Set(snapshot.recipeCards)),
     [snapshot.recipeCards],
@@ -1054,25 +1058,39 @@ export function RoomsMap(props: RoomsMapProps) {
   const wantChecks =
     envCheck !== undefined &&
     needsEnvChecks(lens, overlays, focusCard === null ? undefined : graph.cards.get(focusCard));
-  // A hover can end while checks are in flight. Only a new graph, permission change or
-  // unmount retires the round. Debounce bursts of snapshots before starting network work.
+  const envKey = useMemo(() => envChecksKey(graph, checkable), [graph, checkable]);
+  const [tabVisible, setTabVisible] = useState(() => typeof document === "undefined" || !document.hidden);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onChange = () => setTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  // A hover can end while checks are in flight. Only new check inputs or unmount retire the round, so a live update
+  // that leaves the checked cards, Wires and Members alone starts no network work. Debounce bursts of snapshots.
   const round = useRef<AbortController | null>(null);
+  /** When the current round started. */
+  const checkedAt = useRef(0);
   useEffect(
     () => () => {
       round.current?.abort();
       round.current = null;
     },
-    [graph, checkable],
+    [envKey],
   );
   useEffect(() => {
-    if (!wantChecks || !envCheck || round.current) return;
+    if (!wantChecks || !envCheck || !tabVisible) return;
+    // A round stays until its inputs change, or until ENV_RECHECK_MS shows a key set outside the map.
+    if (round.current && Date.now() - checkedAt.current < ENV_RECHECK_MS) return;
     if (checkable === "") {
       setChecks(NO_CHECKS);
       return;
     }
     const timer = setTimeout(() => {
+      round.current?.abort();
       const controller = new AbortController();
       round.current = controller;
+      checkedAt.current = Date.now();
       void Promise.all(
         (checkable.split("\0") as CardId[]).map((cardId) =>
           envCheck({ cardId }, controller.signal).then(
@@ -1085,7 +1103,8 @@ export function RoomsMap(props: RoomsMapProps) {
       });
     }, 100);
     return () => clearTimeout(timer);
-  }, [graph, envCheck, checkable, wantChecks]);
+    // `now` only lets a long-open visible map refresh after ENV_RECHECK_MS; the guard above returns early otherwise.
+  }, [envKey, envCheck, checkable, wantChecks, tabVisible, now]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
   const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);

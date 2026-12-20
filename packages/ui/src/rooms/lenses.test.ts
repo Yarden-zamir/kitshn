@@ -27,6 +27,7 @@ import {
   cubicAt,
   decodeLens,
   edgeAnchors,
+  envChecksKey,
   escapeLens,
   layoutEdges,
   linkState,
@@ -159,6 +160,33 @@ function input(lens: BaseLens, patch: Partial<LensInput> = {}, graph = demo()): 
 const edgeKeys = (edges: readonly LensEdge[]) => edges.map((edge) => edge.key).sort();
 
 describe("canvas lenses", () => {
+  it("keeps the env check key across updates that no stores.check answer reads", () => {
+    const input = demoGraph(NOW);
+    const key = envChecksKey(buildGraph(input), "a\0b");
+    // A rebuilt graph of the same input, as each live update makes, keeps the key.
+    expect(envChecksKey(buildGraph(demoGraph(NOW)), "a\0b")).toBe(key);
+    // A card that is neither an app nor a vault (a machine) changing its notes keeps the key.
+    const machine = input.cards.find((card) => card.capabilities.place !== undefined)!;
+    const notes = {
+      ...input,
+      cards: input.cards.map((card) => (card === machine ? { ...card, notes: "busy" } : card)),
+    };
+    expect(envChecksKey(buildGraph(notes), "a\0b")).toBe(key);
+    // Another set of checked cards, a changed app card or a changed Wire each changes it.
+    expect(envChecksKey(buildGraph(input), "a")).not.toBe(key);
+    const app = input.cards.find((card) => card.capabilities.workload !== undefined)!;
+    const moved = {
+      ...input,
+      cards: input.cards.map((card) =>
+        card === app
+          ? { ...card, capabilities: { ...card.capabilities, values_meta: { config: {} } } }
+          : card,
+      ),
+    };
+    expect(envChecksKey(buildGraph(moved as GraphInput), "a\0b")).not.toBe(key);
+    const wires = { ...input, wires: input.wires.slice(1) };
+    expect(envChecksKey(buildGraph(wires), "a\0b")).not.toBe(key);
+  });
   it("draws the store, needs and peer links of the demo, and lights only the linked cards", () => {
     const resolved = resolveLens(input(baseLens("links")), null);
     const kinds = new Set(resolved.edges.map((edge) => edge.kind));

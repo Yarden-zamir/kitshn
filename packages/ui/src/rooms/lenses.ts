@@ -1102,3 +1102,21 @@ export const needsEnvChecks = (lens: BaseLens, overlays: LensOverlays, focus: Ca
   lens.id === "links" ||
   lens.id === "placement" ||
   (focus !== undefined && (appKindOf(focus) !== null || isVault(focus)));
+
+/**
+ * What the map's `stores.check` answers depend on: the checked cards, every app and vault card, the Wires and the
+ * Members. A live update that touches none of them (machine stats, Jobs, Asks, health) keeps the answers, so an open
+ * map no longer checks every app on each update.
+ */
+export const envChecksKey = (graph: Graph, checkable: string): string =>
+  JSON.stringify([
+    checkable,
+    [...graph.cards.values()]
+      .filter((card) => appKindOf(card) !== null || isVault(card))
+      .map((card) => [card.id, card.roomId, card.placeId, card.capabilities]),
+    [...graph.wires.values()],
+    [...graph.members.values()],
+  ]);
+
+/** How long the map keeps `stores.check` answers whose inputs did not change: a key set outside the map shows up. */
+export const ENV_RECHECK_MS = 10 * 60_000;
