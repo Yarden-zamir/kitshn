@@ -467,7 +467,7 @@ describe("the session endpoint", () => {
     let installs = 0;
     const jobs = {
       run: async () => {
-        expect(server.reserveUpdate()).toBe(true);
+        expect(hub.admission().reserveUpdate()).toBe(true);
         installs++;
         return { ok: true, output: "" };
       },
@@ -487,6 +487,44 @@ describe("the session endpoint", () => {
     expect(redeems).toHaveLength(1);
     server.releaseUpdate();
     expect((await probe()).status).toBe(426);
+  });
+
+  it("a superseded download cannot reserve the idle server or erase its replacement", async () => {
+    const { server } = endpoint(() => new Error("unused"));
+    const files = recoveryFiles(tempFolder(), { server: "https://example.com", machineId: "test" });
+    const hub = new UpdateHub(files, () => {}, server);
+    const downloaded = Promise.withResolvers<void>();
+    const reserved: boolean[] = [];
+    const first = Promise.withResolvers<void>();
+    hub.enqueue(
+      {
+        run: async () => {
+          const gate = hub.admission();
+          first.resolve();
+          await downloaded.promise;
+          reserved.push(gate.reserveUpdate());
+          return { ok: false, output: "superseded" };
+        },
+      },
+      1,
+      { kind: "update", version: "aaaaaaaaaaaa" },
+    );
+    await first.promise;
+    hub.enqueue(
+      {
+        run: async () => {
+          expect(JSON.parse(readFileSync(join(files.folder, "waiting-update.json"), "utf8")).id).toBe(2);
+          reserved.push(hub.admission().reserveUpdate());
+          return { ok: true, output: "installed" };
+        },
+      },
+      2,
+      { kind: "update", version: "bbbbbbbbbbbb" },
+    );
+    downloaded.resolve();
+    await until(() => reserved.length === 2, "both attempts");
+    expect(reserved).toEqual([false, true]);
+    expect(readdirSync(files.folder)).not.toContain("waiting-update.json");
   });
 
   it("cancels a deferred attempt on stop and reports it after restart without installing it", async () => {

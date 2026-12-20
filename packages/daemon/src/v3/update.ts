@@ -54,7 +54,7 @@ export interface UpdateTarget {
   readonly arch: string;
 }
 
-type UpdateSessions = Pick<SessionServer, "size" | "waitForIdle" | "reserveUpdate" | "releaseUpdate">;
+export type UpdateSessions = Pick<SessionServer, "size" | "waitForIdle" | "reserveUpdate" | "releaseUpdate">;
 
 // The Worker guards one attempt per release. Keep the newest request outside the serial backup/restore
 // queue while waiting, then let JobHub persist and replay any failure under the original attempt id.
@@ -77,7 +77,13 @@ export class UpdateHub extends JobHub {
     super(files, report);
     this.#file = join(files.folder, "waiting-update.json");
     // Never install a stale release on restart. The Worker can reissue the current one after the failure.
-    const saved = readJson<{ id: number; version: string } | null>(this.#file, null);
+    let saved;
+    try {
+      saved = readJson<{ id: number; version: string } | null>(this.#file, null);
+    } catch {
+      this.report("Cannot read the waiting update receipt. No update was resumed.");
+      return;
+    }
     if (
       saved &&
       Number.isSafeInteger(saved.id) &&
@@ -87,6 +93,32 @@ export class UpdateHub extends JobHub {
       this.#receipt = saved.id;
       this.#fail(saved.id, saved.version, "The daemon restarted while waiting for Sessions.");
     }
+  }
+
+  /** Capture the exact attempt starting now. A newer release can supersede a download, but
+   * once the marker can be written the rollback watch owns recovery, even after a crash. */
+  admission(): UpdateSessions {
+    const attempt = this.#waiting;
+    const sessions = this.sessions;
+    if (!attempt) throw new Error("No pending update.");
+    return {
+      get size() {
+        return sessions.size;
+      },
+      waitForIdle: (timeout) => sessions.waitForIdle(timeout, attempt.stop.signal),
+      reserveUpdate: () => {
+        if (attempt.stop.signal.aborted || !sessions.reserveUpdate()) return false;
+        try {
+          rmSync(this.#file, { force: true });
+          this.#receipt = undefined;
+          return true;
+        } catch (error) {
+          sessions.releaseUpdate();
+          throw error;
+        }
+      },
+      releaseUpdate: () => sessions.releaseUpdate(),
+    };
   }
 
   override acknowledge(id: number) {
@@ -108,7 +140,7 @@ export class UpdateHub extends JobHub {
 
   override enqueue(jobs: JobRunner, id: number, command: JobCommand) {
     if (command.kind !== "update") return super.enqueue(jobs, id, command);
-    if (this.#waiting?.id === id) return;
+    if (this.#waiting?.id === id || this.#receipt === id) return;
     this.#waiting?.stop.abort();
     const stop = new AbortController();
     this.#waiting = { id, stop };
@@ -136,11 +168,11 @@ export class UpdateHub extends JobHub {
         {
           run: async (cmd, progress) => {
             if (stop.signal.aborted) return { ok: false, output: "Update superseded." };
-            // Remove the wait receipt before handing off to the installer. It must never clear a rollback guard.
-            this.#waiting = undefined;
-            rmSync(this.#file, { force: true });
-            this.#receipt = undefined;
-            return jobs.run(cmd, progress);
+            try {
+              return await jobs.run(cmd, progress);
+            } finally {
+              if (this.#waiting?.id === id) this.#waiting = undefined;
+            }
           },
         },
         id,
@@ -181,8 +213,11 @@ export function selfUpdater(
     if (sessions) {
       if (sessions.size) {
         io.log(waiting(version, sessions.size));
-        if (!(await sessions.waitForIdle(5 * 60_000)))
-          return failed("Update cancelled while waiting for Sessions after download.");
+        if (!(await sessions.waitForIdle(5 * 60_000))) {
+          const output = `Update to edge-${version} cancelled while waiting after download. ${sessions.size} active Session(s) left running.`;
+          io.log(output);
+          return failed(output);
+        }
       }
       reserved = sessions.reserveUpdate();
       if (!reserved) return failed("The daemon cannot reserve an idle update window.");
