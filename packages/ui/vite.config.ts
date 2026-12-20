@@ -2,7 +2,7 @@ import babel from "@rolldown/plugin-babel";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
-import { defineConfig } from "vitest/config";
+import { defineConfig } from "vite";
 import { bundleGuard } from "./bundle-guard.ts";
 
 const page = (name: string) => fileURLToPath(new URL(name, import.meta.url));
@@ -89,10 +89,5 @@ export default defineConfig({
         },
       },
     },
-  },
-  test: {
-    environment: "happy-dom",
-    include: ["src/**/*.test.{ts,tsx}"],
-    setupFiles: ["src/test-setup.ts"],
   },
 });

@@ -3,11 +3,11 @@
   "compilerOptions": {
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
-    "types": ["node", "vite/client"],
+    "types": ["node", "vite/client", "bun-types/vitest"],
     "erasableSyntaxOnly": true
   },
   "include": ["src", "scripts", "*.ts"],
   // A contract test runs UI code against an edge plugin, whose imports need the Workers types that the UI does not
-  // load. Vitest still runs it, and the edge typecheck covers the plugin side.
+  // load. Bun still runs it, and the edge typecheck covers the plugin side.
   "exclude": ["src/**/*.contract.test.ts"]
 }

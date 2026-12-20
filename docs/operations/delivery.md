@@ -4,7 +4,11 @@
 
 The [release workflow](../../.github/workflows/edge.yml) runs `kitshn v3 checks` on each pull request and merge group. GitHub supplies the combined revision for both events. If the repository requires a status check, select this job for both events.
 
-Run these focused checks from the repository root after `pnpm install --frozen-lockfile`.
+Use the Bun version in [`.bun-version`](../../.bun-version). Run `pnpm install --frozen-lockfile`, then `pnpm run check` or `bun run check` from the repository root. Both run the same workspace checks.
+
+Bun formats, lints and type-checks the packages. Run `bun lint --no-script --type-aware packages` for additional diagnostics outside the required checks. The core, daemon and UI suites use Bun’s built-in `vitest` module. The CLI suite runs on Node with Vitest for recipe subprocesses. The edge suite uses Vitest’s Cloudflare plugin for workerd.
+
+Run these additional release checks from the repository root.
 
 ```sh
 bun test scripts/delivery.test.ts

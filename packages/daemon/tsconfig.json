@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "lib": ["ES2024"], "types": ["bun"] },
+  "compilerOptions": { "lib": ["ES2024"], "types": ["bun", "bun-types/vitest"] },
   "include": ["src", "scripts"]
 }

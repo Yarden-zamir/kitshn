@@ -33,7 +33,7 @@ updates:
           - "playwright"
         update-types: [minor, patch]
       build-test-lint:
-        patterns: ["vite", "vitest", "typescript", "oxlint", "prettier", "@types/*"]
+        patterns: ["vite", "vitest", "typescript", "@types/*"]
         update-types: [minor, patch]
       runtime:
         patterns: ["*"]
@@ -44,6 +44,7 @@ updates:
         update-types: ["version-update:semver-major"]
       # The types follow the Bun of .bun-version, which Dependabot does not update.
       - dependency-name: "@types/bun"
+      - dependency-name: "bun-types"
 
   - package-ecosystem: github-actions
     directory: /
