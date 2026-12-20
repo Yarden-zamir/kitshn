@@ -108,7 +108,7 @@ describe("kitshn mcp", () => {
 
   it("wraps non-JSON-RPC HTTP error bodies as -32000 and answers non-object JSON messages instead of dropping them", async () => {
     const fetch = async (_url: string | URL, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "null"));
+      const body = await new Response(init?.body ?? "null").json();
       if (body === 42)
         return new Response(
           JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } }),
@@ -296,7 +296,7 @@ describe("the containment of the local tools (K-701)", () => {
         fetch: (async (url: URL | string, init?: RequestInit) => {
           const href = String(url);
           if (href.includes("kitshn.localhost")) local.push(href);
-          const message = JSON.parse(String(init?.body ?? "null")) as { id: number; method: string };
+          const message = (await new Response(init?.body ?? "null").json()) as { id: number; method: string };
           return new Response(
             JSON.stringify({
               jsonrpc: "2.0",

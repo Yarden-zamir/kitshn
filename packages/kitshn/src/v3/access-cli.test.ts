@@ -79,7 +79,7 @@ async function cli(args: string, replies: unknown[]) {
     fetch: async (url, init) => {
       calls.push({
         path: url.pathname,
-        body: JSON.parse(String(init.body)),
+        body: await new Response(init.body).json(),
         headers: new Headers(init.headers),
       });
       return Response.json(

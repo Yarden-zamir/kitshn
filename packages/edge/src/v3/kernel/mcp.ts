@@ -226,10 +226,10 @@ function splitArguments(args: unknown): { readonly input: unknown; readonly hint
 }
 
 /** The tool result of an op result. An Ask is no error: the call waits, and the agent gets what to do next. */
-function toolResult(result: AnyOpResult, askUrl: (askId: string) => string): object {
+function toolResult(result: AnyOpResult, run: McpRun): object {
   let structured: object = result;
   if (!result.ok && "askId" in result) {
-    const url = askUrl(result.askId);
+    const url = run.askUrl(result.askId);
     const message =
       `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.` +
       (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "");
@@ -261,9 +261,9 @@ export async function handleMcp(
       const split = splitArguments(args ?? {});
       // A wrong argument is a tool error, so the agent can correct it (MCP 2025-11-25).
       if (typeof split === "string")
-        return toolResult({ ok: false, error: { code: "invalid", message: split } }, run.askUrl);
+        return toolResult({ ok: false, error: { code: "invalid", message: split } }, run);
       const { result } = await run.call(name, split.input, split.hint);
-      return toolResult(result, run.askUrl);
+      return toolResult(result, run);
     },
   });
 }

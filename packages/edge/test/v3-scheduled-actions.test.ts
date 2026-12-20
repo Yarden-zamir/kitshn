@@ -619,17 +619,21 @@ describe("scheduled Actions", () => {
     };
     // A new boot id runs the login Action; the connection runs the wake Action.
     const starts = await started(2);
-    expect(starts.map((start) => (start["spec"] as { argv: string[] }).argv[0]).sort()).toEqual([
-      "sync.sh",
-      "warm.sh",
-    ]);
+    expect(
+      starts
+        .map((start) => (start["spec"] as { argv: string[] }).argv[0]!)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    ).toEqual(["sync.sh", "warm.sh"]);
     expect(starts.find((start) => (start["spec"] as { argv: string[] }).argv[0] === "warm.sh")).toMatchObject(
       {
         spec: { timeoutMs: 60_000 },
       },
     );
-    const jobs = (await op("jobs.list", { cardId: box.app })).data?.["jobs"] as Record<string, unknown>[];
-    expect(jobs.map((job) => job["summary"]).sort()).toEqual(["login: Warm", "wake: Sync"]);
+    const jobs = (await op("jobs.list", { cardId: box.app })).data?.["jobs"] as { summary: string }[];
+    expect(jobs.map((job) => job.summary).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
+      "login: Warm",
+      "wake: Sync",
+    ]);
     expect(jobs).toEqual(
       expect.arrayContaining(
         ["login", "wake"].map((origin) =>

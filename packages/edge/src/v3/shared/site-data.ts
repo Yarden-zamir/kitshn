@@ -522,7 +522,9 @@ export class SiteData {
   checkShapes(shapes: Readonly<Record<string, RowShape>>): string | null {
     for (const [collection, shape] of Object.entries(shapes)) {
       for (const stored of this.sql.iterate("SELECT data_json FROM rows WHERE collection = ?", collection)) {
-        const checked = rowData(JSON.parse(String(stored["data_json"])), shape);
+        const data = stored["data_json"];
+        if (typeof data !== "string") return `An existing row in ${collection} has no JSON text.`;
+        const checked = rowData(JSON.parse(data), shape);
         const problem = "problem" in checked ? checked.problem : null;
         if (problem) return `An existing row in ${collection} does not match. ${problem}`;
       }

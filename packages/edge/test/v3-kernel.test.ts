@@ -247,7 +247,7 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
       headers: {
         [TEST_OBJECT_HEADER]: object,
         [TEST_IDENTITY_HEADER]: JSON.stringify({ ...identityOf(who), passkeyApp }),
-        ...init.headers,
+        ...Object.fromEntries(new Headers(init.headers)),
       },
     }),
     testEnv,
@@ -4928,7 +4928,7 @@ describe("everyone", () => {
         headers: {
           [TEST_OBJECT_HEADER]: object,
           ...(who === undefined ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify(identityOf(who)) }),
-          ...init.headers,
+          ...Object.fromEntries(new Headers(init.headers)),
         },
       }),
       testEnv,
@@ -6364,7 +6364,11 @@ describe("parity routes", () => {
     const object = await seed();
     type Library = { items: { id: string; url: string | null; name: string }[] };
     const ana = (await getJson<Library>(object, "ana", "/api/library")).body.items;
-    expect(ana.map((item) => [item.id, item.url, item.name]).sort()).toEqual([
+    expect(
+      ana
+        .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .map((item) => [item.id, item.url, item.name]),
+    ).toEqual([
       ["app", "https://app.example.com", "app.txt"],
       ["site", null, "site.txt"],
     ]);
@@ -10694,7 +10698,9 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       each.event.depth,
       each.state,
     ]);
-    expect(ended.toSorted()).toEqual([
+    expect(
+      ended.toSorted(([a], [b]) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)),
+    ).toEqual([
       ["j-deep", "d-cause", 4, "dead"],
       ["j-plain", null, 0, "succeeded"],
       ["r1", null, 0, "succeeded"],

@@ -702,7 +702,7 @@ export class EventEngine {
     isOnline: IsOnline,
     origin?: ExecutionCause,
   ): PublishResult {
-    if (!isEventType(event.type)) throw new EventError("invalid", `No event type ${event.type}.`);
+    if (!isEventType(event.type)) throw new EventError("invalid", `No event type ${String(event.type)}.`);
     const taking = this.#subscriptions()
       .get(event.type)!
       .filter((sub) => isSubject(graph, sub.spec, event.subject) && matches(sub.spec, event.data));

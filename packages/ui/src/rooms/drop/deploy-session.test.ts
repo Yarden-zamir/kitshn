@@ -4,7 +4,7 @@ import { encodeFrame, type CardId } from "@kitshn/core/client";
 import { watchSessions } from "../../lib/route-activity.ts";
 import { deployBundle } from "./deploy.ts";
 
-vi.mock("../../lib/op-passkey.ts", () => ({
+await vi.mock("../../lib/op-passkey.ts", () => ({
   callPluginOpWithPasskey: async () => ({
     ok: true,
     data: { kind: "session", placeId: "studio", jobId: "job", pass: "p".repeat(43) },

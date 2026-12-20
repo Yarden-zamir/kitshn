@@ -69,7 +69,7 @@ function setup(state: DurableObjectState) {
   stubAccessCerts();
   const certs = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (input, init) => {
-    const url = String(input);
+    const url = input instanceof Request ? input.url : String(input);
     if (!url.startsWith("https://api.cloudflare.com/client/v4/")) return certs(input, init);
     // Construct a real workerd Request before simulating the Cloudflare API response.
     const request = new Request(input, init);
@@ -272,7 +272,7 @@ it("serializes two tabs and never turns binding-only consent into bucket creatio
     expect(status.creates).toBe(0);
     const current = await change("prepare");
     const both = await Promise.all([call(current), call({ ...current, operation: crypto.randomUUID() })]);
-    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(both.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 409]);
     expect(status.creates).toBe(1);
   }));
 
@@ -282,7 +282,8 @@ it("rechecks Pause between the provider observation and commit", () =>
     const request = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const result = await request(input, init);
-      if (String(input).includes("/dns_records?")) putMeta(ctx.sql, "pause_mode", "pause");
+      if ((input instanceof Request ? input.url : String(input)).includes("/dns_records?"))
+        putMeta(ctx.sql, "pause_mode", "pause");
       return result;
     });
     expect((await ctx.call(intent)).status).toBe(403);

@@ -418,7 +418,7 @@ describe("Inbox", () => {
     await room("Games");
     fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
     expect(await dialog("riffle")).toBeTruthy();
-    await push({ type: "ask.created", askId: "ask-deploy" });
+    push({ type: "ask.created", askId: "ask-deploy" });
     const toast = await screen.findByText(/claude-laptop asks compose\.deploy on riffle/);
     await userEvent.click(
       within(toast.closest(".toast") as HTMLElement).getByRole("button", { name: "Review" }),
@@ -451,7 +451,7 @@ describe("card menu", () => {
     const upload = editor.getByRole("button", { name: "Upload image" });
     expect(upload.hasAttribute("disabled")).toBe(false);
     vi.spyOn(live, "load").mockResolvedValue({ ...(await live.load()), pauseMode: "pause" });
-    await push({ type: "graph.changed", changeId: null });
+    push({ type: "graph.changed", changeId: null });
     await waitFor(() => expect(upload.hasAttribute("disabled")).toBe(true));
     expect(editor.getByRole("button", { name: "Save icon" }).hasAttribute("disabled")).toBe(true);
   });
@@ -961,7 +961,7 @@ describe("login prompts", () => {
       "popup,width=520,height=680",
     );
     expect(within(prompt).getByRole("link", { name: "Open passkey page" })).toBeTruthy();
-    act(() => ready("kitshn:passkey-ready"));
+    await act(() => ready("kitshn:passkey-ready"));
     expect(await call).toEqual({ ok: true, data: {} });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm your passkey" })).toBeNull());
     expect(fetch.mock.calls.filter(([url]) => url === "/op/passkey/pause.set")).toHaveLength(2);

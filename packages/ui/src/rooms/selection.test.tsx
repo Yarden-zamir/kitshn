@@ -528,7 +528,11 @@ describe("selection", () => {
     expect(names(call)).toEqual(["organize.createRoomAndMove"]);
     const input = call.mock.calls[0]![1];
     if (!("wires" in input)) throw new Error("Missing Room Wires");
-    expect(input.wires.map((wire) => wire.who).sort()).toEqual(["family", "sam", "you"]);
+    expect(input.wires.map((wire) => wire.who).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
+      "family",
+      "sam",
+      "you",
+    ]);
   });
 
   it("hoists one Wire of a card with ↑, and asks for a Confirm when the hoist widens access", async () => {

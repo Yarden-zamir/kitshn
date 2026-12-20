@@ -1611,12 +1611,14 @@ export class ConnectBridge {
       const access = this.machineAccess;
       if (!access) return false;
       const freshFloor = expiresAt - 5_000;
-      if (!access.pending && access.expiresAt < freshFloor) access.refresh(now, true);
-      if (access.pending && (await access.pending)) return true; // Changed evidence pushes a new policy.
-      if (!access.pending && access.expiresAt < freshFloor) {
+      const refresh = () => {
         access.refresh(now, true);
-        if (access.pending && (await access.pending)) return true;
-      }
+        return access.pending;
+      };
+      const pending = access.pending ?? (access.expiresAt < freshFloor ? refresh() : undefined);
+      if (pending && (await pending)) return true; // Changed evidence pushes a new policy.
+      // An in-flight read may have started too early to cover this lease.
+      if (!access.pending && access.expiresAt < freshFloor && (await refresh())) return true;
       const current = attachmentOf(socket);
       if (!current || current.revision !== revision || this.socketOf(a.placeId)?.socket !== socket)
         return true;

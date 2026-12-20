@@ -68,6 +68,7 @@ describe("{event.<field>} in an op input", () => {
         { pr: 7, headSha: "abc", headRef: "evil" },
       ),
     ).toEqual({ cardId: "repo-1", inputs: { pr: "7", sha: "abc", ref: "{event.headRef}" }, n: 3 });
+    expect(eventInput({ pr: "{event.pr}" }, { pr: { number: 7 } })).toEqual({ pr: "{event.pr}" });
     expect(eventInput({ place: "on {event.placeId}" }, { placeId: null })).toEqual({ place: "on " });
   });
 });

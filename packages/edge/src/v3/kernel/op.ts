@@ -1454,10 +1454,15 @@ async function runPlugin(
       !isRecord(view) ||
       (view["kind"] !== "imported" && view["kind"] !== "ordinary") ||
       typeof view["binding"] !== "string" ||
+      typeof replacement["size"] !== "number" ||
+      typeof replacement["sha256"] !== "string" ||
+      typeof view["revision"] !== "number" ||
       view["binding"] !== replacement["binding"] ||
       view["revision"] !== replacement["expectedRevision"]
     )
       throw invalid("File destination or access changed. Review the file again.");
+    const address = typeof view["address"] === "string" ? view["address"] : undefined;
+    if (view["kind"] === "imported" && address === undefined) throw invalid("Missing file address.");
     const target = call.requirements[0];
     if (target?.targetKind !== "card") throw invalid("Missing replacement target.");
     graph = loadGraph(sql);
@@ -1479,11 +1484,11 @@ async function runPlugin(
       ...(view["kind"] === "imported"
         ? [
             "All library links keep serving this file." + (hosts.length ? " " + hostnames : ""),
-            `Replace revision ${view["revision"]} at ${view["address"]} with ${bytes}`,
+            `Replace revision ${view["revision"]} at ${address} with ${bytes}`,
           ]
         : [
             hostnames,
-            `Publish the first version${typeof view["address"] === "string" ? " at " + view["address"] : ""} with ${bytes}`,
+            `Publish the first version${address === undefined ? "" : " at " + address} with ${bytes}`,
           ]),
     ];
   }

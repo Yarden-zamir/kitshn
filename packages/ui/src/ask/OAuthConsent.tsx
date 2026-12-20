@@ -26,8 +26,8 @@ export interface OAuthConsentProps {
   busy: boolean;
   /** A user-facing explanation supplied by the caller. */
   error?: string;
-  onApprove(selection: ConsentSelection): void;
-  onDeny(): void;
+  onApprove: (selection: ConsentSelection) => void;
+  onDeny: () => void;
 }
 
 export default function OAuthConsent(props: OAuthConsentProps) {

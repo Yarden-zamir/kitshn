@@ -156,7 +156,7 @@ export function workloadDriver(card: HasCapabilities): WorkloadDriver | null {
   const config = capabilityConfig(card, "workload");
   if (config === null) return null;
   if (!isWorkloadDriver(config["driver"]))
-    throw new Error(`A workload has the unknown driver ${String(config["driver"])}.`);
+    throw new Error(`A workload has the unknown driver ${JSON.stringify(config["driver"])}.`);
   return config["driver"];
 }
 

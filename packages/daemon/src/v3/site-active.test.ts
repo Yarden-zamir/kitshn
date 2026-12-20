@@ -30,7 +30,10 @@ describe("Bun Active Site", () => {
     try {
       await checkSite(scenario, (path, init) =>
         serveActive(
-          new Request(origin + path, { ...init, headers: { ...init.headers, origin } }),
+          new Request(origin + path, {
+            ...init,
+            headers: { ...Object.fromEntries(new Headers(init.headers)), origin },
+          }),
           {
             kind: "site",
             config: testConfig,

@@ -12,7 +12,7 @@
     "check": "pnpm run contracts --check && pnpm run command-coverage --check && node scripts/check-decisions.ts && node scripts/generate-app-skill.ts --check && pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test",
     "format": "bun fmt",
     "format:check": "bun fmt --check",
-    "lint": "bun lint --no-script --deny-warnings packages",
+    "lint": "bun lint --no-script --type-aware --deny-warnings packages",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm -r run test",
     "build": "pnpm -r run build"

@@ -42,7 +42,7 @@ export function beamNameProblem(name: string): string | null {
   if (new TextEncoder().encode(name).byteLength > MAX_BEAM_NAME_BYTES)
     return `the file name is longer than ${MAX_BEAM_NAME_BYTES} bytes`;
   if (CONTROL_OR_BIDI.test(name)) return "the file name has a control or invisible formatting character";
-  if ([...WINDOWS_FORBIDDEN].some((char) => name.includes(char)))
+  if (Array.from(WINDOWS_FORBIDDEN).some((char) => name.includes(char)))
     return `the file name has one of ${WINDOWS_FORBIDDEN}`;
   if (name.endsWith(".") || name.endsWith(" ")) return "the file name ends with a dot or a space";
   if (WINDOWS_DEVICES.has(name.split(".")[0]!.trimEnd().toUpperCase()))

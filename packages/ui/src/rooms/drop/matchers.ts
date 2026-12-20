@@ -793,7 +793,7 @@ const TRUNCATED = `The folder has more than ${MAX_DROP_FILES} files, more than a
 /** Every choice for a drop: the available ones first, each group by priority. */
 export async function matchDropPayload(payload: DroppedPayload, ctx: MatchContext): Promise<DropCandidate[]> {
   const matched = (
-    await Promise.all([...handlers.values()].map((handler) => handler.match(payload, ctx)))
+    await Promise.all([...handlers.values()].map(async (handler) => handler.match(payload, ctx)))
   ).flat();
   const all = [...matched, ...externalChoices(payload, ctx)];
   const recipe = payload.isFolder && atRoot(payload, [RECIPE_FILE]) !== undefined;

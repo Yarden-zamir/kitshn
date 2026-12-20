@@ -934,14 +934,14 @@ describe("the suggest of a first deploy (K-819)", () => {
       const carol = findLeaf(graph, "person", "carol@example.com");
       expect(carol).not.toBeNull();
       const onCard = [...graph.wires.values()].filter((each) => each.targetId === shopCard);
-      expect(
-        onCard.map((each) => [each.who, each.level, each.ops, each.asks, each.endsAt === null]).sort(),
-      ).toEqual(
-        [
+      const wires = onCard.map((each) => [each.who, each.level, each.ops, each.asks, each.endsAt === null]);
+      expect(wires).toHaveLength(3);
+      expect(wires).toEqual(
+        expect.arrayContaining([
           ["bob", "control", ["cf-app.logs"], "ana", true],
           [carol, "use", null, null, false],
           ["repo:acme/shop", "control", null, null, true],
-        ].sort(),
+        ]),
       );
     });
     const read = await data(object, ana, "ask.read", { askId });

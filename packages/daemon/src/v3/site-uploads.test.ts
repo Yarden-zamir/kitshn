@@ -42,7 +42,7 @@ function site(
     routeActiveSite(
       new Request(origin + "/_kitshn/" + path, {
         ...init,
-        headers: { origin, "x-kitshn-requested": "1", ...init.headers },
+        headers: { origin, "x-kitshn-requested": "1", ...Object.fromEntries(new Headers(init.headers)) },
       }),
       visit() as never,
       runtime,

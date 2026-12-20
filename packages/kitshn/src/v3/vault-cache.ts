@@ -293,7 +293,7 @@ export function openVaultCache(options: {
   };
 
   /** The secret of the file, null when the keychain has none, or "unavailable" when it cannot answer now. */
-  async function key(): Promise<string | null | "unavailable"> {
+  async function key(): Promise<string | null> {
     try {
       return await guarded(() => keychain.get(account), null);
     } catch (error) {

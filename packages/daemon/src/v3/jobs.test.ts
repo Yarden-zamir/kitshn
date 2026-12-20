@@ -258,7 +258,7 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
         stdout: "pipe",
         stderr: "ignore",
       });
-      shim.stdin.write(stdin);
+      await shim.stdin.write(stdin);
       await shim.stdin.end();
       const [out, code] = await Promise.all([new Response(shim.stdout).text(), shim.exited]);
       return { answer: JSON.parse(out) as unknown, code };
@@ -287,8 +287,8 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       stdout: "pipe",
       stderr: "ignore",
     });
-    onTestFinished(() => void shim.kill());
-    shim.stdin.write(JSON.stringify(spec));
+    onTestFinished(() => shim.kill());
+    await shim.stdin.write(JSON.stringify(spec));
     await shim.stdin.end();
     const answer = shim.stdout.getReader();
     let line = "";

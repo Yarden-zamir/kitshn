@@ -43,6 +43,12 @@ const ANA = "ana" as MemberId;
 const MAC = "mac" as CardId;
 const PI = "pi" as CardId;
 
+type Delivery = Record<string, SqlStorageValue> & {
+  id: string;
+  subscription_id: string;
+  error: string | null;
+};
+
 interface World {
   readonly storage: DurableObjectStorage;
   readonly sql: SqlStorage;
@@ -52,8 +58,8 @@ interface World {
   /** Subscribes as ana (or `owner`) with a command handler on mac, unless `spec` says otherwise; undefined drops a key. */
   subscribe(spec: Readonly<Record<string, unknown>>, id?: string, owner?: MemberId): string;
   publish(event: Partial<EventEnvelope>, now?: number): { deliveries: number; skipped: number };
-  row(id: string): Record<string, SqlStorageValue>;
-  rows(): Record<string, SqlStorageValue>[];
+  row(id: string): Delivery;
+  rows(): Delivery[];
 }
 
 /**
@@ -147,9 +153,11 @@ const withWorld = <R>(body: (world: World) => R) =>
           isOnline,
         );
       },
-      row: (id) => sql.exec("SELECT * FROM deliveries WHERE id = ?", id).one(),
+      row: (id) => sql.exec<Delivery>("SELECT * FROM deliveries WHERE id = ?", id).one(),
       rows: () =>
-        sql.exec("SELECT * FROM deliveries ORDER BY created_at, event_id, subscription_id").toArray(),
+        sql
+          .exec<Delivery>("SELECT * FROM deliveries ORDER BY created_at, event_id, subscription_id")
+          .toArray(),
     };
     return body(world);
   });
@@ -205,7 +213,7 @@ describe("publishing", () => {
         ["pending", 3],
         ["dead", 4],
       ]);
-      expect(String(world.rows()[1]!["error"])).toContain("Loop guard");
+      expect(world.rows()[1]!.error).toContain("Loop guard");
     }));
 
   it("skips a subscriber that lost its Wire, and writes nothing for it", () =>
@@ -782,12 +790,14 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
           NOW,
         );
       const ended = world.engine.takeEnded();
-      expect(ended.map((each) => [world.row(each.deliveryId)["subscription_id"], each.state]).sort()).toEqual(
-        [
-          ["s-always", "succeeded"],
-          ["s-default", "dead"],
-        ],
-      );
+      expect(
+        ended
+          .map((each) => [world.row(each.deliveryId).subscription_id, each.state] as const)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      ).toEqual([
+        ["s-always", "succeeded"],
+        ["s-default", "dead"],
+      ]);
       expect(world.engine.takeEnded()).toEqual([]);
     }));
 
@@ -848,7 +858,7 @@ describe("the review fixes of the engine", () => {
       store.deleteWire(world.sql, "w-mac");
       expect(world.publish({}).deliveries).toBe(1);
       expect(world.rows()[1]).toMatchObject({ state: "dead" });
-      expect(String(world.rows()[1]!["error"])).toContain("exec.run on no machine");
+      expect(world.rows()[1]!.error).toContain("exec.run on no machine");
     }));
 
   it("tells a subscriber with only a passkey Wire that deliveries need one with none", () =>
@@ -929,7 +939,7 @@ describe("the review fixes of the engine", () => {
     withWorld((world) => {
       world.subscribe({ debounce: { period: 60_000 }, startTimeout: 30_000 });
       world.publish({});
-      const id = String(world.rows()[0]!["id"]);
+      const id = world.rows()[0]!.id;
       expect(world.row(id)["start_by"]).toBe(NOW + 60_000 + 30_000);
       const leased = claim(world, MAC, NOW + 60_000)!;
       expect(world.row(id)["start_by"]).toBeNull();
@@ -1218,7 +1228,7 @@ describe("pull requests and fallbacks (events PR C)", () => {
       expect(claim(world, MAC)).toBeNull();
       const [row] = world.rows();
       expect([row?.["state"], row?.["error"]]).toEqual(["canceled", "Subscription version retired."]);
-      expect(world.engine.replay(String(row?.["id"]), NOW + 1)).toBe(false);
+      expect(world.engine.replay(row!.id, NOW + 1)).toBe(false);
       expect(claim(world, MAC, NOW + 2)).toBeNull();
       expect(world.rows()[0]?.["state"]).toBe("canceled");
     }));
@@ -1323,7 +1333,7 @@ describe("pull requests and fallbacks (events PR C)", () => {
       expect(claim(world, PLACE_EDGE_ID)).toBeNull();
       const [row] = world.rows();
       expect([row?.["state"], row?.["error"]]).toEqual(["canceled", "Subscription version retired."]);
-      expect(world.engine.replay(String(row?.["id"]), NOW + 1)).toBe(false);
+      expect(world.engine.replay(row!.id, NOW + 1)).toBe(false);
       expect(claim(world, PLACE_EDGE_ID, NOW + 2)).toBeNull();
       expect(world.rows()[0]?.["state"]).toBe("canceled");
     }));

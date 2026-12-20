@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { jsonBody } from "./kernel-fixture.ts";
 import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -37,7 +38,7 @@ describe("callOp", () => {
     fetch.mockRejectedValueOnce(new TypeError("connection lost"));
     expect(await callOp("pause.set", { paused: true })).toEqual({ ok: true, data: { paused: true } });
     expect(fetch.mock.calls.map((c) => c[0])).toEqual(["/op/pause.set", "/op/command.status"]);
-    expect(JSON.parse(String(fetch.mock.calls[1]![1].body))).toEqual({
+    expect(jsonBody(fetch.mock.calls[1]![1].body)).toEqual({
       requestId: new Headers(fetch.mock.calls[0]![1].headers).get("x-kitshn-request-id"),
     });
   });
@@ -56,7 +57,7 @@ describe("callOp", () => {
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/op/card.move");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(String(init.body))).toEqual({ cardId: "riffle", toRoomId: "home" });
+    expect(jsonBody(init.body)).toEqual({ cardId: "riffle", toRoomId: "home" });
   });
 
   it("routes a passkey call to /op/passkey/<name> with redirect: manual", async () => {

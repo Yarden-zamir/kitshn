@@ -30,7 +30,7 @@ it("refreshes before checking, expires, rejects a late reply, and changes viewer
     const activity = startSessionObservation(id)!;
     act(() => activity({ outcome: "reached" }));
     expect(screen.getByText("Route reached")).toBeTruthy();
-    act(() => vi.advanceTimersByTime(60005));
+    await act(() => vi.advanceTimersByTime(60005));
     expect(screen.getByText("Stale · Route reached")).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
@@ -49,7 +49,7 @@ it("refreshes before checking, expires, rejects a late reply, and changes viewer
     await act(async () => resolve({ outcome: "unreachable", http: 530 }));
     expect(screen.queryByText("HTTP 530")).toBeNull();
     expect(screen.getByText("Route reached")).toBeTruthy();
-    act(() => window.dispatchEvent(new Event("offline")));
+    await act(() => window.dispatchEvent(new Event("offline")));
     expect(screen.getByText("Stale · Route reached")).toBeTruthy();
     snapshot = { ...snapshot, viewer: "other" as MemberId };
     mounted.rerender(view());

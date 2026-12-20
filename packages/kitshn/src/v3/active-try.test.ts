@@ -467,7 +467,11 @@ describe("local test identities", () => {
       await checkSite(scenario, (path, init) =>
         fetch(origin + path, {
           ...init,
-          headers: { ...init.headers, origin, "x-kitshn-site-viewer": JSON.stringify({ level: "control" }) },
+          headers: {
+            ...Object.fromEntries(new Headers(init.headers)),
+            origin,
+            "x-kitshn-site-viewer": JSON.stringify({ level: "control" }),
+          },
         }),
       );
     } finally {

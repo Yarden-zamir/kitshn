@@ -146,7 +146,7 @@ describe("recipe constructors (K-801, K-804)", () => {
             level: "control",
             service: "app",
             params: { version: param.int({ min: 1, max: 999 }), mode: param.oneOf(["up", "down"]) },
-            run: ({ version, mode }) => ["bin/migrate", `--to=${version}`, mode.toString()],
+            run: ({ version, mode }) => ["bin/migrate", `--to=${version.toString()}`, mode.toString()],
           }),
         },
       });

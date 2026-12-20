@@ -1,5 +1,16 @@
 {
+  "rules": {
+    "typescript/no-misused-spread": ["warn", { "allow": ["string"] }]
+  },
   "overrides": [
+    {
+      "files": ["**/*.test.{ts,tsx}"],
+      "rules": { "typescript/unbound-method": "off" }
+    },
+    {
+      "files": ["**/*.generated.ts"],
+      "rules": { "typescript/no-redundant-type-constituents": "off" }
+    },
     {
       "files": ["packages/ui/src/**/*.tsx"],
       "plugins": ["unicorn", "typescript", "oxc", "react"],

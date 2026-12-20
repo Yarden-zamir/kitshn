@@ -1,3 +1,4 @@
+import { requestUrl } from "../lib/kernel-fixture.ts";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -169,7 +170,7 @@ describe("drops from outside the page", () => {
         Response.json({
           ok: true,
           data: {
-            state: String(url).includes("release.deploy") ? "staging" : "confirmed",
+            state: requestUrl(url).includes("release.deploy") ? "staging" : "confirmed",
             revision: "revision",
           },
         }),
@@ -229,7 +230,7 @@ describe("drops from outside the page", () => {
         }),
       });
       expect(call).toHaveBeenCalledTimes(1);
-      expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      expect(fetch.mock.calls.map(([url]) => requestUrl(url))).toEqual([
         "/op/release.deploy",
         "/op/release.upload",
         "/op/release.activate",

@@ -102,10 +102,17 @@ export const askBody = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+export const requestUrl = (url: string | URL | Request) => (url instanceof Request ? url.url : String(url));
+
+export function jsonBody(body: RequestInit["body"]): unknown {
+  if (typeof body !== "string") throw new Error("Expected a JSON request");
+  return JSON.parse(body);
+}
+
 /** A fetch that answers each path from `routes`, and 404 for any other path. */
 export function routeFetch(routes: Readonly<Record<string, unknown>>) {
   return async (url: string | URL | Request) => {
-    const path = String(url);
+    const path = requestUrl(url);
     return path in routes
       ? new Response(JSON.stringify(routes[path]), { status: 200 })
       : new Response(JSON.stringify({ ok: false, error: { code: "not-found", message: path } }), {

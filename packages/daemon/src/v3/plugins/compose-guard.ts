@@ -484,7 +484,10 @@ export function composeRisks(
       )
         risks.add("image");
     }
-    if (s["container_name"] !== undefined && !ownNames.includes(String(s["container_name"])))
+    if (
+      s["container_name"] !== undefined &&
+      (typeof s["container_name"] !== "string" || !ownNames.includes(s["container_name"]))
+    )
       risks.add("container_name");
     if ([s["labels"], record(s["build"])["labels"], record(s["deploy"])["labels"]].some(composeLabel))
       risks.add("labels");
@@ -517,7 +520,7 @@ export function composeRisks(
       if (typeof input === "string" && input.startsWith("service:") && ownServices.has(input.slice(8)))
         continue;
       if (typeof input !== "string" || input.includes("://") || !inSource(input))
-        risks.add(`build:${String(input)}`);
+        risks.add(typeof input === "string" ? `build:${input}` : "build:invalid context");
     }
     if (
       context !== null &&

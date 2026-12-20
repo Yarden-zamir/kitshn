@@ -25,8 +25,8 @@ describe("useSyncedLayout", () => {
   it("saves once after the last local change", async () => {
     const { save, move, wait, x } = mount(at(0));
     expect(x()).toBe(0);
-    await move(1);
-    await move(2);
+    move(1);
+    move(2);
     expect(save).not.toHaveBeenCalled();
     await wait();
     expect(save).toHaveBeenCalledTimes(1);
@@ -36,7 +36,7 @@ describe("useSyncedLayout", () => {
 
   it("keeps the edits of a viewer who may not write the layout in this tab, with no write", async () => {
     const { save, move, wait, x } = mount(at(0), false);
-    await move(4);
+    move(4);
     await wait();
     expect(save).not.toHaveBeenCalled();
     expect(x()).toBe(4);
@@ -44,9 +44,9 @@ describe("useSyncedLayout", () => {
 
   it("ignores the echo of its own save and a reload with the same layout, but adopts another tab's layout", async () => {
     const { hook, move, wait, x } = mount(at(0));
-    await move(2);
+    move(2);
     await wait();
-    await move(3);
+    move(3);
     // The echo of the save of x = 2 arrives during the next drag.
     hook.rerender({ server: at(2) });
     expect(x()).toBe(3);
@@ -60,11 +60,11 @@ describe("useSyncedLayout", () => {
 
   it("never snaps a drag back to an older server layout while an edit or a save is under way", async () => {
     const { hook, move, wait, x } = mount(at(0));
-    await move(2);
+    move(2);
     await wait();
-    await move(3);
+    move(3);
     await wait();
-    await move(4);
+    move(4);
     // A reload that raced the saves, and the echoes of the two earlier saves, all land mid-drag.
     for (const stale of [0, 2, 3]) {
       hook.rerender({ server: at(stale) });
@@ -82,7 +82,7 @@ describe("useSyncedLayout", () => {
   it("goes back to the server layout after a failed save, and follows the server again", async () => {
     const { hook, save, move, wait, x } = mount(at(0));
     save.mockRejectedValueOnce(new Error("offline"));
-    await move(2);
+    move(2);
     await wait();
     expect(x()).toBe(0);
     hook.rerender({ server: at(9) });
@@ -91,7 +91,7 @@ describe("useSyncedLayout", () => {
 
   it("follows the server again when the echo of its save never comes", async () => {
     const { hook, move, wait, x } = mount(at(0));
-    await move(2);
+    move(2);
     await wait();
     // Another tab saved after this one, so this tab sees that layout and never its own echo.
     hook.rerender({ server: at(7) });
@@ -106,7 +106,7 @@ describe("useSyncedLayout", () => {
     const { hook, save, move, wait, x } = mount(at(0));
     let answer = () => {};
     save.mockImplementationOnce(() => new Promise<void>((resolve) => (answer = resolve)));
-    await move(2);
+    move(2);
     await wait();
     hook.rerender({ server: at(2) });
     hook.rerender({ server: at(7) });
@@ -140,12 +140,12 @@ describe("useSyncedLayout", () => {
           }),
       );
 
-    await move(2);
+    move(2);
     await wait();
     expect(save).toHaveBeenCalledTimes(1);
 
     // Second edit's timer fires while the first save is still in flight; it must wait until the first finishes.
-    await move(5);
+    move(5);
     await wait();
     expect(save).toHaveBeenCalledTimes(1);
 
