@@ -136,35 +136,25 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
   requireValid(distinctAssignment(approvals));
   return leaves;
 }
+const list = (items: string[]) => items.sort().join(", ") || "none";
 function routes(p: PolicyMap["projection"], target: Target, now: number) {
   if (target.targetKind !== "card") return {};
   const id = target.targetId,
     access = p.access(id, now, "off"),
     daemon = p.daemon(id, now, "off"),
     doors = p.doors(id, now, "off");
-  const list = (entries: typeof access.allow) =>
-    entries
-      .map((e) => e.leafId + (e.needsPasskey ? " (MFA)" : ""))
-      .sort()
-      .join(", ") || "none";
+  const allow = (entries: typeof access.allow) =>
+    list(entries.map((e) => e.leafId + (e.needsPasskey ? " (MFA)" : "")));
   const site = daemon.activeSite ? p.siteLogins(id, now, "off") : null;
   return {
-    Access: access.bypass ? "public" : list(access.allow),
-    Machines:
-      [
-        ...(daemon.public ? ["public"] : []),
-        ...daemon.rows.map((r) => r.leafId + " " + r.level + (r.needsPasskey ? " (MFA)" : "")),
-      ]
-        .sort()
-        .join(", ") || "none",
-    Doors: doors.openToAll
-      ? "public"
-      : doors.people
-          .map((e) => e.leafId)
-          .sort()
-          .join(", ") || "none",
+    Access: access.bypass ? "public" : allow(access.allow),
+    Machines: list([
+      ...(daemon.public ? ["public"] : []),
+      ...daemon.rows.map((r) => r.leafId + " " + r.level + (r.needsPasskey ? " (MFA)" : "")),
+    ]),
+    Doors: doors.openToAll ? "public" : list(doors.people.map((e) => e.leafId)),
     ...(site
-      ? { "Site login": list(site.plain?.allow ?? []), "Site MFA": list(site.passkey?.allow ?? []) }
+      ? { "Site login": allow(site.plain?.allow ?? []), "Site MFA": allow(site.passkey?.allow ?? []) }
       : {}),
   };
 }
@@ -186,20 +176,9 @@ function effects(
     );
     for (const id of people) {
       const paths = (grants: typeof prior) =>
-        grants
-          .filter((g) => g.leafId === id)
-          .map((g) => g.source.wireId + " (" + g.level + ")")
-          .sort()
-          .join(", ") || "none";
-      result.push(
-        key +
-          " · " +
-          (id === EVERYONE_MEMBER_ID ? "Public" : id) +
-          " · access paths " +
-          paths(prior) +
-          " → " +
-          paths(next),
-      );
+        list(grants.filter((g) => g.leafId === id).map((g) => g.source.wireId + " (" + g.level + ")"));
+      const person = id === EVERYONE_MEMBER_ID ? "Public" : id;
+      result.push(`${key} · ${person} · access paths ${paths(prior)} → ${paths(next)}`);
     }
     const a = routes(before.projection, target, now),
       b = routes(after.projection, target, now);
@@ -260,14 +239,7 @@ export function prepare(
       const was = prior.providers.includes(pin);
       if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
         labels.push(
-          (was ? "Remove " : "Trust ") +
-            pin.id +
-            " · " +
-            pin.issuer +
-            " · " +
-            pin.predicate +
-            " · " +
-            pin.subject,
+          [(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "),
         );
     }
     for (const w of before.input.wires)
@@ -362,19 +334,12 @@ export function prepare(
   return { operation, after };
 }
 function describe(w: PolicyWire) {
-  return (
-    w.level +
-    " on " +
-    targetKey(w) +
-    " for " +
-    w.who +
-    " · " +
-    (w.ops?.join(", ") ?? "all operations") +
-    " · " +
-    (w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString()) +
-    " · " +
-    (normalizeWireRequirements(w)
-      .map((row: WireRequirement) => canonicalJson(row))
-      .join(" + ") || "no extra requirements")
-  );
+  return [
+    `${w.level} on ${targetKey(w)} for ${w.who}`,
+    w.ops?.join(", ") ?? "all operations",
+    w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString(),
+    normalizeWireRequirements(w)
+      .map((row) => canonicalJson(row))
+      .join(" + ") || "no extra requirements",
+  ].join(" · ");
 }

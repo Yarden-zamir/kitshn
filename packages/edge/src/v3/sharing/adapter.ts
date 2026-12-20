@@ -282,37 +282,34 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     await checkKeys(proposal);
     authenticate();
     const prior = record(s, proposal.requestId, owner(s, h, member));
-    if (
-      prior?.proposal &&
-      prior.expires > s.now() &&
-      (prior.session === session || !live(s, prior.session!, member))
-    ) {
-      const { frozen } = stored(prior);
-      return plan(s, h, { proposal, session, frozen }).review;
-    }
-    return plan(s, h, { proposal, session }).review;
+    const ticket: Ticket = { proposal, session };
+    if (prior?.proposal && prior.expires > s.now() && resumable(prior, session))
+      ticket.frozen = stored(prior).frozen;
+    return plan(s, h, ticket).review;
+  }
+  function resumable(row: RecordRow, session: string) {
+    return row.session && (row.session === session || !live(s, row.session, member));
   }
   function status(id: unknown): Result {
     const session = authenticate();
     requireValid(uuid(id));
-    const subject = owner(s, h, member);
-    const row = record(s, id, subject);
-    if (!row || row.expires <= s.now()) return stale;
-    if (!row.proposal)
-      return row.binding.startsWith(receiptPrefix(s, subject, session)) ? { state: "committed" } : stale;
-    if (row.session !== session) {
-      if (!row.session || live(s, row.session, member)) return stale;
-      const prior = pendingStatus(row);
-      return prior.state === "pending" ? { ...prior, resume: true } : prior;
-    }
-    return pendingStatus(row);
+    return receipt(record(s, id, owner(s, h, member)), session);
   }
-  function pendingStatus(row: RecordRow): Result {
-    const parent = row.parent!;
+  function receipt(row: RecordRow | undefined, session: string, binding?: string): Result {
+    if (!row || row.expires <= s.now()) return stale;
+    if (!row.proposal) {
+      const prefix = receiptPrefix(s, row.owner, session);
+      const matches =
+        binding === undefined ? row.binding.startsWith(prefix) : row.binding === prefix + binding;
+      return matches ? { state: "committed" } : stale;
+    }
+    const parent = row.parent;
+    if (!parent || (binding !== undefined && row.binding !== binding) || !resumable(row, session))
+      return stale;
     const active = s.sql
       .exec("SELECT 1 FROM request_parents WHERE id=? AND closed IS NULL AND expires_at>?", parent, s.now())
       .toArray().length;
-    return active ? { state: "pending", parent } : stale;
+    return active ? { state: "pending", parent, ...(row.session !== session && { resume: true }) } : stale;
   }
   function commit(input: unknown): Result {
     const session = authenticate();
@@ -325,13 +322,8 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       const binding = fingerprint(subject, input);
       const prior = record(s, proposal.requestId, subject);
       if (prior) {
-        if (prior.expires <= s.now()) return stale;
-        if (!prior.proposal)
-          return prior.binding === receiptPrefix(s, subject, session) + binding
-            ? { state: "committed" }
-            : stale;
-        if (prior.binding !== binding || pendingStatus(prior).state !== "pending") return stale;
-        if (prior.session !== session && live(s, prior.session!, member)) return stale;
+        const existing = receipt(prior, session, binding);
+        if (existing.state !== "pending") return existing;
         ticket.frozen = stored(prior).frozen;
       }
       let fresh;
