@@ -42,7 +42,7 @@ The [migration](../../packages/edge/src/v3/db/schema.ts) records compatible addi
 
 The daemon advertises support on `policy-applied` and includes its applied revision in `policy-refresh`. The Worker checks two metadata rows and replies with `policy-lease` for an unchanged policy. The daemon moves the deadline and renews nftables port rules without replacing tables or acknowledging again. It accepts up to five seconds of clock skew and caps local authority at 120 seconds. A missing or stale revision, an older daemon, a pending capability or revocation, a gateway binding, or a Wire or client deadline within the proposed lease requires a full policy.
 
-A lease that relies on passkey or path evidence also needs a fresh provider observation covering the whole extension. A stored digest lets the Worker recognize unchanged rules after hibernation. Only a live observation can authorize access. A changed result triggers a full push. A login requesting an Access check always takes the full path.
+A lease that relies on passkey or path evidence also needs a fresh provider observation covering the lease. Concurrent renewals within five seconds share one observation and cap the lease to its expiry; staggered machines refresh the observation without rebuilding policy SQL. If an earlier observation clips a full push below the keepalive margin, the Worker tops up the observation and follows up with a fresh lease. A stored digest lets the Worker recognize unchanged rules after hibernation. Only a live observation can authorize access. A changed result triggers a full push. A login requesting an Access check always takes the full path.
 
 ### Measure a busy installation
 

@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   REQUEST_HEADER,
   EVERYONE_MEMBER_ID,
+  KEEPALIVE_MS,
   KITSHN_ROOM_ID,
   LEASE_MS,
   PLACE_EDGE_ID,
@@ -148,10 +149,10 @@ class Installation extends TestKitshnV3 {
     };
   }
 }
-function socketFixture() {
+function socketFixture(placeId = "m0") {
   let attachment = {
     phase: "v3",
-    placeId: "m0",
+    placeId,
     protocol: "4.6.0",
     plugins: [],
     challenge: "",
@@ -349,6 +350,397 @@ it.each([-4000, 4000])(
     });
   },
 );
+
+it("tops up clipped Access evidence on mid-cycle pushes without lapsing or looping on short Wires", async () => {
+  for (const scenario of [
+    { change: "graph" as const, pushAfter: 45_000, skew: 4_000 },
+    { change: "graph" as const, pushAfter: 25_000, skew: 4_000 },
+    { change: "same-graph" as const, pushAfter: 45_000, skew: 1_500 },
+  ]) {
+    await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+      const sql = state.storage.sql;
+      const base = Math.floor(Date.now() / 1000) * 1000;
+      const tick0 = base + ((((10 - 30 - scenario.skew) % 1000) + 1000) % 1000);
+      let now = tick0 + scenario.skew;
+      const wall = () => now - scenario.skew;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const domain = "local.example.com";
+      store.putMember(sql, {
+        id: "owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: owner.externalId,
+        body: {},
+      });
+      store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+      store.putCard(
+        sql,
+        card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+      );
+      store.putWire(
+        sql,
+        wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+      );
+      store.putCfObject(sql, {
+        kind: "access_app",
+        key: "local:" + domain,
+        desired: { domain, policyKeys: ["local:people-passkey"] },
+        applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+        error: null,
+        retryAt: null,
+      });
+      const updated_at = new Date(now - 5000).toISOString();
+      const apps = [
+        {
+          type: "self_hosted",
+          id: "host",
+          name: "kitshn " + domain,
+          domain,
+          aud: "aud",
+          updated_at,
+          policies: [
+            {
+              id: "policy",
+              name: "kitshn local people-passkey",
+              updated_at,
+              decision: "allow",
+              mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+            },
+          ],
+        },
+      ];
+      let reads = 0;
+      const { socket, sent } = socketFixture("m0");
+      const tasks: Promise<unknown>[] = [];
+      const ctx = {
+        storage: { sql },
+        getWebSockets: () => [socket],
+        waitUntil: (work: Promise<unknown>) => tasks.push(work),
+      } as unknown as DurableObjectState;
+      const worker = new ConnectBridge(
+        ctx,
+        {
+          hosts: ["kit.example.com"],
+          release: "test",
+          teamDomain: "example.com",
+          listAccessApps: async () => {
+            reads++;
+            return apps;
+          },
+        },
+        () => {},
+      );
+      const drain = async () => {
+        while (tasks.length) await Promise.all(tasks.splice(0));
+      };
+      let lapsed = 0;
+      let finished = false;
+      const started = now;
+      const policy = new MachinePolicy(
+        {
+          grants: { validUntil: 0, authority: () => false, policyTime: () => now, replace: () => [] },
+          reach: { authority: () => false, replace: () => {} },
+          access: { replace: () => {} },
+          close: (ids, expired) => {
+            if (ids === null && expired && !finished) lapsed++;
+          },
+          sync: async () => {},
+          log: () => {},
+        },
+        wall,
+        () => now - started,
+      );
+      let refreshAt = wall() + POLICY_REFRESH_MS;
+      let leaseSentAt: number | null = null;
+      let pushed = false;
+      const toWorker = async (message: object) => {
+        now += 30;
+        await worker.message(socket, JSON.stringify(message), () => loadGraph(sql));
+        await drain();
+      };
+      const deliver = async () => {
+        if (!sent.length) return;
+        now += 30;
+        for (const raw of sent.splice(0)) {
+          const message = decodeWorkerMessage(raw);
+          policy.fresh();
+          if (message.type === "policy-lease") {
+            if (policy.extend(message.revision, message.expiresAt))
+              refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+          } else if (message.type === "grants" && message.policy && message.places) {
+            refreshAt = Math.min(wall() + POLICY_REFRESH_MS, message.policy.expiresAt - KEEPALIVE_MS);
+            const applied = await policy.apply(message.policy, {
+              tables: message.tables,
+              places: message.places,
+              peers: message.policy.peers,
+              revoked: message.policy.revoked,
+            });
+            if (applied) {
+              const back = now;
+              await toWorker({
+                type: "policy-applied",
+                revision: message.policy.revision,
+                supportsLeaseExtend: true,
+              });
+              now = back;
+            }
+          }
+        }
+      };
+      try {
+        await toWorker({ type: "policy-refresh" });
+        await deliver();
+        for (let k = 1; k <= 12; k++) {
+          const at = tick0 + k * KEEPALIVE_MS;
+          const pushAt = leaseSentAt === null ? null : leaseSentAt + scenario.pushAfter;
+          if (!pushed && pushAt !== null && pushAt < at) {
+            pushed = true;
+            now = pushAt + scenario.skew;
+            if (scenario.change === "graph") store.putCard(sql, card("unrelated"));
+            await worker.pushGrants(loadGraph(sql), now);
+            await drain();
+            await deliver();
+            await drain();
+            await deliver();
+          }
+          now = at + scenario.skew;
+          if (wall() >= refreshAt) {
+            refreshAt = wall() + POLICY_REFRESH_MS;
+            const revision = policy.appliedRevision();
+            if (leaseSentAt === null) leaseSentAt = at;
+            await toWorker({ type: "policy-refresh", ...(revision === undefined ? {} : { revision }) });
+            await deliver();
+            await drain();
+            await deliver();
+          } else {
+            policy.fresh();
+          }
+        }
+        expect(lapsed).toBe(0);
+        // A short Wire expiry alongside fresh Access evidence must not trigger a top-up loop.
+        const readsBeforeShortWire = reads;
+        store.putWire(
+          sql,
+          wire("short", { targetKind: "card", targetId: "local", level: "use", endsAt: now + 45_000 }),
+        );
+        await worker.pushGrants(loadGraph(sql), now);
+        await drain();
+        expect(reads - readsBeforeShortWire).toBeLessThanOrEqual(1);
+      } finally {
+        finished = true;
+        policy.clear();
+        clock.mockRestore();
+      }
+    });
+  }
+});
+
+it("renews multiple evidence machines with leases and shares one read for concurrent renewals", async () => {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body: {},
+    });
+    const updated_at = new Date(now - 5000).toISOString();
+    const apps: unknown[] = [];
+    for (const place of ["m0", "m1"]) {
+      const domain = `${place}.example.com`;
+      const appId = `local-${place}`;
+      store.putCard(sql, card(place, { capabilities: { place: { kind: "machine" } } }));
+      store.putCard(
+        sql,
+        card(appId, { placeId: place, capabilities: { workload: { driver: "local-port" } } }),
+      );
+      store.putWire(
+        sql,
+        wire(`passkey-${place}`, { targetKind: "card", targetId: appId, needsPasskey: true, level: "use" }),
+      );
+      store.putCfObject(sql, {
+        kind: "access_app",
+        key: `${appId}:${domain}`,
+        desired: { domain, policyKeys: [`${appId}:people-passkey`] },
+        applied: {
+          id: `host-${place}`,
+          aud: `aud-${place}`,
+          revoke: false,
+          body: { domain, policies: [{ id: `pol-${place}` }] },
+        },
+        error: null,
+        retryAt: null,
+      });
+      apps.push({
+        type: "self_hosted",
+        id: `host-${place}`,
+        name: "kitshn " + domain,
+        domain,
+        aud: `aud-${place}`,
+        updated_at,
+        policies: [
+          {
+            id: `pol-${place}`,
+            name: `kitshn ${appId} people-passkey`,
+            updated_at,
+            decision: "allow",
+            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+          },
+        ],
+      });
+    }
+    const m0 = socketFixture("m0");
+    const m1 = socketFixture("m1");
+    const tasks: Promise<unknown>[] = [];
+    let reads = 0;
+    const ctx = {
+      storage: { sql },
+      getWebSockets: (tag?: string) =>
+        tag === placeTag("m0") ? [m0.socket] : tag === placeTag("m1") ? [m1.socket] : [m0.socket, m1.socket],
+      waitUntil: (work: Promise<unknown>) => tasks.push(work),
+    } as unknown as DurableObjectState;
+    const worker = new ConnectBridge(
+      ctx,
+      {
+        hosts: ["kit.example.com"],
+        release: "test",
+        teamDomain: "example.com",
+        listAccessApps: async () => {
+          reads++;
+          return apps;
+        },
+      },
+      () => {},
+    );
+    const send = async (conn: typeof m0, data: object) => {
+      conn.sent.length = 0;
+      await worker.message(conn.socket, JSON.stringify(data), () => loadGraph(sql));
+      while (tasks.length) await Promise.all(tasks.splice(0));
+      return conn.sent.map((item) => decodeWorkerMessage(item));
+    };
+    try {
+      for (const conn of [m0, m1]) {
+        const [first] = await send(conn, { type: "policy-refresh" });
+        if (first?.type !== "grants" || !first.policy) throw new Error("Missing initial grants");
+        await send(conn, {
+          type: "policy-applied",
+          revision: first.policy.revision,
+          supportsLeaseExtend: true,
+        });
+      }
+      // Staggered by 20s: both machines must get policy-lease on every cycle.
+      for (let cycle = 0; cycle < 3; cycle++) {
+        now += 70_000;
+        const [r0] = await send(m0, { type: "policy-refresh", revision: m0.revision() });
+        expect(r0?.type).toBe("policy-lease");
+        now += 20_000;
+        const [r1] = await send(m1, { type: "policy-refresh", revision: m1.revision() });
+        expect(r1?.type).toBe("policy-lease");
+      }
+      // Within 5s of each other: second machine shares the fresh observation without a second provider read.
+      now += 70_000;
+      const readsBefore = reads;
+      const [c0] = await send(m0, { type: "policy-refresh", revision: m0.revision() });
+      now += 1_000;
+      const [c1] = await send(m1, { type: "policy-refresh", revision: m1.revision() });
+      expect(c0?.type).toBe("policy-lease");
+      expect(c1?.type).toBe("policy-lease");
+      expect(reads - readsBefore).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+it("recovers Access evidence when a graph change supersedes a cold provider read", async () => {
+  await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+    const sql = state.storage.sql;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const domain = "local.example.com";
+    store.putMember(sql, {
+      id: "owner",
+      kind: "leaf",
+      verifier: "person",
+      externalId: owner.externalId,
+      body: {},
+    });
+    store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+    store.putCard(
+      sql,
+      card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+    );
+    store.putWire(
+      sql,
+      wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+    );
+    store.putCfObject(sql, {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { domain, policyKeys: ["local:people-passkey"] },
+      applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+      error: null,
+      retryAt: null,
+    });
+    const updated_at = new Date(now - 5000).toISOString();
+    const apps = [
+      {
+        type: "self_hosted",
+        id: "host",
+        name: "kitshn " + domain,
+        domain,
+        aud: "aud",
+        updated_at,
+        policies: [
+          {
+            id: "policy",
+            name: "kitshn local people-passkey",
+            updated_at,
+            decision: "allow",
+            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+          },
+        ],
+      },
+    ];
+    let firstRead = Promise.withResolvers<unknown[]>();
+    let calls = 0;
+    const { socket, sent } = socketFixture("m0");
+    const tasks: Promise<unknown>[] = [];
+    const ctx = {
+      storage: { sql },
+      getWebSockets: () => [socket],
+      waitUntil: (work: Promise<unknown>) => tasks.push(work),
+    } as unknown as DurableObjectState;
+    const worker = new ConnectBridge(
+      ctx,
+      {
+        hosts: ["kit.example.com"],
+        release: "test",
+        teamDomain: "example.com",
+        listAccessApps: async () => {
+          calls++;
+          return calls === 1 ? firstRead.promise : apps;
+        },
+      },
+      () => {},
+    );
+    try {
+      // Cold push starts the first provider read; a graph change arrives before it settles.
+      await worker.pushGrants(loadGraph(sql), now);
+      store.putCard(sql, card("other"));
+      await worker.pushGrants(loadGraph(sql), now + 100);
+      firstRead.resolve(apps);
+      while (tasks.length) await Promise.all(tasks.splice(0));
+      const grants = sent.map((item) => decodeWorkerMessage(item)).filter((item) => item.type === "grants");
+      expect(grants.at(-1)?.policy?.cards[0]?.audiences[0]?.passkeyBefore).toBeDefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
 
 async function measure(state: DurableObjectState, n: number) {
   const original = state.storage;

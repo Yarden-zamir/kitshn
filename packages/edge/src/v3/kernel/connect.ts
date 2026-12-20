@@ -15,6 +15,7 @@ import {
   teardownProblem,
 } from "./workload-placement.ts";
 import {
+  KEEPALIVE_MS,
   LEASE_MS,
   machinePolicy,
   permissionChanges,
@@ -1603,29 +1604,37 @@ export class ConnectBridge {
     )
       return false;
     if (a.observeAccess) this.machineAccess?.refresh(now);
+    let leaseEnd = expiresAt;
     if (a.accessEvidence) {
       // Never renew a path or passkey interval from a saved digest. A fresh observation
-      // must cover this entire lease. A new login still requests a new full snapshot.
+      // must cover this lease, while concurrent renewals within five seconds share one read.
       const access = this.machineAccess;
       if (!access) return false;
+      const freshFloor = expiresAt - 5_000;
+      if (!access.pending && access.expiresAt < freshFloor) access.refresh(now, true);
       if (access.pending && (await access.pending)) return true; // Changed evidence pushes a new policy.
+      if (!access.pending && access.expiresAt < freshFloor) {
+        access.refresh(now, true);
+        if (access.pending && (await access.pending)) return true;
+      }
       const current = attachmentOf(socket);
       if (!current || current.revision !== revision || this.socketOf(a.placeId)?.socket !== socket)
         return true;
+      leaseEnd = Math.min(expiresAt, access.expiresAt);
       if (
         !current.expiresAt ||
         current.expiresAt <= Date.now() ||
-        current.expiresAt >= expiresAt ||
+        current.expiresAt >= leaseEnd ||
+        leaseEnd < freshFloor ||
         access.evidence !== a.accessEvidence ||
-        access.expiresAt < expiresAt ||
         current.policyEpoch !== policyEpoch(this.ctx.storage.sql) ||
         current.policyConfig !== this.policyConfig()
       )
         return false;
       a = current;
     }
-    socket.serializeAttachment({ ...a, expiresAt });
-    send(socket, { type: "policy-lease", revision, expiresAt });
+    socket.serializeAttachment({ ...a, expiresAt: leaseEnd });
+    send(socket, { type: "policy-lease", revision, expiresAt: leaseEnd });
     return true;
   }
 
@@ -1750,7 +1759,12 @@ export class ConnectBridge {
     );
     const access = this.machineAccess;
     const accessEvidence = requiresObservation ? access?.evidence : null;
-    const awaitingEvidence = access?.pending && !access.current(now);
+    // The daemon asks again one keepalive before the deadline, on 30 s ticks. Top up a
+    // snapshot whose Access observation clipped it below the safe margin, without
+    // re-triggering on Wire or client-grant deadlines (which machinePolicy applies after).
+    const clipped = requiresObservation && deadline < now + LEASE_MS - KEEPALIVE_MS / 2;
+    if (clipped && access && !access.pending) access.refresh(now, true);
+    const awaitingEvidence = access?.pending && (clipped || !access.current(now));
     if (
       graph !== loadGraph(sql) ||
       dispatch.length ||
@@ -1782,7 +1796,12 @@ export class ConnectBridge {
     if (access?.pending && awaitingEvidence)
       this.ctx.waitUntil(
         access.pending.then((changed) => {
-          if (!changed && access.evidence && attachmentOf(socket)?.revision === revision)
+          if (
+            !changed &&
+            access.evidence &&
+            attachmentOf(socket)?.revision === revision &&
+            this.socketOf(placeId)?.socket === socket
+          )
             return this.pushTo(socket, loadGraph(this.ctx.storage.sql), Date.now());
         }),
       );

@@ -321,9 +321,9 @@ export class MachineAccess {
   }
 
   /** A lease renewal still polls for newly scoped audiences, without rebuilding policy. */
-  refresh(now: number) {
+  refresh(now: number, force = false) {
     const age = now - this.checkedAt;
-    if (!this.pending && (age < 0 || age >= LEASE_MS / 2)) {
+    if (!this.pending && (force || age < 0 || age >= LEASE_MS / 2)) {
       this.checkedAt = now;
       let timer: ReturnType<typeof setTimeout>;
       const timeout = new Promise<readonly unknown[]>((resolve) => {
@@ -351,8 +351,9 @@ export class MachineAccess {
             putMeta(this.sql, PATH_AUDIENCES, JSON.stringify([...scoped]));
             this.pathAudiences = scoped;
             this.paths.clear();
+            this.observed = undefined;
           }
-          if (this.checkedAt !== now) return discovered;
+          if (this.checkedAt !== now) return true;
           this.previous ??= getMeta(this.sql, OBSERVATION) ?? "";
           const changed = digest !== this.previous;
           if (changed) putMeta(this.sql, OBSERVATION, digest);
