@@ -1,3 +1,4 @@
+import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 // One fresh application listing supplies the passkey intervals and tunnel path policies.
 import { Schema } from "effect";
 import { CONTENT_MFA_MS, LEASE_MS } from "@kitshn/core";
@@ -108,13 +109,16 @@ function passkeyEvidence(apps: readonly unknown[], now: number) {
     const app = parsed.value;
     const { policies } = app;
     const shared = policies.length > 1;
+    const site =
+      app.domain.endsWith(LOGIN_PASSKEY_PATH) &&
+      !app.domain.slice(0, -LOGIN_PASSKEY_PATH.length).includes("/");
     if (
       !app.id ||
       !app.aud ||
       duplicates.has("id" + app.id) ||
       duplicates.has("aud" + app.aud) ||
       !app.domain ||
-      app.domain.includes("/") ||
+      (app.domain.includes("/") && (!site || shared)) ||
       app.name !== ACCESS_NAME_PREFIX + app.domain ||
       !policies.length ||
       policies.length > 3 ||
@@ -159,7 +163,11 @@ function passkeyEvidence(apps: readonly unknown[], now: number) {
           boundedSession(app.session_duration) &&
           boundedMfa(policies[roles.indexOf("people-passkey")]!.mfa_config),
         after: Math.floor(Math.max(...updates) / 1000),
-        policies: policies.map(({ id, name }, index) => ({ id, name, role: roles[index]! })),
+        policies: policies.map(({ id, name }, index) => ({
+          id,
+          name,
+          role: (site ? "login-passkey-" : "") + roles[index]!,
+        })),
         emails: shared ? eligible.sort() : null,
       });
   }

@@ -179,6 +179,7 @@ describe("parseExtraZones and zoneIdForHost", () => {
 });
 
 describe("ConnectBridge requests", () => {
+  const sql = { exec: () => ({ toArray: () => [] }) };
   it("waits for durability and acknowledges a replay without repeating completion or replacing the release", async () => {
     let job: store.Job = {
       id: "deploy-1",
@@ -197,7 +198,7 @@ describe("ConnectBridge requests", () => {
     });
     try {
       const durable = Promise.withResolvers<void>();
-      const ctx = { storage: { sql: {}, sync: () => durable.promise } } as unknown as DurableObjectState;
+      const ctx = { storage: { sql, sync: () => durable.promise } } as unknown as DurableObjectState;
       const publish = vi.fn(),
         complete = vi.fn(),
         send = vi.fn();
@@ -289,7 +290,7 @@ describe("ConnectBridge requests", () => {
           throw new Error("Can't call WebSocket send() after close().");
         },
       };
-      const ctx = { getWebSockets: () => [socket] } as unknown as DurableObjectState;
+      const ctx = { storage: { sql }, getWebSockets: () => [socket] } as unknown as DurableObjectState;
       const bridge = new ConnectBridge(ctx, { hosts: [] } as unknown as ConnectConfig, () => {});
       await expect(bridge.stopJob(id("vps"), "job-1" as JobId)).rejects.toThrow("not connected");
       expect(vi.getTimerCount()).toBe(0);

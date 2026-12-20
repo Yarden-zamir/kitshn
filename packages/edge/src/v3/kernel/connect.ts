@@ -1,3 +1,4 @@
+import { currentProjection, machineProjectionMode, type Projection } from "./external-projection.ts";
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
 // 2. A daemon of this major protocol (`V3_PROTOCOL`) gets `accepted`, then `grants`, `access` and `reach` on accept
@@ -98,7 +99,7 @@ import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
-import { sha256Hex } from "./asks.ts";
+import { RequirementSchema, sha256Hex } from "./asks.ts";
 import {
   HostAccessInput,
   addedHostAccess,
@@ -592,7 +593,7 @@ export class ConnectBridge {
     { revision: number; dispatch: CapabilityDispatch; revoked: readonly JobId[] }
   >();
   private readonly calls = new Map<string, PendingCall>();
-  private readonly machineAccess: MachineAccess | undefined;
+  readonly machineAccess: MachineAccess | undefined;
   private accessGraph: Graph | undefined;
 
   constructor(
@@ -630,7 +631,8 @@ export class ConnectBridge {
       this.machineAccess = new MachineAccess(this.ctx.storage.sql, config.listAccessApps, (read) => {
         this.ctx.waitUntil(
           read.then((changed) => {
-            if (changed) return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
+            if (changed && this.ctx.getWebSockets(DAEMON_TAG).length)
+              return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
           }),
         );
       });
@@ -706,7 +708,7 @@ export class ConnectBridge {
       const attachment = attachmentOf(socket);
       if (socket.readyState !== WebSocket.OPEN || attachment === null || attachment.phase === "challenged")
         continue;
-      return attachment.phase === "v3"
+      return attachment.phase === "v3" && !this.withheld(attachment)
         ? {
             protocol: "v3",
             connection: evidence(attachment),
@@ -730,7 +732,7 @@ export class ConnectBridge {
     const reports: PluginReport[] = [];
     for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
       const attachment = attachmentOf(socket);
-      if (attachment?.phase === "v3") reports.push(...attachment.plugins);
+      if (attachment?.phase === "v3" && !this.withheld(attachment)) reports.push(...attachment.plugins);
     }
     return reports;
   }
@@ -838,12 +840,13 @@ export class ConnectBridge {
     this.cameOnline(attachment.placeId);
     this.publishConnection(accepted);
     const handshake = { type: "accepted", fingerprint: before.fingerprint, protocol: V3_PROTOCOL } as const;
-    if (accepted.phase !== "v3") return send(socket, handshake);
+    if (accepted.phase !== "v3" || this.withheld(accepted)) return send(socket, handshake);
     const sshCaPublicKey = await this.sessions.sshCaPublicKey().catch((caError: unknown) => {
       console.error("v3 SSH CA not read; exec.ssh stays off for this connection", caError);
       return null;
     });
     if (socket.readyState !== WebSocket.OPEN) return;
+    if (this.withheld(accepted)) return send(socket, handshake);
     const current = graph();
     const place = current.cards.get(attachment.placeId);
     const zone = this.config.zone ?? "";
@@ -856,6 +859,7 @@ export class ConnectBridge {
     await this.pushTo(socket, current, Date.now());
     // The daemon can go during the push. `message` never throws, so a closed socket ends the answer here.
     if (socket.readyState !== WebSocket.OPEN) return;
+    if (this.withheld(accepted)) return;
     try {
       for (const state of this.statesOf(attachment.placeId)) send(socket, { type: "state", ...state });
     } catch (sendError) {
@@ -906,7 +910,16 @@ export class ConnectBridge {
       });
   }
 
+  private withheld(attachment: Attachment) {
+    return machineProjectionMode(this.ctx.storage.sql, attachment.protocol ?? "", Date.now()) === "withhold";
+  }
+
   private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
+    if (
+      this.withheld(attachment) &&
+      !["status", "ping", "jobResult", "jobProgress", "result", "job-report"].includes(message.type)
+    )
+      return;
     switch (message.type) {
       case "answer":
         return refuse(socket, "A second answer.");
@@ -1078,7 +1091,7 @@ export class ConnectBridge {
         // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
         if (this.machineAccess && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
           if (message.checkAccess) this.machineAccess.recheck(now);
-          this.policyCards(graph(), attachment.placeId, now);
+          this.policyCards(graph(), attachment.placeId, now, currentProjection(this.ctx.storage.sql));
           if (this.machineAccess.pending) {
             if (await this.machineAccess.pending) return; // The observation publishes grants to all machines.
             return this.pushTo(socket, loadGraph(this.ctx.storage.sql), Date.now());
@@ -1129,6 +1142,8 @@ export class ConnectBridge {
       result = { ok: false, error: "kitshn could not check the Pass." };
     }
     if (socket.readyState !== WebSocket.OPEN) return;
+    const attached = attachmentOf(socket);
+    if (!attached || this.withheld(attached)) return;
     if (result.ok && speaksPolicy(attachmentOf(socket)?.protocol ?? "")) {
       // Include the new gate before the daemon starts the Session. A timed Wire can end while offline.
       const current = attachmentOf(socket)!;
@@ -1446,10 +1461,11 @@ export class ConnectBridge {
   private async pushTo(socket: WebSocket, graph: Graph, now: number) {
     const attachment = attachmentOf(socket);
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
+    if (this.withheld(attachment)) return;
     const { placeId } = attachment;
     if (speaksPolicy(attachment.protocol ?? "")) {
-      this.sendPolicy(socket, attachment, graph, now);
-      return this.pushEvents(socket, graph, now, attachment);
+      const projection = this.sendPolicy(socket, attachment, graph, now);
+      return this.pushEvents(socket, graph, now, attachment, projection);
     }
     // Upgrade path for a daemon that still reads the three separate projections.
     // A place card that went away leaves an empty table, so the daemon closes every card of it.
@@ -1495,19 +1511,24 @@ export class ConnectBridge {
     return this.pushEvents(socket, graph, now, attachment);
   }
 
-  private policyCards(graph: Graph, placeId: CardId, now: number) {
+  private policyCards(graph: Graph, placeId: CardId, now: number, projection?: Projection) {
     if (!this.config.teamDomain) return [];
-    if (this.accessGraph !== graph) {
+    if (this.accessGraph !== (projection?.facts ?? graph)) {
       this.machineAccess?.graphChanged();
-      this.accessGraph = graph;
+      this.accessGraph = projection?.facts ?? graph;
     }
-    return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.machineAccess);
+    return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.machineAccess, projection);
   }
 
   /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
   private sendPolicy(socket: WebSocket, attachment: Attachment, graph: Graph, now: number) {
     const sql = this.ctx.storage.sql;
     const { placeId } = attachment;
+    const delivery = machineProjectionMode(sql, attachment.protocol ?? "", now);
+    if (delivery === "withhold") return;
+    const projection = delivery === "identity" ? currentProjection(sql, true) : undefined;
+    const sessionGraph = graph;
+    if (projection) graph = projection.facts;
     const block = 1_000_000;
     let revision = (attachment.revision ?? 0) + 1;
     if (attachment.revision === undefined || revision % block === 0) {
@@ -1519,7 +1540,7 @@ export class ConnectBridge {
     const mode = pauseModeOf(sql);
     const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
     const teamDomain = this.config.teamDomain || null;
-    const cards = this.policyCards(graph, placeId, now).map((card) =>
+    const cards = this.policyCards(graph, placeId, now, projection).map((card) =>
       mode === "lockdown" ? { cardId: card.cardId, audiences: card.audiences } : card,
     );
     const tunnels = new Map(daemonTunnels(sql, graph).map((t) => [t.cardId, t.hostname]));
@@ -1556,13 +1577,15 @@ export class ConnectBridge {
     const placeCard = graph.cards.get(placeId);
     // Protocol 4.5: the desired loopback mesh of the machine; its local KITSHN_MESH_PORT=off still wins.
     const mesh = containment && placeCard !== undefined ? { mesh: placeMesh(placeCard) } : {};
-    const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
+    const view = (at: number): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null, ...mesh };
-      const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at);
+      const clients = mode === "lockdown" ? null : clientGrants(sql, graph, placeId, at, projection);
       const tables = withMeshProxies(
         graph,
         placeId,
-        [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
+        [
+          ...(projection?.tables(placeId, at, mode) ?? placeGrantTable(graph, placeId, at, mode)).values(),
+        ].map((table) => ({
           ...table,
           ...(table.capabilities?.some((key) => externalPluginOf(key) !== null)
             ? { clientGrants: { paused: mode !== "off", grants: clients?.get(table.cardId) ?? [] } }
@@ -1587,16 +1610,24 @@ export class ConnectBridge {
         adminHost,
         mode,
         containment,
+        projection,
       );
       return {
         tables,
         places: placeClients(graph, tables),
-        peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules) : [],
-        revoked: mode === "lockdown" ? null : (revokedJobs(sql, graph, at).get(placeId) ?? []),
+        peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules, projection) : [],
+        revoked: mode === "lockdown" ? null : (revokedJobs(sql, sessionGraph, at).get(placeId) ?? []),
         ...mesh,
       };
-    });
-    const dispatch = captureCapabilitySync(sql, "daemon", placeId);
+    };
+    const { current, transitions, expiresAt } = projection
+      ? projection.schedule(now, deadline, view)
+      : machinePolicy(graph, now, deadline, view);
+    // A refresh with no pending capabilities only needs the projection snapshot.
+    const dispatch =
+      projection && !store.pendingCapabilitySync(sql).length
+        ? []
+        : captureCapabilitySync(sql, "daemon", placeId);
     this.pending.set(socket, { revision, dispatch, revoked: current.revoked ?? [] });
     socket.serializeAttachment({ ...attachment, revision, expiresAt });
     const { tables, places, peers, revoked } = current;
@@ -1605,24 +1636,59 @@ export class ConnectBridge {
       tables,
       places,
       hash: String(revision),
-      policy: { revision, issuedAt: now, expiresAt, teamDomain, cards, peers, revoked, ...mesh, transitions },
+      policy: {
+        ...(projection ? { identityProjection: true as const } : {}),
+        revision,
+        issuedAt: now,
+        expiresAt,
+        teamDomain,
+        cards,
+        peers,
+        revoked,
+        ...mesh,
+        transitions,
+      },
     });
+    return projection;
   }
 
-  private async pushEvents(socket: WebSocket, graph: Graph, now: number, attachment: Attachment) {
+  private async pushEvents(
+    socket: WebSocket,
+    graph: Graph,
+    now: number,
+    attachment: Attachment,
+    projection?: Projection,
+  ) {
     const { placeId } = attachment;
     const pauseMode = pauseModeOf(this.ctx.storage.sql);
     // Protocol 4.3. A daemon before it refuses a message that it cannot read, which would drop its link.
     if (this.events !== null && speaksEvents(attachment.protocol ?? "3.0.0")) {
-      const subscribed = this.events.subscribedEvents(graph, placeId);
+      const events = this.events;
+      const subscribed = events.subscribedEvents(projection?.facts ?? graph, placeId);
       // K-1504: a Pause halts every delivery, so a machine runs no offline trigger during one either.
-      const triggers = pauseMode === "off" ? this.events.offlineTriggers(graph, placeId, now) : [];
-      await this.pushOnce(socket, "eventsHash", { subscribed, triggers }, (hash) => ({
-        type: "events",
-        subscribed,
-        triggers,
-        hash,
-      }));
+      const compile = (index: Graph) => events.offlineTriggers(index, placeId, now);
+      // Offline triggers persist independently of the policy cursor, including across restarts.
+      const deadline = attachmentOf(socket)?.expiresAt ?? now;
+      const triggers =
+        pauseMode !== "off"
+          ? []
+          : projection
+            ? projection
+                .compileOffline(compile)
+                .map((trigger) => ({ ...trigger, until: Math.min(trigger.until ?? deadline, deadline) }))
+            : compile(graph);
+      await this.pushOnce(
+        socket,
+        "eventsHash",
+        { subscribed, triggers },
+        (hash) => ({
+          type: "events",
+          subscribed,
+          triggers,
+          hash,
+        }),
+        projection,
+      );
     }
   }
 
@@ -1632,13 +1698,28 @@ export class ConnectBridge {
     field: "grantsHash" | "accessHash" | "reachHash" | "eventsHash",
     content: unknown,
     message: (hash: string) => WorkerMessage,
+    projection?: Projection,
   ) {
+    const revision = attachmentOf(socket)?.revision;
     const hash = await sha256Hex(JSON.stringify(content));
     // Read again after the await: another push may have sent this content meanwhile.
     const current = attachmentOf(socket);
     if (current === null || current[field] === hash || socket.readyState !== WebSocket.OPEN) return;
+    const sql = this.ctx.storage.sql;
+    if (
+      machineProjectionMode(sql, current.protocol ?? "", Date.now()) !== (projection ? "identity" : "legacy")
+    )
+      return;
+    const frame = message(hash);
+    if (
+      projection &&
+      (current.revision !== revision ||
+        store.getMeta(sql, "graph_revision") !== projection.revision ||
+        (frame.type === "events" && frame.triggers.length && pauseModeOf(sql) !== "off"))
+    )
+      return;
     socket.serializeAttachment({ ...current, [field]: hash });
-    send(socket, message(hash));
+    send(socket, frame);
   }
 
   /** Capability 5: the stored plugin states of a place, then the shared ones, each with its revision. */
@@ -1702,7 +1783,8 @@ export class ConnectBridge {
     store.putPluginKv(sql, kind, key, bytes.buffer as ArrayBuffer);
     answer(null);
     for (const each of this.ctx.getWebSockets(tag)) {
-      if (attachmentOf(each)?.phase !== "v3" || each.readyState !== WebSocket.OPEN) continue;
+      const target = attachmentOf(each);
+      if (target?.phase !== "v3" || each.readyState !== WebSocket.OPEN || this.withheld(target)) continue;
       try {
         send(each, { type: "state", plugin: message.plugin, blob: message.blob ?? null, rev: next, scope });
       } catch (sendError) {
@@ -1720,7 +1802,8 @@ export class ConnectBridge {
   private socketOf(placeId: CardId): { socket: WebSocket; attachment: Attachment } | null {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
       const attachment = attachmentOf(socket);
-      if (attachment?.phase === "v3" && socket.readyState === WebSocket.OPEN) return { socket, attachment };
+      if (attachment?.phase === "v3" && socket.readyState === WebSocket.OPEN && !this.withheld(attachment))
+        return { socket, attachment };
     }
     return null;
   }
@@ -2094,6 +2177,27 @@ export class ConnectBridge {
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
     startTimeoutMs?: number,
   ): Promise<unknown> {
+    const sql = this.ctx.storage.sql;
+    const p = currentProjection(sql);
+    if (p) {
+      const job = store.getJob(sql, jobId);
+      const requirements = Schema.decodeUnknownOption(
+        Schema.Struct({ requirements: Schema.Array(RequirementSchema) }),
+      )(job?.progress);
+      if (
+        !job ||
+        job.placeId !== placeId ||
+        job.state !== "queued" ||
+        pauseModeOf(sql) !== "off" ||
+        Option.isNone(requirements) ||
+        !p.permits(
+          job.caller as MemberId,
+          requirements.value.requirements as readonly Requirement[],
+          Date.now(),
+        )
+      )
+        return Promise.reject(new PluginError("refused", "This Job has no current offline authority."));
+    }
     // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
     const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
     return this.request(
@@ -2182,6 +2286,31 @@ export class ConnectBridge {
 
   /** Sends a machine op to the connected daemon of `placeId` and waits for its JSON result. */
   call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {
+    if (message.op === "ports.open_door") {
+      const sql = this.ctx.storage.sql;
+      const projection = currentProjection(sql);
+      if (projection) {
+        const { cardId, caller } = message;
+        const leaf = projection.facts.members.get(caller.leafId);
+        const card = cardId && projection.facts.cards.get(cardId);
+        const mode = pauseModeOf(sql);
+        const doors = card && projection.doors(card.id, Date.now(), mode);
+        if (
+          !card ||
+          machinePlace(card) !== placeId ||
+          mode !== "off" ||
+          !doors ||
+          caller.verifier !== "person" ||
+          leaf?.kind !== "leaf" ||
+          leaf.verifier !== "person" ||
+          leaf.externalId !== caller.externalId ||
+          (!doors.openToAll && !doors.people.some((person) => person.leafId === leaf.id))
+        )
+          return Promise.reject(
+            new PluginError("refused", "This door requires a current unprotected use grant."),
+          );
+      }
+    }
     return this.request(placeId, (id) => ({ type: "op", id, ...message }), message.op);
   }
 
@@ -2266,6 +2395,7 @@ export function cardAccess(
   placeId: CardId,
   now: number,
   proofs?: MachineAccess,
+  projection = currentProjection(sql),
 ): CardAccess[] {
   const rows = sql
     .exec<{
@@ -2311,9 +2441,10 @@ export function cardAccess(
       const interval = proofs.interval(
         { cardId: card.id, domain: row.domain, id: row.id, aud, policies: row.policies, keys: row.keys },
         now,
+        !!projection,
       );
       if (!interval) return plain;
-      const access = compileAccess(graph, card.id, now);
+      const access = projection?.access(card.id, now, pauseModeOf(sql)) ?? compileAccess(graph, card.id, now);
       if (access.bypass || !access.allow.length) return plain;
       const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
       const passkeyBefore = interval.before;
@@ -2354,6 +2485,7 @@ function reachOf(
   now: number,
   tunnels: ReadonlyMap<CardId, string>,
   rules: ExposureRules & { readonly adminHost: string | null },
+  projection?: Projection,
 ): Peer[] {
   const leaf = findLeaf(graph, "place", placeId);
   if (leaf === null) return [];
@@ -2370,14 +2502,15 @@ function reachOf(
   const visibleMachines = new Set([placeId]);
   for (const card of graph.cards.values()) {
     if (hasCapability(card, "proxy")) {
-      const peer = rules.adminHost === null ? null : proxyPeer(graph, card, leaf, rules.adminHost, now);
+      const peer =
+        rules.adminHost === null ? null : proxyPeer(graph, card, leaf, rules.adminHost, now, projection);
       if (peer !== null) peers.push(peer);
       continue;
     }
     const machineId = machinePlace(card);
     if (machineId === null) continue;
-    const level = daemonGrants(graph, card.id, now)
-      .rows.filter((row) => row.leafId === leaf)
+    const level = (projection?.daemon(card.id, now, "off") ?? daemonGrants(graph, card.id, now)).rows
+      .filter((row) => row.leafId === leaf && (!projection || !row.needsPasskey))
       .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
     if (machineId === placeId) {
       // A card of this same machine: the mesh reaches its loopback port or socket directly (`local`), so it needs no
@@ -2427,20 +2560,20 @@ function reachOf(
  * address is `<admin host>/proxy/<cardId>`: a daemon that knows no path in an address refuses it (no hostname), so
  * it never sends the machine token to another route of the admin host.
  */
-function proxyPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: string, now: number): Peer | null {
+function proxyPeer(
+  graph: Graph,
+  card: Card,
+  leaf: MemberId,
+  adminHost: string,
+  now: number,
+  projection?: Projection,
+): Peer | null {
   if (proxyConfigOf(card) === null) return null;
-  const decision = evaluateRule(
-    graph,
-    {
-      caller: leaf,
-      passkey: false,
-      requirements: [{ ...cardTarget(card.id), level: "use", op: PROXY_CALL_OP }],
-    },
-    now,
-  );
-  if (decision.verdict !== "run") return null;
+  if (!callsProxy(graph, leaf, card.id, now, projection)) return null;
   const slug = proxySlug(card.id, card.name);
-  const held = daemonGrants(graph, card.id, now).rows.filter((row) => row.leafId === leaf);
+  const held = (projection?.daemon(card.id, now, "off") ?? daemonGrants(graph, card.id, now)).rows.filter(
+    (row) => row.leafId === leaf && (!projection || !row.needsPasskey),
+  );
   return {
     cardId: card.id,
     // A proxy runs on the edge, on no machine.
@@ -2453,13 +2586,19 @@ function proxyPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: string, 
 }
 
 /** Whether `caller` calls the proxy now with no Ask and no passkey, as a streamed proxy call needs. */
-const callsProxy = (graph: Graph, caller: MemberId, proxyId: CardId, now: number) =>
-  graph.members.get(caller)?.kind === "leaf" &&
-  evaluateRule(
-    graph,
-    { caller, passkey: false, requirements: [{ ...cardTarget(proxyId), level: "use", op: PROXY_CALL_OP }] },
-    now,
-  ).verdict === "run";
+const callsProxy = (graph: Graph, caller: MemberId, proxyId: CardId, now: number, projection?: Projection) =>
+  projection
+    ? projection.permits(caller, [{ ...cardTarget(proxyId), level: "use", op: PROXY_CALL_OP }], now)
+    : graph.members.get(caller)?.kind === "leaf" &&
+      evaluateRule(
+        graph,
+        {
+          caller,
+          passkey: false,
+          requirements: [{ ...cardTarget(proxyId), level: "use", op: PROXY_CALL_OP }],
+        },
+        now,
+      ).verdict === "run";
 
 /**
  * Signed card delegation (protocol 4.5): whether the Compose `card` on `placeId` calls the proxy `proxyId` through its
@@ -2475,23 +2614,26 @@ export function linkedProxyCalls(
   placeId: CardId,
   placeLeaf: MemberId | null,
   now: number,
+  projection?: Projection,
 ): boolean {
   if (machinePlace(card) !== placeId || previewOf(card) !== null) return false;
   const proxy = graph.cards.get(proxyId);
   if (proxy === undefined || !hasCapability(proxy, "proxy") || proxyConfigOf(proxy) === null) return false;
   const grantedBy = linksOf(card, "uses").find((link) => link.toCardId === proxyId)?.config["grantedBy"];
-  if (typeof grantedBy !== "string" || !callsProxy(graph, grantedBy as MemberId, proxyId, now)) return false;
-  const controlsMachine =
-    evaluateRule(
-      graph,
-      {
-        caller: grantedBy as MemberId,
-        passkey: true,
-        requirements: [{ ...cardTarget(placeId), level: "control", op: null }],
-      },
-      now,
-    ).verdict === "run";
-  return controlsMachine || (placeLeaf !== null && callsProxy(graph, placeLeaf, proxyId, now));
+  if (typeof grantedBy !== "string" || !callsProxy(graph, grantedBy as MemberId, proxyId, now, projection))
+    return false;
+  const controlsMachine = projection
+    ? projection.permits(grantedBy as MemberId, [{ ...cardTarget(placeId), level: "control", op: null }], now)
+    : evaluateRule(
+        graph,
+        {
+          caller: grantedBy as MemberId,
+          passkey: true,
+          requirements: [{ ...cardTarget(placeId), level: "control", op: null }],
+        },
+        now,
+      ).verdict === "run";
+  return controlsMachine || (placeLeaf !== null && callsProxy(graph, placeLeaf, proxyId, now, projection));
 }
 
 /**
@@ -2509,6 +2651,7 @@ export function withMeshProxies(
   adminHost: string | null,
   pauseMode: PauseMode,
   containment = false,
+  projection?: Projection,
 ): DaemonGrants[] {
   const leaf = findLeaf(graph, "place", placeId);
   return tables.map((table) => {
@@ -2531,7 +2674,7 @@ export function withMeshProxies(
       const meshProxies: MeshProxyTarget[] = off
         ? []
         : proxyIds
-            .filter((proxyId) => linkedProxyCalls(graph, card, proxyId, placeId, leaf, now))
+            .filter((proxyId) => linkedProxyCalls(graph, card, proxyId, placeId, leaf, now, projection))
             .map((proxyId) => {
               const proxy = graph.cards.get(proxyId)!;
               const link = linksOf(card, "uses").find((each) => each.toCardId === proxyId);
@@ -2549,12 +2692,15 @@ export function withMeshProxies(
       ? []
       : proxyIds.filter((proxyId) => {
           const proxy = graph.cards.get(proxyId)!;
-          if (proxyPeer(graph, proxy, leaf, adminHost, now) === null) return false;
+          if (proxyPeer(graph, proxy, leaf, adminHost, now, projection) === null) return false;
           // If `grantedBy` is recorded on the link, the Member who linked it must also still call the proxy.
           const grantedBy = linksOf(card, "uses").find((link) => link.toCardId === proxyId)?.config[
             "grantedBy"
           ];
-          return typeof grantedBy !== "string" || callsProxy(graph, grantedBy as MemberId, proxyId, now);
+          return (
+            typeof grantedBy !== "string" ||
+            callsProxy(graph, grantedBy as MemberId, proxyId, now, projection)
+          );
         });
     return { ...table, meshProxies };
   });

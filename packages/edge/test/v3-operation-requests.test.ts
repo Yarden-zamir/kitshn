@@ -9,7 +9,7 @@ import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts
 import { Sessions } from "../src/v3/identity/session.ts";
 import { NO_ASK_HINT, runOp, type Caller, type PluginRun, type OpOutcome } from "../src/v3/kernel/op.ts";
 import { operationKernel, type OperationRequest } from "../src/v3/kernel/operation-requests.ts";
-import { operationReferenceSchema } from "../src/v3/kernel/operation-references.ts";
+
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { requestAdapter } from "../src/v3/requests/adapter.ts";
 import type { V3Env } from "../src/v3/worker.ts";
@@ -23,8 +23,7 @@ const now = 1800000000000;
 async function setup(storage: DurableObjectStorage) {
   const { sql } = storage;
   migrateV3(storage, "activate-identity");
-  if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name='request_operation_refs'").toArray().length)
-    sql.exec(operationReferenceSchema);
+
   sql.exec("CREATE TABLE prompts(body TEXT)");
   for (const id of ["owner", "sam", "svc", "repo"])
     store.putMember(sql, {

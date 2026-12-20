@@ -3,12 +3,6 @@ import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { Caller } from "./op.ts";
 
-// reserve runs before Requests inserts the parent in the same transaction.
-export const operationReferenceSchema = `CREATE TABLE request_operation_refs (
-  parent TEXT PRIMARY KEY REFERENCES request_parents(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
-  projection TEXT NOT NULL CHECK(json_valid(projection))
-) STRICT`;
-
 const localNames = [
   "room.rename",
   "card.set_tags",

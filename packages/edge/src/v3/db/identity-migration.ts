@@ -6,6 +6,8 @@ import { REQUEST_SCHEMA } from "./request-schema.ts";
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
 
 export const PRIVATE_IDENTITY_TABLES = [
+  "sharing_receipts",
+  "request_operation_refs",
   "request_answers",
   "request_receipts",
   "request_rows",
@@ -20,12 +22,33 @@ export const PRIVATE_IDENTITY_TABLES = [
 
 export const IDENTITY_TABLES = ["wire_requirements", "trust_settings"] as const;
 
+// Private migration. Only the validated edit survives while waiting for answers.
+// A successful transaction replaces it with the exact binding and receipt.
+const sharingSchema = [
+  `CREATE TABLE sharing_receipts(
+ owner TEXT NOT NULL, request_id TEXT NOT NULL, binding TEXT NOT NULL,
+ parent TEXT UNIQUE, session TEXT, proposal TEXT, expires INTEGER NOT NULL,
+ PRIMARY KEY(owner,request_id),
+ CHECK((proposal IS NULL AND session IS NULL) OR
+ (proposal IS NOT NULL AND json_valid(proposal) AND session IS NOT NULL AND parent IS NOT NULL))
+ ) STRICT`,
+  "CREATE INDEX sharing_expiry ON sharing_receipts(expires)",
+] as const;
+
+// reserve runs before Requests inserts the parent in the same transaction.
+const operationReferenceSchema = `CREATE TABLE request_operation_refs (
+  parent TEXT PRIMARY KEY REFERENCES request_parents(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  projection TEXT NOT NULL CHECK(json_valid(projection))
+) STRICT`;
+
 // The marker lives on the Wire itself so SELECT * cannot silently lose its conditions.
 // Empty ops fail core's legacy graph validation and grant nothing even to a reader
 // that drops the marker. Only the joined policy reader gets the actual scope.
 export const identityMigration = [
   ...identitySchema,
   ...REQUEST_SCHEMA,
+  operationReferenceSchema,
+  ...sharingSchema,
   `CREATE TRIGGER request_command_retention AFTER UPDATE OF closed ON request_parents
     WHEN NEW.closed='consumed' AND json_extract(NEW.frozen,'$.origin.reference.kind')='command'
     BEGIN

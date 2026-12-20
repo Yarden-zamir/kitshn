@@ -1,3 +1,4 @@
+import { currentProjection } from "./external-projection.ts";
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import { machinePlace, placeIngress, type Card, type CardId, type Graph } from "@kitshn/core";
@@ -418,7 +419,7 @@ async function reconcileFreshPasskey(
 ): Promise<boolean> {
   const text = store.getMeta(sql, FRESH_PASSKEY_KEY);
   const { known, settled } = await syncFreshPasskey({
-    desired: freshPasskeyPolicy(graph, now),
+    desired: freshPasskeyPolicy(graph, now, currentProjection(sql)),
     known: text === null ? null : Option.getOrNull(decodeFreshPasskey(text)),
     client,
     now,
@@ -608,6 +609,7 @@ export async function reconcileCloudflare(input: {
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;
   const plan = planDesired({
+    projection: currentProjection(sql),
     graph,
     exposures,
     now,

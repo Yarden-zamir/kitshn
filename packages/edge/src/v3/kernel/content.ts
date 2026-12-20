@@ -1,3 +1,6 @@
+import { decodeJwt } from "jose";
+import { currentProjection } from "./external-projection.ts";
+import type { MachineAccess } from "./machine-access.ts";
 // Cutover: the R2 objects that answer a request on a host that is not the admin host. A `file` or `site` card owns its
 // own hostname. The v2 pages and files of `pages.<zone>` and `files.<zone>` keep their addresses (K-1003), so no
 // published link breaks at the cutover.
@@ -89,6 +92,7 @@ export const signedOutAt = (sql: SqlStorage) => Number(store.getMeta(sql, SIGNED
 /** Who asks for content: the person that the Worker verified from an Access token, or null for an anonymous visitor. */
 export interface ContentViewer {
   readonly login: ContentLogin | null;
+  readonly proofs?: MachineAccess | undefined;
   readonly now: number;
 }
 
@@ -97,10 +101,31 @@ export interface ContentViewer {
  * no Ask) while the Pause mode is off. A Wire that needs a passkey opens only to a login of the passkey app.
  */
 function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "public" | "private" | false {
-  const graph = loadGraph(sql);
+  const projection = currentProjection(sql);
+  const graph = projection?.facts ?? loadGraph(sql);
   const id = cardId as CardId;
   if (!graph.cards.has(id)) return false;
   const pauseMode = pauseModeOf(sql);
+  if (projection) {
+    const access = projection.access(id, viewer.now, pauseMode);
+    if (access.bypass) return "public";
+    const { login } = viewer;
+    if (
+      !login ||
+      pauseMode !== "off" ||
+      login.issuedAt * 1000 < signedOutAt(sql) ||
+      login.expiresAt * 1000 <= viewer.now
+    )
+      return false;
+    return access.allow.some(
+      (entry) =>
+        entry.verifier === "person" &&
+        entry.externalId === login.email.toLowerCase() &&
+        (!entry.needsPasskey || login.passkey),
+    )
+      ? "private"
+      : false;
+  }
   const audience = effectiveAudience(graph, cardTarget(id), viewer.now);
   if (everyoneViews(audience) && pauseMode !== "lockdown") return "public";
   const { login } = viewer;
@@ -126,8 +151,14 @@ function passkeyLoginOpens(sql: SqlStorage, card: Card, viewer: ContentViewer): 
   const { login } = viewer;
   if (login === null || login.passkey || workloadDriver(card) !== "site") return false;
   if (readable(sql, card.id, { ...viewer, login: { ...login, passkey: true } }) === false) return false;
-  const graph = loadGraph(sql);
+  const projection = currentProjection(sql);
+  const graph = projection?.facts ?? loadGraph(sql);
   const cardId = card.id as CardId;
+  if (projection)
+    return (
+      hasActiveFeatures(activeConfigOf(card)) &&
+      projection.siteLogins(cardId, viewer.now, pauseModeOf(sql)).passkey !== null
+    );
   return (
     siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseModeOf(sql)), viewer.now)
       .passkey !== null
@@ -164,7 +195,7 @@ function siteKeys(prefix: string, pathname: string): string[] {
 function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly broken: string } {
   const host = hostname.toLowerCase();
   let match: Card | null = null;
-  for (const card of loadGraph(sql).cards.values()) {
+  for (const card of (currentProjection(sql)?.facts ?? loadGraph(sql)).cards.values()) {
     if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID) continue;
     const data = capabilityConfig(card, "workload");
     if (!data || (data.driver !== "site" && data.driver !== "file")) continue;
@@ -189,6 +220,7 @@ function hostContent(
   const card = cardOfHost(sql, hostname);
   if (card === null) return NONE;
   if ("broken" in card) return { kind: "broken", reason: card.broken };
+  viewer = observedViewer(sql, card, hostname, viewer);
   const access = readable(sql, card.id, viewer);
   if (access === false) return { kind: "private", passkeyLogin: passkeyLoginOpens(sql, card, viewer) };
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
@@ -258,6 +290,19 @@ function libraryContent(
     .exec<LibraryRow>("SELECT id, kind, file_name, content_type, current_slot FROM library WHERE id = ?", id)
     .toArray();
   if (row === undefined || row.kind !== kind) return NONE;
+  const projection = currentProjection(sql);
+  const login = viewer.login;
+  if (
+    projection &&
+    login?.passkey &&
+    !projection
+      .legacyLibraryAccess(row.id as CardId, viewer.now)
+      .allow.some(
+        (entry) =>
+          entry.verifier === "person" && entry.externalId === login.email.toLowerCase() && entry.needsPasskey,
+      )
+  )
+    viewer = { ...viewer, login: { ...login, passkey: false } };
   const access = readable(sql, row.id, viewer);
   if (access === false) return { kind: "private" };
   const key = objectKey({ id: row.id, kind, fileName: row.file_name, slot: row.current_slot === 1 ? 1 : 0 });
@@ -329,6 +374,44 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
   return { login: [...login], passkey: [...passkey].filter((aud) => !login.has(aud)) };
 }
 
+// The Worker verifies the JWT. On every use (including an open socket), bind that
+// same token to a unique, reconciled app and an observed interval of independent MFA.
+function observedViewer(sql: SqlStorage, card: Card, hostname: string, viewer: ContentViewer): ContentViewer {
+  const { login, now, proofs } = viewer;
+  if (!login || !store.identityEnabled(sql)) return viewer;
+  if (login.issuedAt * 1000 < signedOutAt(sql) || login.expiresAt * 1000 <= now)
+    return { ...viewer, login: null };
+  if (!login.passkey) return viewer;
+  const plain = { ...viewer, login: { ...login, passkey: false } };
+  if (!proofs || workloadDriver(card) !== "site" || !hasActiveFeatures(activeConfigOf(card))) return plain;
+  const domain = hostname.toLowerCase() + LOGIN_PASSKEY_PATH;
+  const [app] = sql
+    .exec<{ id: string; aud: string; policies: string; keys: string }>(
+      `SELECT
+    json_extract(applied,'$.id') id,json_extract(applied,'$.aud') aud,
+    json_extract(applied,'$.body.policies') policies,json_extract(desired,'$.policyKeys') keys
+    FROM cf_objects a WHERE kind='access_app' AND key=? AND error IS NULL AND retry_at IS NULL
+    AND json_extract(applied,'$.revoke')=0 AND json_extract(desired,'$.domain')=?
+    AND json_extract(applied,'$.body.domain')=?
+    AND NOT EXISTS (SELECT 1 FROM cf_objects b WHERE b.kind IN ('access_app',?) AND (b.kind!=a.kind OR b.key!=a.key)
+      AND json_extract(b.applied,'$.aud')=json_extract(a.applied,'$.aud'))`,
+      appKey(card.id, domain),
+      domain,
+      domain,
+      ACCESS_KIND,
+    )
+    .toArray();
+  if (!app?.aud || !app.id || !app.policies || !app.keys) return plain;
+  try {
+    const { aud } = decodeJwt(login.token);
+    if (aud !== app.aud && !(Array.isArray(aud) && aud.length === 1 && aud[0] === app.aud)) return plain;
+  } catch {
+    return plain;
+  }
+  const interval = proofs.interval({ ...app, cardId: card.id, domain }, now, true);
+  return interval && login.issuedAt > interval.after && login.issuedAt < interval.before ? viewer : plain;
+}
+
 export type ActiveSiteAnswer =
   /** No `site` card owns the host, or it turns on no Active Site feature: the host serves as before. */
   { readonly kind: "none" } | { readonly kind: "broken"; readonly reason: string } | ActiveSiteVisit;
@@ -371,12 +454,18 @@ export function resolveActiveSite(
   if (card === null || workloadDriver(card) !== "site") return { kind: "none" };
   const config = activeConfigOf(card);
   if (!hasActiveFeatures(config)) return { kind: "none" };
-  const graph = loadGraph(sql);
+  const projection = currentProjection(sql);
+  const graph = projection?.facts ?? loadGraph(sql);
   const cardId = card.id as CardId;
   if (!graph.cards.has(cardId)) return { kind: "none" };
   const pauseMode = pauseModeOf(sql);
   const lockdown = pauseMode === "lockdown";
-  const publicLevel = siteLevel(graph, cardId, null, false, lockdown, viewer.now);
+  viewer = observedViewer(sql, card, hostname, viewer);
+  const level = (leaf: MemberId | null, passkey: boolean) =>
+    projection
+      ? projection.siteLevel(cardId, leaf, passkey, viewer.now, pauseMode)
+      : siteLevel(graph, cardId, leaf, passkey, lockdown, viewer.now);
+  const publicLevel = level(null, false);
   // Mirror `readable`: a Pause closes private sites (and Lockdown drops public Bypass too).
   const readClosed = pauseMode !== "off" && publicLevel === null;
   const { login } = viewer;
@@ -413,15 +502,15 @@ export function resolveActiveSite(
             name: principal.name,
             kind: principal.kind === "identity" ? "identity" : leaf.verifier,
             sets,
-            level: readClosed
-              ? null
-              : siteLevel(graph, cardId, leafId, login?.passkey === true, lockdown, viewer.now),
+            level: readClosed ? null : level(leafId, login?.passkey === true),
             passkey: login?.passkey === true,
-            passkeyLevel: readClosed ? null : siteLevel(graph, cardId, leafId, true, lockdown, viewer.now),
+            passkeyLevel: readClosed ? null : level(leafId, true),
           };
         })();
   const everyoneUses = publicLevel !== null && atLeast(publicLevel, "use");
-  const logins = siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseMode), viewer.now);
+  const logins =
+    projection?.siteLogins(cardId, viewer.now, pauseMode) ??
+    siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseMode), viewer.now);
   return {
     kind: "site",
     cardId,

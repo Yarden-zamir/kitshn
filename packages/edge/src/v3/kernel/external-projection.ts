@@ -1,34 +1,88 @@
-import { CONTENT_MFA_MS, externalProjection, LEASE_MS, type AccessPolicy } from "@kitshn/core/client";
+import {
+  buildGraph,
+  buildWirePolicy,
+  externalProjection,
+  LEASE_MS,
+  normalizeWireRequirements,
+  type CardId,
+  type MemberId,
+  type Requirement,
+} from "@kitshn/core/client";
 import { speaksIdentityProjection } from "../../../../daemon/src/v3/protocol.ts";
-import { type identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
+import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { getMeta, identityEnabled, putMetaIfAbsent } from "../db/store.ts";
-import { sessionDuration } from "../reconcile/plan.ts";
+export { projectedSessionDuration } from "../reconcile/plan.ts";
 import { cardTitle, toCard, toMember, toRoom } from "./graph.ts";
 
 /** Use the same snapshot for preview and compilation, including inside changeIdentity's review. */
 export function projectIdentity(snapshot: ReturnType<typeof identitySnapshot>) {
   const { cards, rooms, members, edges, wires, trust } = snapshot;
   const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
-  return externalProjection(
-    {
-      cards: cards.map(toCard),
-      rooms: rooms.map(toRoom),
-      members: members.map((row) =>
-        toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
-      ),
-      wires: wires.map(toPolicyWire),
+  const input = {
+    cards: cards.map(toCard),
+    rooms: rooms.map(toRoom),
+    members: members.map((row) =>
+      toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
+    ),
+    wires: wires.map(toPolicyWire),
+  };
+  const p = externalProjection(input, trust.defaultAgeMs);
+  // Only source Wires without conditions can authorize offline operations. Keep
+  // this index private to external compilation, separate from kernel decisions.
+  const offline = buildGraph({
+    ...input,
+    wires: input.wires
+      .filter((w) => p.unconditional(w.id))
+      .map((wire) => {
+        const { requirements: _, ...scope } = wire;
+        return { ...scope, asks: null, needsPasskey: false };
+      }),
+  });
+  const facts = buildGraph({ ...input, wires: [] });
+  const policy = buildWirePolicy(input, { defaultAgeMs: trust.defaultAgeMs, methods: () => [] });
+  return {
+    ...p,
+    revision: snapshot.revision,
+    // The v2 library has separately configured login apps and no provider binding for new conditions.
+    legacyLibraryAccess: (id: CardId, now: number) =>
+      externalProjection(
+        { ...input, wires: input.wires.filter((w) => !("requirements" in w)) },
+        trust.defaultAgeMs,
+      ).access(id, now, "off"),
+    facts,
+    compileOffline: <T>(compile: (index: typeof offline) => T) => compile(offline),
+    permits(caller: MemberId, requirements: readonly Requirement[], now: number) {
+      if (facts.members.get(caller)?.kind !== "leaf") return false;
+      return (
+        policy.evaluate(
+          {
+            caller,
+            requirements,
+            verified: () => false,
+            answerVerified: () => false,
+            signedCheck: () => "unavailable",
+          },
+          now,
+        ).verdict === "run"
+      );
     },
-    trust.defaultAgeMs,
-  );
+    freshPasskey: input.wires.filter((w) =>
+      normalizeWireRequirements(w).some(
+        (row) => row.kind === "verification" && row.methods.includes("access-passkey"),
+      ),
+    ),
+  };
 }
-
-/** Never let a host session outlive the content MFA window. Keep any shorter Wire cap. */
-export function projectedSessionDuration(access: AccessPolicy, now: number) {
-  return sessionDuration(
-    access,
-    now,
-    access.allow.some((entry) => entry.needsPasskey) ? CONTENT_MFA_MS : undefined,
-  );
+export type Projection = ReturnType<typeof projectIdentity>;
+// SQLite rotates graph_revision on graph and trust changes, including inside review transactions.
+const projections = new WeakMap<SqlStorage, Projection>();
+export function currentProjection(sql: SqlStorage, draining = false) {
+  if (!draining && !identityEnabled(sql)) return;
+  const prior = projections.get(sql);
+  if (prior && prior.revision === getMeta(sql, "graph_revision")) return prior;
+  const next = projectIdentity(identitySnapshot(sql));
+  projections.set(sql, next);
+  return next;
 }
 
 const DRAIN = "identity-projection-drain";
