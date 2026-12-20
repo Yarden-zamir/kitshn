@@ -83,3 +83,35 @@ form input {
   padding: 5px 8px;
   background: var(--raised);
 }
+
+/* Keep a single verification and its action in the tray viewport. */
+.review > label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.review > label input {
+  width: 12ch;
+  padding: 6px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--canvas);
+}
+.review .request-review {
+  padding: 10px;
+  gap: 8px;
+}
+.review .request-review header strong {
+  flex: 1 1 min-content;
+  order: 1;
+}
+.review .request-review header button {
+  order: 2;
+}
+.review .request-review ul {
+  margin-top: 5px;
+}

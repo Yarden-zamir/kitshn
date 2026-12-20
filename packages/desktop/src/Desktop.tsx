@@ -50,6 +50,7 @@ function Connection({
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [code, setCode] = useState("");
   const [review, setReview] = useState<RequestView | null>(null);
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -150,6 +151,7 @@ function Connection({
   useEffect(() => {
     // Keep the account and origin in view when opening a prompt lower down the inbox.
     if (review) connection.current?.scrollIntoView({ block: "start" });
+    else setCode("");
   }, [review]);
   const pending = snapshot ? visible(snapshot, Date.now()) : [];
   const fp = account.fingerprint;
@@ -167,12 +169,32 @@ function Connection({
       {notice && <p role="status">{notice}</p>}
       {review ? (
         <div className="review">
+          {review.rows.some((r) => r.actions.includes("verify")) && snapshot?.bound && (
+            <label>
+              Code from the requesting device
+              <input
+                className="field mono"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={8}
+                value={code}
+                onChange={(e) => setCode(e.target.value.trim().toLowerCase())}
+              />
+            </label>
+          )}
           {Prompt && (
             <Prompt
               request={review}
               onClose={() => setReview(null)}
               onRespond={async (response) => {
-                await run({ type: "respond", reviewed: review, response });
+                if (response.action === "verify" && snapshot?.bound && !/^[a-f0-9]{8}$/.test(code))
+                  throw Error("Enter the eight-character code.");
+                await run({
+                  type: "respond",
+                  reviewed: review,
+                  response,
+                  ...(response.action === "verify" && code ? { code } : {}),
+                });
                 setReview(null);
               }}
             />
@@ -190,7 +212,14 @@ function Connection({
             <p className="muted">Expires {until(request.expiresAt)}</p>
             <div className="row">
               {Prompt && (
-                <Button variant="primary" disabled={busy} onClick={() => setReview(request)}>
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => {
+                    setCode("");
+                    setReview(request);
+                  }}
+                >
                   Review
                 </Button>
               )}

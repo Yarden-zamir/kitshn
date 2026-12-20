@@ -53,15 +53,20 @@ try {
             }
             if (window.mode === "logout" && account.id === "studio") return null;
             if (window.mode === "offline" && account.id === "studio") throw "Cannot reach Kitshn.";
+            if (args.action.type === "respond") {
+              window.response = args.action;
+              window.mode = "resolved";
+            }
+            const verify = window.mode === "verify";
             return {
               account,
-              bound: null,
+              bound: verify ? "device" : null,
               requests:
-                account.id === "studio" && window.mode === "pending"
+                account.id === "studio" && (window.mode === "pending" || verify)
                   ? [
                       {
                         installation: "studio",
-                        caller: "Alex",
+                        caller: verify ? "Lee" : "Alex",
                         originDevice: "Laptop",
                         id: "abc",
                         text: "Publish the garden notes",
@@ -73,11 +78,13 @@ try {
                         rows: [
                           {
                             id: "owner",
-                            kind: "approval",
-                            label: "One approval from Maintainers",
+                            kind: verify ? "verification" : "approval",
+                            label: verify
+                              ? "Verify once on this trusted device"
+                              : "One approval from Maintainers",
                             nonce: "demo",
                             validUntil: null,
-                            actions: ["approve", "deny"],
+                            actions: verify ? ["verify"] : ["approve", "deny"],
                             answered: false,
                           },
                         ],
@@ -112,6 +119,20 @@ try {
     });
     await first.getByText("All caught up.").waitFor();
     assert.equal(await approve.count(), 0);
+    await page.evaluate(() => {
+      window.mode = "verify";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await first.getByRole("button", { name: "Review", exact: true }).click();
+    const code = first.getByLabel("Code from the requesting device");
+    await code.fill("A101FE09");
+    const verifyBounds = await first.getByRole("button", { name: "Verify", exact: true }).boundingBox();
+    assert.ok(verifyBounds && verifyBounds.y + verifyBounds.height <= 620);
+    await page.screenshot({ path: out + "/verification-" + colorScheme + ".png", fullPage: true });
+    await first.getByRole("button", { name: "Verify", exact: true }).click();
+    await first.getByText("All caught up.").waitFor();
+    assert.equal(await page.evaluate(() => window.response.code), "a101fe09");
+    assert.equal(await page.evaluate(() => "code" in window.response.response), false);
     await page.evaluate(() => {
       window.mode = "pending";
       window.dispatchEvent(new Event("focus"));

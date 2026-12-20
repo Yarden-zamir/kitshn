@@ -160,6 +160,7 @@ enum Action {
     Respond {
         reviewed: Box<Request>,
         response: Answer,
+        code: Option<String>,
     },
 }
 #[derive(Deserialize)]
@@ -169,12 +170,23 @@ struct Challenge {
     expires: u64,
 }
 impl Login {
-    async fn sign(&self, purpose: String, response: Option<&Answer>) -> Result<Value> {
+    async fn sign(
+        &self,
+        purpose: String,
+        response: Option<&Answer>,
+        code: Option<&str>,
+    ) -> Result<Value> {
         let key = self.key.clone().ok_or(VERIFY)?;
-        let body = json!({
+        let mut body = json!({
             "purpose": purpose, "response": response,
             "key": {"algorithm": key.algorithm, "spki": key.spki}
         });
+        if let Some(value) = code {
+            if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(INVALID);
+            }
+            body["code"] = json!(value);
+        }
         let c: Challenge = self.call("challenge", body).await?;
         if c.purpose != purpose || c.expires <= now() || c.expires > self.expires_at {
             return Err(INVALID);
@@ -186,7 +198,12 @@ impl Login {
         if c.expires <= now() {
             return Err(INVALID);
         }
-        Ok(json!({"nonce":c.nonce,"purpose":purpose,"signature":signature,"response":response}))
+        let mut proof =
+            json!({"nonce":c.nonce,"purpose":purpose,"signature":signature,"response":response});
+        if let Some(value) = code {
+            proof["code"] = json!(value);
+        }
+        Ok(proof)
     }
 }
 #[tauri::command]
@@ -263,9 +280,12 @@ async fn act(
         if let Some((_, task)) = state.sockets.lock().await.remove(&id) {
             task.abort()
         }
-        l.commit("logout", json!({}))
-            .await
-            .map_err(|_| "Sign-out is pending. Refresh to retry with the original account.")?;
+        // After Access expiry the server no longer accepts this assertion or any handle bound to it.
+        if l.expires_at > now() {
+            l.commit("logout", json!({}))
+                .await
+                .map_err(|_| "Sign-out is pending. Refresh to retry with the original account.")?;
+        }
         if let Some(key) = &l.key {
             key.remove()?
         }
@@ -314,7 +334,7 @@ async fn act(
         Action::Enroll { fingerprint: fp }
             if Some(&fp) == fingerprint.as_ref() && inbox.bound.is_none() =>
         {
-            let proof = l.sign(format!("register-native:{fp}"), None).await?;
+            let proof = l.sign(format!("register-native:{fp}"), None, None).await?;
             #[derive(Deserialize)]
             struct Review {
                 review: String,
@@ -330,7 +350,7 @@ async fn act(
                 && inbox.bound.is_none()
                 && inbox.devices.iter().any(|d| d.id == fp) =>
         {
-            l.commit("bind", l.sign(format!("bind:{fp}"), None).await?)
+            l.commit("bind", l.sign(format!("bind:{fp}"), None, None).await?)
                 .await?;
         }
         Action::Revoke { kind, target } => {
@@ -346,7 +366,11 @@ async fn act(
             l.commit("revoke", json!({"kind":kind,"target":target}))
                 .await?;
         }
-        Action::Respond { reviewed, response } => {
+        Action::Respond {
+            reviewed,
+            response,
+            code,
+        } => {
             review(&inbox, &reviewed, &response)?;
             if response.action == "verify"
                 && inbox.bound.is_none()
@@ -363,6 +387,7 @@ async fn act(
                     l.sign(
                         format!("key:{}", inbox.bound.ok_or(VERIFY)?),
                         Some(&response),
+                        code.as_deref(),
                     )
                     .await?
                 }

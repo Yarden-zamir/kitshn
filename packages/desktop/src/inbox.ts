@@ -23,7 +23,7 @@ export type Action =
   | { type: "refresh" | "reconnect" | "signOut" | "prepare" | "cancelKey" }
   | { type: "bind" | "enroll"; fingerprint: string }
   | { type: "revoke"; kind: "sessions" | "devices" | "temporary"; target: string }
-  | { type: "respond"; reviewed: RequestView; response: RequestResponse };
+  | { type: "respond"; reviewed: RequestView; response: RequestResponse; code?: string };
 
 export function visible(snapshot: Snapshot, now: number) {
   const { account, requests } = snapshot;
