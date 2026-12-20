@@ -341,3 +341,43 @@ ul.ask-effects {
 .ask-preview {
   overflow-wrap: anywhere;
 }
+/* A caller or target name in the Inbox that opens it in Who or on the map. Wraps inside the route on a phone. */
+.ask-entity-link {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring),
+    background 150ms var(--spring);
+}
+.ask-entity-link:hover {
+  background: var(--tint);
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow);
+}
+.ask-entity-link:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.ask-entity-link:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ask-entity-link {
+    transition: none;
+  }
+}

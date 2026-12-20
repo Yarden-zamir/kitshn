@@ -543,7 +543,7 @@ export const kernelOps = {
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
       "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
-    ask: { text: "set the {kind} Member {memberId} named {name}" },
+    ask: { text: "{change}[ {memberId}] named {name}" },
   }),
   "member.delete": defineOp({
     input: Schema.Struct({ memberId: MemberId }),
@@ -695,4 +695,26 @@ export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInpu
     input,
     name === "routes.configure" ? { onExcessProperty: "error" } : undefined,
   );
+}
+
+/** What a `member.set` Ask calls the Member, with its article: the words of the Who panel. */
+const MEMBER_NOUNS = {
+  set: ["a group", "the group"],
+  identity: ["an account", "the account"],
+  leaf: ["a Member", "the Member"],
+} as const;
+
+/**
+ * The words of a kernel Ask text that kitshn derives from the input (`renderAsk` context), so the text reads as plain
+ * English: `create a group named "Family"`, not `set the set Member (none) named "Family"`.
+ */
+export function kernelAskContext<K extends OpName>(name: K, input: OpInput<K>): Record<string, string> {
+  if (name === "member.set") {
+    const member = input as OpInput<"member.set">;
+    const [created, updated] = MEMBER_NOUNS[member.kind];
+    return { change: member.memberId === null ? `create ${created}` : `update ${updated}` };
+  }
+  if (name === "card.set_data" && (input as OpInput<"card.set_data">).icon === null)
+    return { icon: "Automatic" };
+  return {};
 }

@@ -1,3 +1,4 @@
+import { KITSHN_ROOM_ID } from "@kitshn/core/client";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
@@ -250,5 +251,54 @@ describe("ApprovalCard", () => {
       fireEvent.click(approveButton());
       expect(onAnswer.mock.calls[0]?.[0]).not.toHaveProperty("choice");
     });
+  });
+});
+
+describe("caller and target links", () => {
+  const routeLinks = () => [...document.querySelectorAll(".ask-route .ask-entity-link")];
+
+  it("keeps plain names on the standalone page, which has no map", () => {
+    renderCard(makeAsk());
+    expect(routeLinks()).toEqual([]);
+    const route = document.querySelector(".ask-route")!;
+    expect([...route.querySelectorAll("strong")].map((each) => each.textContent)).toEqual([
+      "claude-laptop",
+      "riffle",
+    ]);
+  });
+
+  it("opens the caller in Who and the target card on the map from the Inbox", () => {
+    const nav = { onOpenMember: vi.fn(), onOpenCard: vi.fn(), onOpenRoom: vi.fn() };
+    renderCard(makeAsk(), { nav });
+    fireEvent.click(screen.getByRole("button", { name: "claude-laptop" }));
+    expect(nav.onOpenMember).toHaveBeenCalledWith("claude-laptop");
+    fireEvent.click(screen.getByRole("button", { name: "riffle" }));
+    expect(nav.onOpenCard).toHaveBeenCalledWith("riffle");
+    expect(nav.onOpenRoom).not.toHaveBeenCalled();
+  });
+
+  it("focuses a target Room, but never the top Room kitshn or a caller the viewer cannot see", () => {
+    const nav = { onOpenMember: vi.fn(), onOpenCard: vi.fn(), onOpenRoom: vi.fn() };
+    const hidden = { id: "ghost" as AskView["caller"]["id"], name: "ghost", verifier: null };
+    const { unmount } = render(
+      <ApprovalCard
+        ask={makeAsk({ card: null, caller: hidden })}
+        position={0}
+        total={1}
+        now={NOW}
+        busy={false}
+        onAnswer={() => {}}
+        onRevoke={() => {}}
+        onGo={() => {}}
+        nav={nav}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "ghost" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Room Home lab" }));
+    expect(nav.onOpenRoom).toHaveBeenCalledWith("home-lab");
+    unmount();
+    renderCard(makeAsk({ card: null, room: { id: KITSHN_ROOM_ID, name: "kitshn" } }), { nav });
+    expect(screen.queryByRole("button", { name: "Room kitshn" })).toBeNull();
+    expect(routeLinks().map((each) => each.textContent)).toEqual(["claude-laptop"]);
   });
 });
