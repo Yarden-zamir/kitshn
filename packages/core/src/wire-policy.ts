@@ -1,9 +1,10 @@
-import { effectiveAudience } from "./audience.ts";
+import { isApprover, ruleScope } from "./rule-scope.ts";
 import { buildGraph } from "./build.ts";
 import { checkK105 } from "./k105.ts";
 import {
   EVERYONE_MEMBER_ID,
   callerLeaves,
+  canUsePasskey,
   getLeaf,
   principalOf,
   type GraphInput,
@@ -12,7 +13,7 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
-import { covers, coversGrant, type Requirement } from "./rule.ts";
+import { coversGrant, type Requirement } from "./rule.ts";
 import {
   distinctAssignment,
   requirementKey,
@@ -95,17 +96,23 @@ export function buildWirePolicy(
       if (row.kind === "approval" && !graph.members.has(row.memberId))
         throw new Error("Unknown approval Member");
     }
+  const approvers = [...graph.members.values()]
+    .filter((member) => member.kind === "leaf")
+    .map((member) => member.id)
+    .sort();
   const capable = (leaf: MemberId, row: VerificationRow) =>
-    getLeaf(graph, leaf).verifier === "person"
+    canUsePasskey(getLeaf(graph, leaf).verifier)
       ? settings.methods(leaf).filter((method) => supportsVerification(row, method, settings.defaultAgeMs))
       : [];
-  const viable = (owner: MemberId, id: WireId) =>
-    conditions.get(id)!.every((row) => row.kind === "verification" && capable(owner, row).length > 0);
+  const verifiedBy = (leaf: MemberId, row: VerificationRow, proof: PolicyCall["verified"]) =>
+    capable(leaf, row).some((method) => proof(leaf, row, method));
+  const viable = (leaf: MemberId, id: WireId, proof: PolicyCall["verified"] = () => true) =>
+    conditions.get(id)!.every((row) => row.kind === "verification" && verifiedBy(leaf, row, proof));
 
   function holds(holder: MemberId, grant: PolicyGrant, now: number, verified: PolicyCall["verified"]) {
     return coversGrant(graph, holder, grant, now, (held) =>
       preservesRequirements({ requirements: conditions.get(held.source.wireId)! }, grant, (row) =>
-        capable(holder, row).some((method) => verified(holder, row, method)),
+        verifiedBy(holder, row, verified),
       ),
     );
   }
@@ -119,39 +126,28 @@ export function buildWirePolicy(
     )
       return { verdict: "refuse", reason: "missing" };
     if (answers.size && !frozen) return { verdict: "refuse", reason: "infeasible" };
-    const floors = (call.floors ?? []).map((row) => {
-      if (row.kind !== "verification") throw new Error("Invalid verification floor");
-      return normalizeWireRequirements({ requirements: [row] })[0]!;
-    });
-    const audience = requirements.map((need) =>
-      effectiveAudience(graph, need, now).grants.filter((grant) => covers(grant, need, true)),
-    );
-    const paths = (leaf: MemberId, index: number, immediate: boolean, verified = call.verified) => {
-      const leaves = callerLeaves(graph, leaf);
+    const floors = unionRequirements(call.floors ?? []);
+    if (floors.some((row) => row.kind !== "verification")) throw new Error("Invalid verification floor");
+    // Verification is checked against each row and its own proof context below.
+    const scope = ruleScope(graph, requirements, now, "defer");
+    const paths = (ids: Set<WireId>) => {
       const choices: WirePath[] = [];
-      const seen = new Set<WireId>();
-      for (const grant of audience[index]!) {
-        if (!leaves.has(grant.leafId)) continue;
-        const wireId = grant.source.wireId;
-        if (seen.has(wireId)) continue;
-        seen.add(wireId);
+      for (const wireId of ids) {
         const rows = unionRequirements([...conditions.get(wireId)!, ...floors]);
         const pending: WireRequirement[] = [];
         let available = true;
         for (const row of rows) {
           if (row.kind === "verification") {
-            const methods = capable(leaf, row);
+            const methods = capable(caller, row);
             if (!methods.length) available = false;
-            if (!methods.some((method) => verified(leaf, row, method))) pending.push(row);
-          } else if (immediate) {
-            available = false;
+            if (!methods.some((method) => call.verified(caller, row, method))) pending.push(row);
           } else if (row.kind === "signed-check") {
             const state = call.signedCheck(row);
             if (state === "unavailable") available = false;
             if (state !== "ready") pending.push(row);
           } else if (!answers.has(row.memberId)) pending.push(row);
         }
-        if (available && (!immediate || !pending.length)) choices.push({ wireId, rows, pending });
+        if (available) choices.push({ wireId, rows, pending });
       }
       return choices.sort(
         (a, b) =>
@@ -172,48 +168,41 @@ export function buildWirePolicy(
           leaf,
           canGrant(leaf, proof) &&
             (call.answerGrants ?? []).every((grant) => holds(leaf, grant, now, proof)) &&
-            requirements.every((_, i) => paths(leaf, i, true, proof).length > 0),
+            floors.every((row) => row.kind === "verification" && verifiedBy(leaf, row, proof)) &&
+            scope.canRun(leaf, ({ source }) => viable(leaf, source.wireId, proof)),
         );
       return immediate.get(leaf)!;
     }
     const principal = (leaf: MemberId) => principalOf(graph, leaf).id;
+    const callerPrincipal = principal(caller);
+    const independent = (leaf: MemberId) => principal(leaf) !== callerPrincipal;
     function decide(selected: WirePath[], partial = false) {
       const rows = unionRequirements(selected.flatMap((path) => path.rows));
-      const pending = unionRequirements(selected.flatMap((path) => path.pending));
       const approvals = rows.filter((row) => row.kind === "approval");
       const singleApproval = rows.length === 1 && approvals.length === 1;
       if (!partial && call.answerGrants?.length && (!singleApproval || answers.size !== 1)) return null;
       if (!partial && [...answers.keys()].some((id) => !approvals.some((row) => row.memberId === id)))
         return null;
       const options = approvals.map(({ memberId }) => {
-        const reserved = answers.get(memberId);
-        const members = graph.leavesOf.get(memberId)!;
-        return [...graph.members.values()]
-          .filter(
-            (member) =>
-              member.kind === "leaf" &&
-              member.id !== EVERYONE_MEMBER_ID &&
-              (!answers.has(memberId) || member.id === reserved) &&
-              [...callerLeaves(graph, member.id)].some((id) => members.has(id)) &&
-              (principal(member.id) !== principal(caller) ||
-                (approvals.length === 1 && member.verifier === "person")) &&
-              canAnswer(member.id),
-          )
-          .map((member) => member.id)
-          .sort();
+        const members = answers.has(memberId) ? [answers.get(memberId)!] : approvers;
+        return members.filter(
+          (leaf) =>
+            leaf !== EVERYONE_MEMBER_ID &&
+            isApprover(graph, leaf, memberId) &&
+            (independent(leaf) || (approvals.length === 1 && getLeaf(graph, leaf).verifier === "person")) &&
+            canAnswer(leaf),
+        );
       });
       const choices = options.map((list) => [...new Set(list.map(principal))]);
       if (!distinctAssignment(choices)) return null;
       if (partial) return true;
+      const pending = unionRequirements(selected.flatMap((path) => path.pending));
       const eligible = new Map<MemberId, MemberId[]>();
       const deniers = new Map<MemberId, MemberId[]>();
       approvals.forEach(({ memberId }, i) => {
         if (answers.has(memberId)) return;
         // A denial ends the request without reserving an approval.
-        deniers.set(
-          memberId,
-          options[i]!.filter((leaf) => principal(leaf) !== principal(caller)),
-        );
+        deniers.set(memberId, options[i]!.filter(independent));
         eligible.set(
           memberId,
           options[i]!.filter((leaf) =>
@@ -233,7 +222,9 @@ export function buildWirePolicy(
       };
     }
 
-    const alternatives: WirePath[][] = requirements.map((_, i) => paths(caller, i, false));
+    const alternatives: WirePath[][] = scope
+      .candidates(caller)
+      .map((list) => paths(new Set(list.map((grant) => grant.source.wireId))));
     const candidates = alternatives.map((choices, i) =>
       frozen ? choices.filter((path) => path.wireId === frozen[i]) : choices,
     );
@@ -285,9 +276,7 @@ export function buildWirePolicy(
           if (!canGrant(caller, (leaf, r, m) => covered(leaf, r, m) || extra.has(requirementKey(r))))
             extra.set(key, row);
         }
-        const missing = [...extra.values()].filter(
-          (row) => !capable(caller, row).some((m) => call.verified(caller, row, m)),
-        );
+        const missing = [...extra.values()].filter((row) => !verifiedBy(caller, row, call.verified));
         fallback = {
           ...decision,
           verdict: missing.length ? "pending" : decision.verdict,
