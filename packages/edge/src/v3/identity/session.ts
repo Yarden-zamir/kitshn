@@ -76,6 +76,23 @@ export class Sessions {
       ),
     };
   }
+  /** Resolve enrollment eligibility for a different person without authenticating as them. */
+  keyAuthority(member: string): string | null {
+    const row = this.sql
+      .exec<{ external_id: string }>(
+        "SELECT external_id FROM members WHERE id=? AND verifier='person'",
+        member,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    try {
+      const subject = this.subject(row.external_id, this.now());
+      return subject.member === member ? subject.authority : null;
+    } catch (error) {
+      if (error instanceof IdentityUnavailable) return null;
+      throw error;
+    }
+  }
   signedOut(hash: string) {
     return this.sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", hash).toArray().length !== 0;
   }

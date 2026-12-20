@@ -45,6 +45,20 @@ const operationReferenceSchema = `CREATE TABLE request_operation_refs (
 // Empty ops fail core's legacy graph validation and grant nothing even to a reader
 // that drops the marker. Only the joined policy reader gets the actual scope.
 export const identityMigration = [
+  // An installation-local incarnation is never restored from backup. Renaming a person
+  // keeps it, while replacing the sign-in mapping revokes all prior sessions and keys.
+  `CREATE TABLE member_generations (
+    member TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE, generation TEXT NOT NULL
+  ) STRICT, WITHOUT ROWID`,
+  `INSERT INTO member_generations SELECT id,hex(randomblob(16)) FROM members WHERE verifier='person'`,
+  `CREATE TRIGGER member_generation_insert AFTER INSERT ON members WHEN NEW.verifier='person'
+    BEGIN INSERT INTO member_generations VALUES (NEW.id,hex(randomblob(16))); END`,
+  `CREATE TRIGGER member_generation_change AFTER UPDATE OF verifier,external_id ON members
+    WHEN NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id
+    BEGIN
+      DELETE FROM member_generations WHERE member=OLD.id;
+      INSERT INTO member_generations SELECT NEW.id,hex(randomblob(16)) WHERE NEW.verifier='person';
+    END`,
   ...identitySchema,
   ...REQUEST_SCHEMA,
   operationReferenceSchema,

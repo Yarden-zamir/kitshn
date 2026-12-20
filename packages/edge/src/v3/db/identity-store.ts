@@ -56,6 +56,15 @@ function validate(settings: TrustSettings) {
   }
 }
 
+export function memberGeneration(sql: SqlStorage, member: string) {
+  if (!identityEnabled(sql)) return null;
+  return (
+    sql
+      .exec<{ generation: string }>("SELECT generation FROM member_generations WHERE member=?", member)
+      .toArray()[0]?.generation ?? null
+  );
+}
+
 export function trustSettings(sql: SqlStorage): TrustSettings & { revision: string } {
   if (!identityEnabled(sql))
     return { revision: "legacy", defaultAgeMs: INITIAL_VERIFICATION_AGE_MS, providers: [] };
@@ -173,6 +182,7 @@ export function prepareIdentityRestore(
     if (!identityEnabled(sql)) throw new Error("Identity schema required");
     for (const table of PRIVATE_IDENTITY_TABLES) sql.exec("DELETE FROM " + table);
     deleteMeta(sql, PROJECTION_DRAIN_KEY);
+    sql.exec("UPDATE member_generations SET generation=hex(randomblob(16))");
     sql.exec("DELETE FROM asks");
     sql.exec("DELETE FROM command_receipts WHERE scope GLOB 'ask:*'");
     sql.exec("UPDATE trust_settings SET revision=hex(randomblob(16)) WHERE id=1");

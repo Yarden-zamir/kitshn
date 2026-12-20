@@ -1,6 +1,7 @@
 import { askBinding } from "@kitshn/core";
 import { Command, commandStatus } from "../src/v3/kernel/commands.ts";
 import {
+  memberGeneration,
   changeIdentity,
   identitySnapshot,
   prepareIdentityRestore,
@@ -2512,6 +2513,36 @@ describe("Identity reader and activation", () => {
       });
       sql.exec("UPDATE command_receipts SET binding='different' WHERE scope=?", "ask:" + scope);
       await expect(status()).rejects.toThrow();
+    }));
+
+  it("invalidates old login authority when a person is remapped or recreated", () =>
+    withDb((sql, storage) => {
+      seed(sql);
+      expect(memberGeneration(sql, "ana")).toBeNull();
+      migrateV3(storage, "activate-identity");
+      const before = memberGeneration(sql, "ana");
+      expect(before).toHaveLength(32);
+      const person = {
+        id: "ana",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "ana",
+        body: { name: "Renamed" },
+      } as const;
+      putMember(sql, person);
+      expect(memberGeneration(sql, "ana")).toBe(before);
+      putMember(sql, { ...person, externalId: "another" });
+      const remapped = memberGeneration(sql, "ana");
+      expect(remapped).not.toBe(before);
+      sql.exec("DELETE FROM members WHERE id='ana'");
+      expect(memberGeneration(sql, "ana")).toBeNull();
+      putMember(sql, person);
+      const restored = memberGeneration(sql, "ana");
+      expect(restored).toHaveLength(32);
+      expect([before, remapped]).not.toContain(restored);
+      expect(JSON.stringify(stateRows(sql))).not.toContain(restored);
+      prepareIdentityRestore(storage, { confirmTrust: () => true, ownerViable: () => true });
+      expect(memberGeneration(sql, "ana")).not.toBe(restored);
     }));
 
   function privateRows(sql: SqlStorage) {
