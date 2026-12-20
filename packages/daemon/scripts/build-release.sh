@@ -16,7 +16,7 @@ esac
 case "$sha" in
   *[!0-9a-f]* | "") echo "build-release: not a revision: $sha" >&2; exit 1 ;;
 esac
-test "${#sha}" -eq 40
+test "${#sha}" -eq 40 || { echo "build-release: revision must be 40 hex characters: $sha" >&2; exit 1; }
 # A copied tree (kitshn run --sync) has no .git. A checkout must be at the requested revision.
 if [ -e .git ]; then
   test "$(git rev-parse HEAD)" = "$sha" || { echo "build-release: HEAD is not $sha" >&2; exit 1; }
@@ -24,8 +24,9 @@ fi
 
 host=$(node -p '(process.platform === "win32" ? "windows" : process.platform) + "-" + process.arch')
 test "$host" = "$platform" || { echo "build-release: this machine is $host, not $platform" >&2; exit 1; }
-bun=$(bun --version)
-test "$bun" = "$(cat .bun-version)" || { echo "build-release: Bun $bun is not the Bun of .bun-version" >&2; exit 1; }
+bun=$(bun --version | tr -d '\r')
+expected_bun=$(tr -d '\r\n' < .bun-version)
+test "$bun" = "$expected_bun" || { echo "build-release: Bun $bun is not the Bun of .bun-version ($expected_bun)" >&2; exit 1; }
 
 pnpm install --frozen-lockfile
 name=kitshn-$platform
@@ -37,6 +38,7 @@ version=$("./$binary" --version)
 version=$(printf %s "$version" | tr -d '\r')
 test "$version" = "$(printf %.12s "$sha")" || { echo "build-release: $name reports $version" >&2; exit 1; }
 
+rm -rf packages/daemon/dist/release
 mkdir -p packages/daemon/dist/release
 # Each daemon includes a trimmed Bun runtime. Compress it for downloads and updates.
 gzip -9 -n -c "$binary" > "packages/daemon/dist/release/$name.gz"

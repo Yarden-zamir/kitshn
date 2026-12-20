@@ -305,7 +305,7 @@ test("checks and releases use the Bun version that supplies the test and daemon 
 
 test("check exercises the packed CLI, native daemon and offline examples before release", () => {
   for (const [job, daemon, cwd] of [
-    ["check", "node scripts/build.ts --host --aot", "packages/daemon"],
+    ["check", 'sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"', "."],
     // The release checks the linux-x64 daemon that it publishes, not a rebuild.
     ["build-release", 'gzip -dc "$out/kitshn-linux-x64.gz" > packages/daemon/dist/v3/kitshn-linux-x64', "."],
   ] as const) {
@@ -372,12 +372,16 @@ test("each daemon builds natively on its own platform, and Windows falls back to
   expect(edge.jobs["windows-actions"]!["runs-on"]).toBe("windows-latest");
   for (const job of ["windows-kitshn", "windows-actions"])
     expect(JSON.stringify(edge.jobs[job]!.steps)).toContain("build-release.sh windows-x64");
-  // Every build job uploads under a name that the release collects, and only for the default branch.
-  for (const name of ["daemon", "windows-kitshn", "windows-actions"]) {
+  // Every build job uploads a distinct attempt-scoped artifact, and only for the default branch.
+  for (const [name, prefix] of [
+    ["daemon", "kitshn-daemon-"],
+    ["windows-kitshn", "kitshn-windows-kitshn-"],
+    ["windows-actions", "kitshn-windows-actions-"],
+  ] as const) {
     const job = edge.jobs[name]!;
     expect(job.if!.replace(/\s+/g, " ")).toContain(releaseCondition.replace(/\s+/g, " "));
     const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"))!;
-    expect(String(upload.with?.name)).toStartWith("kitshn-daemon-");
+    expect(String(upload.with?.name)).toStartWith(prefix);
     expect(String(upload.with?.name)).toEndWith("-${{ github.run_attempt }}");
     expect(upload.with?.path).toBe("packages/daemon/dist/release/");
   }
@@ -385,11 +389,12 @@ test("each daemon builds natively on its own platform, and Windows falls back to
   expect(edge.jobs["windows-actions"]!.if).toContain("needs.windows-kitshn.outputs.daemon == ''");
   expect(edge.jobs["windows-actions"]!.if).toStartWith("!cancelled() && needs.check.result == 'success'");
   expect(edge.jobs["windows-kitshn"]!.outputs?.daemon).toBe("${{ steps.upload.outputs.artifact-id }}");
+  expect(edge.jobs["windows-actions"]!.outputs?.daemon).toBe("${{ steps.upload.outputs.artifact-id }}");
   const release = edge.jobs["build-release"]!;
   expect(release.needs).toEqual(["check", "daemon", "windows-kitshn", "windows-actions"]);
   expect(release.if).toContain("needs.daemon.result == 'success'");
   expect(release.if).toContain(
-    "(needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.result == 'success')",
+    "(needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.outputs.daemon != '')",
   );
   // A skipped Windows job would skip later jobs whose condition has no status function (actions/runner#2205).
   for (const [name, need] of [
@@ -470,7 +475,13 @@ if [[ "$FAKE" == corrupt ]]; then echo bad > "${out}"; else echo daemon | gzip >
     const offline = run({ FAKE: "offline" });
     expect(offline.status).not.toBe(0);
     expect(readFileSync(join(dir, "args"), "utf8")).not.toContain("--sync");
-    for (const env of [{ FAKE: "fail" }, { FAKE: "corrupt" }, { BUILDER: "a b" }, { BUILDER: "--server=x" }])
+    for (const env of [
+      { FAKE: "fail" },
+      { FAKE: "corrupt" },
+      { BUILDER: "a b" },
+      { BUILDER: "--server=x" },
+      { BUILDER: "--json" },
+    ])
       expect(run(env).status, JSON.stringify(env)).not.toBe(0);
   });
 });
@@ -479,23 +490,35 @@ test("the release collects exactly one verified daemon per platform with the oth
   const collect = edge.jobs["build-release"]!.steps.find(
     (step) => step.name === "Collect the release files",
   )!;
-  const download = edge.jobs["build-release"]!.steps.find((step) => step.with?.pattern)!;
-  expect(download.with).toEqual({ pattern: "kitshn-daemon-*", path: "${{ runner.temp }}/daemons" });
+  const downloadMatrix = edge.jobs["build-release"]!.steps.find((step) => step.with?.pattern)!;
+  expect(downloadMatrix.with).toEqual({ pattern: "kitshn-daemon-*", path: "${{ runner.temp }}/daemons" });
+  const downloadWindows = edge.jobs["build-release"]!.steps.find(
+    (step) => step.with?.path === "${{ runner.temp }}/windows",
+  )!;
+  expect(downloadWindows.with?.["artifact-ids"]).toBe(
+    "${{ needs.windows-kitshn.outputs.daemon || needs.windows-actions.outputs.daemon || 'missing' }}",
+  );
   sandbox("exit 1", (dir) => {
     const temp = join(dir, "temp");
     const make = (path: string, contents: string) => {
       mkdirSync(join(path, ".."), { recursive: true });
       writeFileSync(path, contents);
     };
-    const daemon = (platform: string, attempt: number, contents: string, gzip = true) => {
-      const name = daemonFiles.find((file) => platformOf(file) === platform)!;
-      const path = join(temp, "daemons", `kitshn-daemon-${platform}-${attempt}`, name);
+    const packFile = (path: string, contents: string, gzip = true) => {
       make(path, "");
       const packed = shell(dir, ["-c", gzip ? 'printf %s "$C" | gzip -n > "$P"' : 'printf %s "$C" > "$P"'], {
         C: contents,
         P: path,
       });
       expect(packed.status, packed.output).toBe(0);
+    };
+    const daemon = (platform: string, attempt: number, contents: string, gzip = true) => {
+      const name = daemonFiles.find((file) => platformOf(file) === platform)!;
+      const path =
+        platform === "windows-x64"
+          ? join(temp, "windows", name)
+          : join(temp, "daemons", `kitshn-daemon-${platform}-${attempt}`, name);
+      packFile(path, contents, gzip);
     };
     const setup = () => {
       rmSync(temp, { recursive: true, force: true });
@@ -546,26 +569,41 @@ test("the release collects exactly one verified daemon per platform with the oth
       ].sort(),
     );
     expect(readFileSync(join(dir, "packages/daemon/dist/v3/kitshn-linux-x64"), "utf8")).toBe("linux-x64");
-    // A rerun of failed jobs takes the newest build of each platform and keeps the others.
+    // A rerun of failed jobs takes the newest build of each matrix platform and keeps the others.
     setup();
-    daemon("windows-x64", 3, "windows rebuilt");
+    daemon("linux-arm64", 3, "arm64 rebuilt");
     const rerun = run(3);
     expect(rerun.status, rerun.output).toBe(0);
     const unpack = (name: string) => shell(release, ["-c", `gzip -dc ${name}`], {}).output;
-    expect(unpack("kitshn-windows-x64.exe.gz")).toBe("windows rebuilt");
+    expect(unpack("kitshn-linux-arm64.gz")).toBe("arm64 rebuilt");
     expect(unpack("kitshn-darwin-x64.gz")).toBe("darwin-x64");
+    expect(unpack("kitshn-windows-x64.exe.gz")).toBe("windows-x64");
     // Missing, empty or corrupt daemons, a later attempt than the run, extra files or another revision fail.
     const faults: [string, () => void, number?][] = [
-      ["missing", () => rmSync(join(temp, "daemons", "kitshn-daemon-darwin-x64-1"), { recursive: true })],
+      [
+        "missing matrix",
+        () => rmSync(join(temp, "daemons", "kitshn-daemon-darwin-x64-1"), { recursive: true }),
+      ],
+      ["missing windows", () => rmSync(join(temp, "windows", "kitshn-windows-x64.exe.gz"))],
       ["empty", () => daemon("linux-arm64", 1, "", false)],
       ["corrupt", () => daemon("darwin-arm64", 1, "not gzip", false)],
+      ["corrupt windows", () => daemon("windows-x64", 1, "not gzip", false)],
       [
         "future attempt only",
         () => {
-          rmSync(join(temp, "daemons", "kitshn-daemon-windows-x64-1"), { recursive: true });
-          daemon("windows-x64", 2, "later");
+          rmSync(join(temp, "daemons", "kitshn-daemon-linux-arm64-1"), { recursive: true });
+          daemon("linux-arm64", 2, "later");
         },
       ],
+      [
+        "unexpected daemon artifact",
+        () => packFile(join(temp, "daemons", "kitshn-daemon-rogue-1", "kitshn-rogue.gz"), "rogue"),
+      ],
+      [
+        "extra file in matrix artifact",
+        () => make(join(temp, "daemons", "kitshn-daemon-linux-x64-1", "extra.txt"), "extra"),
+      ],
+      ["extra file in windows artifact", () => make(join(temp, "windows", "extra.txt"), "extra")],
       ["empty CLI package", () => make(join(dir, "packages/kitshn/dist/kitshn.tgz"), "")],
       [
         "revision",

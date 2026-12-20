@@ -81,10 +81,11 @@ jobs:
           ! grep -q '^import' dist/index.d.ts
       # The release compiles each daemon ahead of time on its own platform (K-601). This runner is linux-x64.
       - name: Build the native daemon for this runner (K-618)
-        working-directory: packages/daemon
         env:
           KITSHN_SHA: ${{ steps.source.outputs.commit }}
-        run: node scripts/build.ts --host --aot
+        run: |
+          sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"
+          gzip -t packages/daemon/dist/release/kitshn-linux-x64.gz
       - run: node scripts/check-app-skill-package.ts
       - name: Test Active Sites offline and check each recipe with the built CLI
         run: |
@@ -176,8 +177,6 @@ jobs:
       daemon: ${{ steps.upload.outputs.artifact-id }}
     env:
       KITSHN_SHA: ${{ needs.check.outputs.sha }}
-      SERVER: ${{ vars.KITSHN_SERVER }}
-      BUILDER: ${{ vars.KITSHN_WINDOWS_BUILDER }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -190,6 +189,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          SERVER: ${{ vars.KITSHN_SERVER }}
         run: |
           [[ "$SERVER" =~ ^https://[a-z0-9.-]+$ ]] || { echo "kitshn: KITSHN_SERVER is not an https origin."; exit 1; }
           version=$(curl -fsSL "$SERVER/deploy/version")
@@ -204,10 +204,11 @@ jobs:
         if: steps.cli.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 30
+        env:
+          SERVER: ${{ vars.KITSHN_SERVER }}
+          BUILDER: ${{ vars.KITSHN_WINDOWS_BUILDER }}
         run: |
-          [[ "$BUILDER" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "kitshn: KITSHN_WINDOWS_BUILDER is not a machine name."; exit 1; }
-          # The logs of a public repository are public.
-          echo "::add-mask::$BUILDER"
+          [[ "$BUILDER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "kitshn: KITSHN_WINDOWS_BUILDER is not a machine name."; exit 1; }
           out=packages/daemon/dist/release/kitshn-windows-x64.exe.gz
           # An offline builder fails here, before any files go out.
           node "$RUNNER_TEMP/kitshn.mjs" connection "$BUILDER" --server "$SERVER" --json > /dev/null
@@ -219,7 +220,7 @@ jobs:
         if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: kitshn-daemon-windows-x64-${{ github.run_attempt }}
+          name: kitshn-windows-kitshn-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
           if-no-files-found: error
           compression-level: 0
@@ -235,6 +236,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      daemon: ${{ steps.upload.outputs.artifact-id }}
     defaults:
       run:
         shell: bash
@@ -260,9 +263,10 @@ jobs:
           bun-version-file: .bun-version
       - name: Build the daemon of this platform (K-601)
         run: sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"
-      - uses: actions/upload-artifact@v7
+      - id: upload
+        uses: actions/upload-artifact@v7
         with:
-          name: kitshn-daemon-windows-x64-${{ github.run_attempt }}
+          name: kitshn-windows-actions-${{ github.run_attempt }}
           path: packages/daemon/dist/release/
           if-no-files-found: error
           compression-level: 0
@@ -270,7 +274,7 @@ jobs:
   build-release:
     if: >-
       !cancelled() && needs.check.result == 'success' && needs.daemon.result == 'success' &&
-      (needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.result == 'success') &&
+      (needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.outputs.daemon != '') &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     needs: [check, daemon, windows-kitshn, windows-actions]
@@ -308,7 +312,13 @@ jobs:
           artifact-ids: ${{ needs.check.outputs.worker || 'missing' }}
           merge-multiple: true
           path: ${{ runner.temp }}/worker
-      # Each platform's folder keeps its attempt, so a rerun of failed jobs uses the newest build of each platform.
+      # Download the winning Windows daemon by exact artifact ID so a partial upload never conflicts and reruns stay pinned.
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.windows-kitshn.outputs.daemon || needs.windows-actions.outputs.daemon || 'missing' }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/windows
+      # Each matrix platform keeps its attempt in its name so a rerun of failed jobs picks the newest build of each platform.
       - uses: actions/download-artifact@v8
         with:
           pattern: kitshn-daemon-*
@@ -326,11 +336,32 @@ jobs:
           # K-636: each release includes its bootstrap.
           cp packages/edge/public/install "$out/kitshn-install.sh"
           cp packages/edge/public/install.ps1 "$out/kitshn-install.ps1"
+          # Reject any unexpected artifact folder or extra file inside a downloaded daemon artifact.
+          while IFS= read -r -d '' dir; do
+            base="${dir##*/}"
+            [[ "$base" =~ ^kitshn-daemon-(linux-x64|linux-arm64|darwin-arm64|darwin-x64)-[1-9][0-9]*$ ]] || {
+              echo "Unexpected daemon artifact: $base"; exit 1;
+            }
+            platform="${BASH_REMATCH[1]}"
+            files=()
+            while IFS= read -r -d '' entry; do
+              files+=("${entry##*/}")
+            done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+            test "${files[*]}" = "kitshn-$platform.gz" || {
+              echo "Unexpected files in $base: ${files[*]}"; exit 1;
+            }
+          done < <(find "$RUNNER_TEMP/daemons" -mindepth 1 -maxdepth 1 -print0)
+          win_files=()
+          while IFS= read -r -d '' entry; do
+            win_files+=("${entry##*/}")
+          done < <(find "$RUNNER_TEMP/windows" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+          test "${win_files[*]}" = "kitshn-windows-x64.exe.gz" || {
+            echo "Unexpected files in windows artifact: ${win_files[*]}"; exit 1;
+          }
           # K-601: one daemon per platform, each built and version-checked on its own platform. The names are the
           # ones that join and the daemon update (releaseAsset) download.
-          for platform in linux-x64 linux-arm64 darwin-arm64 darwin-x64 windows-x64; do
+          for platform in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
             name="kitshn-$platform"
-            if [ "$platform" = windows-x64 ]; then name="$name.exe"; fi
             for attempt in $(seq "$GITHUB_RUN_ATTEMPT" -1 1); do
               daemon="$RUNNER_TEMP/daemons/kitshn-daemon-$platform-$attempt/$name.gz"
               if [ -f "$daemon" ]; then
@@ -341,6 +372,9 @@ jobs:
             test -s "$out/$name.gz" || { echo "No daemon for $platform"; exit 1; }
             gzip -t "$out/$name.gz"
           done
+          cp "$RUNNER_TEMP/windows/kitshn-windows-x64.exe.gz" "$out/"
+          test -s "$out/kitshn-windows-x64.exe.gz"
+          gzip -t "$out/kitshn-windows-x64.exe.gz"
           # Exactly the expected files, in C order, none empty.
           expected=(kitshn-darwin-arm64.gz kitshn-darwin-x64.gz kitshn-edge.tar.gz kitshn-install.ps1 kitshn-install.sh
             kitshn-linux-arm64.gz kitshn-linux-x64.gz kitshn-windows-x64.exe.gz kitshn.mjs kitshn.tgz)
