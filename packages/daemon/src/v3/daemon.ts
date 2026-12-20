@@ -930,6 +930,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     access,
     log,
     cursor: recovery.cursor,
+    renewDoors: ports.syncDoors,
     close: (ids, expired) =>
       sessions.close(
         ids,

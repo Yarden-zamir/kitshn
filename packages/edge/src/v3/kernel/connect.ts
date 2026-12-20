@@ -459,6 +459,7 @@ interface Attachment {
   readonly policyConfig?: string;
   readonly nextTransitionAt?: number | null;
   readonly observeAccess?: boolean;
+  readonly accessEvidence?: string | null;
   /**
    * The hashes of the last `access`, `reach` and `events` pushes. Missing on a socket that hibernated before they came.
    */
@@ -1114,7 +1115,7 @@ export class ConnectBridge {
       case "policy-refresh": {
         if (!speaksPolicy(attachment.protocol ?? "")) return;
         const now = Date.now();
-        if (!message.checkAccess && this.extend(socket, attachment, message.revision, now)) return;
+        if (!message.checkAccess && (await this.extend(socket, attachment, message.revision, now))) return;
         // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
         if (this.machineAccess && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
           if (message.checkAccess) this.machineAccess.recheck(now);
@@ -1582,7 +1583,7 @@ export class ConnectBridge {
     ]);
   }
 
-  private extend(socket: WebSocket, a: Attachment, revision: number | undefined, now: number) {
+  private async extend(socket: WebSocket, a: Attachment, revision: number | undefined, now: number) {
     const expiresAt = now + LEASE_MS;
     if (
       !a.supportsLeaseExtend ||
@@ -1602,6 +1603,27 @@ export class ConnectBridge {
     )
       return false;
     if (a.observeAccess) this.machineAccess?.refresh(now);
+    if (a.accessEvidence) {
+      // Never renew a path or passkey interval from a saved digest. A fresh observation
+      // must cover this entire lease. A new login still requests a new full snapshot.
+      const access = this.machineAccess;
+      if (!access) return false;
+      if (access.pending && (await access.pending)) return true; // Changed evidence pushes a new policy.
+      const current = attachmentOf(socket);
+      if (!current || current.revision !== revision || this.socketOf(a.placeId)?.socket !== socket)
+        return true;
+      if (
+        !current.expiresAt ||
+        current.expiresAt <= Date.now() ||
+        current.expiresAt >= expiresAt ||
+        access.evidence !== a.accessEvidence ||
+        access.expiresAt < expiresAt ||
+        current.policyEpoch !== policyEpoch(this.ctx.storage.sql) ||
+        current.policyConfig !== this.policyConfig()
+      )
+        return false;
+      a = current;
+    }
     socket.serializeAttachment({ ...a, expiresAt });
     send(socket, { type: "policy-lease", revision, expiresAt });
     return true;
@@ -1721,20 +1743,20 @@ export class ConnectBridge {
     for (const table of current.tables)
       for (const grant of table.clientGrants?.grants ?? [])
         if (grant.endsAt !== null) next = Math.min(next, grant.endsAt);
+    const requiresObservation = cards.some(
+      (c) =>
+        c.paths?.length ||
+        c.audiences.some((a) => a.passkeyBefore !== undefined || this.machineAccess?.needsObservation(a.aud)),
+    );
+    const accessEvidence = requiresObservation ? this.machineAccess?.evidence : null;
     if (
       graph !== loadGraph(sql) ||
       dispatch.length ||
       current.revoked === null ||
       current.revoked.length ||
       bindings.length ||
-      expiresAt < now + LEASE_MS ||
-      cards.some(
-        (c) =>
-          c.paths?.length ||
-          c.audiences.some(
-            (a) => a.passkeyBefore !== undefined || this.machineAccess?.needsObservation(a.aud),
-          ),
-      )
+      (requiresObservation && !accessEvidence) ||
+      (!requiresObservation && expiresAt < now + LEASE_MS)
     )
       next = Math.min(next, expiresAt);
     const base = { ...attachment, revision, expiresAt };
@@ -1743,6 +1765,7 @@ export class ConnectBridge {
       policyEpoch: policyEpoch(sql),
       policyConfig: this.policyConfig(),
       observeAccess: !!this.machineAccess?.observing && !!teamDomain,
+      accessEvidence,
       nextTransitionAt: Number.isFinite(next) ? next : null,
     };
     // Reserve space for future status and acknowledgement fields. Never reuse old evidence on overflow.
@@ -1751,6 +1774,16 @@ export class ConnectBridge {
         ? extended
         : { ...base, policyEpoch: undefined, policyConfig: undefined },
     );
+    // A cold initial push can precede the provider response. If its digest was
+    // unchanged there is no global broadcast, but this socket still needs its proof.
+    const access = this.machineAccess;
+    if (access?.pending && access.evidence === undefined)
+      this.ctx.waitUntil(
+        access.pending.then((changed) => {
+          if (!changed && access.evidence && attachmentOf(socket)?.revision === revision)
+            return this.pushTo(socket, loadGraph(this.ctx.storage.sql), Date.now());
+        }),
+      );
     const { tables, places, peers, revoked } = current;
     send(socket, {
       type: "grants",

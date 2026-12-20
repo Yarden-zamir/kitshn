@@ -29,14 +29,14 @@ function view(level: "control" | "view"): PolicyView {
     revoked: open ? [] : [job],
   };
 }
-function setup(sync = async () => {}) {
+function setup(sync = async () => {}, renewDoors = async () => {}) {
   const clock = { now: Date.now(), elapsed: 0 };
   const grants = new GrantTable(),
     access = new AccessTable(),
     reach = new ReachTable();
   const closed: (readonly JobId[] | null)[] = [];
   const policy = new MachinePolicy(
-    { grants, access, reach, sync, log: () => {}, close: (ids) => closed.push(ids) },
+    { grants, access, reach, sync, renewDoors, log: () => {}, close: (ids) => closed.push(ids) },
     () => clock.now,
     () => clock.elapsed,
   );
@@ -63,7 +63,7 @@ describe("machine policy", () => {
     clock.elapsed += 60000;
     const end = snapshot.expiresAt + 60000;
     expect(policy.extend(2, end)).toBe(false);
-    expect(policy.extend(1, end + 1)).toBe(false);
+    expect(policy.extend(1, end + 5001)).toBe(false);
     expect(policy.extend(1, end)).toBe(true);
     expect(policy.extend(1, end)).toBe(false);
     expect(grants.validUntil).toBe(end);
@@ -76,6 +76,36 @@ describe("machine policy", () => {
     expect(policy.appliedRevision()).toBeUndefined();
     expect(closed).toEqual([null]);
   });
+  it("clips a skewed renewal and rejects its replay as the local clock catches up", async () => {
+    const { policy, snapshot, initial, clock, grants } = setup();
+    await policy.apply({ ...snapshot, transitions: [] }, initial);
+    clock.elapsed += 60000;
+    const end = snapshot.expiresAt + 60000;
+    expect(policy.extend(1, end + 5000)).toBe(true);
+    expect(grants.validUntil).toBe(end);
+    clock.elapsed += 1000;
+    expect(policy.extend(1, end + 5000)).toBe(false);
+    clock.elapsed += LEASE_MS - 1000;
+    expect(policy.fresh()).toBe(false);
+  });
+
+  it("requests a full policy after a failed door renewal without retiring a newer application", async () => {
+    const old = Promise.withResolvers<void>();
+    const renew = vi.fn().mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error("nft failed"));
+    const { policy, snapshot, initial, clock } = setup(undefined, renew);
+    await policy.apply({ ...snapshot, transitions: [] }, initial);
+    clock.elapsed += 1000;
+    expect(policy.extend(1, snapshot.expiresAt + 1000)).toBe(true);
+    await policy.apply({ ...snapshot, revision: 2, transitions: [] }, initial);
+    clock.elapsed += 1000;
+    old.reject(new Error("obsolete"));
+    await Promise.resolve();
+    expect(policy.appliedRevision()).toBe(2);
+    expect(policy.extend(2, snapshot.expiresAt + 1000)).toBe(true);
+    await Promise.resolve();
+    expect(policy.appliedRevision()).toBeUndefined();
+  });
+
   it("keeps the two-minute bound when the elapsed clock pauses and wall time steps back", async () => {
     const { policy, snapshot, initial, clock } = setup();
     expect(await policy.apply({ ...snapshot, transitions: [] }, initial)).toBe(true);
@@ -200,6 +230,59 @@ describe("machine policy", () => {
     clock.now -= LEASE_MS;
     clock.elapsed += LEASE_MS;
     expect(policy.fresh()).toBe(false);
+  });
+  it("rearms public and personal nft timeouts on a lease without extending the user's own door", async () => {
+    const data = tempFolder();
+    const { runner, calls } = fakeRunner();
+    let renewed: Promise<void> | undefined;
+    const { policy, snapshot, initial, clock, grants } = setup(
+      undefined,
+      () => (renewed = ports.syncDoors()),
+    );
+    const ports = portsPlugin({
+      data,
+      runner,
+      grants,
+      publicAddresses: async () => ({ v4: null, v6: null }),
+      log: () => {},
+    });
+    const privateId = C("private");
+    writeJsonFile(join(data, "ports.json"), [
+      { cardId, port: 1234, protocol: "tcp" },
+      { cardId: privateId, port: 4321, protocol: "udp" },
+    ]);
+    writeJsonFile(join(data, "doors.json"), [
+      {
+        cardId: privateId,
+        ip: "198.51.100.1",
+        externalId: owner.externalId,
+        expiresAt: snapshot.expiresAt + LEASE_MS,
+      },
+      {
+        cardId: privateId,
+        ip: "2001:db8::1",
+        externalId: owner.externalId,
+        expiresAt: snapshot.expiresAt + 1000,
+      },
+    ]);
+    await policy.apply(
+      { ...snapshot, transitions: [] },
+      {
+        ...initial,
+        tables: [...initial.tables, { ...initial.tables[0]!, cardId: privateId, public: false }],
+      },
+    );
+    await ports.syncDoors();
+    expect(calls.at(-1)!.options!.stdin).toContain("1234 timeout 120000ms");
+    clock.elapsed += 60000;
+    expect(policy.extend(1, snapshot.expiresAt + 60000)).toBe(true);
+    await renewed;
+    expect(calls).toHaveLength(2);
+    const script = calls.at(-1)!.options!.stdin!;
+    expect(script).toContain("1234 timeout 120000ms");
+    expect(script).toContain("198.51.100.1 timeout 120000ms");
+    expect(script).toContain("2001:db8::1 timeout 61000ms");
+    policy.clear();
   });
   it("limits public and personal nft rules to the next policy change even if the daemon exits", async () => {
     const { policy, initial, snapshot, clock, grants } = setup();

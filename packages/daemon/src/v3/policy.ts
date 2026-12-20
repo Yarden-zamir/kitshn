@@ -1,17 +1,19 @@
 import { LEASE_MS, type JobId, type PlaceMeshMode } from "@kitshn/core/client";
 import type { AccessTable, GrantTable } from "./grants.ts";
-import type { ReachTable } from "./link.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
 
+const CLOCK_SKEW_MS = 5000;
+
 interface Targets {
-  readonly grants: GrantTable;
+  readonly grants: Pick<GrantTable, "authority" | "policyTime" | "replace" | "validUntil">;
   readonly cursor?: { read: () => number; write: (revision: number) => void };
-  readonly access: AccessTable;
-  readonly reach: ReachTable;
+  readonly access: Pick<AccessTable, "replace">;
+  readonly reach: { authority: () => boolean; replace(peers: PolicyView["peers"]): void };
   readonly close: (ids: readonly JobId[] | null, expired: boolean) => void;
   readonly gateway?:
     { expire(): void; apply(view: PolicyView | null, lease: number): Promise<void> } | undefined;
   readonly sync: () => Promise<void>;
+  readonly renewDoors?: () => Promise<void>;
   readonly log: (message: string) => void;
 }
 
@@ -19,6 +21,8 @@ interface Targets {
 export class MachinePolicy {
   #revision = 0;
   #applied: number | undefined;
+  // Compare against the Worker deadline even when the local clock clipped it.
+  #lastExpiry = 0;
   #next = 0;
   #clockOffset = 0;
   #revoked: readonly JobId[] | null = null;
@@ -79,14 +83,16 @@ export class MachinePolicy {
    * lease or extend a local gateway deadline or a pending client/Wire transition. */
   extend(revision: number, expiresAt: number) {
     const now = this.#now();
+    const deadline = Math.min(expiresAt, Math.floor(now + LEASE_MS));
     if (
       !this.fresh() ||
       !this.#policy ||
       this.#applied !== revision ||
       this.#policy.revision !== revision ||
       !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= this.#policy.expiresAt ||
-      expiresAt > now + LEASE_MS ||
+      expiresAt <= this.#lastExpiry ||
+      deadline <= this.#policy.expiresAt ||
+      expiresAt > now + LEASE_MS + CLOCK_SKEW_MS ||
       this.#policy.transitions.length ||
       this.#next !== this.#policy.expiresAt ||
       this.#view?.tables.some(
@@ -99,12 +105,21 @@ export class MachinePolicy {
     // Elapsed time can pause during sleep. Anchor it again so a later wall-clock
     // adjustment cannot buy back time that passed before this renewal.
     this.#clockOffset = Math.max(this.#clockOffset, now - this.elapsed());
-    this.#policy = { ...this.#policy, expiresAt };
-    this.#next = expiresAt;
-    this.targets.grants.validUntil = expiresAt;
+    this.#lastExpiry = expiresAt;
+    const renewed = { ...this.#policy, expiresAt: deadline };
+    this.#policy = renewed;
+    this.#next = deadline;
+    this.targets.grants.validUntil = deadline;
     clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => this.#advance(), Math.ceil(expiresAt - now));
+    this.#timer = setTimeout(() => this.#advance(), Math.ceil(deadline - now));
     this.#timer.unref?.();
+    // nft timeouts are independent of the JS timer. The plugin serializes writes
+    // with full policy changes and reads the live grants when its turn arrives.
+    void this.targets.renewDoors?.().catch(() => {
+      if (this.#policy !== renewed) return;
+      this.#applied = undefined;
+      this.targets.log("Port rules did not renew. The next refresh requests a full policy.");
+    });
     return true;
   }
 
@@ -122,7 +137,7 @@ export class MachinePolicy {
     }
     const now = this.wall();
     if (
-      issuedAt > now + 5000 ||
+      issuedAt > now + CLOCK_SKEW_MS ||
       expiresAt <= now ||
       expiresAt <= issuedAt ||
       expiresAt - issuedAt > LEASE_MS ||
@@ -135,6 +150,7 @@ export class MachinePolicy {
     this.fresh();
     this.#clockOffset = Math.max(issuedAt, now) - this.elapsed();
     this.#policy = policy;
+    this.#lastExpiry = expiresAt;
     this.#index = 0;
     this.#advance(view);
     while (this.#policy === policy) {

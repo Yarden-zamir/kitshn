@@ -4,6 +4,7 @@ import { LEASE_MS } from "@kitshn/core";
 import { T3_MCP_POST_PATHS } from "../../../../daemon/src/v3/protocol.ts";
 import { getMeta, putMeta } from "../db/store.ts";
 import { ACCESS_NAME_PREFIX, foreignPaths } from "../reconcile/plan.ts";
+import { sha256Hex } from "./parity.ts";
 
 const mfa = Schema.is(
   Schema.Struct({
@@ -185,6 +186,7 @@ const authenticated = Schema.is(
   ),
 );
 const PATH_AUDIENCES = "machine-path-audiences";
+const OBSERVATION = "machine-access-observation";
 const readAudiences = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 type PathRule = { hostname: string; path: string; aud: string | null };
 type HostPaths = { rules: PathRule[]; t3Mcp: boolean };
@@ -293,13 +295,16 @@ export class MachineAccess {
   private checkedAt = -Infinity;
   pending: Promise<boolean> | undefined;
   private observedAt = -Infinity;
+  private previous: string | undefined;
+  private observed: string | undefined;
 
   constructor(
     private readonly sql: SqlStorage,
     private readonly list: () => Promise<readonly unknown[]>,
     private readonly publish: (read: Promise<boolean>) => void,
   ) {
-    // Persist exclusions only. Positive observations always expire and never survive a restart.
+    // Only exclusions survive as policy. A digest can suppress a redundant broadcast,
+    // but can never substitute for the current provider proof.
     this.pathAudiences = new Set(readAudiences(getMeta(sql, PATH_AUDIENCES) ?? "[]"));
   }
 
@@ -326,24 +331,40 @@ export class MachineAccess {
       });
       const read = Promise.race([this.list(), timeout])
         .catch(() => [])
-        .then((apps) => {
+        .then(async (apps) => {
+          clearTimeout(timer);
           const proofs = passkeyEvidence(apps, now);
           const { paths, scoped } = pathEvidence(apps, this.pathAudiences);
-          clearTimeout(timer);
-          this.pending = undefined;
+          // Application order and observation time do not change the evidence. Policy
+          // order, passkey cutoffs, literal selectors and path rules do.
+          const digest =
+            proofs.size || paths.size
+              ? await sha256Hex(
+                  JSON.stringify([
+                    [...proofs.keys()].sort().map((key) => [key, proofs.get(key)]),
+                    [...paths.keys()].sort().map((key) => [key, paths.get(key)]),
+                  ]),
+                )
+              : "";
           const discovered = scoped.size !== this.pathAudiences.size;
           if (discovered) {
             putMeta(this.sql, PATH_AUDIENCES, JSON.stringify([...scoped]));
             this.pathAudiences = scoped;
             this.paths.clear();
           }
-          if (this.checkedAt !== now) return true;
-          const changed =
-            proofs.size > 0 || this.proofs.size > 0 || paths.size > 0 || this.paths.size > 0 || discovered;
+          if (this.checkedAt !== now) return discovered;
+          this.previous ??= getMeta(this.sql, OBSERVATION) ?? "";
+          const changed = digest !== this.previous;
+          if (changed) putMeta(this.sql, OBSERVATION, digest);
+          this.previous = digest;
+          this.observed = digest;
           this.paths = paths;
           this.proofs = proofs;
           this.observedAt = now;
-          return changed;
+          return changed || discovered;
+        })
+        .finally(() => {
+          this.pending = undefined;
         });
       this.pending = read;
       this.publish(read);
@@ -351,11 +372,17 @@ export class MachineAccess {
     if (age < 0 || now < this.observedAt) {
       this.proofs.clear();
       this.paths.clear();
+      this.observed = undefined;
     }
   }
 
   get observing() {
     return Number.isFinite(this.checkedAt);
+  }
+
+  /** Never populated from durable storage. Only a fresh listing can confirm a lease. */
+  get evidence() {
+    return this.observed;
   }
 
   get expiresAt() {
