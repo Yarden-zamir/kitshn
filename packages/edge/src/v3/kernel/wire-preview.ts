@@ -31,7 +31,7 @@ import {
 import { activeConfigOf, queryLevel, readScope, rulesOf, siteLogins } from "@kitshn/core/active-site";
 import type { Ask } from "../db/store.ts";
 import { fingerprint, decodeSpec, previousWireEffect, requestedWireEffects } from "./asks.ts";
-import { visibleDescendants } from "./descendants.ts";
+import { impactTargets, type PolicyMap } from "../sharing/map.ts";
 import { pickApprover, type Caller } from "./op.ts";
 import { allowsWireEdit } from "./oauth-members.ts";
 import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
@@ -96,7 +96,7 @@ function sitePolicy(
   graph: Graph,
   target: Target,
   { now, pauseMode }: WirePreviewContext,
-  projection?: import("../sharing/map.ts").PolicyMap["projection"],
+  projection?: PolicyMap["projection"],
 ) {
   if (target.targetKind !== "card") return null;
   const id = target.targetId;
@@ -135,7 +135,7 @@ export function accessAudience(
   full: boolean,
   wires: ReadonlySet<WireId>,
   change?: { id: WireId; oldId: WireId | null },
-  map?: import("../sharing/map.ts").PolicyMap,
+  map?: PolicyMap,
 ) {
   const { now, memberId } = context;
   return {
@@ -237,12 +237,8 @@ export function previewWire(graph: Graph, call: WireCall, context: WirePreviewCo
 
   const audience = (snapshot: Graph, target: Target) =>
     accessAudience(snapshot, target, context, full, wires, snapshot === after ? { id, oldId } : undefined);
-  const targets = new Map(kernelRequirements(graph, call).map((need) => [targetKey(need), asTarget(need)]));
-  const roots = new Set(targets.keys());
-  if ([...targets.values()].some((target) => target.targetKind === "room")) {
-    for (const child of visibleDescendants(graph, roots, visible)) targets.set(targetKey(child), child);
-  }
-  const changes = [...targets.values()].map((target) => ({
+  const targets = kernelRequirements(graph, call).map(asTarget);
+  const changes = impactTargets(graph, targets, visible).map((target) => ({
     target,
     current: audience(graph, target),
     resulting: audience(after, target),

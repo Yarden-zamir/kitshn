@@ -74,9 +74,13 @@ export async function commandStatus(
     throw new CommandError("refused", "Sign in to recover your own commands.");
   const scope = await scopeOf(sql, key, caller, requestId);
   const row = read(sql, scope);
+  const success = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
   if (!row) {
     const link = read(sql, askScope(scope));
-    if (link && identityEnabled(sql)) {
+    if (!link)
+      throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
+    const ask = { outcome: "ask", op: link.op, askId: link.id };
+    if (identityEnabled(sql)) {
       const request = sql
         .exec<{ closed: string | null; closed_at: number | null; outcome: string | null }>(
           `SELECT p.closed,p.closed_at,r.outcome FROM request_parents p
@@ -103,31 +107,27 @@ export async function commandStatus(
           )
             throw new CommandError("not-found", "No receipt for this request.");
         }
-        const data =
-          request.closed === "consumed" && request.outcome
-            ? {
-                id: link.id,
-                op: link.op,
-                acceptedAt: request.closed_at,
-                outcome: request.outcome,
-                result: null,
-              }
-            : { outcome: "ask", op: link.op, askId: link.id };
-        return { result: { ok: true, data }, events: [] };
+        if (request.closed === "consumed" && request.outcome)
+          return success({
+            id: link.id,
+            op: link.op,
+            acceptedAt: request.closed_at,
+            outcome: request.outcome,
+            result: null,
+          });
+        return success(ask);
       }
     }
-    if (link && getAsk(sql, link.id)?.caller === caller.memberId)
-      return { result: { ok: true, data: { outcome: "ask", op: link.op, askId: link.id } }, events: [] };
+    if (getAsk(sql, link.id)?.caller === caller.memberId) return success(ask);
     throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
   }
-  const data = {
+  return success({
     id: row.id,
     op: row.op,
     acceptedAt: row.accepted_at,
     outcome: row.outcome,
     result: row.result === null ? null : (JSON.parse(row.result) as unknown),
-  };
-  return { result: { ok: true, data }, events: [] };
+  });
 }
 
 // Reads, lease traffic and deliveries already fenced by their own attempt ids need no receipt.
@@ -225,23 +225,20 @@ export class Command {
       MAX_ASK_REFERENCES,
     );
     if (!reserved.rowsWritten) return;
-    this.sql.exec(
-      "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,'unknown',NULL)",
-      askScope(this.scope),
-      id,
-      this.name,
-      this.binding,
-      this.now,
-    );
+    this.writeReceipt(askScope(this.scope), id, "unknown", null);
     return true;
   }
 
   private insert(outcome: Receipt["outcome"], result: string | null, approval?: string) {
     this.requireExactAsk(approval);
+    this.writeReceipt(this.scope, this.id, outcome, result);
+  }
+
+  private writeReceipt(scope: string, id: string, outcome: Receipt["outcome"], result: string | null) {
     this.sql.exec(
       "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,?,?)",
-      this.scope,
-      this.id,
+      scope,
+      id,
       this.name,
       this.binding,
       this.now,

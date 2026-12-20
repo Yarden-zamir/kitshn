@@ -153,42 +153,38 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       return invalid();
     return data;
   }
-  async function status(requestId: string) {
-    const data = await sharing("status", { requestId });
-    const state = data["state"],
-      parent = data["parent"];
+  function receipt({ state, parent }: Record<string, unknown>) {
     if (state === "pending" && typeof parent === "string" && REQUEST_ID.test(parent))
       return { state, parent } as const;
     if (state === "committed" || state === "stale") return { state } as const;
     return fail("Unknown sharing receipt. Check access before acting again.");
   }
 
+  const status = async (requestId: string) => receipt(await sharing("status", { requestId }));
+
   async function commitSharing(
     op: "wire.set" | "wire.delete",
     requestId: string,
     review: Record<string, unknown>,
   ) {
-    const commit = async () => {
+    async function commit() {
       try {
-        const result = await sharing("commit", review);
-        if (result.state === "committed" || result.state === "stale") return { state: result.state } as const;
-        if (result.state === "pending" && typeof result.parent === "string" && REQUEST_ID.test(result.parent))
-          return { state: "pending", parent: result.parent, code: result.code } as const;
+        const data = await sharing("commit", review);
+        return { ...receipt(data), code: data.code };
       } catch {
-        /* Read the original receipt before any retry. */
-      }
-      const receipt = await status(requestId);
-      if (receipt.state !== "committed")
+        // A missing or malformed reply permits only a receipt read, never another write.
+        if ((await status(requestId)).state === "committed") return { state: "committed" } as const;
         return fail("Sharing outcome unconfirmed. Check the receipt and current access before acting again.");
-      return receipt;
-    };
+      }
+    }
     let result = await commit();
     if (result.state === "pending") {
       await wait(op, result.parent, result.code, AbortSignal.timeout(15 * 60_000));
-      const receipt = await status(requestId);
-      if (receipt.state === "pending" && receipt.parent === result.parent) result = await commit();
-      else if (receipt.state === "committed") result = receipt;
-      else return fail("Sharing request changed. Check the receipt before acting again.");
+      const prior = await status(requestId);
+      if (prior.state === "committed") return;
+      if (prior.state !== "pending" || prior.parent !== result.parent)
+        return fail("Sharing request changed. Check the receipt before acting again.");
+      result = await commit();
     }
     if (result.state !== "committed")
       return fail(

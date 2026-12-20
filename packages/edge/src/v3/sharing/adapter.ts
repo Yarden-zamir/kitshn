@@ -18,7 +18,6 @@ export function sweepSharing(sql: SqlStorage, now: number) {
 }
 type RecordRow = {
   owner: string;
-  request_id: string;
   binding: string;
   parent: string | null;
   session: string | null;
@@ -34,13 +33,8 @@ type Result = { state: "committed" | "stale" | "pending"; parent?: string; code?
 const stale: Result = { state: "stale" };
 const who = (memberId: MemberId): Identity => ({ memberId, plugin: null, preview: false });
 function enabled(s: Sessions, h: SharingHooks) {
-  return (
-    h.enabled() === true &&
-    identityEnabled(s.sql) &&
-    h.askKey.byteLength >= ASK_BINDING_KEY_BYTES &&
-    !!s.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sharing_receipts'").toArray()
-      .length
-  );
+  // migrateV3 verifies the private receipt table on activation and every wake.
+  return h.enabled() === true && identityEnabled(s.sql) && h.askKey.byteLength >= ASK_BINDING_KEY_BYTES;
 }
 function writable(s: Sessions, h: SharingHooks, now: number) {
   return (
@@ -97,7 +91,7 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   // Only a stored review can advance the optimistic write revision. Recompute its
   // exact scope below, without using map evidence from a dead login.
   const edit = ticket.frozen ? { ...p, revision: before.snapshot.revision } : p;
-  const { operation, after } = prepare(s, h, before, edit, session, now, subject);
+  const { operation, after } = prepare(s, h, before, edit, now, subject);
   // K-1714. The global revision is a separate storage precondition.
   const { revision: _, ...input } = p;
   const { op, text } = operation.spec;
@@ -149,13 +143,13 @@ function save(
         ?.requirements?.some((r) => canonicalJson(r) === canonicalJson(row)) === true,
     authorize: (previous, actual) => {
       const result = current(s, h, actual);
-      const sort = (state: typeof result) =>
-        [...state.source.input.wires].sort((a, b) => (a.id < b.id ? -1 : 1));
+      const sorted = (state: typeof result) =>
+        state.source.input.wires.toSorted((a, b) => (a.id < b.id ? -1 : 1));
       return (
         previous.revision === before.snapshot.revision &&
         writable(s, h, s.now()) &&
-        canonicalJson(sort(result)) === canonicalJson(sort(after)) &&
-        result.policy.checkK105(s.now()).ok &&
+        canonicalJson(sorted(result)) === canonicalJson(sorted(after)) &&
+        result.checkK105(s.now()).ok &&
         h.changed(previous, actual, member) === undefined
       );
     },
@@ -263,7 +257,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     authenticate();
     const now = s.now();
     const state = current(s, h, identitySnapshot(s.sql));
-    const map = policyMap(state.snapshot, member, now);
+    const map = policyMap(state.snapshot, member, now, state.source.input);
     const manageTrust = viewer(state, member, now);
     const { revision: _, ...trust } = state.snapshot.trust;
     return {
@@ -283,37 +277,34 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     await checkKeys(proposal);
     authenticate();
     const prior = record(s, proposal.requestId, owner(s, h, member));
-    if (
-      prior?.proposal &&
-      prior.expires > s.now() &&
-      (prior.session === session || !live(s, prior.session!, member))
-    ) {
-      const { frozen } = stored(prior);
-      return plan(s, h, { proposal, session, frozen }).review;
-    }
-    return plan(s, h, { proposal, session }).review;
+    const ticket: Ticket = { proposal, session };
+    if (prior?.proposal && prior.expires > s.now() && resumable(prior, session))
+      ticket.frozen = stored(prior).frozen;
+    return plan(s, h, ticket).review;
+  }
+  function resumable(row: RecordRow, session: string) {
+    return row.session && (row.session === session || !live(s, row.session, member));
   }
   function status(id: unknown): Result {
     const session = authenticate();
     requireValid(uuid(id));
-    const subject = owner(s, h, member);
-    const row = record(s, id, subject);
-    if (!row || row.expires <= s.now()) return stale;
-    if (!row.proposal)
-      return row.binding.startsWith(receiptPrefix(s, subject, session)) ? { state: "committed" } : stale;
-    if (row.session !== session) {
-      if (!row.session || live(s, row.session, member)) return stale;
-      const prior = pendingStatus(row);
-      return prior.state === "pending" ? { ...prior, resume: true } : prior;
-    }
-    return pendingStatus(row);
+    return receipt(record(s, id, owner(s, h, member)), session);
   }
-  function pendingStatus(row: RecordRow): Result {
-    const parent = row.parent!;
+  function receipt(row: RecordRow | undefined, session: string, binding?: string): Result {
+    if (!row || row.expires <= s.now()) return stale;
+    if (!row.proposal) {
+      const prefix = receiptPrefix(s, row.owner, session);
+      const matches =
+        binding === undefined ? row.binding.startsWith(prefix) : row.binding === prefix + binding;
+      return matches ? { state: "committed" } : stale;
+    }
+    const parent = row.parent;
+    if (!parent || (binding !== undefined && row.binding !== binding) || !resumable(row, session))
+      return stale;
     const active = s.sql
       .exec("SELECT 1 FROM request_parents WHERE id=? AND closed IS NULL AND expires_at>?", parent, s.now())
       .toArray().length;
-    return active ? { state: "pending", parent } : stale;
+    return active ? { state: "pending", parent, ...(row.session !== session && { resume: true }) } : stale;
   }
   function commit(input: unknown): Result {
     const session = authenticate();
@@ -326,13 +317,8 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       const binding = fingerprint(subject, input);
       const prior = record(s, proposal.requestId, subject);
       if (prior) {
-        if (prior.expires <= s.now()) return stale;
-        if (!prior.proposal)
-          return prior.binding === receiptPrefix(s, subject, session) + binding
-            ? { state: "committed" }
-            : stale;
-        if (prior.binding !== binding || pendingStatus(prior).state !== "pending") return stale;
-        if (prior.session !== session && live(s, prior.session!, member)) return stale;
+        const existing = receipt(prior, session, binding);
+        if (existing.state !== "pending") return existing;
         ticket.frozen = stored(prior).frozen;
       }
       let fresh;

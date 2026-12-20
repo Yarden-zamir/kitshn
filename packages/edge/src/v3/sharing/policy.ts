@@ -1,6 +1,6 @@
 import {
   asTarget,
-  buildGraph,
+  type Graph,
   buildWirePolicy,
   canonicalJson,
   distinctAssignment,
@@ -21,14 +21,11 @@ import {
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { requireValid, type Sessions } from "../identity/session.ts";
 import { fingerprint } from "../kernel/asks.ts";
-import { visibleDescendants } from "../kernel/descendants.ts";
-import { projectIdentity } from "../kernel/external-projection.ts";
-import { graphEntities } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
-import { policyMap } from "./map.ts";
+import { impactTargets, policyInput, policyMap, reviewGraphs, type PolicyMap } from "./map.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
@@ -49,8 +46,8 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
 }
 
 export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
-  const { wires, trust } = snapshot;
-  const input = { ...graphEntities(snapshot), wires: wires.map(toPolicyWire) };
+  const { trust } = snapshot;
+  const input = policyInput(snapshot);
   const settings = {
     defaultAgeMs: trust.defaultAgeMs,
     methods: (id: MemberId) =>
@@ -63,7 +60,7 @@ export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
               (m.id === methods.native || (m.id === methods.browser && !!h.browser)),
         ),
   };
-  const source: Source = {
+  const source = {
     input,
     settings,
     providers: (row, locator) =>
@@ -75,37 +72,23 @@ export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
             revision === trust.revision &&
             trust.providers.some((p) => canonicalJson(p) === canonicalJson(pin) && h.allowed(p) === true),
         ),
+  } satisfies Source;
+  return {
+    snapshot,
+    source,
+    checkK105: (now: number) => buildWirePolicy(input, settings).checkK105(now),
   };
-  return { snapshot, source, policy: buildWirePolicy(input, settings) };
 }
 type State = ReturnType<typeof current>;
 
 export function viewer(state: State, member: MemberId, now: number) {
   const person = state.source.input.members.find((m) => m.id === member);
   requireValid(person?.kind === "leaf" && person.verifier === "person");
-  const owners = state.policy.checkK105(now);
+  const owners = state.checkK105(now);
   return owners.ok && owners.owners.includes(member);
 }
 
-// A scope-only index for impact and recipient expansion. It never decides authority.
-function audience(state: State) {
-  const { input } = state.source;
-  return buildGraph({
-    ...input,
-    wires: input.wires.map((w) => ({
-      id: w.id,
-      ...asTarget(w),
-      level: w.level,
-      ops: w.ops,
-      who: w.who,
-      endsAt: w.endsAt,
-      asks: null,
-      needsPasskey: normalizeWireRequirements(w).some((r) => r.kind === "verification"),
-    })),
-  });
-}
-function recipients(next: State, w: PolicyWire, h: SharingHooks) {
-  const graph = audience(next);
+function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
   const eligible = (id: MemberId) => {
     const member = graph.members.get(id);
     requireValid(
@@ -157,75 +140,57 @@ function recipients(next: State, w: PolicyWire, h: SharingHooks) {
   requireValid(distinctAssignment(approvals));
   return leaves;
 }
-function routes(p: ReturnType<typeof projectIdentity>, target: Target, now: number) {
+const list = (items: string[]) => items.sort().join(", ") || "none";
+function routes(p: PolicyMap["projection"], target: Target, now: number) {
   if (target.targetKind !== "card") return {};
   const id = target.targetId,
     access = p.access(id, now, "off"),
     daemon = p.daemon(id, now, "off"),
     doors = p.doors(id, now, "off");
-  const list = (entries: typeof access.allow) =>
-    entries
-      .map((e) => e.leafId + (e.needsPasskey ? " (MFA)" : ""))
-      .sort()
-      .join(", ") || "none";
+  const allow = (entries: typeof access.allow) =>
+    list(entries.map((e) => e.leafId + (e.needsPasskey ? " (MFA)" : "")));
   const site = daemon.activeSite ? p.siteLogins(id, now, "off") : null;
   return {
-    Access: access.bypass ? "public" : list(access.allow),
-    Machines:
-      [
-        ...(daemon.public ? ["public"] : []),
-        ...daemon.rows.map((r) => r.leafId + " " + r.level + (r.needsPasskey ? " (MFA)" : "")),
-      ]
-        .sort()
-        .join(", ") || "none",
-    Doors: doors.openToAll
-      ? "public"
-      : doors.people
-          .map((e) => e.leafId)
-          .sort()
-          .join(", ") || "none",
+    Access: access.bypass ? "public" : allow(access.allow),
+    Machines: list([
+      ...(daemon.public ? ["public"] : []),
+      ...daemon.rows.map((r) => r.leafId + " " + r.level + (r.needsPasskey ? " (MFA)" : "")),
+    ]),
+    Doors: doors.openToAll ? "public" : list(doors.people.map((e) => e.leafId)),
     ...(site
-      ? { "Site login": list(site.plain?.allow ?? []), "Site MFA": list(site.passkey?.allow ?? []) }
+      ? { "Site login": allow(site.plain?.allow ?? []), "Site MFA": allow(site.passkey?.allow ?? []) }
       : {}),
   };
 }
-function effects(before: State, after: State, targets: Target[], affected: Set<string>, now: number) {
+type ReviewGraphs = Pick<PolicyMap, "display" | "projection">;
+function effects(
+  before: ReviewGraphs,
+  after: ReviewGraphs,
+  targets: Target[],
+  affected: Set<string>,
+  now: number,
+) {
   const result: string[] = [];
-  const graphs = [audience(before), audience(after)] as const;
-  const projections = [projectIdentity(before.snapshot), projectIdentity(after.snapshot)] as const;
-  const rooms = new Set(targets.filter((t) => t.targetKind === "room").map(targetKey));
-  const all = new Map(
-    [...targets, ...visibleDescendants(graphs[0], rooms, null)].map((t) => [targetKey(t), t]),
-  );
-  for (const [key, target] of all) {
-    const [prior, next] = graphs.map((graph) => effectiveAudience(graph, target, now).grants);
+  for (const target of impactTargets(before.display, targets, null)) {
+    const key = targetKey(target);
+    const prior = effectiveAudience(before.display, target, now).grants;
+    const next = effectiveAudience(after.display, target, now).grants;
     const people = new Set(
-      [...prior!, ...next!].filter((g) => affected.has(g.source.wireId)).map((g) => g.leafId),
+      [...prior, ...next].filter((g) => affected.has(g.source.wireId)).map((g) => g.leafId),
     );
     for (const id of people) {
       const paths = (grants: typeof prior) =>
-        grants!
-          .filter((g) => g.leafId === id)
-          .map((g) => g.source.wireId + " (" + g.level + ")")
-          .sort()
-          .join(", ") || "none";
-      result.push(
-        key +
-          " · " +
-          (id === EVERYONE_MEMBER_ID ? "Public" : id) +
-          " · access paths " +
-          paths(prior) +
-          " → " +
-          paths(next),
-      );
+        list(grants.filter((g) => g.leafId === id).map((g) => g.source.wireId + " (" + g.level + ")"));
+      const person = id === EVERYONE_MEMBER_ID ? "Public" : id;
+      result.push(`${key} · ${person} · access paths ${paths(prior)} → ${paths(next)}`);
     }
-    const a = routes(projections[0], target, now),
-      b = routes(projections[1], target, now);
+    const a = routes(before.projection, target, now),
+      b = routes(after.projection, target, now);
     for (const [name, value] of Object.entries(b))
       if (a[name as keyof typeof a] !== value)
         result.push(key + " · " + name + " · " + a[name as keyof typeof a] + " → " + value);
   }
-  for (const [id, reason] of projections[1].omitted)
+  for (const [id, reason] of after.projection.omitted)
     if (affected.has(id)) result.push(id + " · external routes omit this grant (" + reason + ")");
   return result;
 }
@@ -235,16 +200,18 @@ export function prepare(
   h: SharingHooks,
   before: State,
   p: Proposal,
-  session: string,
   now: number,
-  reviewOwner = session,
+  reviewOwner: string,
 ) {
-  const snapshot = before.snapshot;
+  const {
+    snapshot,
+    source: { input },
+  } = before;
   requireValid(p.revision === snapshot.revision);
   const owner = viewer(before, p.viewer, now);
-  const map = policyMap(snapshot, p.viewer, now);
+  const map = policyMap(snapshot, p.viewer, now, input);
   const change = p.wires?.[0];
-  const old = before.source.input.wires.find((w) => w.id === change?.id);
+  const old = input.wires.find((w) => w.id === change?.id);
   const wire = change && !("delete" in change) ? toPolicyWire(change) : null;
   const op = wire ? "wire.set" : change ? "wire.delete" : "identity.trust";
   const targets = new Map<string, Target>();
@@ -278,17 +245,10 @@ export function prepare(
       const was = prior.providers.includes(pin);
       if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
         labels.push(
-          (was ? "Remove " : "Trust ") +
-            pin.id +
-            " · " +
-            pin.issuer +
-            " · " +
-            pin.predicate +
-            " · " +
-            pin.subject,
+          [(was ? "Remove " : "Trust ") + pin.id, pin.issuer, pin.predicate, pin.subject].join(" · "),
         );
     }
-    for (const w of before.source.input.wires)
+    for (const w of input.wires)
       if (
         normalizeWireRequirements(w).some(
           (r) => r.kind === "signed-check" || (r.kind === "verification" && r.maxAgeMs === null),
@@ -300,7 +260,7 @@ export function prepare(
     if (old) {
       requireValid(map.sources.some((source) => source.id === old.id));
       add(old);
-      const holder = before.source.input.members.find((m) => m.id === old.who);
+      const holder = input.members.find((m) => m.id === old.who);
       if (holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)) {
         requireValid(!wire);
         if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
@@ -314,10 +274,7 @@ export function prepare(
         // A gated owner may address a known leaf by exact ID without a passive directory.
         const visibleLeaf = (id: MemberId) =>
           map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
-          (owner &&
-            before.source.input.members.some(
-              (m) => m.id === id && m.kind === "leaf" && m.verifier === "person",
-            ));
+          (owner && input.members.some((m) => m.id === id && m.kind === "leaf" && m.verifier === "person"));
         requireValid(visibleLeaf(wire.who));
         for (const row of normalizeWireRequirements(wire)) {
           if (row.kind === "approval") requireValid(visibleLeaf(row.memberId));
@@ -326,9 +283,7 @@ export function prepare(
       }
       const { id: _, ...scope } = wire;
       requireValid(
-        !before.source.input.wires.some(
-          ({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other),
-        ),
+        !input.wires.some(({ id: __, ...other }) => canonicalJson(scope) === canonicalJson(other)),
       );
       add(wire);
       labels.push("Grant " + describe(wire));
@@ -340,12 +295,13 @@ export function prepare(
     wires: change && !("delete" in change) ? [...remaining, change] : remaining,
     trust,
   });
-  const leaves = wire ? recipients(after, wire, h) : [];
-  const owners = after.policy.checkK105(now);
+  const proposed = reviewGraphs(after.source.input, trust.defaultAgeMs);
+  const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
+  const owners = after.checkK105(now);
   requireValid(owners.ok);
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
-  const impact = effects(before, after, [...targets.values()], affected, now);
+  const impact = effects(map, proposed, [...targets.values()], affected, now);
   if (map.admin) labels.push(...impact, "Viable owners · " + owners.owners.join(", "));
   else labels.push("Some access paths and external routes are hidden. Other grants may still apply.");
   const requirements = p.trust
@@ -383,19 +339,12 @@ export function prepare(
   return { operation, after };
 }
 function describe(w: PolicyWire) {
-  return (
-    w.level +
-    " on " +
-    targetKey(w) +
-    " for " +
-    w.who +
-    " · " +
-    (w.ops?.join(", ") ?? "all operations") +
-    " · " +
-    (w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString()) +
-    " · " +
-    (normalizeWireRequirements(w)
-      .map((row: WireRequirement) => canonicalJson(row))
-      .join(" + ") || "no extra requirements")
-  );
+  return [
+    `${w.level} on ${targetKey(w)} for ${w.who}`,
+    w.ops?.join(", ") ?? "all operations",
+    w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString(),
+    normalizeWireRequirements(w)
+      .map((row) => canonicalJson(row))
+      .join(" + ") || "no extra requirements",
+  ].join(" · ");
 }

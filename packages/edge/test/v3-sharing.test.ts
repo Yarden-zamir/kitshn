@@ -114,6 +114,11 @@ function test(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Pro
   );
 }
 
+test("refuses a restored identity schema without private sharing receipts", async ({ sql, s }) => {
+  sql.exec("DROP TABLE sharing_receipts");
+  expect(() => migrateV3(s.store)).toThrow("incomplete");
+});
+
 test("commits an ordinary grant once and recovers a lost reply from private storage", async ({
   s,
   ana,
