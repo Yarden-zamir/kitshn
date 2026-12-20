@@ -151,7 +151,7 @@ test("blocks unauthorized, disabled, tampered, paused and stale edits", async ({
   state,
 }) => {
   const bob = sharingAdapter(s, hooks, await login("bob"));
-  expect(() => bob.snapshot()).toThrow();
+  expect(bob.snapshot()).toMatchObject({ wires: [], manageTrust: false, extendedWrites: false });
   await expect(bob.review({ ...edit(), viewer: "bob" })).rejects.toThrow();
   const review = await api.review(edit());
   expect(api.commit({ ...review, effects: ["different"] }).state).toBe("stale");

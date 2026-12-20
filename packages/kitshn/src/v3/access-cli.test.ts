@@ -117,6 +117,44 @@ describe("access dispatch", () => {
     ])
       expect(r.text).toContain(text);
   });
+  it("displays every extended condition on both the Wire and the grant", async () => {
+    const policy = {
+      defaultAgeMs: 600000,
+      requirements: [
+        { kind: "approval", memberId: "jo" },
+        { kind: "approval", memberId: "sam" },
+        { kind: "verification", methods: ["trusted-device"], maxAgeMs: null },
+        { kind: "verification", methods: ["browser-webauthn"], maxAgeMs: 0 },
+        {
+          kind: "signed-check",
+          predicate: "release",
+          subject: "build",
+          issuers: ["ci"],
+          parameters: { branch: "main" },
+        },
+      ],
+    };
+    const r = await cli("book", [
+      catalog(),
+      ok(state),
+      ok({
+        ...card,
+        wires: [],
+        inheritedWires: [{ ...inherited, ...policy }],
+        grants: [{ ...audience.grants[0], ...policy }],
+      }),
+    ]);
+    expect(r.code).toBe(0);
+    for (const text of [
+      "approval by jo",
+      "approval by sam",
+      "every time",
+      "within 600000 ms",
+      "signed check release for build by ci",
+    ])
+      expect(r.text.split(text)).toHaveLength(3);
+    expect(r.text).not.toContain("approval by alice");
+  });
   it("distinguishes an older server from a report with no queries", async () => {
     const { queries, ...site } = card.site;
     const report = (site: object) => cli("book", [catalog(), ok(state), ok({ ...card, site })]);

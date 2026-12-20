@@ -78,7 +78,32 @@ export const PluginsList = Schema.Struct({
 });
 export type PluginsList = typeof PluginsList.Type;
 
+// Extended readers display the complete conjunction. Legacy flags remain for
+// the map's scope index and cannot authorize execution.
+export const PolicyFields = {
+  requirements: Schema.optionalKey(
+    Schema.Array(
+      Schema.Union([
+        Schema.Struct({ kind: Schema.Literal("approval"), memberId: Schema.String }),
+        Schema.Struct({
+          kind: Schema.Literal("verification"),
+          methods: Schema.Array(Schema.String),
+          maxAgeMs: Schema.NullOr(Schema.Number),
+        }),
+        Schema.Struct({
+          kind: Schema.Literal("signed-check"),
+          predicate: Schema.String,
+          subject: Schema.String,
+          parameters: Schema.Record(Schema.String, Schema.String),
+          issuers: Schema.Array(Schema.String),
+        }),
+      ]),
+    ),
+  ),
+  defaultAgeMs: Schema.optionalKey(Schema.Number),
+};
 export const WireView = Schema.Struct({
+  ...PolicyFields,
   id: Schema.String,
   targetKind: Schema.Literals(["room", "card"]),
   targetId: Schema.String,
@@ -91,6 +116,7 @@ export const WireView = Schema.Struct({
   endsAt: Schema.NullOr(Schema.Number),
 });
 const GrantView = Schema.Struct({
+  ...PolicyFields,
   leafId: Schema.String,
   name: Schema.String,
   verifier: Schema.Literals(VERIFIERS),

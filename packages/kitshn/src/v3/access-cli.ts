@@ -1,5 +1,11 @@
 import { decodeOpInput } from "@kitshn/core";
-import { canonicalJson, type BuiltinOutput, type CardId, type Wire } from "@kitshn/core/client";
+import {
+  canonicalJson,
+  parseWireRequirements,
+  type BuiltinOutput,
+  type CardId,
+  type Wire,
+} from "@kitshn/core/client";
 import { fail } from "../cli-error.ts";
 import {
   executeAccess,
@@ -19,6 +25,7 @@ type Impact = Exclude<Access, Card | { kind: "room" }>;
 type Audience = Pick<Card, "grants" | "site">;
 
 function wireRecord(view: Record<string, unknown>): Wire {
+  if ("requirements" in view) return fail("Review this Wire’s requirements on the map before editing it.");
   // Decode only the Wire fields. Display names and future view fields never enter a reviewed write.
   try {
     const { wireId, ...fields } = decodeOpInput("wire.set", { ...view, wireId: view["id"] });
@@ -65,12 +72,44 @@ function reviewOf(mutation: AccessMutation, impact: Impact, wires: readonly Wire
 }
 
 function conditions(w: Omit<Card["wires"][number], "id" | "targetKind" | "targetId">) {
+  const conditions =
+    "requirements" in w
+      ? parseWireRequirements(w.requirements).map((row) => {
+          switch (row.kind) {
+            case "approval":
+              return "approval by " + row.memberId;
+            case "signed-check":
+              return (
+                "signed check " +
+                row.predicate +
+                " for " +
+                row.subject +
+                " by " +
+                row.issuers.join(" or ") +
+                " " +
+                canonicalJson(row.parameters)
+              );
+            case "verification": {
+              const age = row.maxAgeMs ?? ("defaultAgeMs" in w ? w.defaultAgeMs : undefined);
+              const duration =
+                age === 0
+                  ? "every time"
+                  : typeof age === "number"
+                    ? "within " + age + " ms"
+                    : "installation default";
+              return "verify via " + row.methods.join(" or ") + " · " + duration;
+            }
+          }
+        })
+      : [
+          w.asks ? "approval by " + w.asks : "no approver",
+          w.needsPasskey ? "passkey required" : "no passkey required",
+        ];
   return [
     w.who,
     w.level,
     w.ops?.join(", ") ?? "unrestricted",
-    w.asks ? "approval by " + w.asks : "no approver",
-    w.needsPasskey ? "passkey required" : "no passkey required",
+    ...(conditions.length ? conditions : ["no requirements"]),
     w.endsAt === null ? "permanent" : "until " + new Date(w.endsAt).toISOString(),
   ].join(" · ");
 }

@@ -24,18 +24,20 @@ export function supportsPassive(
 /** Older Workers can discard unknown input fields. Never test support by calling the operation. */
 export async function discoverySupport(mcp: McpTarget) {
   const auth = await mcp.credentials();
-  if (isOidc(auth)) {
-    // GitHub Actions reaches only /deploy/* behind Access. Do not send credentials to the public version read.
+  if (isOidc(auth) || auth["Kitshn-Login"]) {
+    // Personal sessions dispatch to /op and Actions to /deploy, neither to /mcp.
+    // Never forward credentials to the public capability advertisement.
     const version = await mcp.fetch(new URL("/deploy/version", mcp.server), {
       method: "GET",
       redirect: "error",
       cache: "no-store",
     });
     await version.body?.cancel();
+    const advertised =
+      version.status === 200 ? (version.headers.get("x-kitshn-passive-ops")?.split(",") ?? []) : [];
     return {
       tools: [],
-      deployOps:
-        version.status === 200 ? (version.headers.get("x-kitshn-passive-ops")?.split(",") ?? []) : [],
+      deployOps: auth["Kitshn-Login"] ? advertised.filter((name) => name === "state.access") : advertised,
       scope: null,
       passive: version.status === 200 && version.headers.get("x-kitshn-passive-state") === "1",
     };

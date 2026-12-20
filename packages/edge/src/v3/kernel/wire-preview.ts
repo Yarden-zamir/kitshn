@@ -92,14 +92,21 @@ function decision(
 }
 
 // Only the whole-map view can attest to Site policy. Never serialize allow entries, config or external IDs.
-function sitePolicy(graph: Graph, target: Target, { now, pauseMode }: WirePreviewContext) {
+function sitePolicy(
+  graph: Graph,
+  target: Target,
+  { now, pauseMode }: WirePreviewContext,
+  projection?: import("../sharing/map.ts").PolicyMap["projection"],
+) {
   if (target.targetKind !== "card") return null;
   const id = target.targetId;
   const config = activeConfigOf(graph.cards.get(id));
-  const grants = daemonGrants(graph, id, now, pauseMode);
+  const grants = projection ? projection.daemon(id, now, pauseMode) : daemonGrants(graph, id, now, pauseMode);
   if (!config || !grants.activeSite) return null;
-  const access = compileAccess(graph, id, now, pauseMode);
-  const login = siteLogins(graph, id, access, now);
+  const access = projection
+    ? projection.access(id, now, pauseMode)
+    : compileAccess(graph, id, now, pauseMode);
+  const login = projection ? projection.siteLogins(id, now, pauseMode) : siteLogins(graph, id, access, now);
   const anonymous = { level: grants.activeSite.everyoneLevel, principalId: null };
   return {
     public: access.bypass,
@@ -128,6 +135,7 @@ export function accessAudience(
   full: boolean,
   wires: ReadonlySet<WireId>,
   change?: { id: WireId; oldId: WireId | null },
+  map?: import("../sharing/map.ts").PolicyMap,
 ) {
   const { now, memberId } = context;
   return {
@@ -139,6 +147,7 @@ export function accessAudience(
       if (!full && leafId !== source.who && leafId !== memberId) return [];
       return [
         {
+          ...map?.conditions(source.wireId),
           leafId,
           level,
           ops,
@@ -152,7 +161,7 @@ export function accessAudience(
         },
       ];
     }),
-    site: full ? sitePolicy(snapshot, target, context) : null,
+    site: full ? sitePolicy(snapshot, target, context, map?.projection) : null,
   };
 }
 

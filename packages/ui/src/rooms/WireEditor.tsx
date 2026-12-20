@@ -1,9 +1,7 @@
-// The Access Matrix edits explicit requirements through review and preserves the original storage form
-// of a new or an existing Wire. Timed Wires also get quick Extend, Make permanent and End now. `everyone` is a Member
-// like any other here, with a warning when it gets more than VIEW or a Wire on the Room kitshn.
+// Activated installations review every edit against the same revision, including
+// ordinary invitations and removals. Only legacy maps send direct Wire operations.
 import {
   LEVELS,
-  canonicalJson,
   cardTarget,
   roomTarget,
   normalizeWireRequirements,
@@ -344,17 +342,17 @@ export function WireEditor(props: WireEditorProps) {
   const source = wire ? identity?.wires.get(wire.id) : undefined;
   const [revision] = useState(identity?.revision);
   const [writes] = useState(identity?.extendedWrites);
-  const [initial] = useState(() => (source ? normalizeWireRequirements(source) : []));
-  const [rows, setRows] = useState<readonly WireRequirement[]>(initial);
+  const [rows, setRows] = useState<readonly WireRequirement[]>(() =>
+    source ? normalizeWireRequirements(source) : [],
+  );
   const stale =
     props.stale ||
     writes !== identity?.extendedWrites ||
     revision !== identity?.revision ||
     (!!identity && !!wire && !matchesSource(wire, source));
-  const explicit = !!source && "requirements" in source;
   const extended = identity?.extendedWrites && !!props.onReviewIdentity;
   const error = identity && extended ? requirementError(rows, identity) : null;
-  const unsafe = stale || (explicit && !extended);
+  const unsafe = stale || (!!identity && !extended);
   // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
   const members = [...graph.members.values()]
     .filter(
@@ -374,11 +372,7 @@ export function WireEditor(props: WireEditorProps) {
       return;
     }
     const endsAt = end ?? endsAtOf(expiry, wire?.endsAt ?? null, at);
-    if (
-      extended &&
-      (explicit ||
-        canonicalJson(parseWireRequirements(rows)) !== canonicalJson(parseWireRequirements(initial)))
-    ) {
+    if (extended) {
       props.onReviewIdentity?.({
         wires: [
           {
@@ -400,7 +394,7 @@ export function WireEditor(props: WireEditorProps) {
         who,
         level,
         ops: ops.length === 0 ? null : ops,
-        needsPasskey: extended ? needsPasskey : needsPasskey && passkeyOk,
+        needsPasskey: needsPasskey && passkeyOk,
         asks,
         endsAt,
       }),
@@ -420,7 +414,7 @@ export function WireEditor(props: WireEditorProps) {
           size="sm"
           variant="danger"
           onClick={() => {
-            if (explicit) {
+            if (extended) {
               props.onReviewIdentity?.({ wires: [{ id: wire.id, delete: true }] });
               return;
             }
@@ -442,7 +436,7 @@ export function WireEditor(props: WireEditorProps) {
         <p role="alert">
           {stale
             ? "Access changed. Reopen this Wire."
-            : "Editing this Wire requires support for requirements."}
+            : "Sharing is read-only for this account or installation."}
         </p>
         {dismiss}
       </div>
@@ -519,7 +513,7 @@ export function WireEditor(props: WireEditorProps) {
             error={deadline && invalidEnd ? "Choose a future time." : null}
           />
         )}
-        {!props.review && !explicit && wire?.endsAt != null && (
+        {!props.review && !identity && wire?.endsAt != null && (
           <div className="matrix-actions" role="group" aria-label="Timer">
             {EXTEND.map(({ label, ms }) => (
               <Button

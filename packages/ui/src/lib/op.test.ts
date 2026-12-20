@@ -28,6 +28,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("opts in only marked HTTPS map reads to identity dispatch", async () => {
+  const fetch = mockFetch({ ok: true, data: {} });
+  vi.stubGlobal("location", { protocol: "https:" });
+  let enabled = false;
+  vi.stubGlobal("document", { querySelector: () => (enabled ? { getAttribute: () => "1" } : null) });
+  await callPluginOp("state.read", {});
+  enabled = true;
+  await callPluginOp("state.read", {});
+  await callPluginOp("state.access", { _passive: true, roomId: "work" });
+  await callPluginOp("diagnostics.read", {});
+  expect(fetch.mock.calls.map(([, init]) => new Headers(init.headers).get("Kitshn-Identity"))).toEqual([
+    null,
+    "1",
+    "1",
+    null,
+  ]);
+});
+
 describe("callOp", () => {
   it("reads the receipt instead of resending a mutation after a lost response", async () => {
     const fetch = mockFetch({

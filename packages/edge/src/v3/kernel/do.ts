@@ -275,8 +275,10 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName, toMember } from "./graph.ts";
-import { introspectionPlugins, type Deployment } from "./introspect.ts";
+import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
+import { identitySnapshot } from "../db/identity-store.ts";
+import { policyMap } from "../sharing/map.ts";
+import { introspectionPlugins, policyAccess, readStateSummary, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
@@ -561,29 +563,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new Error("Invalid identity dispatch");
         if (name === "ask.read" && !requiresPolicyReader(s.sql))
           return this.op(caller, name, input, null, requestId);
-        if (name === READ_MAP) {
-          // The CLI pins its login with state.read. Never send extended Wires to a legacy reader.
-          if (requiresPolicyReader(s.sql)) {
-            const member = store.getMember(s.sql, caller.memberId);
-            if (
-              !member ||
-              !isJsonObject(input) ||
-              Object.keys(input).some((k) => k !== "_passive" || input[k] !== true)
-            )
-              throw new Error("Invalid login check");
-            return {
-              result: {
-                ok: true,
-                data: {
-                  viewer: { memberId: caller.memberId, name: toMember(member, []).name },
-                  pauseMode: pauseModeOf(s.sql),
-                  partial: true,
-                },
-              },
-              events: [],
-            };
-          }
-          return this.op(caller, name, input, null, requestId);
+        if (name === READ_MAP || name === "state.access") {
+          const now = s.now();
+          const map = policyMap(identitySnapshot(s.sql), caller.memberId, now);
+          if (
+            !canReadState(map.authority, caller.memberId) ||
+            !isJsonObject(input) ||
+            (name === READ_MAP && Object.keys(input).some((k) => k !== "_passive" || input[k] !== true))
+          )
+            throw new Error("Invalid map read");
+          const data =
+            name === READ_MAP
+              ? readStateSummary(
+                  {
+                    sql: s.sql,
+                    registry: () => this.registry(),
+                    machine: (id) => this.bridge()?.report(id) ?? OFFLINE,
+                    deployment: () => this.deployment(),
+                  },
+                  map.authority,
+                  caller.memberId,
+                  now,
+                  map,
+                )
+              : policyAccess(s.sql, caller, now, input, map);
+          return { result: { ok: true, data }, events: [] };
         }
         if (name !== "command.status" && !supportsOperation(name))
           throw new Error("Unsupported identity operation");
@@ -3564,6 +3568,41 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return undefined;
   }
 
+  private mapResponse(
+    sql: SqlStorage,
+    graph: Graph,
+    memberId: MemberId,
+    now: number,
+    map?: ReturnType<typeof policyMap>,
+  ) {
+    return sampleSql(sql, "map", (measured, json) => {
+      const bridge = this.bridge();
+      const state = readState(
+        measured,
+        graph,
+        memberId,
+        now,
+        (placeId) => bridge?.live(placeId) ?? null,
+        map,
+      );
+      return json({
+        ...state,
+        siteStorageBound: !!this.releaseBucket(),
+        connections: Object.fromEntries(
+          state.cards
+            .filter(isMachineCard)
+            .map((card) => [
+              card.id,
+              visibleConnection(
+                bridge?.connection(card.id) ?? disconnected(),
+                canCheckRoute(graph, memberId, card.id, now),
+              ),
+            ]),
+        ),
+      });
+    });
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const forwarded = Schema.decodeUnknownOption(Schema.fromJsonString(ForwardedCaller))(
       request.headers.get(CALLER_HEADER) ?? "",
@@ -3617,14 +3656,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
     const parentId = request.headers.get("x-kitshn-request-parent") ?? undefined;
+    const mapRead =
+      url.pathname === STATE_PATH &&
+      request.method === "GET" &&
+      request.headers.get("Kitshn-Identity") === "1";
     const identityDispatch =
-      request.headers.has("Kitshn-Identity") ||
+      (!mapRead && request.headers.has("Kitshn-Identity")) ||
       parentId !== undefined ||
       request.headers.has("Kitshn-Login") ||
       (postOp && hasLoginCookie(request.headers) && !!this.identityBindings()?.runtime);
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
+    const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
+    if (mapRead && !mapRuntime) return error(403, "refused", "Identity is unavailable.");
     const keepIdentity =
+      !!mapRuntime ||
       identityDispatch ||
       infrastructureRead ||
       infrastructureWrite ||
@@ -3690,10 +3736,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.scheduleAlarm(null);
       }
     }
+    // The initial map precedes browser session creation. Use only the signed
+    // Access person admitted above, with no reusable verification evidence.
+    if (mapRuntime) {
+      const member = store.leafIdOf(sql, "person", forwardedCaller.externalId);
+      if (
+        !mapRuntime.enabled() ||
+        forwardedCaller.verifier !== "person" ||
+        forwardedCaller.preview ||
+        forwardedCaller.passkey ||
+        !member ||
+        [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h))
+      )
+        return error(403, "refused", "The map requires a signed-in person.");
+      const now = Date.now();
+      const map = policyMap(identitySnapshot(sql), member as MemberId, now);
+      const response = this.mapResponse(sql, map.authority, member as MemberId, now, map);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (
       requiresPolicyReader(sql) ||
       (forwardedCaller.verifier === "person" &&
-        supportsOperation(tool?.name ?? opName) &&
+        (path === STATE_PATH ||
+          supportsOperation(tool?.name ?? opName) ||
+          [READ_MAP, "state.access"].includes(tool?.name ?? opName)) &&
         this.identityRuntime()?.bindings.runtime)
     )
       return error(403, "refused", "Sign in with a compatible Kitshn client.");
@@ -3865,25 +3932,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return sampleSql(sql, "map", (measured, json) => {
-          const bridge = this.bridge();
-          const state = readState(measured, graph, memberId, now, (placeId) => bridge?.live(placeId) ?? null);
-          return json({
-            ...state,
-            siteStorageBound: !!this.releaseBucket(),
-            connections: Object.fromEntries(
-              state.cards
-                .filter(isMachineCard)
-                .map((card) => [
-                  card.id,
-                  visibleConnection(
-                    bridge?.connection(card.id) ?? disconnected(),
-                    canCheckRoute(graph, memberId, card.id, now),
-                  ),
-                ]),
-            ),
-          });
-        });
+        return this.mapResponse(sql, graph, memberId, now);
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
