@@ -1207,6 +1207,30 @@ describe("Google login through Access", { timeout: 30000 }, () => {
   };
   const setup = (changes: object = {}, answers = "g2\n" + owner + "\n") =>
     bootstrap({ ...routes, ...changes }, {}, answers, "--google-login");
+  it("adds GitHub to pinned map and passkey selections on rerun", () => {
+    const map = {
+      ...existingApp(HOST, "kitshn admin", ["kitshn circle Owner", "kitshn machines"]),
+      allowed_idps: ["pin"],
+    };
+    const proof = { ...passkey, allowed_idps: ["pin"] };
+    const { run, bodies } = bootstrap(
+      {
+        ...migratedRoutes,
+        [providers]: ok([pin, github]),
+        ["GET " + apps]: ok([map, proof]),
+        ...Object.fromEntries(
+          [map, proof].map((item) => [
+            "GET " + apps + "/" + item.id,
+            { ...ok(item), onRefresh: ok({ ...item, allowed_idps: ["pin", "gh"] }) },
+          ]),
+        ),
+      },
+      { KITSHN_GITHUB_CLIENT_ID: "fixture", KITSHN_GITHUB_CLIENT_SECRET: "fixture" },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    for (const item of [map, proof])
+      expect(bodies("PUT", apps + "/" + item.id)).toMatchObject([{ allowed_idps: ["pin", "gh"] }]);
+  });
   it("pins non-Google login methods on new applications even when Google is on page two", () => {
     const { run, bodies } = bootstrap({
       ...freshRoutes,

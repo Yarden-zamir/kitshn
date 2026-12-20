@@ -23,7 +23,7 @@ import { requireValid, type Sessions } from "../identity/session.ts";
 import { fingerprint } from "../kernel/asks.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
 import { projectIdentity } from "../kernel/external-projection.ts";
-import { cardTitle, toCard, toMember, toRoom } from "../kernel/graph.ts";
+import { graphEntities } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
@@ -49,14 +49,8 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
 }
 
 export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
-  const { cards, rooms, members, edges, wires, trust } = snapshot;
-  const titles = new Map(cards.map((c) => [c.id, cardTitle(c)]));
-  const input = {
-    cards: cards.map(toCard),
-    rooms: rooms.map(toRoom),
-    members: members.map((m) => toMember(m, edges.get(m.id)?.map((e) => e.member_id) ?? [], titles)),
-    wires: wires.map(toPolicyWire),
-  };
+  const { wires, trust } = snapshot;
+  const input = { ...graphEntities(snapshot), wires: wires.map(toPolicyWire) };
   const settings = {
     defaultAgeMs: trust.defaultAgeMs,
     methods: (id: MemberId) =>

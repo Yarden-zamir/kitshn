@@ -496,6 +496,12 @@ select_logins() {
     die "Access has not confirmed the login settings. Check the application before retrying."
 }
 
+enable_provider() {
+  choices=$(printf '%s' "$1" | jq -c --arg id "$2" '.allowed_idps + [$id]')
+  select_logins "$1" "$choices"
+  changed "Access now allows $3 on $(printf '%s' "$1" | jq -r .domain)"
+}
+
 google_setup() {
   [ -n "$saved_host" ] && [ "$saved_host" = "$KITSHN_HOST" ] || die "Install kitshn first, then use the installed map address."
   printf '%s' "$TEAM" | jq -Rse 'test("^[a-z0-9-]+[.]cloudflareaccess[.]com$")' >/dev/null || die "Check the Access team domain."
@@ -511,7 +517,7 @@ google_setup() {
     printf '%s' "$inherited" | jq -e --arg host "$saved_host" --arg zone "$saved_zone" '
       all(.[]; .type == "self_hosted" and (.name | startswith("kitshn ")) and
         (.domain as $d | ([$host, $host+"/install", $host+"/join", $host+"/deploy", $host+"/connect",
-          $host+"/agent", $host+"/device", $host+"/op/passkey"] +
+          $host+"/agent", $host+"/device", $host+"/public/op", $host+"/api/fresh", $host+"/op/passkey"] +
           (if $zone == "" then [] else ["pages.","files."] | map(.+$zone) | map(.+"/login", .+"/login/passkey") end) | index($d) != null)
         and all((.self_hosted_domains[]?,.destinations[]?.uri); . == $d)))' >/dev/null ||
       {
@@ -586,9 +592,7 @@ google_setup() {
   printf '%s' "$APPS" | jq -e --arg id "$trial_id" 'all(.[]; .id != $id)' >/dev/null || die "Test application removal is not confirmed. Retry setup."
   # Verify the passkey application first so the map never offers a new method before its verification path.
   while IFS= read -r target; do
-    choices=$(printf '%s' "$target" | jq -c --arg id "$provider" '.allowed_idps + [$id]')
-    select_logins "$target" "$choices"
-    changed "Access now allows Google on $(printf '%s' "$target" | jq -r .domain)"
+    enable_provider "$target" "$provider" Google
   done <"$WORK/targets"
   say "Verify map sign-in and the passkey check in a new private window."
 }
@@ -697,6 +701,9 @@ if [ "${1:-}" = --interactive ]; then
   fi
   if [ -n "$ZONE" ]; then say "Publishing uses pages.$ZONE_NAME and files.$ZONE_NAME."; fi
   say "It creates or reuses the kitshn bucket if R2 is enabled."
+  if [ -n "${KITSHN_GITHUB_CLIENT_ID:-}" ] && [ -n "${KITSHN_GITHUB_CLIENT_SECRET:-}" ]; then
+    say "This enables GitHub on the map and its passkey application."
+  fi
   say "It updates Access for the whole team $TEAM, including passkeys and a one-month inactive seat limit."
   printf 'Continue with this account? [y/N] ' >&2
   read -r answer <&3 || die "setup cancelled."
@@ -776,6 +783,22 @@ fi
 
 say "5. Access applications (K-104, K-1204)"
 NEED='"Account > Access: Apps and Policies > Edit"'
+# The OAuth inputs opt into GitHub on rerun. Keep existing selections and verify each write.
+if [ -n "${KITSHN_GITHUB_CLIENT_ID:-}" ] && [ -n "${KITSHN_GITHUB_CLIENT_SECRET:-}" ]; then
+  github_id=$(printf '%s' "$IDPS" | jq -er 'map(select(.type == "github")) | select(length == 1) | .[0].id | strings | select(length > 0)') ||
+    die "Cannot identify a unique GitHub login. Check the Access login methods."
+  apps_path="/accounts/$ACCOUNT/access/apps"
+  for route in "$KITSHN_HOST/op/passkey" "$KITSHN_HOST"; do
+    target=$(printf '%s' "$APPS" | jq -c --arg d "$route" --arg id "$github_id" '
+      map(select(.domain == $d)) | select(length == 1) | .[0] |
+      select(.type == "self_hosted" and (.name | startswith("kitshn ")) and
+        all((.self_hosted_domains[]?,.destinations[]?.uri); . == $d) and
+        (.allowed_idps | length > 0 and index($id) == null))')
+    [ -n "$target" ] || continue
+    enable_provider "$target" "$github_id" GitHub
+    APPS=$(printf '%s' "$APPS" | jq -c --argjson item "$observed" 'map(if .id == $item.id then $item else . end)')
+  done
+fi
 # policy NAME JSON: prints the id of the reusable policy NAME, and creates it when it is missing.
 policy() {
   id=$(printf '%s' "$POLICIES" | jq -r --arg name "$1" 'map(select(.name == $name)) | .[0].id // empty')

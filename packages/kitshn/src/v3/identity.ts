@@ -64,7 +64,7 @@ async function post(
     headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify(body),
   }).catch(() => fail("No identity reply. Check the request before acting again."));
-  if (response.status === 404 && route === "capabilities") return null;
+  if ((response.status === 404 || response.status === 405) && route === "capabilities") return null;
   if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json"))
     return fail(`Kitshn identity ${route} failed (HTTP ${response.status}). Check your login and request.`);
   const data: unknown = await response.json().catch(() => null);

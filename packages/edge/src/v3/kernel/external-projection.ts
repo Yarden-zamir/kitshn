@@ -1,3 +1,4 @@
+import { storageKey } from "../db/cost.ts";
 import {
   buildGraph,
   buildWirePolicy,
@@ -79,10 +80,10 @@ export type Projection = ReturnType<typeof projectIdentity>;
 const projections = new WeakMap<SqlStorage, Projection>();
 export function currentProjection(sql: SqlStorage, draining = false) {
   if (!draining && !identityEnabled(sql)) return;
-  const prior = projections.get(sql);
+  const prior = projections.get(storageKey(sql));
   if (prior && prior.revision === getMeta(sql, "graph_revision")) return prior;
   const next = projectIdentity(identitySnapshot(sql));
-  projections.set(sql, next);
+  projections.set(storageKey(sql), next);
   return next;
 }
 

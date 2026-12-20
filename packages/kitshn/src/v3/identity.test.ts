@@ -118,9 +118,9 @@ it("negotiates HTTPS login without transferring a passkey and pins the verified 
   expect(f.saved()).toEqual(tokens);
   expect([...f.err, ...f.out].join()).not.toContain(identity.handle);
 });
-it("allows only an unpinned 404 to choose legacy login", async () => {
+it.each([404, 405])("allows an unpinned legacy asset response on HTTP %i", async (status) => {
   const f = fixture(
-    () => new Response(null, { status: 404 }),
+    () => new Response(null, { status }),
     () => Response.json({ ok: true, data: { viewer: { memberId: "member" } } }),
   );
   f.save(null);
@@ -128,7 +128,7 @@ it("allows only an unpinned 404 to choose legacy login", async () => {
   expect(f.saved()?.identity).toBeUndefined();
   expect(f.calls[1]?.headers.has("Kitshn-Login")).toBe(false);
 });
-it.each([401, 403, 404, 503])("never downgrades a supported login on HTTP %i", async (status) => {
+it.each([401, 403, 404, 405, 503])("never downgrades a supported login on HTTP %i", async (status) => {
   const f = fixture(() => new Response("private", { status }));
   expect(await f.run(["login", "--passkey"])).toBe(1);
   expect(f.calls).toHaveLength(1);

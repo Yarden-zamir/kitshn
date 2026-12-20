@@ -1317,6 +1317,6 @@ export default {
     if (join !== null) return join;
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
-    return serveAssets(request, env.ASSETS, () => stub.identityUiEnabled());
+    return serveAssets(request, env.ASSETS);
   },
 } satisfies ExportedHandler<V3Env>;

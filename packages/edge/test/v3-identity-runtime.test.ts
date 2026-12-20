@@ -24,7 +24,7 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
-import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import worker, { serveAssets, ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 
 const settings = {
   ...(env as unknown as V3Env),
@@ -686,7 +686,9 @@ scenario(
           }),
       } as unknown as Fetcher,
     };
-    const page = (path: string) => worker.fetch(new Request(origin + path), bindings);
+    expect(await (await worker.fetch(new Request(origin), bindings)).text()).not.toContain("kitshn-identity");
+    const page = (path: string) =>
+      serveAssets(new Request(origin + path), bindings.ASSETS, () => map.identityUiEnabled());
     for (const path of ["/", "/ask/test"]) {
       const response = await page(path);
       expect(response.headers.get("cache-control")).toBe("no-store");

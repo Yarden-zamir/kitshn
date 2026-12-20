@@ -40,6 +40,9 @@ it("fences every send through interrupted drain, retry and activation", async ()
     expect(projectionReady(sql, deadline - 1)).toBe(false);
     expect(projectionReady(sql, deadline)).toBe(true);
     migrateV3(storage, "activate-identity");
+    sql.exec("DELETE FROM meta WHERE key IN (?,?)", "v3_additions", "policy_epoch");
+    expect(migrateV3(storage)).toBe(IDENTITY_SCHEMA_VERSION);
+    expect(getMeta(sql, "policy_epoch")).toBeTruthy();
     for (const version of ["", "4.3.0", "4.6.99", "4.7.0", "4.7.99", "4.7", "4.7.bad", "5.0.0"])
       expect(machineProjectionMode(sql, version, deadline)).toBe("withhold");
     expect(machineProjectionMode(sql, "4.8.0", deadline)).toBe("identity");

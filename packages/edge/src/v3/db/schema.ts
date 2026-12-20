@@ -944,7 +944,9 @@ export function migrateV3(
   const [row] = sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", V3_VERSION_KEY).toArray();
   const from = row === undefined ? 0 : Number(row.value);
   if (row && String(from) !== row.value) throw new Error("Malformed schema version");
-  if (from === IDENTITY_SCHEMA_VERSION && (requested === undefined || requested === "activate-identity")) {
+  const active =
+    from === IDENTITY_SCHEMA_VERSION && (requested === undefined || requested === "activate-identity");
+  if (active) {
     // A version alone cannot distinguish a complete migration from a partial restore.
     const names = new Set(
       sql
@@ -969,22 +971,21 @@ export function migrateV3(
     )
       throw new Error("Identity schema is incomplete, not one this code knows");
     sql.exec("SELECT requirements_id FROM wires LIMIT 0");
-    return from;
   }
   const target = requested === "activate-identity" ? V3_SCHEMA_VERSION : (requested ?? V3_SCHEMA_VERSION);
-  if (!Number.isInteger(from) || from < 0 || from > V3_SCHEMA_VERSION)
+  if (!Number.isInteger(from) || from < 0 || (!active && from > V3_SCHEMA_VERSION))
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
-  if (!Number.isInteger(target) || target < from || target > V3_SCHEMA_VERSION)
+  if (!Number.isInteger(target) || (!active && target < from) || target > V3_SCHEMA_VERSION)
     throw new Error(`v3 schema version ${target} is no step forward from ${from}`);
   if (
-    requested !== "activate-identity" &&
+    (active || requested !== "activate-identity") &&
     target === V3_SCHEMA_VERSION &&
     from >= V3_BASE_SCHEMA_VERSION &&
     sql.exec<{ value: string }>("SELECT value FROM meta WHERE key='v3_additions'").toArray()[0]?.value ===
       ADDITIONS
   )
     return from;
-  let installed = target;
+  let installed = active ? from : target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(from, target))
       for (const statement of statements) {
@@ -1128,7 +1129,7 @@ export function migrateV3(
       installPolicyEpoch(sql);
       sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS);
     }
-    if (requested === "activate-identity") {
+    if (!active && requested === "activate-identity") {
       for (const statement of identityMigration) sql.exec(statement);
       installed = IDENTITY_SCHEMA_VERSION;
     }
