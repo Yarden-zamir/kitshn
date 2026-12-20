@@ -530,3 +530,65 @@ describe("raw body input", () => {
     }
   });
 });
+
+it("retries a ready map operation once with the exact parent, body and command id", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  const fetch = mockFetch({ ok: false, identityRequest: true, askId: "one" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const refresh = vi.fn(),
+    finish = vi.fn();
+  const watcher = watchMapRequests("sam", refresh, finish);
+  onTestFinished(() => watcher.close());
+  await callOp("room.rename", { roomId: "room" as RoomId, name: "Garden" });
+  expect(refresh).toHaveBeenCalledOnce();
+  const ready = {
+    id: "one",
+    op: "room.rename",
+    caller: "sam",
+    state: "ready",
+    expiresAt: Date.now() + 60000,
+  } as import("@kitshn/core/client").RequestView;
+  watcher.update([{ ...ready, state: "pending" }]);
+  expect(fetch).toHaveBeenCalledOnce();
+  fetch.mockImplementationOnce(async () => Response.json({ ok: true, data: {} }));
+  watcher.update([ready]);
+  watcher.update([ready]);
+  await vi.waitFor(() => expect(finish).toHaveBeenCalledWith("Change applied."));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const first = fetch.mock.calls[0]![1],
+    last = fetch.mock.calls[1]![1];
+  expect(last.body).toBe(first.body);
+  const headers = new Headers(last.headers);
+  expect(headers.get("x-kitshn-request-parent")).toBe("one");
+  expect(headers.get("Kitshn-Identity")).toBe("1");
+  expect(headers.get("x-kitshn-request-id")).toBe(new Headers(first.headers).get("x-kitshn-request-id"));
+});
+
+it("drops pending map edits after an account switch or mismatched request", async () => {
+  const { watchMapRequests, mapRequestWatcher } = await import("./map-requests.ts");
+  const finish = vi.fn(),
+    retry = vi.fn();
+  const first = watchMapRequests("ana", vi.fn(), finish);
+  const late = mapRequestWatcher()!;
+  const op = { op: "room.rename", retry };
+  late("one", op);
+  first.close();
+  const second = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => second.close());
+  late("one", op);
+  const ready = {
+    id: "one",
+    op: "room.rename",
+    caller: "sam",
+    state: "ready",
+    expiresAt: Date.now() + 60000,
+  } as import("@kitshn/core/client").RequestView;
+  second.update([ready]);
+  expect(finish).not.toHaveBeenCalled();
+  mapRequestWatcher()!("one", op);
+  second.update([{ ...ready, caller: "ana" }]);
+  second.update([ready]);
+  expect(finish).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+});

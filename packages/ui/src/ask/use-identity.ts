@@ -1,3 +1,4 @@
+import { watchMapRequests } from "../lib/map-requests.ts";
 import { useState, useEffect, useRef } from "react";
 import { identityLogin } from "../lib/op.ts";
 import { Identity, identityEnabled } from "./identity.ts";
@@ -16,7 +17,14 @@ async function dismissResolved(live: Set<string>) {
   }
 }
 
-export function useIdentity(enabled: boolean, viewer?: string, visible = false) {
+export function useIdentity(
+  enabled: boolean,
+  viewer?: string,
+  visible = false,
+  onResult?: (message: string) => void,
+) {
+  const done = useRef(onResult);
+  done.current = onResult;
   const active = enabled && identityEnabled();
   const [state, setState] = useState<State>("loading");
   const pin = useRef<Identity["account"] | undefined>(undefined);
@@ -64,6 +72,7 @@ export function useIdentity(enabled: boolean, viewer?: string, visible = false) 
       try {
         const { requests } = await current.load();
         if (token !== version) return;
+        operations.update(requests);
         const now = Date.now();
         const live = requests.filter(
           (item) =>
@@ -81,6 +90,11 @@ export function useIdentity(enabled: boolean, viewer?: string, visible = false) 
         if (token === version) clear();
       }
     };
+    const operations = watchMapRequests(
+      viewer,
+      () => void update(),
+      (message) => done.current?.(message),
+    );
     const stop = current.subscribe(update);
     window.addEventListener("focus", update);
     window.addEventListener("pageshow", update);
@@ -90,6 +104,7 @@ export function useIdentity(enabled: boolean, viewer?: string, visible = false) 
     return () => {
       version++;
       clearTimeout(timer);
+      operations.close();
       stop();
       window.removeEventListener("focus", update);
       window.removeEventListener("pageshow", update);

@@ -1,5 +1,14 @@
+import type { OpName } from "./ops.ts";
 import type { AskId } from "./model.ts";
 import { receiptOperations } from "./receipts.generated.ts";
+
+export const identityMapOperations = [
+  "room.rename",
+  "card.set_tags",
+  "card.set_data",
+  "card.stage_icon",
+] as const satisfies readonly OpName[];
+
 export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
 
 /** Reuse the same id only when recovering the same intention. */

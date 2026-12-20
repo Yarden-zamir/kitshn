@@ -543,7 +543,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
     [],
   );
-  const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen);
+  const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
+    store.setNotice(message);
+    void store.refresh();
+  });
   const openInbox = () => {
     go({ view: "inbox", cardId: null });
     closePanel();

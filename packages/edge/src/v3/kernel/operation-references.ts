@@ -1,14 +1,8 @@
-import { isJsonObject, type OpInput, type OpName } from "@kitshn/core";
+import { identityMapOperations as localNames, isJsonObject, type OpInput, type OpName } from "@kitshn/core";
 import { getMember } from "../db/store.ts";
 import type { Identity } from "../requests/planning.ts";
 import type { Caller } from "./op.ts";
 
-const localNames = [
-  "room.rename",
-  "card.set_tags",
-  "card.set_data",
-  "card.stage_icon",
-] as const satisfies readonly OpName[];
 type LocalName = (typeof localNames)[number];
 export const supportsOperation = (name: string) => localNames.some((op) => op === name);
 export const isLocalCall = (call: { op: OpName; input: unknown }): call is LocalCall =>
