@@ -117,7 +117,9 @@ For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only whe
 
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 
-Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` installs the global skill. Inside a Git repo, `kitshn skill install --repo` writes a copy in `.claude/skills/kitshn`. Use `kitshn skill check` to compare versions.
+Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` links both `~/.claude/skills/kitshn` and `~/.agents/skills/kitshn` to one global copy. The daemon refreshes an installed copy at startup.
+
+To share the guide in a Git repo, run `kitshn skill install --repo`. Commit both `.claude/skills/kitshn/SKILL.md` and the relative symlink `.agents/skills/kitshn`. If you already maintain a skill at either path, kitshn stops. Inspect it before moving it aside. Run `kitshn skill check` inside the repo to check the links and compare both copies with the installed release.
 
 ## Tab completion
 

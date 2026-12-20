@@ -8,10 +8,20 @@ Run these focused checks from the repository root after `pnpm install --frozen-l
 
 ```sh
 bun test scripts/delivery.test.ts
-pnpm --filter kitshn exec tsc -p tsconfig.build.json
+pnpm --filter @kitshn/ui exec playwright install chromium
+pnpm --filter @kitshn/ui overflow
+(cd packages/kitshn && pnpm run build && pnpm pack --out dist/kitshn.tgz)
+node packages/daemon/scripts/build.ts --v3 "$(node -p 'process.platform + "-" + process.arch')"
+node scripts/check-app-skill-package.ts
+node --test examples/active-sites/*/*.test.mjs
+for recipe in examples/active-sites/*/kitshn.recipe.ts; do
+  node packages/kitshn/dist/kitshn.mjs check --dir "${recipe%/*}" || exit 1
+done
 pnpm exec tsc -p scripts/app-recipes
 node scripts/check-app-recipes.ts
 ```
+
+The [package check](../../scripts/check-app-skill-package.ts) runs the native daemon in a temporary home and Git repo. The command above selects the host on Linux and macOS. The release job builds every platform. The offline Active Sites checks cover the receiver, calculator and each recipe. The Docker persistence test and the React board browser test need separate setup.
 
 The [consumer fixtures](../../scripts/app-recipes/) exercise the public declarations and the CLI offline. Keep each recipe and its local files together. Check an intentional contract change against the affected consumers before you update a fixture.
 
@@ -28,8 +38,9 @@ scripts/queue-pr.sh "$number" "$reviewed_head"
 | Observed state at that head | Action |
 | --- | --- |
 | Merged, queued or auto-merge enabled | Report the confirmed state. |
-| Open with checks pending | Request auto-merge. |
-| Open with checks passed | Request a queue entry if the base uses a queue. Otherwise request a merge. |
+| Open with checks pending or expected | Request squash auto-merge at the reviewed head. If auto-merge is unavailable, wait for passing checks and rerun the helper. |
+| Open with checks passed and no queue | Squash immediately at the reviewed head. This works with auto-merge disabled. |
+| Open with checks passed and a queue | Request a queue entry at the reviewed head. The queue controls the merge method. |
 | Draft, closed, failed checks, unmergeable queue entry, changed head or unknown state | Stop. Inspect the pull request and checks. |
 
 After each request, the helper reads GitHub again. A failed read gives no confirmation. Retry with the same reviewed head. If the head changed, review the new candidate first. Watch for the actual merge after queue or auto-merge acceptance.

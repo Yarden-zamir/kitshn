@@ -2,7 +2,16 @@
 // verify the release files in an empty home, away from the source skill and any login.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,9 +47,21 @@ try {
   copyFileSync(new URL(`../packages/daemon/dist/v3/kitshn-${target}`, import.meta.url), binary);
   const version = execFileSync(binary, ["version"], options).trim();
   execFileSync(binary, ["skill", "install"], options);
-  const installed = readFileSync(join(home, ".claude/skills/kitshn/SKILL.md"), "utf8");
-  assert.equal(installed, versionedSkill(expected, version, "global"));
+  const global = join(home, ".local/share/kitshn/skills/kitshn");
+  assert.equal(readFileSync(join(global, "SKILL.md"), "utf8"), versionedSkill(expected, version, "global"));
+  for (const name of [".claude", ".agents"]) {
+    const link = join(home, name, "skills/kitshn");
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.equal(realpathSync(link), realpathSync(global));
+  }
   execFileSync(binary, ["skill", "check"], options);
+  const repo = { ...options, cwd: mkdtempSync(join(home, "repo-")) };
+  execFileSync("git", ["init", "-q"], repo);
+  execFileSync(binary, ["skill", "install", "--repo"], repo);
+  const link = join(repo.cwd, ".agents/skills/kitshn");
+  assert.equal(readlinkSync(link), join("..", "..", ".claude", "skills", "kitshn"));
+  assert.equal(readFileSync(join(link, "SKILL.md"), "utf8"), versionedSkill(expected, version, "repo"));
+  execFileSync(binary, ["skill", "check"], repo);
   console.log(`Checked the CLI package and native ${target} skill installation.`);
 
   // Run each complete example through the standalone CLI's recipe loader and schema.

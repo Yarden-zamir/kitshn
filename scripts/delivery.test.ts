@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
+setDefaultTimeout(30_000);
 
 const sha = "a".repeat(40);
 const other = "b".repeat(40);
@@ -74,22 +77,35 @@ function queue(before: object, after?: object, error = "") {
 for (const [before, after, mutation] of [
   [open, queued, "enqueuePullRequest"],
   [pending, auto, "enablePullRequestAutoMerge"],
+  [
+    { ...pending, isMergeQueueEnabled: false, statusCheckRollup: { state: "EXPECTED" } },
+    { ...auto, isMergeQueueEnabled: false },
+    "enablePullRequestAutoMerge",
+  ],
   [{ ...open, isMergeQueueEnabled: false }, merged, "pr merge"],
 ] as const) {
-  test(mutation + " pins the reviewed revision and needs a fresh acceptance", () => {
-    const result = queue(before, after);
-    expect(result.status, result.output).toBe(0);
-    expect(result.calls).toContain(mutation);
-    if (mutation === "pr merge") expect(result.calls).toContain("--match-head-commit " + sha);
-    else {
-      expect(result.calls).toContain("head=" + sha);
-      expect(result.calls).toContain("expectedHeadOid: $head");
-    }
-    expect(queue(before, before).status).not.toBe(0);
-    expect(queue(before, before, "mutation").status).not.toBe(0);
-    expect(queue(before, after, "query").status).not.toBe(0);
-    expect(queue(before, { ...after, headRefOid: other }).status).not.toBe(0);
-  });
+  test(
+    mutation +
+      " for " +
+      before.statusCheckRollup.state +
+      " pins the reviewed revision and needs a fresh acceptance",
+    () => {
+      const result = queue(before, after);
+      expect(result.status, result.output).toBe(0);
+      expect(result.calls).toContain(mutation);
+      if (mutation === "pr merge")
+        expect(result.calls.trim()).toBe("pr merge 1 --squash --match-head-commit " + sha);
+      else {
+        if (mutation === "enablePullRequestAutoMerge") expect(result.calls).toContain("mergeMethod: SQUASH");
+        expect(result.calls).toContain("head=" + sha);
+        expect(result.calls).toContain("expectedHeadOid: $head");
+      }
+      expect(queue(before, before).status).not.toBe(0);
+      expect(queue(before, before, "mutation").status).not.toBe(0);
+      expect(queue(before, after, "query").status).not.toBe(0);
+      expect(queue(before, { ...after, headRefOid: other }).status).not.toBe(0);
+    },
+  );
 }
 
 test("confirmed acceptance is idempotent, including after a lost response", () => {
@@ -163,6 +179,8 @@ function workflow(name: string) {
         permissions?: { contents: string };
         outputs?: Record<string, string>;
         steps: {
+          if?: string;
+          "working-directory"?: string;
           id?: string;
           uses?: string;
           run?: string;
@@ -257,6 +275,43 @@ test("the combined revision gets the same offline checks and only publication ca
       expect(step.with?.["persist-credentials"]).toBe(false);
       if (name === "check") expect(step.with?.ref).toContain("github.sha");
       else expect(step.with?.ref).toBe("${{ needs.check.outputs.sha }}");
+    }
+  }
+});
+
+test("check exercises the packed CLI, native daemon and offline examples before release", () => {
+  for (const [job, daemon] of [
+    ["check", "node scripts/build.ts --v3 linux-x64"],
+    ["build-release", "node scripts/build.ts --v3"],
+  ] as const) {
+    const steps = edge.jobs[job]!.steps;
+    const commands = steps
+      .filter((step) => !step.if)
+      .flatMap(
+        (step) =>
+          step.run
+            ?.trim()
+            .split("\n")
+            .map((line) => [step["working-directory"] ?? ".", line.trim()]) ?? [],
+      );
+    const index = (cmd: string, cwd = ".") => {
+      const at = commands.findIndex(([dir, line]) => dir === cwd && line === cmd);
+      expect(at, `${job}: ${cwd} > ${cmd}`).toBeGreaterThanOrEqual(0);
+      return at;
+    };
+    const build = index("pnpm run build", "packages/kitshn");
+    const pack = index("pnpm pack --out dist/kitshn.tgz", "packages/kitshn");
+    const verify = index("node scripts/check-app-skill-package.ts");
+    expect(build).toBeLessThan(pack);
+    expect(pack).toBeLessThan(verify);
+    expect(index(daemon, "packages/daemon")).toBeLessThan(verify);
+    if (job === "check") {
+      expect(index("pnpm --filter @kitshn/ui exec playwright install --with-deps chromium")).toBeLessThan(
+        index("pnpm --filter @kitshn/ui overflow"),
+      );
+      index("node --test examples/active-sites/*/*.test.mjs");
+      expect(index("for recipe in examples/active-sites/*/kitshn.recipe.ts; do")).toBeGreaterThan(build);
+      index('node packages/kitshn/dist/kitshn.mjs check --dir "${recipe%/*}"');
     }
   }
 });
