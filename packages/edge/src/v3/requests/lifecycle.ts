@@ -30,15 +30,12 @@ const verifies = (row: Row) => row.kind === "verification";
 const state = ({ review, closed }: Snapshot) => closed ?? (review.rows.every(complete) ? "ready" : "pending");
 // Even a detached job must return to its originating session after cross-device verification.
 const needsRetry = (review: Review) => review.completion === "retry" || review.rows.some(verifies);
-const prompts = (review: Review) =>
-  review.rows
-    .filter(
-      (row) =>
-        !complete(row) &&
-        (!verifies(row) ||
-          (review.attempt && review.rows.every((other) => verifies(other) || complete(other)))),
-    )
-    .map((row) => row.id);
+const canVerify = (review: Review) =>
+  review.attempt !== null && review.rows.every((row) => verifies(row) || complete(row));
+const prompts = (review: Review) => {
+  const verify = canVerify(review);
+  return review.rows.filter((row) => !complete(row) && (!verifies(row) || verify)).map((row) => row.id);
+};
 
 // Match the request_pending index and persist only authenticated binding fields.
 function exactOrigin({ installation, caller, principal, identity, argsHash, reference }: Origin): Origin {
@@ -313,7 +310,7 @@ export class Requests {
   }
 
   private allowed(review: Review, row: Row, actor: Actor, action: RequestAction) {
-    if (!prompts(review).includes(row.id)) return false;
+    if (complete(row) || (verifies(row) && !canVerify(review))) return false;
     if (row.kind === "approval") {
       if (action !== "approve" && action !== "deny") return false;
       if (
@@ -395,18 +392,6 @@ export class Requests {
     });
   }
 
-  /** Only the sessions adapter receives the private attempt. It returns a public challenge. */
-  challenge<T>(
-    response: RequestResponse,
-    actor: Actor,
-    now: number,
-    issue: (review: Review, row: Row, attempt: Attempt) => T,
-  ): T | null {
-    return this.inspect(response, actor, now, (review, row) =>
-      review.attempt && response.action === "verify" ? issue(review, row, review.attempt) : null,
-    );
-  }
-
   answer(
     response: RequestResponse,
     actor: Actor,
@@ -463,7 +448,13 @@ export class Requests {
     return this.refresh(stored);
   }
 
-  retry(id: string, origin: Origin, login: Login | null, now: number): RequestRetry {
+  retry(
+    id: string,
+    origin: Origin,
+    login: Login | null,
+    now: number,
+    pending?: (review: Review, verification: readonly Row[]) => void,
+  ): RequestRetry {
     return this.storage.transactionSync(() => {
       const snapshot = this.exact(id, origin, now);
       const { review, closedAt } = snapshot;
@@ -487,12 +478,13 @@ export class Requests {
       if (review.rows.some(verifies)) {
         if (!login || this.authority.session(review, login.sessionRef) !== "live")
           return { state: "pending" };
-        if (!review.attempt) {
-          const next = this.setAttempt(review, this.attempt(login));
-          this.changed(review, next, []);
-          return { state: "pending" };
+        const bound = review.attempt ? review : this.setAttempt(review, this.attempt(login));
+        if (bound !== review) this.changed(review, bound, []);
+        if (bound.attempt?.sessionRef !== login.sessionRef) return { state: "pending" };
+        if (status === "pending" && pending) {
+          // Give the originating session its matching code even while approvals are outstanding.
+          pending(bound, canVerify(bound) ? bound.rows.filter((row) => verifies(row) && !complete(row)) : []);
         }
-        if (review.attempt.sessionRef !== login.sessionRef) return { state: "pending" };
       }
       if (status === "ready" && needsRetry(review))
         return { state: "consumed", receipt: this.consume(review) };

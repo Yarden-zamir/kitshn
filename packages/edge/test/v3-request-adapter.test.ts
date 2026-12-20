@@ -299,7 +299,10 @@ test("answer step-up belongs to the answering login, survives origin rotation an
   count,
 }) => {
   state.wires = [grant("caller", "alice", approval("bob"), verify), grant("approver", "bob", verify)];
-  const { id } = start();
+  const { id, code } = start();
+  expect(code).toMatch(/^[0-9a-f]{8}$/);
+  expect(start()).toMatchObject({ id, code });
+  expect((await login("alice")).start(call)).not.toHaveProperty("code");
   const bob = await login("bob");
   const action = response(bob, id, "approve");
   expect(bob.answer(action)).toBe(false);

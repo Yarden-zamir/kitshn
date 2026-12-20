@@ -281,27 +281,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       visit(review, row, authority.plan(review), actor),
     );
   }
-  // A caller waiting for approvals needs its matching code before verification becomes actionable.
-  function pendingCode(id: string) {
-    if (!login) return;
-    const row = s.sql
-      .exec<{ attempt: string; scope: string }>(
-        `SELECT json_extract(attempt,'$.attemptId') AS attempt,json_extract(frozen,'$.scopeDigest') AS scope
-    FROM request_parents WHERE id=? AND caller=? AND json_extract(attempt,'$.sessionRef')=? AND closed IS NULL AND expires_at>?`,
-        id,
-        identity.memberId,
-        login.sessionRef,
-        s.now(),
-      )
-      .toArray()[0];
-    if (row) return codeFor(row.attempt, id, row.scope);
-  }
-  function codeFor(attempt: string, id: string, scope: string) {
-    return fingerprint(attempt, [id, scope]).slice(0, 8);
-  }
   function matchingCode(review: Review) {
     requireValid(review.attempt);
-    return codeFor(review.attempt.attemptId, review.id, review.scopeDigest);
+    return fingerprint(review.attempt.attemptId, [review.id, review.scopeDigest]).slice(0, 8);
   }
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
@@ -355,39 +337,35 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         requireValid(kernel.reserve(locator) === undefined);
         requests.create({ ...plan.ask, expiresAt: now + ASK_TTL_MS }, plan.requirements, login, now);
       }
-      let result = requests.retry(id, origin, login, now);
       let code: string | undefined;
-      if (result.state === "pending" && login) {
-        const view = requests.read(id, actor, now);
-        for (const row of view?.rows ?? []) {
-          if (!row.nonce || !row.actions.includes("verify")) continue;
-          const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" } as const;
-          requests.challenge(response, actor, now, (review, current, attempt) => {
-            if (attempt.sessionRef !== login.sessionRef) return;
-            const plan = authority.plan(review);
-            const rule = plan.rows.get(row.id);
-            requireValid(rule?.kind === "verification");
-            const proof = reusableProof(
-              s,
-              verification(plan, review, current, rule, actor.leaf, login.sessionRef),
-            );
-            if (!proof) {
-              code = matchingCode(review);
-              return;
-            }
-            requireValid(
-              requests.answer(response, actor, { evidenceRef: proof.id, validUntil: proof.expires }, now),
-            );
-          });
+      let answered = false;
+      let result = requests.retry(id, origin, login, now, (review, rows) => {
+        code = matchingCode(review);
+        const plan = authority.plan(review);
+        for (const row of rows) {
+          const rule = plan.rows.get(row.id);
+          requireValid(rule?.kind === "verification" && review.attempt);
+          const proof = reusableProof(
+            s,
+            verification(plan, review, row, rule, actor.leaf, review.attempt.sessionRef),
+          );
+          if (!proof) continue;
+          requireValid(
+            requests.answer(
+              { requestId: review.id, rowId: row.id, nonce: row.nonce, action: "verify" },
+              actor,
+              { evidenceRef: proof.id, validUntil: proof.expires },
+              now,
+            ),
+          );
+          answered = true;
         }
-        if (!code && view?.rows.some((r) => r.actions.includes("verify")))
-          result = requests.retry(id, origin, login, now);
-      }
-      if (result.state === "pending" && login && !code) code = pendingCode(id);
+      });
+      if (answered) result = requests.retry(id, origin, login, now);
       return {
         id,
         ...result,
-        ...(code ? { code } : {}),
+        ...(code && result.state === "pending" ? { code } : {}),
         ...(continuation && result.state === "pending" ? { continuation } : {}),
       };
     });
