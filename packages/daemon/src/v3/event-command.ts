@@ -1,6 +1,6 @@
 // The processes of event handlers: a `command` handler and an offline trigger run their command line through the
-// shell, and a `recipe` handler runs `event-run` of this binary. Each runs detached in its own process group, so a
-// fenced or canceled lease ends it and every child it started at once. Their output is never read or logged, as it
+// shell, and a `recipe` handler runs the callback with the machine's Bun or Node. A fence or cancellation kills the
+// whole process group. Their output is never read or logged, as it
 // may hold the secrets of the subscription.
 import { SECRET_KEY_PATTERN } from "@kitshn/core";
 import { spawnSync } from "node:child_process";
@@ -18,7 +18,7 @@ export interface Spawned {
 export interface SpawnOptions {
   readonly env: Readonly<Record<string, string>>;
   readonly cwd: string;
-  /** Messages of a Bun child (`process.send`); missing: no IPC channel. */
+  /** Messages of a Bun or Node child (`process.send`); missing: no IPC channel. */
   readonly ipc?: (message: unknown) => void;
 }
 

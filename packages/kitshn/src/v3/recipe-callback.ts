@@ -1,96 +1,122 @@
-// The runner of a `recipe` handler (docs/v3/architecture.md section 1.6): the hidden `event-run` child of the daemon
-// calls it in a checkout of the repo, and it runs the function of one `subscribe(...)` of `kitshn.recipe.ts`. Bun only:
-// a Bun plugin maps the bare import `kitshn` to the same in-memory module that a recipe run gets (`runtimeModule` of
-// evaluate.ts), which also works in a compiled Bun binary, where no `kitshn` package lies beside the repo.
-import { OutcomeSchema, type Outcome } from "@kitshn/core";
-import { Schema } from "effect";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { errorText, fail } from "../cli-error.ts";
-import { RECIPE_FILE, runtimeModule } from "./evaluate.ts";
+// Recipe callbacks run outside the daemon, which only loads bundled JavaScript. The child gets the
+// release module over IPC and resolves the bare import "kitshn" in the checkout without an install.
+import { accessSync, constants, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { posix, win32 } from "node:path";
+import { NODE_RECIPE_HOOKS, RECIPE_FILE } from "./evaluate.ts";
 
 /** The environment of a recipe run without the credentials of its parent, for the daemon to start the child with. */
-export { recipeChildEnv } from "./evaluate.ts";
-
-/** The part of the Bun runtime that this file uses; the package compiles with the Node types only. */
-interface BunRuntime {
-  plugin(plugin: {
-    readonly name: string;
-    setup(build: {
-      module(
-        specifier: string,
-        load: () => { readonly contents: string; readonly loader: "js" | "ts" },
-      ): void;
-    }): void;
-  }): void;
-}
-
-/** The key of the callback lookup of a recipe (`CALLBACK` of src/index.ts). */
-const CALLBACK = Symbol.for("kitshn.recipe.callback");
-
-let registered = false;
-
-/** Serves `kitshn` as a virtual module once per process. */
-function registerRuntime(bun: BunRuntime) {
-  if (registered) return;
-  const runtime = runtimeModule();
-  bun.plugin({
-    name: "kitshn-recipe",
-    setup(build) {
-      build.module("kitshn", () => ({
-        contents: runtime.source,
-        loader: runtime.format === "module" ? "js" : "ts",
-      }));
-    },
-  });
-  registered = true;
-}
-
-export interface RecipeCallbackOptions {
-  /** The checkout of the repo, which holds `kitshn.recipe.ts`. */
-  readonly dir: string;
-  /** The subscription, which is the `export` of its `recipe` handler. */
-  readonly name: string;
-  readonly inputs: {
-    readonly zone: string;
-    readonly zones: readonly string[];
-    readonly repo: { readonly owner: string; readonly name: string; readonly slug: string };
-  };
-  readonly event: unknown;
-  readonly attempt: number;
-  readonly checkpoint: unknown;
-  readonly heartbeat: (checkpoint?: unknown) => Promise<"ok" | "fenced" | "canceled">;
-}
+export { recipeChildEnv, runtimeModule } from "./evaluate.ts";
 
 /**
- * Runs the function of the subscription `name` once and answers its outcome: what it returned, or `ack` when it
- * returned nothing. It rejects when the recipe has no such function, when the function throws, or when it returns
- * something that is no outcome.
+ * The child, for `bun -e` and `node --input-type=module --eval`; its folder is the checkout. It talks to the daemon over
+ * IPC only, so what the recipe prints never mixes with it: it sends `ready`, gets `start` (with the `kitshn` module),
+ * asks for heartbeats and sends what the function returned (`ack` for nothing). A callback that throws, or a recipe
+ * that has no such function, sends `failed` without the error text because it may contain a secret.
  */
-export async function runRecipeCallback(options: RecipeCallbackOptions): Promise<Outcome> {
-  const bun = (globalThis as { readonly Bun?: BunRuntime }).Bun;
-  if (bun === undefined) return fail("a function of a recipe runs on Bun only (the kitshn daemon).");
-  registerRuntime(bun);
-  const module = (await import(pathToFileURL(join(options.dir, RECIPE_FILE)).href)) as { default?: unknown };
-  const recipe = module.default;
-  const lookup =
-    typeof recipe === "object" && recipe !== null ? (recipe as Record<symbol, unknown>)[CALLBACK] : undefined;
-  if (typeof lookup !== "function")
-    return fail(`${RECIPE_FILE} needs export default defineApp(...) or defineApps(...) from "kitshn".`);
-  const callback: unknown = lookup(options.inputs, options.name);
-  if (typeof callback !== "function")
-    return fail(`${RECIPE_FILE} has no subscription ${options.name} whose run is a function.`);
-  const value: unknown = await callback(options.event, {
-    attempt: options.attempt,
-    checkpoint: options.checkpoint,
-    heartbeat: options.heartbeat,
+export const RECIPE_CHILD = String.raw`
+const CALLBACK = Symbol.for("kitshn.recipe.callback");
+const post = (message) => new Promise((resolve) => process.send(message, undefined, undefined, () => resolve()));
+const waiting = new Map();
+const start = await new Promise((resolve) => {
+  process.on("message", (message) => {
+    if (message.type === "start") return resolve(message.start);
+    const pending = waiting.get(message.id);
+    if (pending === undefined) return;
+    waiting.delete(message.id);
+    if ("error" in message) pending.reject(new Error(message.error));
+    else pending.resolve(message.status);
   });
-  if (value === undefined) return { _tag: "ack" };
+  void post({ type: "ready" });
+});
+let end = { type: "failed" };
+const finish = async () => {
+  await post(end);
+  process.disconnect();
+  // A leftover timer in the recipe must not keep the delivery open.
+  process.exit(0);
+};
+if (typeof Bun === "object") {
+  Bun.plugin({
+    name: "kitshn-recipe",
+    setup(build) {
+      build.module("kitshn", () => ({ contents: start.runtime.source, loader: start.runtime.format === "module" ? "js" : "ts" }));
+    },
+  });
+} else {
+  const { registerHooks } = await import("node:module");
+  if (Number.parseInt(process.versions.node, 10) < 24 || typeof registerHooks !== "function") {
+    end = { type: "unsupported" };
+    await finish();
+  }
+  const { source: runtime, format: runtimeFormat } = start.runtime;
+  ${NODE_RECIPE_HOOKS}
+}
+let next = 1;
+const heartbeat = (checkpoint) =>
+  new Promise((resolve, reject) => {
+    const id = next++;
+    waiting.set(id, { resolve, reject });
+    void post({ type: "heartbeat", id, ...(checkpoint === undefined ? {} : { checkpoint }) });
+  });
+try {
+  const { pathToFileURL } = await import("node:url");
+  const recipe = (await import(pathToFileURL(process.cwd() + "/${RECIPE_FILE}").href)).default;
+  const lookup = recipe?.[CALLBACK];
+  const callback = typeof lookup === "function" ? lookup(start.inputs, start.name) : undefined;
+  if (typeof callback === "function") {
+    const value = await callback(start.event, { attempt: start.attempt, checkpoint: start.checkpoint, heartbeat });
+    end = { type: "outcome", outcome: value === undefined ? { _tag: "ack" } : value };
+  }
+} catch {}
+await finish();
+`;
+
+export interface RecipeRuntime {
+  readonly kind: "bun" | "node";
+  readonly path: string;
+}
+
+/** The runtime of a recipe function on this machine: Bun on PATH or in its install folder, else Node; null for none. */
+export function recipeRuntime(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+  executable: (path: string) => boolean = isExecutable,
+): RecipeRuntime | null {
+  const windows = platform === "win32";
+  const { delimiter, isAbsolute, join } = windows ? win32 : posix;
+  const search = env["PATH"] ?? (windows ? env["Path"] : undefined) ?? "";
+  // Service managers often omit installer paths. Ignore relative entries because the child starts in the checkout.
+  const folders = [
+    ...search.split(delimiter).filter(isAbsolute),
+    join(home, ".bun", "bin"),
+    ...(windows ? ["C:\\Program Files\\nodejs"] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]),
+  ];
+  const suffix = windows ? ".exe" : "";
+  for (const kind of ["bun", "node"] as const)
+    for (const folder of folders) {
+      const path = join(folder, kind + suffix);
+      if (executable(path)) return { kind, path };
+    }
+  return null;
+}
+
+function isExecutable(path: string): boolean {
   try {
-    return Schema.decodeUnknownSync(OutcomeSchema)(value);
-  } catch (error) {
-    return fail(
-      `the function of ${options.name} returned no outcome; return nothing, ack(), retry(), snooze() or term() of "kitshn". ${errorText(error)}`,
-    );
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
   }
 }
+
+/** The argv that runs `RECIPE_CHILD` with a runtime. */
+export const recipeChildArgv = (runtime: RecipeRuntime): readonly [string, ...string[]] =>
+  runtime.kind === "bun"
+    ? [runtime.path, "--no-install", "-e", RECIPE_CHILD]
+    : [runtime.path, "--input-type=module", "--no-warnings", "--eval", RECIPE_CHILD];
+
+/** The reason of the `term` of a delivery on a machine with no runtime for recipe functions. */
+export const NO_RECIPE_RUNTIME =
+  "Recipe functions need Bun or Node 24 or later. Install one on this machine and run the delivery again.";

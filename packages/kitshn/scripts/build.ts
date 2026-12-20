@@ -1,32 +1,18 @@
-// Builds the App CLI `kitshn.mjs` and its ssh shim `kitshn-ssh.mjs` with Bun; the release and its skill go in (K-617,
-// K-618). tsc first writes the `kitshn` module of recipes (`dist/index.js` and its `.d.ts`), which the CLI carries
-// inside, so `kitshn.recipe.ts` (K-803) and `kitshn types` need no file beside the single-file CLI.
+// Build the App CLI and its ssh shim. Keep the optional SDK entry separate from the recipe module.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { runTsc } from "../src/v3/recipe-dts-build.ts";
+import { recipeDefines } from "./recipe-defines.ts";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const version = (process.env["KITSHN_SHA"] ?? process.env["GITHUB_SHA"])?.slice(0, 12) ?? "dev";
-const skill = readFileSync(new URL("../skill/SKILL.md", import.meta.url), "utf8");
-execFileSync("node_modules/.bin/tsc", ["-p", "tsconfig.build.json"], { stdio: "inherit", cwd: root });
-// The optional SDK entry ships separately. Keep the in-memory recipe module self-contained.
-execFileSync("node_modules/.bin/tsc", ["-p", "tsconfig.discovery.json"], { stdio: "inherit", cwd: root });
-const runtime = readFileSync(new URL("../dist/index.js", import.meta.url), "utf8");
-const declarations = readFileSync(new URL("../dist/index.d.ts", import.meta.url), "utf8");
-for (const [entry, outfile] of [
-  ["src/v3/bin.ts", "dist/kitshn.mjs"],
-  ["src/v3/ssh-bin.ts", "dist/kitshn-ssh.mjs"],
-])
-  execFileSync(
-    "bun",
-    [
-      "build",
-      entry,
-      "--target=node",
-      `--outfile=${outfile}`,
-      `--define=KITSHN_VERSION="${version}"`,
-      `--define=KITSHN_SKILL=${JSON.stringify(skill)}`,
-      `--define=KITSHN_RECIPE_RUNTIME=${JSON.stringify(runtime)}`,
-      `--define=KITSHN_RECIPE_DTS=${JSON.stringify(declarations)}`,
-    ],
-    { stdio: "inherit", cwd: root },
-  );
+rmSync(new URL("../dist", import.meta.url), { recursive: true, force: true });
+const define = recipeDefines("dist", version);
+runTsc(root, ["-p", "tsconfig.discovery.json"]);
+// The embedded skill exceeds the Windows command line limit.
+execFileSync("bun", ["scripts/build.bun.ts"], {
+  cwd: root,
+  input: JSON.stringify(define),
+  stdio: ["pipe", "inherit", "inherit"],
+});

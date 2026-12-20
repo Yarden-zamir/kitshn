@@ -1,13 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-
-// The runner is Bun only (the daemon's `event-run` child), so this test runs it in a Bun process.
-const hasBun = spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0;
-const RUNNER = fileURLToPath(new URL("./recipe-callback.ts", import.meta.url));
+import { recipeChildArgv, recipeRuntime, runtimeModule, type RecipeRuntime } from "./recipe-callback.ts";
 
 const RECIPE = `import { defineApp, service, snooze, subscribe } from "kitshn";
 export default defineApp(service({
@@ -27,38 +23,99 @@ export default defineApp(service({
 }));
 `;
 
-const SCRIPT = `import { runRecipeCallback } from ${JSON.stringify(RUNNER)};
-const [dir] = process.argv.slice(2);
-const beats = [];
-const call = (name, attempt) =>
-  runRecipeCallback({
-    dir, name, attempt, checkpoint: null,
-    inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "o", name: "app", slug: "app" } },
-    event: { data: { sha: "abc1234" } },
-    heartbeat: async (checkpoint) => (beats.push(checkpoint), "ok"),
-  }).then((outcome) => outcome, (error) => ({ error: String(error.message) }));
-console.log(JSON.stringify([await call("build", 1), await call("build", 2), await call("broken", 1), await call("shell", 1), beats]));
-`;
+const has = (command: string) => spawnSync(command, ["--version"], { stdio: "ignore" }).status === 0;
+
+/** Runs `RECIPE_CHILD` once, answers every heartbeat `ok`, and resolves with its last message and the heartbeats. */
+function call(runtime: RecipeRuntime, dir: string, name: string, attempt: number) {
+  return new Promise<{ end: unknown; beats: unknown[] }>((resolve, reject) => {
+    const [command, ...args] = recipeChildArgv(runtime);
+    const child = spawn(command, args, { cwd: dir, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const beats: unknown[] = [];
+    let end: unknown = null;
+    child.on("message", (message: { type: string; id?: number; checkpoint?: unknown }) => {
+      if (message.type === "ready")
+        child.send({
+          type: "start",
+          start: {
+            name,
+            attempt,
+            checkpoint: null,
+            inputs: {
+              zone: "example.com",
+              zones: ["example.com"],
+              repo: { owner: "o", name: "app", slug: "app" },
+            },
+            event: { data: { sha: "abc1234" } },
+            runtime: runtimeModule(),
+          },
+        });
+      else if (message.type === "heartbeat") {
+        beats.push(message.checkpoint);
+        child.send({ type: "heartbeat", id: message.id, status: "ok" });
+      } else end = message;
+    });
+    child.on("error", reject);
+    child.on("exit", () => resolve({ end, beats }));
+  });
+}
 
 let dir: string | undefined;
 afterEach(() => {
   if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("runRecipeCallback", () => {
-  it.skipIf(!hasBun)("runs the function of a subscription with the in-memory kitshn module", () => {
-    dir = mkdtempSync(join(tmpdir(), "kitshn-callback-"));
-    writeFileSync(join(dir, "kitshn.recipe.ts"), RECIPE);
-    writeFileSync(join(dir, "run.mjs"), SCRIPT);
-    const result = spawnSync("bun", [join(dir, "run.mjs"), dir], { encoding: "utf8", timeout: 20_000 });
-    expect(result.stderr).toBe("");
-    const [first, second, broken, shell, beats] = JSON.parse(result.stdout) as unknown[];
-    expect(first).toEqual({ _tag: "snooze", delay: 60_000 });
-    expect(second).toEqual({ _tag: "ack" });
-    expect(broken).toEqual({ error: expect.stringContaining("the function of broken returned no outcome") });
-    expect(shell).toEqual({
-      error: expect.stringContaining("no subscription shell whose run is a function"),
+describe("RECIPE_CHILD", () => {
+  for (const kind of ["node", "bun"] as const)
+    it.skipIf(!has(kind))(
+      `runs the function of a subscription with ${kind} and the kitshn module of start`,
+      async () => {
+        dir = mkdtempSync(join(tmpdir(), "kitshn-callback-"));
+        writeFileSync(join(dir, "kitshn.recipe.ts"), RECIPE);
+        const runtime = { kind, path: kind };
+        const first = await call(runtime, dir, "build", 1);
+        expect(first).toEqual({
+          end: { type: "outcome", outcome: { _tag: "snooze", delay: 60_000 } },
+          beats: [{ sha: "abc1234" }],
+        });
+        expect((await call(runtime, dir, "build", 2)).end).toEqual({
+          type: "outcome",
+          outcome: { _tag: "ack" },
+        });
+        // The daemon decodes the outcome, so a value that is no outcome reaches it as is.
+        expect((await call(runtime, dir, "broken", 1)).end).toEqual({
+          type: "outcome",
+          outcome: { _tag: "later" },
+        });
+        expect((await call(runtime, dir, "shell", 1)).end).toEqual({ type: "failed" });
+      },
+      30_000,
+    );
+});
+
+describe("recipeRuntime", () => {
+  const only =
+    (...paths: string[]) =>
+    (path: string) =>
+      paths.includes(path);
+
+  it("uses Windows executable names, Path and semicolon-separated folders", () => {
+    const env = { Path: "C:\\Node;C:\\Program Files\\Bun" };
+    const node = "C:\\Node\\node.exe";
+    const bun = "C:\\Program Files\\Bun\\bun.exe";
+    expect(recipeRuntime(env, "win32", "C:\\Home", only(node, bun))).toEqual({ kind: "bun", path: bun });
+    expect(recipeRuntime(env, "win32", "C:\\Home", only(node))).toEqual({ kind: "node", path: node });
+    expect(recipeRuntime({ PATH: "." }, "linux", "/h", only("bun"))).toBeNull();
+  });
+
+  it("takes Bun before Node, from PATH and then from the folders that installers use", () => {
+    expect(recipeRuntime({ PATH: "/a:/b" }, "linux", "/h", only("/b/node", "/h/.bun/bin/bun"))).toEqual({
+      kind: "bun",
+      path: "/h/.bun/bin/bun",
     });
-    expect(beats).toEqual([{ sha: "abc1234" }, { sha: "abc1234" }]);
+    expect(recipeRuntime({ PATH: "/usr/bin:/bin" }, "darwin", "/h", only("/opt/homebrew/bin/node"))).toEqual({
+      kind: "node",
+      path: "/opt/homebrew/bin/node",
+    });
+    expect(recipeRuntime({}, "linux", "/h", only())).toBeNull();
   });
 });
