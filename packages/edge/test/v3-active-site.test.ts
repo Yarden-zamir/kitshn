@@ -1734,7 +1734,7 @@ describe("an Active Site collection", () => {
     expect(expired.status).toBe(401);
     expect(await expired.json()).toMatchObject({ login: "/_kitshn/login" });
     const answers = await Promise.all([submit("first"), submit("first")]);
-    expect(answers.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(answers.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 201]);
     const proof = (await status(emails.ana)) as { id: string };
     expect(proof).toEqual({ status: "committed", id: expect.any(String) });
     for (const response of answers) expect(await response.json()).toEqual(proof);
@@ -3691,7 +3691,7 @@ describe("Worker Active Site parity", () => {
       await checkSite(scenario, (path, init) =>
         visit(host, path, people[scenario.identity], {
           ...init,
-          headers: { ...init.headers, origin: "https://" + host },
+          headers: { ...Object.fromEntries(new Headers(init.headers)), origin: "https://" + host },
         }),
       );
     }

@@ -718,7 +718,7 @@ export function sitePlugin({
         lowersAccess: true,
         async run(context) {
           const cardId = cardOf(context, "site.remove");
-          servers.get(cardId)?.stop(true);
+          await servers.get(cardId)?.stop(true);
           servers.delete(cardId);
           closeBackend(cardId);
           rmSync(siteFolderOf(data, cardId), { recursive: true, force: true });

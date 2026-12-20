@@ -62,7 +62,8 @@ export const JOBS_KEPT_DAYS = 30;
 export const PENDING_ASKS_PER_CALLER = 10;
 
 const bool = (value: SqlStorageValue): boolean => {
-  if (value !== 0 && value !== 1) throw new Error(`expected 0 or 1, got ${String(value)}`);
+  if (value !== 0 && value !== 1)
+    throw new Error(`expected 0 or 1, got ${value instanceof ArrayBuffer ? "binary data" : value}`);
   return value === 1;
 };
 const oneOf = <T extends string>(values: ReadonlyArray<T>, value: string): T => {

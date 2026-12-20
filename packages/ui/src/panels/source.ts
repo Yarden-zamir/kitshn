@@ -11,7 +11,7 @@ import {
 import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
-import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
+import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 export interface Change {
@@ -505,14 +505,15 @@ export const httpPanelsSource: PanelsSource = {
     return { code: data.code, expiresAt: data.expiresAt, command: data.command };
   },
   async diagnostics() {
-    const body = pluginData(await callPluginOp("diagnostics.read", {}));
-    if (!isRecord(body) || body.scope !== "system") throw new Error("Expected system diagnostics.");
+    const body = await getJson("/api/diagnostics");
+    if (!isRecord(body) || body.scope !== "system")
+      throw new Error("/api/diagnostics: expected system diagnostics.");
     return {
       plugins: decodePlugins(body.plugins),
       problems: listOf<HealthDiagnostics["problems"][number]>(
         body.cloudflare,
         "problems",
-        "diagnostics.read",
+        "/api/diagnostics",
         {
           kind: str,
           key: str,

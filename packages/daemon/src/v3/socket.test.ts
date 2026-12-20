@@ -71,7 +71,7 @@ async function setup(
   const key = options.key === undefined ? await newMachineKey() : options.key;
   const calls: Array<{ url: string; headers: Headers; body: string }> = [];
   const fakeFetch = (async (url: URL | string, init?: RequestInit) => {
-    const body = init?.body instanceof Blob ? await init.body.text() : String(init?.body);
+    const body = await new Response(init?.body).text();
     calls.push({ url: String(url), headers: new Headers(init?.headers), body });
     if (options.respond !== undefined) return options.respond();
     const answer = options.answer ?? { status: 200, body: { ok: true, data: { cardId: "new" } } };

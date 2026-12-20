@@ -6,7 +6,6 @@ import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-outpu
 import { contextPreflight } from "./recipe-preflight.ts";
 import { insideRepo } from "../build.ts";
 import { join } from "node:path";
-import { RECIPE_DTS } from "#recipe-dts";
 import { jsonSchemaProblem, jsonSchemaToTs, validateJsonSchema, type JsonSchema } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { fail } from "../cli-error.ts";
@@ -25,9 +24,9 @@ import {
   type Apps,
 } from "./recipe.ts";
 import { siteTypes } from "./site-types.ts";
-import { buildRecipeDeclarations } from "./recipe-dts.macro.ts";
+import { buildRecipeDeclarations } from "./recipe-dts-build.ts";
 
-/** The `.d.ts` of the `kitshn` module, put into the release by scripts/build.ts. */
+/** The `.d.ts` of the `kitshn` module, which every build of the CLI and the daemon defines (scripts/recipe-defines.ts). */
 declare const KITSHN_RECIPE_DTS: string;
 
 /** The file that `kitshn types` writes next to the recipe. */
@@ -330,9 +329,9 @@ export function snapshotOf(
 
 // ── types ────────────────────────────────────────────────────────────────────
 
-/** The declarations of the `kitshn` module: from the release or the daemon binary, else built from the source. */
+/** The declarations of the `kitshn` module: from the build, else built from the source. */
 const recipeDeclarations = (): string =>
-  typeof KITSHN_RECIPE_DTS === "string" ? KITSHN_RECIPE_DTS : (RECIPE_DTS ?? buildRecipeDeclarations());
+  typeof KITSHN_RECIPE_DTS === "string" ? KITSHN_RECIPE_DTS : buildRecipeDeclarations();
 
 /**
  * The services of a Compose file, by its top-level `services:` block. Known limit: it reads the block style only, not

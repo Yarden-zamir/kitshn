@@ -5,20 +5,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pathsFor, type Platform } from "../service.ts";
+import { compileDaemon, releaseDefines } from "../../scripts/compile.ts";
 import { buildCli, invoke, isolatedEnv } from "./binary-fixture.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "k3-"));
 const binary = join(folder, "kitshn");
 const cli = join(folder, "kitshn.mjs");
+// The binary of a release: the same compile and defines as scripts/build.ts.
 beforeAll(() => {
-  const build = spawnSync("bun", ["build", "src/v3/main.ts", "--compile", `--outfile=${binary}`], {
-    cwd: new URL("../..", import.meta.url).pathname,
-    encoding: "utf8",
-    env: isolatedEnv(folder),
-    timeout: 45_000,
-  });
-  expect(build.status, build.stderr).toBe(0);
-}, 60_000);
+  compileDaemon(null, binary, releaseDefines("dev"), { env: isolatedEnv(folder), stdio: "pipe" });
+}, 120_000);
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe("the compiled daemon", () => {
@@ -332,3 +328,14 @@ it.each(["--as-machine state --as-machine", "--as-machine deploy --as-machine"])
     expect(result.stderr).toContain("--as-machine");
   },
 );
+
+it("refuses BUN_BE_BUN=1 because the trimmed daemon drops the Bun CLI", () => {
+  const result = spawnSync(binary, ["-e", "console.log('ran')"], {
+    encoding: "utf8",
+    env: { ...isolatedEnv(folder), BUN_BE_BUN: "1" },
+    cwd: folder,
+    timeout: 20_000,
+  });
+  expect(result.status).not.toBe(0);
+  expect(result.stdout).not.toContain("ran");
+});

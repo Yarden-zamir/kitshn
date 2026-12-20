@@ -1301,7 +1301,10 @@ export function askIdOf(value: string): string {
 /** `kitshn asks`: your pending Asks and the Asks that you can answer. */
 export async function asks(remote: Remote, json: boolean) {
   const { myAsks, asksToAnswer } = await readState(remote.client);
-  if (json) return void remote.io.out(JSON.stringify({ myAsks, asksToAnswer }));
+  if (json) {
+    remote.io.out(JSON.stringify({ myAsks, asksToAnswer }));
+    return;
+  }
   const line = (ask: AskRef) =>
     `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${ask.text}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");

@@ -251,7 +251,7 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
       headers: {
         [TEST_OBJECT_HEADER]: object,
         [TEST_IDENTITY_HEADER]: JSON.stringify({ ...identityOf(who), passkeyApp }),
-        ...init.headers,
+        ...Object.fromEntries(new Headers(init.headers)),
       },
     }),
     testEnv,
@@ -1017,6 +1017,47 @@ describe("Asks", () => {
     expect(fresh).not.toBe(askId);
     expect((await op(object, "ana", "ask.answer", { askId: fresh, ...once })).body.ok).toBe(true);
     expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+  });
+
+  it("says in plain words what a member.set creates or renames, also for a new empty group", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+    });
+    const view = async (input: object) => {
+      const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+      expect(askId).toBeTruthy();
+      return (await (await request(object, "ana", `/api/asks/${askId}`)).json()) as {
+        text: string;
+        effects: string[];
+      };
+    };
+    const empty = await view({
+      memberId: null,
+      kind: "set",
+      name: "family and friends (public)",
+      memberIds: [],
+    });
+    expect(empty.text).toBe('create a group named "family and friends (public)"');
+    expect(empty.effects).toEqual(['Create empty group "family and friends (public)"']);
+    const filled = await view({ memberId: null, kind: "set", name: "Team", memberIds: ["bob"] });
+    expect(filled.text).toBe("create a group named Team");
+    expect(filled.effects.slice(0, 2)).toEqual(["Create group Team", "Add bob to Team"]);
+    const renamed = await view({ memberId: "crew", kind: "set", name: "Crew mates", memberIds: [] });
+    expect(renamed.text).toBe('update the group crew named "Crew mates"');
+    expect(renamed.effects).toEqual(['Rename crew → "Crew mates"']);
+    // Only a null memberId creates: an unknown id says update, and no effect claims a creation.
+    const ghost = await view({ memberId: "ghost", kind: "set", name: "Ghosts", memberIds: [] });
+    expect(ghost.text).toBe("update the group ghost named Ghosts");
+    expect(ghost.effects.filter((line) => line.startsWith("Create"))).toEqual([]);
+    for (const each of [empty, filled, renamed, ghost]) {
+      expect(each.text).not.toContain("(none)");
+      expect(each.text).not.toMatch(/set the set/);
+    }
   });
 
   it("reviews move access on the server and renews consent after audience changes", async () => {
@@ -4972,7 +5013,7 @@ describe("everyone", () => {
         headers: {
           [TEST_OBJECT_HEADER]: object,
           ...(who === undefined ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify(identityOf(who)) }),
-          ...init.headers,
+          ...Object.fromEntries(new Headers(init.headers)),
         },
       }),
       testEnv,
@@ -6408,7 +6449,11 @@ describe("parity routes", () => {
     const object = await seed();
     type Library = { items: { id: string; url: string | null; name: string }[] };
     const ana = (await getJson<Library>(object, "ana", "/api/library")).body.items;
-    expect(ana.map((item) => [item.id, item.url, item.name]).sort()).toEqual([
+    expect(
+      ana
+        .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .map((item) => [item.id, item.url, item.name]),
+    ).toEqual([
       ["app", "https://app.example.com", "app.txt"],
       ["site", null, "site.txt"],
     ]);
@@ -7162,6 +7207,56 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     // Only an owner of admin holds `view` on it.
     expect((await op(object, "bob", "plugins.list", {})).status).toBe(403);
     expect((await request(object, "bob", "/api/plugins")).status).toBe(403);
+  });
+
+  it("lets a passkey-only owner read plugins and diagnostics on the plain login, as the map reads", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true })),
+    );
+    // As /api/state: the map shows the admin views to this owner without a passkey.
+    const state = await request(object, "ana", "/api/state");
+    expect([state.status, ((await state.json()) as { admin: boolean }).admin]).toEqual([200, true]);
+
+    // The ops keep the passkey rule of the Wire; only the passkey app proves it.
+    const listed = await op(object, "ana", "plugins.list", {});
+    expect([listed.status, listed.body.error?.code]).toEqual([403, "passkey"]);
+    const diagnosed = await op(object, "ana", "diagnostics.read", {});
+    expect([diagnosed.status, diagnosed.body.error?.code]).toEqual([403, "passkey"]);
+    const proved = { passkeyRoute: true, passkeyApp: true };
+    const plugins = await op(object, "ana", "plugins.list", {}, proved);
+    expect(plugins.status).toBe(200);
+    const system = await op(object, "ana", "diagnostics.read", {}, proved);
+    expect([system.status, system.body.data?.scope]).toEqual([200, "system"]);
+
+    // The map reads answer the same data on the plain login.
+    const pluginsRoute = await request(object, "ana", "/api/plugins");
+    expect([pluginsRoute.status, await pluginsRoute.json()]).toEqual([200, plugins.body.data]);
+    const diagnosticsRoute = await request(object, "ana", "/api/diagnostics");
+    expect(diagnosticsRoute.status).toBe(200);
+    expect(await diagnosticsRoute.json()).toMatchObject({
+      scope: "system",
+      plugins: plugins.body.data,
+      cloudflare: { problems: [] },
+    });
+    expect((await request(object, "ana", "/api/diagnostics", { method: "POST", body: "{}" })).status).toBe(
+      405,
+    );
+
+    // A person who does not own the map, and an agent, read neither.
+    for (const path of ["/api/plugins", "/api/diagnostics"]) {
+      const refused = await request(object, "bob", path);
+      expect([refused.status, ((await refused.json()) as OpAnswer).error?.code]).toEqual([403, "refused"]);
+      expect((await request(object, "agent", path)).status).toBe(403);
+    }
+
+    // An agent with a passkey-free `view` Wire on the top Room reads the plugins through the op, never the diagnostics.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-agent-view", { targetId: KITSHN_ROOM_ID, who: "agent", level: "view" })),
+    );
+    const agentPlugins = await request(object, "agent", "/api/plugins");
+    expect([agentPlugins.status, await agentPlugins.json()]).toEqual([200, plugins.body.data]);
+    expect((await request(object, "agent", "/api/diagnostics")).status).toBe(403);
   });
 
   it("state.read gives each caller what it reaches, with grants and Wires, for any verifier", async () => {
@@ -10688,7 +10783,9 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       each.event.depth,
       each.state,
     ]);
-    expect(ended.toSorted()).toEqual([
+    expect(
+      ended.toSorted(([a], [b]) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)),
+    ).toEqual([
       ["j-deep", "d-cause", 4, "dead"],
       ["j-plain", null, 0, "succeeded"],
       ["r1", null, 0, "succeeded"],

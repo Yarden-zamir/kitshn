@@ -123,16 +123,19 @@ const job = (
 });
 
 describe("over the Worker", () => {
-  it("reads system diagnostics once and rejects an incomplete Cloudflare report", async () => {
+  it("reads system diagnostics once on the plain login and rejects an incomplete Cloudflare report", async () => {
     const problems = [
       { kind: "worker-route", key: "docs", state: "error", error: "No route", retryAt: null },
     ];
     const data = { scope: "system", plugins: pluginsBody, cloudflare: { problems } };
-    const http = worker({ "POST /op/diagnostics.read": { ok: true, data } });
+    // A map read like /api/plugins, so an owner whose Wire needs a passkey reads Health without one.
+    const http = worker({ "GET /api/diagnostics": data });
     expect(await source.diagnostics()).toEqual({ plugins: pluginsBody, problems });
-    expect(http.sent).toEqual([{ route: "POST /op/diagnostics.read", body: {} }]);
-    worker({ "POST /op/diagnostics.read": { ok: true, data: { ...data, cloudflare: {} } } });
-    await expect(source.diagnostics()).rejects.toThrow("diagnostics.read: no problems list");
+    expect(http.sent).toEqual([{ route: "GET /api/diagnostics", body: null }]);
+    worker({ "GET /api/diagnostics": { ...data, cloudflare: {} } });
+    await expect(source.diagnostics()).rejects.toThrow("/api/diagnostics: no problems list");
+    worker({ "GET /api/diagnostics": { ...data, scope: "card" } });
+    await expect(source.diagnostics()).rejects.toThrow("/api/diagnostics: expected system diagnostics.");
   });
 
   it("History keeps the local filter active while a debounced search fetch is in flight", async () => {

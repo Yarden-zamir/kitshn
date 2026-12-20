@@ -35,6 +35,7 @@ import {
   type Graph,
   type MemberId,
   type Requirement,
+  type Target,
   type RoomId,
   type WireGrant,
   CardDeployStateSchema,
@@ -506,7 +507,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [requirement] },
       now,
     );
-  const control = (target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>): Requirement => ({
+  const control = (target: Target): Requirement => ({
     ...target,
     level: "control",
     op: ENSURE_OP,
@@ -569,13 +570,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   /** The Room of a new app card when the recipe suggests none, or one that does not exist: Deployments, else Private. */
   const defaultRoom = (graph: Graph): RoomId =>
     cardRooms(graph).find((each) => each.name === "Deployments")?.id ?? PRIVATE_ROOM_ID;
-  const sees = (
-    graph: Graph,
-    memberId: MemberId,
-    target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>,
-    now: number,
-    passkey = false,
-  ) =>
+  const sees = (graph: Graph, memberId: MemberId, target: Target, now: number, passkey = false) =>
     evaluateRule(
       graph,
       {

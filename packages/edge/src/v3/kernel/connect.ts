@@ -473,6 +473,8 @@ interface Attachment {
   readonly accessHash?: string | null;
   readonly reachHash?: string | null;
   readonly eventsHash?: string | null;
+  /** Whether the daemon reported a local runtime for pinned recipe functions on `deliveries.claim`. */
+  readonly pinnedRecipes?: boolean;
   /**
    * K-627: the release of the last `update` job on this socket. `true` is the shape of a socket that hibernated before
    * the release was kept; it is not equal to any release, so the next Worker release sends its `update` job again.
@@ -1667,12 +1669,14 @@ export class ConnectBridge {
       const access = this.machineAccess;
       if (!access) return false;
       const freshFloor = expiresAt - 5_000;
-      if (!access.pending && access.expiresAt < freshFloor) access.refresh(now, true);
-      if (access.pending && (await access.pending)) return true; // Changed evidence pushes a new policy.
-      if (!access.pending && access.expiresAt < freshFloor) {
+      const refresh = () => {
         access.refresh(now, true);
-        if (access.pending && (await access.pending)) return true;
-      }
+        return access.pending;
+      };
+      const pending = access.pending ?? (access.expiresAt < freshFloor ? refresh() : undefined);
+      if (pending && (await pending)) return true; // Changed evidence pushes a new policy.
+      // An in-flight read may have started too early to cover this lease.
+      if (!access.pending && access.expiresAt < freshFloor && (await refresh())) return true;
       const current = attachmentOf(socket);
       if (!current || current.revision !== revision || this.socketOf(a.placeId)?.socket !== socket)
         return true;
@@ -2535,6 +2539,20 @@ export class ConnectBridge {
     if (connected === null || !speaksEvents(connected.attachment.protocol ?? "3.0.0")) return false;
     send(connected.socket, { type: "deliveries.wake" });
     return true;
+  }
+
+  /** Whether a connected daemon explicitly declined pinned recipe deliveries (`pinnedRecipes: false`). */
+  declinedRecipes(placeId: CardId): boolean {
+    return this.socketOf(placeId)?.attachment.pinnedRecipes === false;
+  }
+
+  /** Records a connected daemon's recipe-runtime claim capability; returns true when it just turned false. */
+  setPinnedRecipes(placeId: CardId, pinnedRecipes: boolean): boolean {
+    const connected = this.socketOf(placeId);
+    if (connected === null || connected.attachment.pinnedRecipes === pinnedRecipes) return false;
+    const turnedOff = connected.attachment.pinnedRecipes !== false && !pinnedRecipes;
+    connected.socket.serializeAttachment({ ...connected.attachment, pinnedRecipes });
+    return turnedOff;
   }
 
   /** `stats`: a window of the metrics that the daemon keeps in memory. */

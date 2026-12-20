@@ -10,6 +10,7 @@ import {
   EventRegistry,
   MAX_EVENT_DEPTH,
   MAX_SNOOZES,
+  NO_RECIPE_RUNTIME,
   PLACE_EDGE_ID,
   SubscriptionSpecSchema,
   capabilityConfig,
@@ -702,7 +703,7 @@ export class EventEngine {
     isOnline: IsOnline,
     origin?: ExecutionCause,
   ): PublishResult {
-    if (!isEventType(event.type)) throw new EventError("invalid", `No event type ${event.type}.`);
+    if (!isEventType(event.type)) throw new EventError("invalid", `No event type ${String(event.type)}.`);
     const taking = this.#subscriptions()
       .get(event.type)!
       .filter((sub) => isSubject(graph, sub.spec, event.subject) && matches(sub.spec, event.data));
@@ -923,7 +924,8 @@ export class EventEngine {
     placeId: CardId,
     now: number,
     isOnline: IsOnline,
-    pinnedRecipes = true,
+    pinnedRecipes: boolean | "missing" = true,
+    canRunRecipes: IsOnline = isOnline,
   ): {
     row: DeliveryRow;
     sub: Subscription;
@@ -940,7 +942,7 @@ export class EventEngine {
     const eligibleIds: string[] = [];
     for (const sub of this.allSubscriptions()) {
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
-      if (!onEdge && sub.spec.handler.kind === "recipe" && !pinnedRecipes) continue;
+      if (!onEdge && sub.spec.handler.kind === "recipe" && pinnedRecipes === false) continue;
       // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
       if (onEdge && runsOnMachine(sub.spec.handler) && sub.spec.fallback === undefined) continue;
       if (!onEdge) {
@@ -954,6 +956,23 @@ export class EventEngine {
           : onEdge
             ? { places: [PLACE_EDGE_ID] }
             : authorizedPlaces(graph, sub.owner, sub.spec, now);
+      if (
+        !onEdge &&
+        sub.spec.handler.kind === "recipe" &&
+        pinnedRecipes === "missing" &&
+        !("problem" in machines)
+      ) {
+        if (!machines.places.includes(placeId)) continue;
+        // Skip while another authorized machine is capable, unknown or offline; stop the delivery only when every
+        // authorized machine is online and explicitly reported no recipe runtime.
+        const noCapableMachine = machines.places.every(
+          (place) => place === placeId || (isOnline(place) && !canRunRecipes(place)),
+        );
+        if (!noCapableMachine) continue;
+        machinesOf.set(sub.id, { problem: NO_RECIPE_RUNTIME });
+        eligibleIds.push(sub.id);
+        continue;
+      }
       machinesOf.set(sub.id, machines);
       // Include only subscriptions where this machine is authorized to run, or where no machine can run (so claim
       // still dead-letters revoked subscriptions). A subscription authorized only on other machines stays out of this
@@ -1025,7 +1044,8 @@ export class EventEngine {
         }
         const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
         if (row.place_id === null) {
-          const online = machines.places.filter((place) => place === placeId || isOnline(place));
+          const eligible = sub.spec.handler.kind === "recipe" ? canRunRecipes : isOnline;
+          const online = machines.places.filter((place) => place === placeId || eligible(place));
           const others = online.filter((place) => place !== row.last_place_id);
           if ((others.length > 0 ? others : online)[0] !== placeId) continue;
         }

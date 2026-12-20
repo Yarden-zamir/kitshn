@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type { AskId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EXPIRES_AT, askBody, routeFetch } from "../lib/kernel-fixture.ts";
+import { requestUrl, EXPIRES_AT, askBody, routeFetch } from "../lib/kernel-fixture.ts";
 import { decodeAsk } from "../lib/kernel.ts";
 import { httpSource, pendingAskViews, toAskView } from "./source.ts";
 
@@ -13,7 +13,7 @@ const view = (ask: Record<string, unknown>) => toAskView(decodeAsk(ask));
 function stubFetch(routes: Readonly<Record<string, unknown>>) {
   const fetch = vi.fn(routeFetch(routes));
   vi.stubGlobal("fetch", fetch);
-  return () => fetch.mock.calls.map(([url]) => String(url));
+  return () => fetch.mock.calls.map(([url]) => requestUrl(url));
 }
 
 describe("toAskView", () => {

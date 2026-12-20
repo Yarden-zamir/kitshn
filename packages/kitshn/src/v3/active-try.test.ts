@@ -398,7 +398,7 @@ describe("local test identities", () => {
       server.site.data.sql.all(
         "SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'",
       );
-    const send = async (path: string, body: unknown, method = "POST", headers = {}) => {
+    const send = async (path: string, body: unknown, method: "POST" | "PATCH" = "POST", headers = {}) => {
       const response = await fetch(origin + "/_kitshn/" + path, {
         method,
         body: JSON.stringify(body),
@@ -467,7 +467,11 @@ describe("local test identities", () => {
       await checkSite(scenario, (path, init) =>
         fetch(origin + path, {
           ...init,
-          headers: { ...init.headers, origin, "x-kitshn-site-viewer": JSON.stringify({ level: "control" }) },
+          headers: {
+            ...Object.fromEntries(new Headers(init.headers)),
+            origin,
+            "x-kitshn-site-viewer": JSON.stringify({ level: "control" }),
+          },
         }),
       );
     } finally {

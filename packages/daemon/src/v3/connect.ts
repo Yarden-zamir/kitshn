@@ -993,6 +993,11 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
       const data: unknown = event.data;
       void connection.receive(typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer));
     });
+    ws.addEventListener("error", (event) => {
+      // A transport failure closes with 1006. Log only the error code (POSIX or TLS), since the message can include the URL.
+      const code = transportErrorCode(event.error);
+      if (code !== null) deps.log(`The kitshn WebSocket failed (${code}).`);
+    });
     ws.addEventListener("close", (event) => {
       // A WebSocket hides the status of a refused upgrade, so one plain request asks for it.
       const { refused } = deps;
@@ -1003,6 +1008,13 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
       finish(event.code);
     });
   });
+}
+
+/** A bounded uppercase error code (POSIX `E*` or TLS `CERT_*`/`DEPTH_*`) safe to log without URLs or messages. */
+export function transportErrorCode(error: unknown): string | null {
+  if (typeof error !== "object" || error === null || !("code" in error)) return null;
+  const code = (error as { readonly code?: unknown }).code;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : null;
 }
 
 /** The statuses of `/connect` that refuse this machine itself: no token, a token of no place, or no such kitshn. */

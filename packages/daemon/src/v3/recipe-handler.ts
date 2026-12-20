@@ -2,9 +2,9 @@
 // repo card. The daemon keeps a warm bare mirror of the repo at `repos/<repoCardId>.git` in its data folder, and
 // fetches only branches and tags into it with the short-lived token of `deliveries.credentials`, which goes to git in
 // its environment, never in argv or a file. It verifies the pinned commit, checks it out into a new folder,
-// runs `event-run <folder>` of this binary in its own process group, and removes the checkout after. A commit that no
-// branch or tag of the repo holds, such as the head of a pull request from a fork, never runs. The secrets and the token
-// of the delivery show as `[secret]` in what leaves the handler: the `term` reason of the callback and git errors.
+// runs the callback with the machine's Bun or Node (`RECIPE_CHILD` of kitshn/recipe-callback) in its own process group,
+// and removes the checkout afterward. A commit outside the repo's branches and tags never runs.
+// Mask delivery secrets and the repo token in callback termination reasons and git errors.
 import {
   BUILT_IN_EVENTS,
   CALLBACK_REVISION,
@@ -18,11 +18,18 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Schema } from "effect";
 import { repoSlug } from "kitshn";
+import {
+  NO_RECIPE_RUNTIME,
+  type RecipeRuntime,
+  recipeChildArgv,
+  recipeChildEnv,
+  recipeRuntime,
+  runtimeModule,
+} from "kitshn/recipe-callback";
 import type { DeliveryHandler, HandlerRun } from "./deliveries.ts";
 import { type Spawn, daemonEnv, eventVars, spawnGroup } from "./event-command.ts";
 import type { ChildStart, FromChild, ToChild } from "./event-run.ts";
 import { type Runner, errorText } from "./run.ts";
-import { selfCommand } from "./self.ts";
 
 /** The git of a mirror never reads the user's or the system's config (and so no hooks of them) and never prompts. */
 const GIT_ENV = {
@@ -60,7 +67,7 @@ export interface RecipeHandlerOptions {
   /** The zone of the last `accepted`. */
   readonly zone: () => string | null;
   readonly log: (text: string) => void;
-  /** Missing: `event-run` of this binary (`spawnEventRun`). */
+  /** Missing: the machine's Bun or Node (`spawnEventRun`). */
   readonly child?: ChildRunner;
   /** The URL of a repo; tests give a local folder. */
   readonly remoteUrl?: (fullName: string) => string;
@@ -151,10 +158,7 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
         attempt: lease.attempt,
         checkpoint: lease.checkpoint,
       };
-      const base =
-        options.baseEnv === undefined
-          ? (await import("kitshn/recipe-callback")).recipeChildEnv(daemonEnv())
-          : await options.baseEnv();
+      const base = options.baseEnv === undefined ? recipeChildEnv(daemonEnv()) : await options.baseEnv();
       const env = {
         ...(base as Record<string, string>),
         ...eventVars(credentials.secrets, {
@@ -212,22 +216,29 @@ async function fetchMirror(
 }
 
 /**
- * Starts `event-run <folder>` of this binary in its own process group and serves its IPC: `start` once it is ready,
- * each heartbeat it asks for, and its outcome. An abort kills the group. A child that ends with no valid outcome
- * retries; its output is never read.
+ * Starts `RECIPE_CHILD` with the machine's Bun or Node in its own process group and serves its IPC: `start` once it is
+ * ready, each heartbeat it asks for, and its outcome. An abort kills the group. A child that ends with no valid outcome
+ * retries; its output is never read. A machine with no runtime, or a Node too old, ends the delivery (`term`).
  */
-export function spawnEventRun(spawn: Spawn = spawnGroup): ChildRunner {
+export function spawnEventRun(
+  spawn: Spawn = spawnGroup,
+  runtime: () => RecipeRuntime | null = () => recipeRuntime(process.env),
+): ChildRunner {
   const decodeOutcome = Schema.decodeUnknownSync(OutcomeSchema);
   return async (folder, start, env, run) => {
     if (run.signal.aborted) return { _tag: "retry" };
+    // Select the executable from the daemon's PATH before the child receives any subscription variables.
+    const found = runtime();
+    if (found === null) return { _tag: "term", reason: NO_RECIPE_RUNTIME };
     let end: Outcome | null = null;
     let child: ReturnType<Spawn> | null = null;
     const send = (message: ToChild) => child?.send?.(message);
     const onMessage = (raw: unknown) => {
+      if (run.signal.aborted || end !== null || typeof raw !== "object" || raw === null) return;
       const message = raw as FromChild;
       switch (message.type) {
         case "ready":
-          return send({ type: "start", start });
+          return send({ type: "start", start: { ...start, runtime: runtimeModule() } });
         case "heartbeat":
           return void ("checkpoint" in message ? run.heartbeat(message.checkpoint) : run.heartbeat()).then(
             (status) => send({ type: "heartbeat", id: message.id, status }),
@@ -243,9 +254,12 @@ export function spawnEventRun(spawn: Spawn = spawnGroup): ChildRunner {
         case "failed":
           end = { _tag: "retry" };
           return;
+        case "unsupported":
+          end = { _tag: "term", reason: NO_RECIPE_RUNTIME };
+          return;
       }
     };
-    child = spawn([...selfCommand(), "event-run", folder], { env, cwd: folder, ipc: onMessage });
+    child = spawn(recipeChildArgv(found), { env, cwd: folder, ipc: onMessage });
     const kill = () => child?.kill();
     if (run.signal.aborted) {
       kill();
@@ -258,6 +272,6 @@ export function spawnEventRun(spawn: Spawn = spawnGroup): ChildRunner {
     } finally {
       run.signal.removeEventListener("abort", kill);
     }
-    return end ?? { _tag: "retry" };
+    return run.signal.aborted || end === null ? { _tag: "retry" } : end;
   };
 }

@@ -207,10 +207,10 @@ const wireView = (graph: Graph, wire: Wire, map?: PolicyMap): typeof WireView.Ty
 
 /** The card status from the `summarize` of the plugin of its look, else the `status` of its runtime config (imported v2 cards). */
 function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type | null {
-  const summarize = registry.looks.get(cardLook(card))?.card.summarize;
-  if (summarize !== undefined) {
+  const definition = registry.looks.get(cardLook(card))?.card;
+  if (definition?.summarize !== undefined) {
     try {
-      return summarize(card);
+      return definition.summarize(card);
     } catch (error) {
       // One broken config must not hide the rest of the map from a diagnosis, so it is reported, not thrown.
       return {
@@ -730,7 +730,8 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
+/** The whole-system diagnosis of `diagnostics.read` without `cardId`, which `GET /api/diagnostics` also serves. */
+export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
   const counts: Record<string, number> = {};
   for (const row of sql.exec<{ kind: string; n: number }>(

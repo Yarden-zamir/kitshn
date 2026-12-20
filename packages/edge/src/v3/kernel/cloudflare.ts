@@ -1,7 +1,15 @@
 import { currentProjection, type Projection, type TimedWire } from "./external-projection.ts";
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
-import { machinePlace, workloadIngress, type Card, type CardId, type WireId, type Graph } from "@kitshn/core";
+import {
+  isJsonObject,
+  machinePlace,
+  workloadIngress,
+  type Card,
+  type CardId,
+  type WireId,
+  type Graph,
+} from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
@@ -669,7 +677,7 @@ export async function reconcileCloudflare(input: {
   // An absent desired row normally means delete. A domainless map owns only /public/op.
   if (!config.zoneId && publishing) {
     // An extra domain on workers.dev does not take ownership of old primary-domain rows.
-    const list = objects.list;
+    const list = objects.list.bind(objects);
     const managed = (host: string) => Boolean(zoneIdForHost(host, "", config.extraZones));
     const appHost = (key: string) => key.slice(key.indexOf(":") + 1).split("/")[0] ?? "";
     // Keep out-of-scope rules visible to the Access deletion guard. A configuration
@@ -696,16 +704,10 @@ export async function reconcileCloudflare(input: {
       if (managed(host)) hosts.set(owner(row.key), host);
     }
     const policyHosts = new Map<string, string>();
-    const put = objects.put;
+    const put = objects.put.bind(objects);
     objects.put = (row) => {
       const host = policyHosts.get(row.key) ?? hosts.get(owner(row.key));
-      if (
-        row.kind === "access_policy" &&
-        row.desired === null &&
-        host &&
-        row.applied &&
-        typeof row.applied === "object"
-      )
+      if (row.kind === "access_policy" && row.desired === null && host && isJsonObject(row.applied))
         put({ ...row, applied: { ...row.applied, publishingHost: host } });
       else put(row);
     };

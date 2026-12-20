@@ -1,3 +1,4 @@
+import { jsonBody } from "../lib/kernel-fixture.ts";
 import { buildGraph, type AskId, type ChangeId, type OpOutput, type WireId } from "@kitshn/core/client";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -383,12 +384,12 @@ it("sends the nested reviewed input and reads its receipt on a lost HTTP reply",
       { reviewedWire, requestId: "same" },
     );
     expect(result).toEqual({ ok: true, data: { changeId: "done" } });
-    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+    expect(jsonBody(fetch.mock.calls[0]?.[1]?.body)).toEqual({
       reviewedWire,
       input: { wireId: "direct" },
     });
     expect(fetch.mock.calls[1]?.[0]).toBe("/op/command.status");
-    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ requestId: "same" });
+    expect(jsonBody(fetch.mock.calls[1]?.[1]?.body)).toEqual({ requestId: "same" });
   } finally {
     fetch.mockRestore();
   }

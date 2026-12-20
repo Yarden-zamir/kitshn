@@ -984,7 +984,39 @@ describe("kitshn logs --live", () => {
     expect(op("compose.logs_live")).toBeUndefined();
   });
 
-  it("lets cf-app logs --live run without a Session route", async () => {
+  it("closes the tail and reports a failed output write while the socket is still open", async () => {
+    const saved = globalThis.WebSocket;
+    let closed = false;
+    class TailSocket extends EventTarget {
+      constructor() {
+        super();
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: new ArrayBuffer(1) })));
+      }
+      close() {
+        closed = true;
+      }
+    }
+    globalThis.WebSocket = TailSocket as unknown as typeof WebSocket;
+    try {
+      await expect(
+        cli(
+          ["logs", "web", "--plugin", "cf-app", "--live"],
+          () => run({ url: "wss://tail.example.com/1" }),
+          null,
+          {
+            write: async () => {
+              throw new Error("output closed");
+            },
+          },
+        ),
+      ).rejects.toThrow("output closed");
+      expect(closed).toBe(true);
+    } finally {
+      globalThis.WebSocket = saved;
+    }
+  });
+
+  it("drains cf-app logs --live in order without a Session route", async () => {
     const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
     const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
     const login = {
@@ -998,7 +1030,9 @@ describe("kitshn logs --live", () => {
         super();
         seen.push(url);
         queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([65]).buffer }));
           this.dispatchEvent(new MessageEvent("message", { data: "edge line" }));
+          this.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([66]).buffer }));
           this.dispatchEvent(new Event("close"));
         });
       }
@@ -1010,12 +1044,19 @@ describe("kitshn logs --live", () => {
         ["logs", "web", "--plugin", "cf-app", "--live"],
         () => run({ url: "wss://tail.example.com/1" }),
         null,
-        { env: { KITSHN_TOKEN: "" }, login },
+        {
+          env: { KITSHN_TOKEN: "" },
+          login,
+          write: async (bytes) => {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            lines.push(new TextDecoder().decode(bytes));
+          },
+        },
       );
       expect(code).toBe(EXIT.ok);
       expect(op("cf-app.logs_live")?.input).toMatchObject({ cardId: "web" });
       expect(seen).toEqual(["wss://tail.example.com/1"]);
-      expect(lines).toContain("edge line");
+      expect(lines).toEqual(["A", "edge line", "B"]);
     } finally {
       globalThis.WebSocket = saved;
     }

@@ -3,7 +3,15 @@ import type { CardId, Level, MemberId, RoomId, Wire } from "./model.ts";
 import { CARD_ICON_SYMBOLS, CARD_ICON_COLORS } from "./card.ts";
 import { renderAsk } from "./ask.ts";
 import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
-import { decodeOpInput, isOpName, kernelOps, opNames, type OpInput, type OpName } from "./ops.ts";
+import {
+  decodeOpInput,
+  isOpName,
+  kernelAskContext,
+  kernelOps,
+  opNames,
+  type OpInput,
+  type OpName,
+} from "./ops.ts";
 
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
 const connectionId = "53ee1365-e893-4908-97b0-3bfa4a9135be";
@@ -252,12 +260,37 @@ describe("OpRegistry", () => {
     for (const name of opNames) {
       const ask = kernelOps[name].ask;
       if (ask === undefined) continue;
-      const input = decodeOpInput(name, samples[name]) as Record<string, unknown>;
-      expect(() => renderAsk(ask, input), name).not.toThrow();
+      const input = decodeOpInput(name, samples[name]);
+      expect(() => renderAsk(ask, input, kernelAskContext(name, input)), name).not.toThrow();
     }
     expect(renderAsk(kernelOps["card.move"].ask!, samples["card.move"])).toBe(
       "move the card c1 to the Room r1",
     );
+  });
+
+  it("says in plain words whether member.set creates or updates a Member", () => {
+    const text = (input: OpInput<"member.set">) =>
+      renderAsk(kernelOps["member.set"].ask!, input, kernelAskContext("member.set", input));
+    const group: OpInput<"member.set"> = {
+      memberId: null,
+      name: "family and friends (public)",
+      kind: "set",
+      memberIds: [],
+    };
+    const person = decodeOpInput("member.set", samples["member.set"]);
+    expect(text(group)).toBe('create a group named "family and friends (public)"');
+    expect(text({ ...group, memberId: "family" as MemberId, name: "Family" })).toBe(
+      "update the group family named Family",
+    );
+    expect(text({ memberId: null, name: "Ana", kind: "identity", leafIds: [] })).toBe(
+      "create an account named Ana",
+    );
+    expect(text({ ...person, memberId: "alice" as MemberId })).toBe("update the Member alice named Alice");
+    expect(text(person)).toBe("create a Member named Alice");
+    for (const input of [group, person]) {
+      expect(text(input)).not.toContain("(none)");
+      expect(text(input)).not.toMatch(/set the set/);
+    }
   });
 
   it("knows its op names", () => {

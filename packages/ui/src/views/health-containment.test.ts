@@ -238,7 +238,10 @@ describe("proxy checks", () => {
     );
     const bypass = issues.filter((issue) => issue.kind === "proxy_backend_bypass");
     // Both demo proxies read their keys on the vault `secrets`.
-    expect(bypass.map((issue) => issue.cardId).sort()).toEqual(["anthropic-7f3a1b", "openai-2c9d41"]);
+    expect(bypass.map((issue) => issue.cardId!).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
+      "anthropic-7f3a1b",
+      "openai-2c9d41",
+    ]);
     expect(bypass[0]?.detail).toContain("t3 on studio can read the proxy's key directly");
   });
 

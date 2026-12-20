@@ -242,14 +242,14 @@ export async function swapBinary(
   sleep: (ms: number) => Promise<void> = wait,
 ): Promise<void> {
   /** The error of the last try, or null when one try worked. */
-  const retry = async (from: string, to: string): Promise<unknown> => {
-    let last: unknown = null;
+  const retry = async (from: string, to: string): Promise<string | null> => {
+    let last = "no rename attempts";
     for (let attempt = 1; attempt <= tries; attempt++) {
       try {
         files.rename(from, to);
         return null;
       } catch (error) {
-        last = error;
+        last = error instanceof Error ? error.message : typeof error === "string" ? error : "rename failed";
         if (attempt < tries) await sleep(500 * attempt);
       }
     }
@@ -259,9 +259,9 @@ export async function swapBinary(
   const failed = await retry(next, binary);
   if (failed === null) return;
   if ((await retry(old, binary)) === null)
-    throw new Error(`the new binary did not go in place (${String(failed)}); the old one is back.`);
+    throw new Error(`the new binary did not go in place (${failed}); the old one is back.`);
   throw new Error(
-    `the new binary did not go in place (${String(failed)}), and the old one could not go back: it is at ${old}.`,
+    `the new binary did not go in place (${failed}), and the old one could not go back: it is at ${old}.`,
   );
 }
 

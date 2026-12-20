@@ -145,6 +145,7 @@ import {
   accessAudiences,
   resolveActiveSite,
   resolveContent,
+  resolvePublicHost,
   signedOutAt,
   type ActiveSiteAnswer,
   type ContentAnswer,
@@ -292,7 +293,15 @@ import {
 import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { identitySnapshot } from "../db/identity-store.ts";
 import { policyMap } from "../sharing/map.ts";
-import { introspectionPlugins, policyAccess, readStateSummary, type Deployment } from "./introspect.ts";
+import {
+  diagnoseSystem,
+  introspectionPlugins,
+  listPlugins,
+  policyAccess,
+  readStateSummary,
+  type Deployment,
+  type IntrospectSource,
+} from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
@@ -363,6 +372,7 @@ import {
   CONNECT_PATH,
   DEPLOY_OP_PREFIX,
   DEVICE_MACHINES_PATH,
+  DIAGNOSTICS_PATH,
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
@@ -2225,17 +2235,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The plugins that the kernel itself serves: introspection, deploy/preview orchestration, and backups.
+   * What the introspection ops read, and all that the map reads of plugins and diagnostics need. The kernel plugins add
+   * the release and file-destination lookups.
    */
-  private kernelPlugins(): Plugin[] {
-    const sql = this.ctx.storage.sql;
-    const zone = this.deployment()?.zone;
-    const introspection = introspectionPlugins({
-      inspectRelease: (caller, input) => release.inspect(caller, input),
-      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
-        this.filesBucket(),
-      ),
-      sql,
+  private introspectSource(): IntrospectSource {
+    return {
+      sql: this.ctx.storage.sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
       machine: (placeId) => this.bridge()?.report(placeId) ?? OFFLINE,
@@ -2246,6 +2251,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         backupConfigured: this.backupKey() !== null,
         cloudflareApiConfigured: this.accountApi() !== null,
       }),
+    };
+  }
+
+  /**
+   * The plugins that the kernel itself serves: introspection, deploy/preview orchestration, and backups.
+   */
+  private kernelPlugins(): Plugin[] {
+    const sql = this.ctx.storage.sql;
+    const zone = this.deployment()?.zone;
+    const introspection = introspectionPlugins({
+      ...this.introspectSource(),
+      inspectRelease: (caller, input) => release.inspect(caller, input),
+      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
+        this.filesBucket(),
+      ),
     });
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deployConfig: DeployPluginConfig = {
@@ -2604,6 +2624,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return sampleSql(this.ctx.storage.sql, "content", (sql) =>
       resolveContent(sql, request, { login, now: Date.now() }),
     );
+  }
+
+  publicHost(hostname: string) {
+    return sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, Date.now()));
+  }
+
+  /** Library audiences come from Worker bindings. Only the sign-out cutoff needs a lookup there. */
+  contentAuth(hostname: string | null) {
+    return {
+      audiences: hostname === null ? null : this.contentAudiences(hostname),
+      signedOutAt: this.signedOutAt(),
+    };
   }
 
   /**
@@ -4112,9 +4144,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
-      // The same op and rule as `/op/plugins.list`, with the bare answer of a read route.
+      // A person who reads the whole map reads its plugins as `/api/state` and `/api/machines` do: on the plain login,
+      // without a write. `/op/plugins.list` keeps the passkey rule of its Wire.
+      if (canReadState(graph, memberId) && holdsTopRoom(graph, memberId, "plugins.list", now))
+        return Response.json(listPlugins(this.introspectSource(), graph, memberId, now));
+      // Anyone else: the same op and rule as `/op/plugins.list`, with the bare answer of a read route.
       const outcome = await this.op(caller, "plugins.list", {});
       return outcome.result.ok ? Response.json(outcome.result.data) : answer(outcome);
+    }
+    if (path === DIAGNOSTICS_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read the diagnostics with GET.");
+      // The Health view of the map, under the rule of `/api/plugins`. Agents and `/op/diagnostics.read` keep the op rule.
+      if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
+        return error(
+          403,
+          "refused",
+          `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
+        );
+      const source = this.introspectSource();
+      return sampleSql(sql, "diagnostics.system", (measured, json) =>
+        json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
+      );
     }
     const site = siteRoute(path);
     if (site !== null) return this.site(request, graph, memberId, site, now);
@@ -4530,6 +4580,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const exec = this.execRuntime();
     const bridge = this.bridge();
     const registry = this.registryFor(name, input);
+    let recipeCapabilityDropped = false;
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       requestId,
@@ -4551,6 +4602,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       events: {
         engine: this.events(),
         isOnline: (placeId) => this.machineStatus(placeId).online,
+        canRunRecipes: (placeId) =>
+          this.machineStatus(placeId).online && !(bridge?.declinedRecipes(placeId) ?? false),
+        onRecipeCapability: (placeId, pinnedRecipes) => {
+          if (bridge?.setPinnedRecipes(placeId, pinnedRecipes)) recipeCapabilityDropped = true;
+        },
         runAs: (memberId, op, opInput) => this.op(subscriberCaller(memberId), op, opInput),
       },
       joinsMachines: this.accountApi() !== null,
@@ -4586,7 +4642,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (name.startsWith("release.") && name !== "release.upload" && !registry.ops.get(name)?.op.read) ||
         (isEventOpName(name) && !eventOps[name].read))
     ) {
-      if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
+      if (startsDeliveries(name, outcome.result.data) || recipeCapabilityDropped) this.deliveriesDue();
       const reconcile = (impact === null || !!impact?.cloudflare) && this.cloudflare() !== null;
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.

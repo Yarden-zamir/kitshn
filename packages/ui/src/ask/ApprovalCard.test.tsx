@@ -1,3 +1,4 @@
+import { KITSHN_ROOM_ID } from "@kitshn/core/client";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
@@ -250,5 +251,87 @@ describe("ApprovalCard", () => {
       fireEvent.click(approveButton());
       expect(onAnswer.mock.calls[0]?.[0]).not.toHaveProperty("choice");
     });
+  });
+});
+
+describe("caller and target links", () => {
+  const routeLinks = () =>
+    [...document.querySelectorAll(".ask-route .ask-entity-link")].map((each) => each.textContent);
+  /** The Inbox nav over a viewer's map that holds `seen`. */
+  const inboxNav = (seen: readonly string[] = ["claude-laptop", "riffle", "home-lab"]) => ({
+    onOpenMember: vi.fn(),
+    onOpenCard: vi.fn(),
+    onOpenRoom: vi.fn(),
+    hasMember: (id: string) => seen.includes(id),
+    hasCard: (id: string) => seen.includes(id),
+    hasRoom: (id: string) => seen.includes(id),
+  });
+
+  it("keeps plain names on the standalone page, which has no map", () => {
+    renderCard(makeAsk());
+    expect(routeLinks()).toEqual([]);
+    const route = document.querySelector(".ask-route")!;
+    expect([...route.querySelectorAll("strong")].map((each) => each.textContent)).toEqual([
+      "claude-laptop",
+      "riffle",
+    ]);
+  });
+
+  it("opens the caller in Who and the target card on the map from the Inbox", () => {
+    const nav = inboxNav();
+    renderCard(makeAsk(), { nav });
+    fireEvent.click(screen.getByRole("button", { name: "claude-laptop" }));
+    expect(nav.onOpenMember).toHaveBeenCalledWith("claude-laptop");
+    fireEvent.click(screen.getByRole("button", { name: "riffle" }));
+    expect(nav.onOpenCard).toHaveBeenCalledWith("riffle");
+    expect(nav.onOpenRoom).not.toHaveBeenCalled();
+  });
+
+  it("focuses a target Room, but never the top Room kitshn", () => {
+    const nav = inboxNav(["claude-laptop", "home-lab", KITSHN_ROOM_ID]);
+    const { unmount } = render(
+      <ApprovalCard
+        ask={makeAsk({ card: null })}
+        position={0}
+        total={1}
+        now={NOW}
+        busy={false}
+        onAnswer={() => {}}
+        onRevoke={() => {}}
+        onGo={() => {}}
+        nav={nav}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Room Home lab" }));
+    expect(nav.onOpenRoom).toHaveBeenCalledWith("home-lab");
+    unmount();
+    renderCard(makeAsk({ card: null, room: { id: KITSHN_ROOM_ID, name: "kitshn" } }), { nav });
+    expect(routeLinks()).toEqual(["claude-laptop"]);
+  });
+
+  it("keeps plain names for a caller, card or Room that the viewer's map does not hold", () => {
+    // The Worker still names a verifier for a caller that this viewer's map leaves out.
+    const nav = inboxNav([]);
+    const { unmount } = render(
+      <ApprovalCard
+        ask={makeAsk()}
+        position={0}
+        total={1}
+        now={NOW}
+        busy={false}
+        onAnswer={() => {}}
+        onRevoke={() => {}}
+        onGo={() => {}}
+        nav={nav}
+      />,
+    );
+    expect(routeLinks()).toEqual([]);
+    expect(screen.getByText("claude-laptop").tagName).toBe("STRONG");
+    expect(screen.getByText("riffle").tagName).toBe("STRONG");
+    unmount();
+    renderCard(makeAsk({ card: null }), { nav });
+    expect(routeLinks()).toEqual([]);
+    expect(screen.getByText("Room Home lab").tagName).toBe("STRONG");
+    expect(nav.onOpenMember).not.toHaveBeenCalled();
   });
 });

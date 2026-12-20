@@ -29,10 +29,11 @@ export interface Inputs {
 export interface KitshnFacts {}
 
 type Fact<K extends string, Fallback> = KitshnFacts extends { readonly [P in K]: infer T } ? T : Fallback;
+type SuggestedName<K extends string> = Fact<K, never> | (string & {});
 /** A Room name of this kitshn; any other name asks the Owner to create that Room. */
-export type RoomName = Fact<"rooms", never> | (string & {});
+export type RoomName = SuggestedName<"rooms">;
 /** A named Member of this kitshn; an unknown name is skipped on the first deploy. */
-export type MemberName = Fact<"members", never> | (string & {});
+export type MemberName = SuggestedName<"members">;
 type SecretStores = Fact<"secretStores", { readonly [store: string]: string }>;
 type ValueStores = Fact<"valueStores", { readonly [store: string]: string }>;
 type PluginConfigs = Fact<"plugins", {}>;
@@ -90,8 +91,12 @@ type ValueOptions<T, S extends string> = EnvCommon<S, StoreKey<ValueStores, S>> 
   /** `false`: previews never get it. A value: previews get that value. */
   readonly preview?: boolean | T;
 };
-const valueEntry = (type: string, options: object, extra: Record<string, unknown> = {}) => {
-  const { default: fallback, preview, ...rest } = options as { default?: unknown; preview?: unknown };
+const valueEntry = (
+  type: string,
+  options: { readonly default?: string | number | boolean; readonly preview?: string | number | boolean },
+  extra: Record<string, unknown> = {},
+) => {
+  const { default: fallback, preview, ...rest } = options;
   return entry({
     kind: "value",
     type,
@@ -1066,9 +1071,11 @@ function compileApps(
     if (keys.has(spec)) refuse(`${keys.get(spec)} and ${key} are the same app; make each app once.`);
     keys.set(spec, key);
   }
-  const host = (label: string) => (label.includes(".") ? label : `${label}.${inputs.zone}`).toLowerCase();
-  const hosts = (value: unknown) =>
-    Array.isArray(value) ? value.map((each) => host(String(each))) : host(String(value));
+  const host = (label: unknown) => {
+    if (typeof label !== "string") return refuse("A hostname must be a string.");
+    return (label.includes(".") ? label : `${label}.${inputs.zone}`).toLowerCase();
+  };
+  const hosts = (value: unknown) => (Array.isArray(value) ? value.map(host) : host(value));
   const compiled: Record<string, unknown> = {};
   for (const [key, spec] of Object.entries(specs)) {
     const { field, options } = spec[APP];
@@ -1125,14 +1132,12 @@ function compileApps(
           ...(config["hostname"] === undefined
             ? {}
             : {
-                hostname: Array.isArray(config["hostname"])
-                  ? (config["hostname"] as string[]).map(host)
-                  : host(String(config["hostname"])),
+                hostname: hosts(config["hostname"]),
               }),
         };
         break;
       case "ports":
-        out["ports"] = { ...config, hostname: host(String(config["hostname"])) };
+        out["ports"] = { ...config, hostname: host(config["hostname"]) };
         if (backup !== undefined) out["backup"] = backup;
         break;
       case "site": {

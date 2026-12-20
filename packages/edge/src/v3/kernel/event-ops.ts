@@ -60,6 +60,10 @@ import {
 export interface EventRuntime {
   readonly engine: EventEngine;
   readonly isOnline: IsOnline;
+  /** Online machines that have not declined pinned recipe deliveries (defaults to `isOnline`). */
+  readonly canRunRecipes?: IsOnline;
+  /** Records whether a claiming machine reported a local recipe runtime (`pinnedRecipes: true | false`). */
+  readonly onRecipeCapability?: (placeId: CardId, pinnedRecipes: boolean) => void;
   /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
   readonly runAs?: (memberId: MemberId, op: string, input: unknown) => Promise<OpOutcome>;
 }
@@ -306,7 +310,7 @@ const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
 function run(
   storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
-  { engine, isOnline }: EventRuntime,
+  { engine, isOnline, canRunRecipes, onRecipeCapability }: EventRuntime,
   caller: Caller,
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
@@ -545,7 +549,9 @@ function run(
     case "deliveries.claim": {
       const placeId = mustBeMachine(graph, caller, name);
       const input = rawInput as EventOpInput<"deliveries.claim">;
-      const leased = engine.claim(graph, placeId, now, isOnline, input.pinnedRecipes === true);
+      if (typeof input.pinnedRecipes === "boolean") onRecipeCapability?.(placeId, input.pinnedRecipes);
+      const mode = input.pinnedRecipes === true ? true : input.pinnedRecipes === false ? "missing" : false;
+      const leased = engine.claim(graph, placeId, now, isOnline, mode, canRunRecipes ?? isOnline);
       if (leased === null || leased.target.kind !== "machine") return plain({ delivery: null });
       return plain({
         delivery: {

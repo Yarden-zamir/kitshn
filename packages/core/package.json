@@ -23,15 +23,13 @@
     "./subscription-rules": "./src/subscription-rules.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "test": "bun test --parallel=4"
   },
   "dependencies": {
     "effect": "4.2.1"
   },
   "devDependencies": {
-    "@types/node": "24.19.5",
-    "typescript": "7.1.2",
-    "vitest": "5.1.2"
+    "@types/node": "24.19.5"
   }
 }

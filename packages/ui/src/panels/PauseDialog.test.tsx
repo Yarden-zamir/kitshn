@@ -22,8 +22,11 @@ describe("Big Red Button", () => {
     const { call } = renderApp();
     await screen.findByRole("region", { name: "Room Games" });
     expect(document.querySelector(".pause-banner")).toBeNull();
+    // Its tooltip describes it, since its face is only an icon.
+    const tip = bigRed("Pause…").getAttribute("aria-describedby");
+    expect(tip && document.getElementById(tip)?.textContent).toMatch(/^Pause stops changes/);
 
-    await userEvent.click(bigRed("■ Pause…"));
+    await userEvent.click(bigRed("Pause…"));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
     expect(within(dialog).getByText(/Public sites stay up/)).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
@@ -31,18 +34,18 @@ describe("Big Red Button", () => {
     expect(await screen.findByText("PAUSED")).toBeTruthy();
     expect(document.querySelector(".pause-banner.pause")?.textContent).toMatch(/Changes and new Asks wait/);
 
-    await userEvent.click(bigRed("▶ Resume…"));
+    await userEvent.click(bigRed("Resume kitshn…"));
     const resume = await screen.findByRole("dialog", { name: "kitshn is paused" });
     await userEvent.click(within(resume).getByRole("button", { name: "Resume" }));
     expect(call).toHaveBeenLastCalledWith("pause.set", { paused: false }, { passkey: false });
-    await screen.findByRole("button", { name: "■ Pause…" });
+    await screen.findByRole("button", { name: "Pause…" });
     expect(document.querySelector(".pause-banner")).toBeNull();
   });
 
   it("locks down from the dialog and shows the LOCKDOWN banner, and the banner opens Resume", async () => {
     const { call } = renderApp();
     await screen.findByRole("region", { name: "Room Games" });
-    await userEvent.click(bigRed("■ Pause…"));
+    await userEvent.click(bigRed("Pause…"));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Lockdown" }));
     expect(call).toHaveBeenCalledWith("pause.set", { paused: true, lockdown: true }, { passkey: false });

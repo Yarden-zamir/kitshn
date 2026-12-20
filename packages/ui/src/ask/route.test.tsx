@@ -2,7 +2,7 @@
 import type { AskId } from "@kitshn/core/client";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { askBody, routeFetch } from "../lib/kernel-fixture.ts";
+import { requestUrl, askBody, routeFetch } from "../lib/kernel-fixture.ts";
 import { AskApp } from "./AskApp.tsx";
 import { httpSource } from "./source.ts";
 
@@ -27,7 +27,7 @@ it("renders the caller, target, Room, approver and reason with no read of /api/s
   expect(screen.getByRole("button", { name: /^Approve · 1h/ })).toBeTruthy();
   // The Ask needs a passkey, so the page also checks the passkey login before the click.
   await waitFor(() => {
-    const paths = fetch.mock.calls.map(([url]) => String(url));
+    const paths = fetch.mock.calls.map(([url]) => requestUrl(url));
     expect(paths).not.toContain("/api/state");
     expect(new Set(paths)).toEqual(
       new Set(["/api/asks/pending", "/api/asks/ask-1", "/op/passkey/start?popup=1"]),

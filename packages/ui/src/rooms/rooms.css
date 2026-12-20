@@ -474,6 +474,15 @@
     0 0 0 3px var(--info),
     var(--shadow);
 }
+/* A finger held still on the tile (`TOUCH_DRAG_HOLD_MS`): it rises under the finger, and the next move drags it. */
+.tile[data-armed] {
+  z-index: 8;
+  transform: translate(-1px, -1px);
+  box-shadow:
+    0 0 0 3px var(--accent),
+    0 0 0 4.5px var(--ink),
+    var(--shadow-up);
+}
 /* The lifted tile rides in the drag ghost: no hover, no hit, so the pointer reaches the slot under it. */
 .tile.lifted {
   opacity: 0.18;
@@ -991,6 +1000,10 @@
 }
 .folder-slot:hover {
   background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+.folder-slot[data-armed] {
+  background: var(--tint);
+  box-shadow: 0 0 0 var(--bw) var(--accent);
 }
 .folder-slot.lifted {
   opacity: 0;

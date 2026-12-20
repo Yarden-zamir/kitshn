@@ -349,8 +349,11 @@ const ROOM_BODY: BodyConfig = {
 };
 /** The green globe and Wire count of a Room that `everyone` views. */
 const PUBLIC_ROOM_TIP = "Includes Everyone: every card in this Room is public.";
-/** A touch press that stays this long on a card enters selection mode instead of a drag. Its menu is on `⋯`. */
-const LONG_PRESS_MS = 400;
+/**
+ * A finger that stays this long on a card or Folder tile lifts it: a move after that drags the tile, and a release on
+ * a card enters selection mode (its menu is on `⋯`). A finger that moves sooner pans the map instead.
+ */
+const TOUCH_DRAG_HOLD_MS = 280;
 /**
  * How long after a touch long-press its `contextmenu` still opens nothing: Android fires it for the same press, at
  * about its own long-press timeout, and its menu would cover the selection that the press started.
@@ -789,8 +792,13 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The Room or Folder that an outside drop frames, while the drop can make cards there. */
   const dropRoom = outsideDrag !== null && !outsideDrag.blocked ? outsideDrag.roomId : null;
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** When the last touch long-press entered selection mode (`performance.now()`). */
+  /** When the last touch hold lifted a tile (`performance.now()`), so Android's `contextmenu` of that press opens nothing. */
   const longPressAt = useRef(Number.NEGATIVE_INFINITY);
+  /**
+   * A finger press on a card or Folder tile (`press`). Until `TOUCH_DRAG_HOLD_MS` passes it is not armed, and a move
+   * pans the map. Once armed, the tile carries `data-armed` (rooms.css) and a move drags it.
+   */
+  const touchHold = useRef<{ readonly tile: HTMLElement; readonly armed: boolean } | null>(null);
   /**
    * Puts back the Rooms and Folder windows that a Room or window drag moved or resized, for a cancel (Escape, a lost
    * button, `pointercancel`). Set on the first move of such a drag; a drop that ends it clears it.
@@ -1701,6 +1709,8 @@ export function RoomsMap(props: RoomsMapProps) {
   const cancelLongPress = () => {
     if (longPress.current !== null) clearTimeout(longPress.current);
     longPress.current = null;
+    touchHold.current?.tile.removeAttribute("data-armed");
+    touchHold.current = null;
   };
   useEffect(() => cancelLongPress, []);
 
@@ -1804,17 +1814,21 @@ export function RoomsMap(props: RoomsMapProps) {
     const touch = event.pointerType === "touch";
     beginDrag({ ...kind, start, pointer: start, moved: false, slop: touch ? TOUCH_SLOP : SLOP });
     cancelLongPress();
-    if (kind.kind !== "card" || !touch || picking !== null) return;
-    // Touch long-press: a press that stays put enters selection mode, where each tap toggles a card.
-    const cardId = kind.card.id;
+    if (!touch || (kind.kind !== "card" && kind.kind !== "folder")) return;
+    // A finger on a tile pans the map until it holds still for `TOUCH_DRAG_HOLD_MS`: then the tile lifts for a drag,
+    // and a release without a move selects the card (`onUp`). In selection mode a tile never lifts: a swipe pans.
+    velocity.current = { x: 0, y: 0, at: event.timeStamp };
+    const hold = { tile: event.currentTarget, armed: false };
+    touchHold.current = hold;
+    if (picking !== null) return;
     longPress.current = setTimeout(() => {
       longPress.current = null;
-      if (dragRef.current?.moved) return;
+      if (touchHold.current !== hold || dragRef.current?.moved) return;
+      touchHold.current = { ...hold, armed: true };
+      hold.tile.setAttribute("data-armed", "");
       longPressAt.current = performance.now();
-      detachDragListeners();
-      commitDragState(null);
-      setPicking(new Set([cardId]));
-    }, LONG_PRESS_MS);
+      navigator.vibrate?.(10);
+    }, TOUCH_DRAG_HOLD_MS);
   };
 
   useImperativeHandle(ref, () => ({
@@ -2152,7 +2166,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const onMove = useEffectEvent((event: PointerEvent) => {
     const pointer = { x: event.clientX, y: event.clientY };
     if (touches.current.has(event.pointerId)) touches.current.set(event.pointerId, pointer);
-    const current = dragRef.current;
+    let current = dragRef.current;
     if (!current) return;
     // A mouse button released outside the window drops `pointerup`; cancel cleanly on the next move.
     if (event.pointerType === "mouse" && event.buttons === 0) {
@@ -2174,7 +2188,22 @@ export function RoomsMap(props: RoomsMapProps) {
       pointer.y <= current.originRect.bottom;
     if (!current.moved && (Math.hypot(sx, sy) < current.slop || inWhoOrigin)) return;
     const firstMove = !current.moved;
+    const hold = touchHold.current;
     cancelLongPress();
+    // A finger that leaves a tile before it lifts pans the map from where it pressed.
+    if (firstMove && hold && !hold.armed && (current.kind === "card" || current.kind === "folder")) {
+      const { start, slop } = current;
+      current = {
+        kind: "pan",
+        origin: viewRef.current,
+        touch: true,
+        start,
+        pointer: start,
+        moved: false,
+        slop,
+      };
+      dragRef.current = current;
+    }
     const dx = sx / viewRef.current.s;
     const dy = sy / viewRef.current.s;
     const moved = { pointer, moved: true } as const;
@@ -2363,6 +2392,7 @@ export function RoomsMap(props: RoomsMapProps) {
       return;
     }
     undoDragLayout.current = null;
+    const armed = touchHold.current?.armed === true;
     cancelLongPress();
     detachDragListeners();
     viewport.current?.classList.remove("pan-active", "drag-active");
@@ -2381,14 +2411,17 @@ export function RoomsMap(props: RoomsMapProps) {
       }, 0);
     if (!current.moved) {
       if (current.kind === "card") {
-        if (picking !== null || current.toggle) clickCard(current.card, current.toggle);
+        // A finger that lifted the card and let go in place selects it: selection mode, where each tap toggles a card.
+        if (armed) setPicking(new Set([current.card.id]));
+        else if (picking !== null || current.toggle) clickCard(current.card, current.toggle);
         else nameClick.open(() => clickCard(current.card, false));
       }
       if (current.kind === "room" && current.toggle) toggleRoom(current.roomId);
       // A click on empty canvas clears the selection. The touch draft stays until Done or Cancel.
       if ((current.kind === "marquee" || current.kind === "pan") && event.button === 0 && picking === null)
         clearSelection();
-      if (current.kind === "folder") {
+      // A Folder that a finger lifted and let go in place stays closed.
+      if (current.kind === "folder" && !armed) {
         const folderId = current.folder.room.id;
         nameClick.open(() => setOpenFolder((id) => (id === folderId ? null : folderId)));
       }
@@ -3406,15 +3439,17 @@ export function RoomsMap(props: RoomsMapProps) {
         }}
         onContextMenuCapture={(event) => {
           nameClick.cancel();
-          // A touch long-press selects cards (`press`): the menu that Android opens for the same press opens nothing.
+          // A touch hold lifts a tile and selects a card (`press`): the menu that Android opens for the same press opens
+          // nothing.
           const native = event.nativeEvent;
           const mouse = "pointerType" in native && native.pointerType === "mouse";
-          const onCard = event.target instanceof Element && event.target.closest("[data-card]") !== null;
+          const onTile =
+            event.target instanceof Element && event.target.closest("[data-card], [data-folder]") !== null;
           const holding =
             picking !== null ||
-            longPress.current !== null ||
+            touchHold.current !== null ||
             performance.now() - longPressAt.current < LONG_PRESS_MENU_MS;
-          if (mouse || !onCard || !holding) return;
+          if (mouse || !onTile || !holding) return;
           event.preventDefault();
           event.stopPropagation();
         }}

@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "lib": ["ES2024"], "types": ["node"], "erasableSyntaxOnly": true },
+  "compilerOptions": { "lib": ["ES2024"], "types": ["node", "bun-types/vitest"], "erasableSyntaxOnly": true },
   "include": ["src", "*.ts"]
 }

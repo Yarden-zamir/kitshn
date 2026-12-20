@@ -15,6 +15,7 @@ import {
   type KernelCall,
   type Level,
   type MemberId,
+  type PauseMode,
   type RoomId,
   type Target,
   hostsOf,
@@ -38,17 +39,21 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
 import { useIdentity } from "../ask/use-identity.ts";
+import { messageOf } from "../panels/load.tsx";
 import { useNow } from "../ask/AskApp.tsx";
+import type { AskNav } from "../ask/AskParts.tsx";
 import type { AskView } from "../ask/model.ts";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
 import {
   AUTH_CHANNEL,
   PASSKEY_CHANNEL,
   PASSKEY_START_PATH,
+  SESSION_EXPIRED,
   promptPasskeyLogin,
   type PendingLogin,
 } from "../lib/op.ts";
@@ -108,7 +113,7 @@ import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { moveCards, useRooms } from "../rooms/store.ts";
+import { isSessionExpired, moveCards, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
@@ -184,6 +189,13 @@ const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }
   connecting: { dot: "unknown", text: "Connecting" },
   open: { dot: "online", text: "Live" },
   closed: { dot: "offline", text: "Offline" },
+};
+
+/** What the Big Red Button of the topbar opens, in each pause mode. */
+const PAUSE_TIPS: Record<PauseMode, string> = {
+  off: "Pause stops changes and new Asks. Lockdown also closes public sites.",
+  pause: "kitshn is paused. Resume, or lock down to close public sites too.",
+  lockdown: "kitshn is in lockdown. Resume, or keep it paused with public sites open.",
 };
 
 /** The icon of each theme, for the `Toggle theme` entry of the palette. Settings holds the theme control. */
@@ -288,7 +300,47 @@ function actionEntries(
   return entries;
 }
 
-export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
+/** When this tab last reloaded itself to sign in again; it guards against a reload loop. */
+export const AUTH_RELOAD_KEY = "kitshn:auth-reload-at";
+const AUTH_RELOAD_COOLDOWN_MS = 60_000;
+
+const readAuthReloadAt = (): number | null => {
+  try {
+    const value = Number(sessionStorage.getItem(AUTH_RELOAD_KEY));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeAuthReloadAt = (value: number | null): boolean => {
+  try {
+    if (value === null) {
+      sessionStorage.removeItem(AUTH_RELOAD_KEY);
+      return true;
+    }
+    const stamp = String(value);
+    sessionStorage.setItem(AUTH_RELOAD_KEY, stamp);
+    return sessionStorage.getItem(AUTH_RELOAD_KEY) === stamp;
+  } catch {
+    // Restricted storage: skip auto-reload so a failing write can never loop; the fallback screen still offers Sign in again.
+    return false;
+  }
+};
+
+const reloadWindow = () => window.location.reload();
+
+export function App({
+  demo,
+  source,
+  reloadPage: reloadOverride,
+}: {
+  readonly demo: boolean;
+  readonly source: RoomsSource;
+  /** A full page load, so Cloudflare Access can sign the viewer in again. */
+  readonly reloadPage?: () => void;
+}) {
+  const reloadPage = reloadOverride ?? reloadWindow;
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
@@ -405,6 +457,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     window.addEventListener("focus", probe);
     return () => window.removeEventListener("focus", probe);
   }, [source]);
+  const loadStatusRef = useRef(store.load.status);
+  useLayoutEffect(() => {
+    loadStatusRef.current = store.load.status;
+  }, [store.load.status]);
   const loadInbox = async (announce: string | null) => {
     // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
     source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
@@ -412,7 +468,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     try {
       list = await source.inbox();
     } catch (error) {
-      store.setNotice(`Could not load the Inbox: ${String(error)}`);
+      // Until the map loads, its own screen explains an expired session, so the Inbox stays quiet.
+      if (isSessionExpired(error)) {
+        if (loadStatusRef.current === "ready") store.setNotice(SESSION_EXPIRED);
+      } else store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
       return;
     }
     setAsks(list);
@@ -445,6 +504,31 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     void loadInbox(null);
     // Loads once per source; later changes arrive as live events.
   }, [source]);
+
+  // A stale tab whose Access session expired reloads once, so Access signs the viewer in again. A second 401 within
+  // the cooldown keeps the Sign in again screen instead of looping.
+  const authExpired = !demo && store.load.status === "failed" && store.load.auth;
+  useEffect(() => {
+    if (store.load.status === "ready") writeAuthReloadAt(null);
+  }, [store.load.status]);
+  useEffect(() => {
+    if (!authExpired) return;
+    const attempt = () => {
+      if (document.visibilityState === "hidden") return false;
+      const last = readAuthReloadAt();
+      const now = Date.now();
+      if (last !== null && now - last < AUTH_RELOAD_COOLDOWN_MS) return true;
+      if (!writeAuthReloadAt(now)) return true;
+      reloadPage();
+      return true;
+    };
+    if (attempt()) return;
+    const onVisible = () => {
+      if (attempt()) document.removeEventListener("visibilitychange", onVisible);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [authExpired, reloadPage]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -976,29 +1060,40 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     },
     onInspectMember: inspectMember,
   };
+  /** The caller and target of an Ask in the Inbox. Each one leaves the Inbox for the map. */
+  const askNav: AskNav = {
+    onOpenMember: inspectMember,
+    onOpenCard: (cardId) => entityNav.onOpenCard?.(cardId),
+    onOpenRoom(roomId) {
+      toMap();
+      map.current?.focusRoom(roomId);
+    },
+  };
 
   const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
-          <button
-            type="button"
-            className="brand"
-            aria-label="Kitshn map"
-            onClick={() => {
-              closePanel();
-              setOpenCard(null);
-              setSelection(NO_CARDS);
-              toMap();
-            }}
-          >
-            <Logo />
-            kitshn
-          </button>
-          <span className="live">
-            <Dot state={status.dot} label={status.text} />
-            <span aria-hidden="true">{status.text}</span>
-          </span>
+          <Tooltip content="Kitshn map">
+            <button
+              type="button"
+              className="brand"
+              aria-label="Kitshn map"
+              onClick={() => {
+                closePanel();
+                setOpenCard(null);
+                setSelection(NO_CARDS);
+                toMap();
+              }}
+            >
+              <Logo />
+            </button>
+          </Tooltip>
+          <Tooltip content={status.text}>
+            <span className="live" tabIndex={0}>
+              <Dot state={status.dot} label={status.text} />
+            </span>
+          </Tooltip>
           {looseJobs > 0 && (
             <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
           )}
@@ -1009,14 +1104,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             health={criticalCount}
             disabled={ready === null}
           />
-          <input
-            className="field top-search"
-            type="search"
-            aria-label="Search cards"
-            placeholder="Search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+          <TopSearch value={search} onChange={setSearch} />
           <Tooltip content="Find a Room, card, Member or action (⌘K).">
             <Button
               size="sm"
@@ -1025,7 +1113,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               aria-keyshortcuts="Meta+K Control+K"
               onClick={() => setPaletteOpen(true)}
             >
-              <Icon name="search" />
+              <Icon name="command" />
             </Button>
           </Tooltip>
           <span className="grow" />
@@ -1054,17 +1142,31 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           >
             <Icon name="people" /> <span className="top-label">Who</span>
           </Button>
-          <Tooltip content="Undo your last change on the map.">
+          <Tooltip
+            content={
+              topPending.undo === null
+                ? "Undo your last change on the map."
+                : topPending.undo.passkey
+                  ? "Confirm with your passkey to finish the Undo."
+                  : "Undoing your last change."
+            }
+          >
             <Button
               size="sm"
+              icon
+              aria-label={topPending.undo === null ? "Undo" : "Undoing…"}
               disabled={!store.canUndo || topPending.undo !== null}
               aria-busy={topPending.undo !== null}
               onClick={store.undo}
             >
-              {topPending.undo === null ? "Undo" : `${topPending.undo.passkey ? "🔑" : "⏳"} Undoing…`}
+              <Icon name={topPending.undo === null ? "undo" : topPending.undo.passkey ? "key" : "clock"} />
             </Button>
           </Tooltip>
-          <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
+          <Tooltip
+            content={
+              topPending.pause?.passkey ? "Confirm with your passkey to finish." : PAUSE_TIPS[pauseMode]
+            }
+          >
             <BigRedButton
               mode={pauseMode}
               pending={topPending.pause}
@@ -1095,10 +1197,23 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
 
         {store.load.status === "failed" ? (
           <main className="map dots map-message">
-            <p>Could not load the map: {store.load.message}</p>
-            <div className="map-actions">
-              <Button onClick={() => void store.reload()}>Retry</Button>
-            </div>
+            {store.load.auth ? (
+              <>
+                <p>{store.load.message}</p>
+                <div className="map-actions">
+                  <Button variant="primary" onClick={reloadPage}>
+                    Sign in again
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>Could not load the map: {store.load.message}</p>
+                <div className="map-actions">
+                  <Button onClick={() => void store.reload()}>Retry</Button>
+                </div>
+              </>
+            )}
           </main>
         ) : graph instanceof GraphError ? (
           <main className="map dots map-message">
@@ -1337,6 +1452,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 complete={snapshot.admin}
                 graphInput={snapshot.graph}
                 onClose={toMap}
+                nav={askNav}
               />
             )}
             {iconCard && gates && (
@@ -1621,6 +1737,88 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
  * redirects so it stacks on the top layer above any already-open modal (`NewRoomDialog`, `PauseDialog`, etc.) instead
  * of sitting inert behind its backdrop.
  */
+/**
+ * The card filter of the topbar: a search icon that opens a field, which stays open for as long as it holds text. The
+ * icon stays in place while the field is open, so no control moves under the pointer, and pressing it again closes
+ * the field. Escape or `×` clears and closes it too, and leaving it empty folds it back.
+ */
+function TopSearch({
+  value,
+  onChange,
+}: {
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const fieldId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const shown = open || value !== "";
+  useEffect(() => {
+    if (shown || !refocus.current) return;
+    refocus.current = false;
+    toggle.current?.focus();
+  }, [shown]);
+  const close = () => {
+    refocus.current = true;
+    onChange("");
+    setOpen(false);
+  };
+  // A press keeps the focus where it is (Safari would drop it to `body`), so an empty field does not fold before the
+  // click lands.
+  const keepFocus = (event: ReactMouseEvent) => event.preventDefault();
+  return (
+    <span
+      className="top-search-group"
+      onBlur={(event) => {
+        if (value === "" && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+    >
+      <Tooltip content={shown ? "Clear the search and close it." : "Filter cards on the map."}>
+        <Button
+          ref={toggle}
+          size="sm"
+          icon
+          aria-label="Search cards"
+          aria-expanded={shown}
+          aria-controls={shown ? fieldId : undefined}
+          pressed={shown}
+          onMouseDown={keepFocus}
+          onClick={() => (shown ? close() : setOpen(true))}
+        >
+          <Icon name="search" />
+        </Button>
+      </Tooltip>
+      {shown && (
+        <span className="top-search-box">
+          <input
+            id={fieldId}
+            className="field top-search"
+            type="search"
+            aria-label="Search cards"
+            placeholder="Search"
+            // Opened by its button, so the focus follows the press.
+            autoFocus
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              close();
+            }}
+          />
+          <Tooltip content="Clear the search and close it.">
+            <Button size="sm" icon aria-label="Close search" onMouseDown={keepFocus} onClick={close}>
+              <Icon name="x" />
+            </Button>
+          </Tooltip>
+        </span>
+      )}
+    </span>
+  );
+}
+
 function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   const confirm = useRef<HTMLButtonElement>(null);
   // After the Dialog's own effect, whose `showModal` focuses its first button (Cancel).

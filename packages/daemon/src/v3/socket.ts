@@ -907,7 +907,7 @@ export function socketAccess(
 ): SocketAccess {
   const { mode, group } = settings;
   if (mode !== undefined && (typeof mode !== "string" || !Object.hasOwn(SOCKET_MODES, mode)))
-    throw new Error(`the plugin socket mode is 0600 or 0660, not ${String(mode)}.`);
+    throw new Error(`the plugin socket mode is 0600 or 0660, not ${JSON.stringify(mode)}.`);
   if (group !== undefined && typeof group !== "string" && typeof group !== "number")
     throw new Error("the plugin socket group is a group name or a numeric gid.");
   const text = group === undefined ? "" : String(group).trim();

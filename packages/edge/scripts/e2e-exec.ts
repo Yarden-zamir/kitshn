@@ -624,6 +624,7 @@ async function main() {
     expectEqual(await openWith(grant, key), "open", "the first use");
     const again = await openWith(grant, key);
     if (!again.includes("4401: The Pass was used.")) throw new Error(`used Pass: ${again}`);
+    if (typeof grant["pass"] !== "string") throw new Error("Missing session Pass");
     const noAccess = await fetch(`http://[::1]:${sessionPort}/session?pass=${grant["pass"]}`);
     expectEqual(noAccess.status, 403, "a session host with no Access identity");
   });
@@ -778,7 +779,8 @@ async function main() {
       sshPublicKey: sshKey,
       key: key.thumbprint,
     });
-    const cert = String(own["cert"] ?? "");
+    const cert = own["cert"];
+    if (typeof cert !== "string") throw new Error("Missing SSH certificate");
     if (!cert.startsWith("ssh-ed25519-cert-v01@openssh.com "))
       throw new Error(`no certificate: ${cert.slice(0, 60)}`);
     const file = join(tmp, "e2e-cert.pub");

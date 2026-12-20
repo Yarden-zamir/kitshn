@@ -1,6 +1,7 @@
 // @vitest-environment node
 // The logs of app cards over the Worker: the op routes and bodies that packages/edge/src/v3 serves
 // (`compose.logs_live` answers a Pass for a Session, `cf-app.logs_live` gives a Cloudflare tail address).
+import { jsonBody } from "../lib/kernel-fixture.ts";
 import { capabilityCard } from "./capability-card.ts";
 import type { Card, JsonObject } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -30,7 +31,7 @@ function opFetch(routes: Record<string, () => Response>) {
   return fetch;
 }
 const bodyOf = (fetch: ReturnType<typeof opFetch>, url: string) =>
-  JSON.parse(String(fetch.mock.calls.find((each) => each[0] === url)![1].body));
+  jsonBody(fetch.mock.calls.find((each) => each[0] === url)![1].body);
 
 const PASS = {
   kind: "session",
@@ -345,7 +346,7 @@ describe("httpRoomsSource.logs", () => {
     });
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
 
-    const recent = bodyOf(fetch, "/op/cf-app.logs");
+    const recent = bodyOf(fetch, "/op/cf-app.logs") as { to: number; from: number };
     expect(recent).toMatchObject({ cardId: "docs", text: "" });
     expect(recent.to - recent.from).toBe(RECENT_WORKER_MS);
     expect(bodyOf(fetch, "/op/cf-app.logs_live")).toEqual({ cardId: "docs" });
@@ -361,13 +362,14 @@ describe("httpRoomsSource.logs", () => {
         outcome: "ok",
         event: { request: { method: "GET", url: "https://docs.example.com/a?b" }, response: { status: 500 } },
         logs: [{ timestamp: 31, level: "warn", message: ["slow", 2] }],
-        exceptions: [],
+        exceptions: [{ name: "Error", message: { code: 42 } }],
       }),
     });
-    await vi.waitFor(() => expect(lines).toHaveLength(4));
+    await vi.waitFor(() => expect(lines).toHaveLength(5));
     expect(lines.slice(2).map((line) => [line.text, line.channel])).toEqual([
       ["GET /a | ok 500", "stdout"],
       ["GET /a warn | slow 2", "stderr"],
+      ['GET /a exception | Error: {"code":42}', "stderr"],
     ]);
 
     sockets[0]!.onclose!();

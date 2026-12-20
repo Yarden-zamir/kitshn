@@ -767,6 +767,16 @@ export function memberReview(
   );
   const subjects = [...new Set([...(input.memberId ? [id] : []), ...previous, ...children, ...auto])];
   const name = (key: MemberId) => showValue(nameOf(graph, key));
+  // Say what the Member becomes first, so a new empty group still shows a change. Only a null memberId creates one,
+  // as the Ask text says (`kernelAskContext`).
+  if (next !== null && input.memberId === null)
+    effects.push(
+      next.kind === "set"
+        ? (children.length ? "Create group " : "Create empty group ") + showValue(next.name)
+        : "Create " + (next.kind === "identity" ? "account " : "Member ") + showValue(next.name),
+    );
+  if (next !== null && before !== undefined && before.name !== next.name)
+    effects.push("Rename " + showValue(before.name) + " → " + showValue(next.name));
   for (const child of previous)
     if (!children.includes(child)) effects.push("Remove " + name(child) + " from " + name(id));
   for (const child of children)

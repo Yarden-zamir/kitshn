@@ -27,7 +27,7 @@ const dev = (path: string, init: RequestInit = {}) =>
   worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
 
 /** An op as the owner (`email` null), as a person with an Access token, or with no token at all (`anonymous`). */
-async function op(name: string, input: unknown, email: string | null | "anonymous" = null) {
+async function op(name: string, input: unknown, email: string | null = null) {
   const init = {
     method: "POST",
     headers: { "content-type": "application/json" },

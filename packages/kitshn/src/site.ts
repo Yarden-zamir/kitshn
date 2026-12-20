@@ -275,7 +275,7 @@ export function createSite<C extends SiteContract = SiteContract>({ live = true,
   const emit = (event: Change) => {
     // Even if only inactive TanStack entries or mutation results remain, verify the account on return.
     if (event.type === "connected") {
-      checking?.refresh();
+      void checking?.refresh();
       void me().catch(() => {});
     }
     for (const listener of listeners)

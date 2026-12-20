@@ -75,7 +75,7 @@ import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/pa
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
-import { adminHosts, serveHost } from "../src/v3/worker.ts";
+import { adminHosts, createSiteCache, serveHost } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -2525,11 +2525,15 @@ describe("hosts of the production Worker", () => {
       await v3Env.BUCKET!.put("site-releases/mixed/rev1/" + path, path, {
         httpMetadata: { contentType: "text/html" },
       });
+    let now = 0;
+    const cache = createSiteCache(() => now);
     const get = (path: string, headers: Record<string, string> = {}, method = "GET") =>
       serveHost(
         new Request("https://" + hostname + path, { method, headers: { accept: "text/html", ...headers } }),
         v3Env,
         object,
+        undefined,
+        cache,
       );
     expect(await (await get("/")).text()).toBe("index.html");
     expect(await (await get("/docs")).text()).toBe("docs/index.html");
@@ -2559,6 +2563,7 @@ describe("hosts of the production Worker", () => {
     await runInDurableObject(object, (_, durable) => {
       durable.storage.sql.exec("DELETE FROM wires WHERE target_id=?", id);
     });
+    now += 5_000;
     expect((await get("/tasks/1.2", { "if-none-match": tag })).status).toBe(403);
   });
 
@@ -2716,7 +2721,15 @@ describe("hosts of the production Worker", () => {
     expect(await object.activeSite("on-machine.example.com", null, null)).toEqual({ kind: "none" });
   });
 
-  it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async () => {
+  it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async ({
+    onTestFinished,
+  }) => {
+    const match = vi.spyOn(Cache.prototype, "match");
+    const store = vi.spyOn(Cache.prototype, "put");
+    onTestFinished(() => {
+      match.mockRestore();
+      store.mockRestore();
+    });
     const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
     const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
     const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
@@ -2846,7 +2859,12 @@ describe("hosts of the production Worker", () => {
         if (login.cookie === undefined) headers.set("cf-access-jwt-assertion", token);
         else headers.set("cookie", `other=1; ${login.cookie}=${token}`);
       }
-      const response = await serveHost(new Request(url, { headers }), env, object);
+      const response = await serveHost(new Request(url, { headers }), env, object, { waitUntil: () => {} });
+      if (response.ok) {
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+        expect(response.headers.get("content-security-policy")).toContain("sandbox");
+        expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      }
       return { status: response.status, text: await response.text() };
     };
     const ownerPasskey = { aud: "pages-passkey-aud", email: "LIB-OWNER@example.com" };
@@ -2941,6 +2959,8 @@ describe("hosts of the production Worker", () => {
     );
     expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
     expect((await get("https://pages.example.com/hello")).status).toBe(403);
+    expect(match).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
   });
 
   it("serves /join/version, /deploy/version, and /join/windows.ps1 on the admin host (K-617, K-625)", async () => {
@@ -2990,7 +3010,7 @@ describe("503 answers of a content host", () => {
     } as Fetcher,
   });
   const serve = async (request: Request, answer: unknown, origin: Response | Error, env: V3Env) => {
-    const stub = { content: async () => answer } as unknown as Parameters<typeof serveHost>[2];
+    const stub = { publicHost: async () => answer } as unknown as Parameters<typeof serveHost>[2];
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       origin instanceof Error ? Promise.reject(origin) : origin,
     );
@@ -3869,7 +3889,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await rename("thread-2", "family")).toBe(200);
     expect(await rename("thread-2", "dev")).toBe(403);
     const leaf2 = await subLeaf("thread-2");
-    expect([...(await inDurable((sql) => membersOf(sql, groupId)))].sort()).toEqual([leaf1, leaf2].sort());
+    const members = await inDurable((sql) => membersOf(sql, groupId));
+    expect(members).toHaveLength(2);
+    expect(members).toEqual(expect.arrayContaining([leaf1, leaf2]));
     // An owner takes thread-1 out; its next calls never put it back.
     await inDurable((sql) => removeMemberEdge(sql, groupId, leaf1!));
     expect(await rename("thread-1", "family")).toBe(403);
@@ -4746,6 +4768,81 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         503,
       );
     } finally {
+      daemon.socket.close();
+    }
+  });
+
+  it("refuses exec.run on a machine for GitHub OIDC pull-request and feature-branch previews even with an exec.run Wire (H4)", async () => {
+    const daemon = await execDaemon();
+    const dispatched: string[] = [];
+    daemon.onRequest((message) => {
+      dispatched.push(message.type);
+      return message.type === "job-start"
+        ? { code: 0, signal: null, stdout: "built\n", stderr: "", truncated: false }
+        : new Error("unexpected");
+    });
+    const keys = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(keys.publicKey)), kid: "test-builder-oidc", alg: "RS256" };
+    const fetchKeys = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === GITHUB_ISSUER + "/.well-known/jwks") return Response.json({ keys: [jwk] });
+      throw Error("Unexpected request outside the signing key fixture");
+    });
+    const oidcEnv = { ...v3Env, DEPLOY_OWNER_IDS: "7" };
+    const call = async (event_name: string, ref: string) => {
+      const token = await new SignJWT({
+        repository: "acme/kitshn",
+        repository_id: "99",
+        repository_owner: "acme",
+        repository_owner_id: "7",
+        ref,
+        environment: "kitshn-windows-builder",
+        event_name,
+        actor: "acme",
+        actor_id: "7",
+        run_id: "5678",
+        run_attempt: "1",
+      })
+        .setProtectedHeader({ alg: "RS256", kid: jwk.kid })
+        .setIssuer(GITHUB_ISSUER)
+        .setAudience("https://" + HOST)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(keys.privateKey);
+      return worker.fetch(
+        new Request("https://" + HOST + "/deploy/op/exec.run", {
+          method: "POST",
+          headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+          body: JSON.stringify({ cardId: "vps-1", argv: ["echo", "built"], wait: true }),
+        }),
+        oidcEnv,
+      );
+    };
+    try {
+      // First trusted call registers the repo Member; then grant control limited to exec.run on vps-1.
+      expect((await call("push", "refs/heads/main")).status).toBe(403);
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+        putWire(durable.storage.sql, {
+          ...shareWire("vps-1"),
+          id: "builder-exec",
+          who: "repo:acme/kitshn",
+          level: "control",
+          ops: ["exec.run"],
+        });
+      });
+      const pr = await call("pull_request", "refs/pull/42/merge");
+      expect(pr.status).toBe(403);
+      expect(await pr.json()).toMatchObject({ ok: false, error: { code: "refused" } });
+      const feature = await call("push", "refs/heads/feature");
+      expect(feature.status).toBe(403);
+      expect(await feature.json()).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(dispatched).toEqual([]);
+      const main = await call("push", "refs/heads/main");
+      expect(main.status).toBe(200);
+      expect(await main.json()).toMatchObject({ ok: true, data: { exitCode: 0, stdout: "built\n" } });
+      expect(dispatched).toEqual(["job-start"]);
+    } finally {
+      fetchKeys.mockRestore();
       daemon.socket.close();
     }
   });
@@ -5723,7 +5820,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     };
     try {
       await inObject(async (sql) => {
-        writeSecret(
+        await writeSecret(
           sql,
           await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
           "session-relay-token",

@@ -38,11 +38,11 @@ const trigger = (subscriptionId: string, extra: Partial<OfflineTrigger> = {}): O
 });
 
 /** A kitshn that answers the machine ops from `answer` and records each call in order. */
-function fakeKitshn(answer: (op: string, input: unknown) => unknown | Promise<unknown>) {
+function fakeKitshn(answer: (op: string, input: unknown) => unknown) {
   const calls: { op: string; input: unknown }[] = [];
   const fetcher = (async (url: URL | string, init?: RequestInit) => {
     const op = new URL(String(url)).pathname.slice("/op/".length);
-    const input: unknown = JSON.parse(String(init?.body));
+    const input: unknown = await new Response(init?.body).json();
     calls.push({ op, input });
     const data = await answer(op, input);
     return data instanceof Response ? data : Response.json({ ok: true, data });

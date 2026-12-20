@@ -18,7 +18,7 @@ function loadWithoutEffect(entry: string) {
     });
     await import(${JSON.stringify(url)});
   `;
-  return spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+  return spawnSync("node", ["--input-type=module", "-e", script], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     encoding: "utf8",
   });

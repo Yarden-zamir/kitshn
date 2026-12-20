@@ -58,7 +58,7 @@ async function call(object: string, who: Identity | null, path: string, init: Re
     new Request(`https://kit.example.com${path}`, {
       ...init,
       headers: {
-        ...init.headers,
+        ...Object.fromEntries(new Headers(init.headers)),
         [TEST_OBJECT_HEADER]: object,
         ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ passkeyApp: false, ...who }) }),
       },

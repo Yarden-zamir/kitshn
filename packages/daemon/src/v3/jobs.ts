@@ -372,7 +372,7 @@ export class Jobs {
     // Read from the start, so a shim that dies before it answers leaves its reason.
     const stderr = tailOf(shim.stderr, SHIM_STDERR_BYTES);
     try {
-      shim.stdin.write(JSON.stringify(spec));
+      await shim.stdin.write(JSON.stringify(spec));
       await shim.stdin.end();
     } catch {
       // The shim is gone: its exit and stderr say why.

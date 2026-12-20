@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { routeFetch, stateBody } from "../lib/kernel-fixture.ts";
+import { jsonBody, routeFetch, stateBody } from "../lib/kernel-fixture.ts";
 import { deployFiles, httpDropOps } from "./drop/deploy.ts";
 import { droppedFile } from "./drop/normalize.ts";
 import type { DropOps } from "./drop/types.ts";
@@ -112,7 +112,7 @@ describe("httpRoomsSource", () => {
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("/api/layout");
     expect(init.method).toBe("PUT");
-    expect(JSON.parse(String(init.body))).toEqual({ scope: "map", body: layout });
+    expect(jsonBody(init.body)).toEqual({ scope: "map", body: layout });
   });
 
   it("fails when the Worker refuses the layout", async () => {

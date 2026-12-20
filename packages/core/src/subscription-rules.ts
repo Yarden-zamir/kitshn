@@ -107,9 +107,13 @@ export function eventInput(input: unknown, data: unknown): Readonly<Record<strin
   >;
   const fill = (value: unknown): unknown =>
     typeof value === "string"
-      ? value.replace(TEMPLATE, (whole, field: string) =>
-          TEMPLATE_FIELDS.has(field) && Object.hasOwn(payload, field) ? String(payload[field] ?? "") : whole,
-        )
+      ? value.replace(TEMPLATE, (whole, field: string) => {
+          if (!TEMPLATE_FIELDS.has(field) || !Object.hasOwn(payload, field)) return whole;
+          const item = payload[field] ?? "";
+          return typeof item === "string" || typeof item === "number" || typeof item === "boolean"
+            ? String(item)
+            : whole;
+        })
       : Array.isArray(value)
         ? value.map(fill)
         : typeof value === "object" && value !== null

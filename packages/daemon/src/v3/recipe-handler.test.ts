@@ -3,8 +3,10 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { HandlerRun, Lease } from "./deliveries.ts";
+import { isolatedEnv } from "./binary-fixture.ts";
 import { spawnGroup } from "./event-command.ts";
 import type { ChildStart } from "./event-run.ts";
+import { NO_RECIPE_RUNTIME } from "kitshn/recipe-callback";
 import { recipeHandler, spawnEventRun } from "./recipe-handler.ts";
 import { bunRunner } from "./run.ts";
 import { tempFolder } from "./testkit.ts";
@@ -138,44 +140,111 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
   }, 30_000);
 
-  it("serves event-run over IPC: start, heartbeats and the outcome", async () => {
-    const folder = tempFolder();
-    const fixture = join(folder, "child.ts");
-    const eventRun = new URL("./event-run.ts", import.meta.url).pathname;
-    writeFileSync(
-      fixture,
-      `import { runEventRun } from ${JSON.stringify(eventRun)};
-await runEventRun(process.argv[2], async () => async (options) => {
-  const status = await options.heartbeat({ step: options.attempt });
-  return status === "ok" ? { _tag: "snooze", delay: 10000 } : { _tag: "retry" };
-});
-process.exit(0);
-`,
-    );
-    const beats: unknown[] = [];
-    const child = spawnEventRun((argv, options) =>
-      spawnGroup([process.execPath, fixture, argv.at(-1)!], options),
-    );
-    const outcome = await child(
-      folder,
-      {
-        name: "ci",
-        inputs: { zone: "z", zones: ["z"], repo: { owner: "o", name: "n", slug: "n" } },
-        event: {},
-        attempt: 2,
-        checkpoint: null,
+  const RECIPE = `import { ack, defineApp, service, snooze, subscribe } from "kitshn";
+import { tag } from "./lib.ts";
+export default defineApp(service({
+  command: ["sleep", "1d"],
+  subscriptions: {
+    ci: subscribe({
+      on: "github.pushed",
+      runOn: "mac-1",
+      run: async (event, ctx) => {
+        const status = await ctx.heartbeat({ step: ctx.attempt, tag: tag() });
+        return ctx.attempt > 1 ? ack() : snooze(status === "ok" ? "10s" : "1h");
       },
-      { PATH: process.env["PATH"] ?? "" },
-      {
-        signal: new AbortController().signal,
-        heartbeat: async (checkpoint?: unknown) => {
-          beats.push(checkpoint);
-          return "ok";
-        },
+    }),
+    nothing: subscribe({ on: "github.pushed", runOn: "mac-1", run: async () => { setInterval(() => {}, 60000); } }),
+    throws: subscribe({ on: "github.pushed", runOn: "mac-1", run: async () => { throw new Error("s3cret"); } }),
+    shell: subscribe({ on: "github.pushed", runOn: "mac-1", run: "make" }),
+  },
+}));
+`;
+  const START = (name: string, attempt: number): ChildStart => ({
+    name,
+    inputs: { zone: "z", zones: ["z"], repo: { owner: "o", name: "n", slug: "n" } },
+    event: {},
+    attempt,
+    checkpoint: null,
+  });
+  for (const kind of ["bun", "node"] as const) {
+    const path = Bun.which(kind, { PATH: isolatedEnv("").PATH! });
+    it.skipIf(path === null)(
+      `runs the function of a subscription with ${kind} over IPC`,
+      async () => {
+        const folder = tempFolder();
+        writeFileSync(join(folder, "kitshn.recipe.ts"), RECIPE);
+        writeFileSync(join(folder, "lib.ts"), 'export const tag = (): string => "lib";\n');
+        const beats: unknown[] = [];
+        const child = spawnEventRun(spawnGroup, () => ({ kind, path: path! }));
+        const call = (name: string, attempt: number) =>
+          child(
+            folder,
+            START(name, attempt),
+            { PATH: process.env["PATH"] ?? "" },
+            {
+              signal: new AbortController().signal,
+              heartbeat: async (checkpoint?: unknown) => {
+                beats.push(checkpoint);
+                return "ok";
+              },
+            },
+          );
+        expect(await call("ci", 1)).toEqual({ _tag: "snooze", delay: 10_000 });
+        expect(await call("ci", 2)).toEqual({ _tag: "ack" });
+        expect(await call("nothing", 1)).toEqual({ _tag: "ack" });
+        // A throw and a function that the recipe lacks both retry, with no message that could hold a secret.
+        expect(await call("throws", 1)).toEqual({ _tag: "retry" });
+        expect(await call("shell", 1)).toEqual({ _tag: "retry" });
+        expect(beats).toEqual([
+          { step: 1, tag: "lib" },
+          { step: 2, tag: "lib" },
+        ]);
       },
+      30_000,
     );
-    expect(beats).toEqual([{ step: 2 }]);
-    expect(outcome).toEqual({ _tag: "snooze", delay: 10000 });
+  }
+
+  it("kills a running callback on cancellation and removes the checkout after exit", async () => {
+    const repo = source();
+    writeFileSync(join(repo.dir, "kitshn.recipe.ts"), RECIPE);
+    writeFileSync(join(repo.dir, "lib.ts"), 'export const tag = () => "lib";');
+    git(repo.dir, "add", ".");
+    git(repo.dir, "commit", "-qm", "callback");
+    const data = tempFolder();
+    const handler = recipeHandler({
+      data,
+      runner: bunRunner,
+      zone: () => "example.com",
+      log: () => {},
+      remoteUrl: () => repo.dir,
+    });
+    const controller = new AbortController();
+    const outcome = await handler({
+      ...run(git(repo.dir, "rev-parse", "HEAD"), { type: "job.ended", data: {} }),
+      signal: controller.signal,
+      heartbeat: async () => {
+        controller.abort();
+        return "canceled";
+      },
+    });
+    expect(controller.signal.aborted).toBe(true);
+    expect(outcome).toEqual({ _tag: "retry" });
+    expect(readdirSync(join(data, "event-runs"))).toEqual([]);
+  }, 30_000);
+
+  it("ends the delivery with a clear reason on a machine with no runtime", async () => {
+    const outcome = await spawnEventRun(
+      () => {
+        throw new Error("should not spawn");
+      },
+      () => null,
+    )(
+      tempFolder(),
+      START("ci", 1),
+      {},
+      { signal: new AbortController().signal, heartbeat: async () => "ok" },
+    );
+    expect(outcome).toEqual({ _tag: "term", reason: NO_RECIPE_RUNTIME });
   });
 
   it("does not spawn a child when the abort signal is already aborted", async () => {

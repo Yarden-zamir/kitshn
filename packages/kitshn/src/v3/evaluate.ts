@@ -10,7 +10,6 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { RECIPE_RUNTIME_SOURCE } from "#recipe-runtime";
 import { fail } from "../cli-error.ts";
 import { repoSlug, type Inputs } from "../index.ts";
 
@@ -19,7 +18,7 @@ export const RECIPE_FILE = "kitshn.recipe.ts";
 /** The recipe file before `kitshn.recipe.ts`, which the CLI no longer reads. */
 const LEGACY_RECIPE_FILE = "kitshn.config.ts";
 
-/** The JavaScript of the `kitshn` module, bundled into the release by scripts/build.ts. */
+/** The JavaScript of the `kitshn` module, which every build of the CLI and the daemon defines (scripts/recipe-defines.ts). */
 declare const KITSHN_RECIPE_RUNTIME: string;
 
 /** How long a recipe may run. A recipe computes values; it does not build. */
@@ -47,21 +46,13 @@ export const STRIPPED_ENV = [...SECRET_ENV, "ACTIONS_ID_TOKEN_REQUEST_URL", "KIT
 export function recipeChildEnv(env: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(env))
-    if (value !== undefined && !(STRIPPED_ENV as readonly string[]).includes(name)) out[name] = value;
+    if (value !== undefined && !(STRIPPED_ENV as readonly string[]).includes(name.toUpperCase()))
+      out[name] = value;
   return out;
 }
 
-/** The child: registers the hooks, imports the recipe and writes its compiled apps as JSON to the output file. */
-const CHILD = String.raw`
-import { registerHooks } from "node:module";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-const [recipeUrl, dir, inputsJson, runtimeFormat, runtimeFile, outputFile] = process.argv.slice(1);
-const runtime = readFileSync(runtimeFile, "utf8");
-if (typeof registerHooks !== "function") {
-  console.error("kitshn.recipe.ts needs Node 24 or later (module.registerHooks).");
-  process.exit(2);
-}
+// Shared by CLI evaluation and Node event callbacks. The child supplies runtime and runtimeFormat.
+export const NODE_RECIPE_HOOKS = String.raw`
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "kitshn") return { url: "kitshn:recipe", format: runtimeFormat, shortCircuit: true };
@@ -74,6 +65,20 @@ registerHooks({
     return next(url, context);
   },
 });
+`;
+
+/** The child: registers the hooks, imports the recipe and writes its compiled apps as JSON to the output file. */
+const CHILD = String.raw`
+import { registerHooks } from "node:module";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [recipeUrl, dir, inputsJson, runtimeFormat, runtimeFile, outputFile] = process.argv.slice(1);
+const runtime = readFileSync(runtimeFile, "utf8");
+if (typeof registerHooks !== "function") {
+  console.error("kitshn.recipe.ts needs Node 24 or later (module.registerHooks).");
+  process.exit(2);
+}
+${NODE_RECIPE_HOOKS}
 const recipe = (await import(recipeUrl)).default;
 const compile = recipe?.[Symbol.for("kitshn.recipe")];
 if (typeof compile !== "function") {
@@ -89,16 +94,14 @@ export const isBunVirtual = (moduleUrl: string) =>
   moduleUrl.includes("/$bunfs/") || moduleUrl.includes("/~BUN/");
 
 /**
- * The source and module format of the `kitshn` module: the bundle in a release, the TypeScript source that a Bun
- * binary carries, else the TypeScript source beside this file.
+ * The source and module format of the `kitshn` module: the bundle that a build defines, else the TypeScript source
+ * beside this file. A compiled binary has no file beside it (`/$bunfs/`), so it needs the define.
  */
 export function runtimeModule(
   bundled: string | null = typeof KITSHN_RECIPE_RUNTIME === "string" ? KITSHN_RECIPE_RUNTIME : null,
-  embedded: string | null = RECIPE_RUNTIME_SOURCE,
   moduleUrl: string = import.meta.url,
 ): { readonly source: string; readonly format: "module" | "module-typescript" } {
   if (bundled !== null) return { source: bundled, format: "module" };
-  if (embedded !== null) return { source: embedded, format: "module-typescript" };
   if (isBunVirtual(moduleUrl))
     return fail("this kitshn binary carries no kitshn module for recipes. Update kitshn on this machine.");
   return { source: readFileSync(new URL("../index.ts", moduleUrl), "utf8"), format: "module-typescript" };

@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "bun --bun vitest run",
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "test": "bun test --parallel=4",
     "build": "node scripts/build.ts"
   },
   "dependencies": {
@@ -16,9 +16,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
-    "typescript": "7.1.2",
-    "vitest": "5.1.2"
+    "@types/bun": "1.5.0"
   },
   "version": "0.0.0"
 }

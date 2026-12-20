@@ -259,7 +259,7 @@ function removeTunnel() {
 function restartService(tunnelToo: boolean) {
   if (tunnelToo) {
     for (const step of tunnel.restart) run(step.argv, step.mayFail);
-    return void console.log("Restarted the kitshn tunnel.");
+    return console.log("Restarted the kitshn tunnel.");
   }
   const { steps, fallback } = serviceRestart(platform, paths.service, ownUid());
   if (!existsSync(paths.service))
@@ -396,7 +396,7 @@ function readTunnelState() {
 async function serversCommand(asJson: boolean) {
   const servers = await scanServers(platform, [], true);
   if (asJson) return void process.stdout.write(`${JSON.stringify(servers)}\n`);
-  if (servers.length === 0) return void console.log("No server listens on this machine.");
+  if (servers.length === 0) return console.log("No server listens on this machine.");
   for (const line of serverTable(servers)) console.log(line);
   console.log("Share one with: kitshn share localhost:<port> --card <id> --hostname <name>");
 }

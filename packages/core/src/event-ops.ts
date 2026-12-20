@@ -51,6 +51,9 @@ const OpInput = Schema.Record(Schema.String, Schema.Json).check(
 
 // The CLI fills the revision after it compiles the recipe. Only a bound callback can reach a machine.
 export const CALLBACK_REVISION = /^[0-9a-f]{40}$/;
+/** The reason a recipe-function delivery stops when no machine in `runOn` has Bun or Node 24+. */
+export const NO_RECIPE_RUNTIME =
+  "Recipe functions need Bun or Node 24 or later. Install one on this machine and run the delivery again.";
 const Revision = Schema.String.check(Schema.isPattern(CALLBACK_REVISION));
 const CommandHandler = Schema.Struct({ kind: Schema.Literal("command"), run: CommandRun });
 const RecipeHandler = Schema.Struct({

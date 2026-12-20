@@ -158,7 +158,6 @@ describe("the command of a daemon v3 start", () => {
       ["run", "--nope"],
       ["run", "--server", "ftp://x"],
       ["job-shim"],
-      ["event-run"],
     ])
       expect(parseCommand(argv, {}, "linux", "/h").kind).toBe("usage");
     expect(parseCommand(["run"], {}, "freebsd", "/h").kind).toBe("usage");
@@ -183,10 +182,6 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["job-shim", "/d/jobs/ab"], {}, "linux", "/h")).toEqual({
       kind: "job-shim",
       folder: "/d/jobs/ab",
-    });
-    expect(parseCommand(["event-run", "/d/event-runs/r-1"], {}, "linux", "/h")).toEqual({
-      kind: "event-run",
-      folder: "/d/event-runs/r-1",
     });
   });
 
@@ -880,7 +875,7 @@ async function agentUser(
   const key = await newMachineKey();
   const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
   await serveDaemon(m.folder, key, (async (url: URL, init: RequestInit) => {
-    const body = init.body instanceof Blob ? await init.body.text() : String(init.body);
+    const body = await new Response(init.body).text();
     sent.push({ url: url.href, headers: Object.fromEntries(new Headers(init.headers)), body });
     return answers[url.pathname]?.() ?? Response.json({ ok: true, data: { done: 1 } });
   }) as typeof fetch);

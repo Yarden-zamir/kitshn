@@ -249,19 +249,20 @@ type Answer = OpAnswer<OpOutput<"wire.set" | "wire.delete">>;
  * A successful op confirms the map change only. Lookup verifies the resulting access. */
 export async function executeAccess<View, Impact>(
   command: AccessCommand,
-  { client, state, lookup, review: reviewChange }: AccessAdapter<View, Impact>,
+  adapter: AccessAdapter<View, Impact>,
   suppliedId?: string,
 ) {
+  const { client, state } = adapter;
   if (!state.viewerId) return fail("The server did not identify the caller.");
   const identity = { server: new URL(client.server).origin, viewerId: state.viewerId };
   if (command.kind === "lookup") {
     const cardId = exact(state, "card", command.target) as CardId;
-    return { ...identity, kind: "lookup" as const, cardId, view: await lookup(cardId) };
+    return { ...identity, kind: "lookup" as const, cardId, view: await adapter.lookup(cardId) };
   }
   const mutation = resolveAccess(command, state);
   const requestId = requestIdOf(mutation.op, mutation.input, suppliedId);
   if (!REQUEST_ID.test(requestId)) return usage("Invalid request ID.");
-  const review = await reviewChange(mutation);
+  const review = await adapter.review(mutation);
   const draft = { ...identity, mutation, review };
   if (command.preview || (review.status !== "direct" && review.status !== "approval"))
     return { ...draft, kind: "review" as const };
