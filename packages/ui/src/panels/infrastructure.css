@@ -1,8 +1,11 @@
+/* Settings → Infrastructure, also opened from the Drop dialog. Values come from tokens.css only. */
 .infra,
-.infra-section {
+.infra-section,
+.infra-sub {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
   font-size: 0.85rem;
   overflow-wrap: anywhere;
 }
@@ -11,11 +14,26 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
   background: var(--raised);
-  justify-items: start;
+  justify-items: stretch;
+}
+.infra-section > .btn,
+.infra-section > a {
+  justify-self: start;
 }
 .infra p,
-.infra h3 {
+.infra h3,
+.infra h4 {
   margin: 0;
+}
+.infra h3 {
+  font-size: 0.92rem;
+}
+.infra h4 {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 .infra a {
   color: var(--ink);
@@ -35,17 +53,216 @@
 .infra [role="alert"] {
   background: var(--tint);
   padding: 8px;
+  border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
+  font-weight: 600;
 }
 .infra code {
   font-family: var(--mono);
   font-size: 0.8rem;
 }
+.infra-meta {
+  font-size: 0.78rem;
+}
+.infra-lead {
+  font-weight: 600;
+}
 
-.infra summary {
+/* One toolbar: back on the start, check time and actions on the end; it wraps on a phone. */
+.infra-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.infra-toolbar-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-inline-start: auto;
+  min-width: 0;
+}
+
+.infra-head,
+.infra-zone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.infra-zone-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.infra-zone-name {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.infra-zone {
+  gap: 6px;
+}
+.infra-count {
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.infra-available .btn {
+  flex: none;
+}
+
+/* Addresses and apps as chips, never as one long sentence. */
+.infra-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.infra-host-chip,
+.infra-app-chip {
+  max-width: 100%;
+  padding: 1px 7px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.infra-host-chip {
+  font-family: var(--mono);
+}
+.infra-host-scroll {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr));
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  align-content: flex-start;
+  background: var(--canvas);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.infra-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.infra-filter .field {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-family: var(--mono);
+}
+.infra-affected {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.infra-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 7px 10px;
+  font-weight: 600;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.infra-steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 10px 10px 10px 2rem;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.infra-steps li::marker {
+  font-weight: 800;
+}
+
+.infra-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.infra-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  max-width: 100%;
   cursor: pointer;
   font-weight: 700;
+  list-style: none;
+  border-radius: var(--r-ctl);
 }
-.infra details p {
-  margin: 8px 0;
+.infra-details > summary::-webkit-details-marker {
+  display: none;
+}
+.infra-details > summary::before {
+  content: "▸";
+  font-size: 0.8em;
+}
+.infra-details[open] > summary::before {
+  content: "▾";
+}
+.infra-details > summary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.infra-hosts > summary {
+  font-size: 0.78rem;
+}
+
+.infra-perms {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: center;
+  margin: 0;
+}
+.infra-perms dt {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.infra-perms dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+}
+/* Permission names as Cloudflare spells them. */
+.infra-perms .tag {
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: normal;
+}
+.infra-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
 }

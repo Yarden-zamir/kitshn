@@ -107,12 +107,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
     return (
       <OverlayPanel heading="Infrastructure" onClose={onClose}>
         <div className="ops-panel">
-          <div>
-            <Button size="sm" onClick={() => setInfra(false)}>
-              ← Settings
-            </Button>
-          </div>
-          <Infrastructure />
+          <Infrastructure onBack={() => setInfra(false)} />
         </div>
       </OverlayPanel>
     );
