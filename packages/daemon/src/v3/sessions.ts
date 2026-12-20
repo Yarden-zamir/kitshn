@@ -30,6 +30,7 @@ import {
   sessionHostname,
 } from "@kitshn/core/client";
 import { secretValuesOf } from "@kitshn/core";
+import { COPY_COMMAND, copyEndpoint } from "../../../kitshn/src/v3/send.ts";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
 import { type Socket, connect as connectTcp } from "node:net";
@@ -271,6 +272,32 @@ class Session {
     switch (spec.kind) {
       case "run":
       case "action": {
+        if (
+          spec.kind === "run" &&
+          spec.argv[0] === COPY_COMMAND &&
+          spec.stdin &&
+          spec.cwd === null &&
+          !Object.keys(spec.env).length
+        ) {
+          deps.jobs.openSession(jobId);
+          this.ownStatus = { code: null, signal: null };
+          return builtinSession(this, async (input) => {
+            await copyEndpoint(
+              spec.argv,
+              deps.home,
+              input,
+              (bytes) => this.write(0, "stdout", bytes),
+              () => {
+                this.signal.throwIfAborted();
+                if (deps.authorized?.(jobId) === false) {
+                  this.close(SESSION_CLOSE.lease, "Machine policy expired.");
+                  throw new Error("Machine policy expired.");
+                }
+              },
+            );
+            return { code: 0, signal: null };
+          });
+        }
         const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
         return processSession(
           this,
@@ -664,6 +691,37 @@ function sessionInput(session: Session) {
   };
 }
 
+function builtinSession(
+  session: Session,
+  run: (input: AsyncIterable<Uint8Array>) => Promise<ExitStatus>,
+): SessionKind {
+  const input = sessionInput(session);
+  // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
+  session.grant(0, STREAM_WINDOW_EXTRA);
+  run(input)
+    .then(
+      (status) => {
+        session.ownStatus = status;
+        session.send({ channel: "exit", stream: 0, ...status });
+      },
+      (error: unknown) => {
+        session.ownStatus = { code: null, signal: null };
+        session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
+      },
+    )
+    .finally(() => session.close(SESSION_CLOSE.ended, "the op ended"));
+  return {
+    frame(frame) {
+      if (frame.stream !== 0)
+        return session.close(SESSION_CLOSE.protocol, "the Session of a built-in op has stream 0 only");
+      if (frame.channel === "stdin") input.push(frame.bytes);
+      else if (frame.channel === "close") input.end();
+      // A signal or a resize means nothing to a built-in op.
+    },
+    closed: () => input.wake(),
+  };
+}
+
 /** A plugin op of `mode: "session"`. A built-in plugin writes stream 0; an external one speaks the frames itself. */
 function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { kind: "op" }>): SessionKind {
   const route = host.session(spec.op);
@@ -673,38 +731,14 @@ function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { 
     input: spec.input,
     signal: session.signal,
   };
-  if (route.kind === "builtIn") {
-    const input = sessionInput(session);
-    // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
-    session.grant(0, STREAM_WINDOW_EXTRA);
-    route
-      .open(context, {
+  if (route.kind === "builtIn")
+    return builtinSession(session, (input) =>
+      route.open(context, {
         write: (bytes, output) => session.write(0, output, bytes),
         stdin: input,
         signal: session.signal,
-      })
-      .then(
-        (status) => {
-          session.ownStatus = status;
-          session.send({ channel: "exit", stream: 0, ...status });
-        },
-        (error: unknown) => {
-          session.ownStatus = { code: null, signal: null };
-          session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
-        },
-      )
-      .finally(() => session.close(SESSION_CLOSE.ended, "the op ended"));
-    return {
-      frame(frame) {
-        if (frame.stream !== 0)
-          return session.close(SESSION_CLOSE.protocol, "the Session of a built-in op has stream 0 only");
-        if (frame.channel === "stdin") input.push(frame.bytes);
-        else if (frame.channel === "close") input.end();
-        // A signal or a resize means nothing to a built-in op.
-      },
-      closed: () => input.wake(),
-    };
-  }
+      }),
+    );
   session.passthrough = true;
   const plugin = route.open(context, {
     send(frame) {

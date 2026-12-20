@@ -8,11 +8,14 @@ import {
   decodeFrame,
   encodeFrame,
   newSessionKey,
+  newPassId,
   parseHandshake,
   proveSession,
 } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { runCli } from "kitshn/v3";
+import { fakeKitshn, run as answer, refuse } from "../../../kitshn/src/v3/testkit.ts";
+import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -234,6 +237,70 @@ describe("processOf", () => {
 });
 
 describe("the session endpoint", () => {
+  it(
+    "copies regular files in all directions across real Sessions, and rechecks access on retry",
+    async () => {
+      const grants = new Map<string, Redeemed>();
+      const { port, redeems } = endpoint(({ passId }) => grants.get(passId) ?? new Error("unknown Pass"));
+      const dir = tempFolder();
+      const bytes = Buffer.alloc(2 * STREAM_WINDOW_BYTES + 19, 43);
+      writeFileSync(join(dir, "payload.bin"), bytes);
+      let revoked = false;
+      const api = await fakeKitshn((call) => {
+        if (call.path === "/op/state.read")
+          return answer({
+            places: [
+              { placeId: "box", name: "box" },
+              { placeId: "target", name: "target" },
+            ],
+          });
+        if (revoked) return refuse("access withdrawn");
+        const input = call.input as { argv: string[]; cardId: string };
+        const pass = newPassId();
+        const jobId = J("cp" + grants.size);
+        grants.set(pass, {
+          jobId,
+          spec: { kind: "run", argv: input.argv, cwd: null, env: {}, tty: false, stdin: true },
+        });
+        return answer({
+          kind: "session",
+          pass,
+          placeId: input.cardId,
+          jobId,
+          direct: `ws://127.0.0.1:${port}/session?pass=${pass}`,
+          relay: "",
+        });
+      });
+      onTestFinished(() => api.close());
+      const logs: string[] = [];
+      const copy = (from: string, to: string) =>
+        runCli(["cp", from, to], {
+          env: { KITSHN_SERVER: api.url, KITSHN_TOKEN: "id:secret" },
+          cwd: dir,
+          out: () => {},
+          err: (line) => logs.push(line),
+          write: () => {},
+        });
+      const remote = join(dir, "remote");
+      const target = join(dir, "target");
+      for (const [from, to, file] of [
+        ["payload.bin", "box:" + remote, join(remote, "payload.bin")],
+        ["box:" + join(remote, "payload.bin"), "target:" + target, join(target, "payload.bin")],
+        ["target:" + join(target, "payload.bin"), "out", join(dir, "out", "payload.bin")],
+      ] as const) {
+        const result = await copy(from, to);
+        expect(result, logs.join("\n")).toBe(0);
+        expect(readFileSync(file).equals(bytes)).toBe(true);
+      }
+      expect(redeems).toHaveLength(4);
+      revoked = true;
+      expect(await copy("payload.bin", "box:" + remote)).not.toBe(0);
+      expect(redeems).toHaveLength(4);
+      expect(logs.join(" ")).toContain("access withdrawn");
+    },
+    SHIM.timeout,
+  );
+
   it("defers a single update through the last credited byte and exit, then refuses new upgrades until release", async () => {
     const { server, port, redeems } = endpoint(() => ({
       jobId: J("transfer"),

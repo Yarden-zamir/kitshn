@@ -36,6 +36,7 @@ import {
   run,
   type FakeKitshn,
   type FakeMachine,
+  type FakeJob,
   type Recorded,
   type Reply,
 } from "./testkit.ts";
@@ -687,6 +688,19 @@ describe("kitshn forward and connect", () => {
   });
 });
 
+function folderMachine(job: (input: Record<string, unknown>) => FakeJob) {
+  return fakeMachine((input) =>
+    (input["argv"] as string[])[0] === "kitshn-cp-v1"
+      ? {
+          ready(session) {
+            session.send({ channel: "stdout", stream: 0, bytes: Buffer.from("null") });
+            session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+          },
+        }
+      : job(input),
+  );
+}
+
 describe("kitshn cp", () => {
   it("reads machine and local ends", () => {
     expect(cpEnd("box:/srv/data", "/home")).toEqual({ kind: "remote", target: "box", path: "/srv/data" });
@@ -738,7 +752,7 @@ describe("kitshn cp", () => {
 
   it("unpacks on a Windows machine with cmd, by the os that its daemon reports, and packs by Windows rules", async () => {
     state = { ...STATE, places: [STATE.places[0], { placeId: "place-2", name: "win", os: "win32 x64" }] };
-    const machine = fakeMachine((input) => ({
+    const machine = folderMachine((input) => ({
       ready: (session) => {
         if ((input["argv"] as string[])[0] !== "tar") return;
         session.send({ channel: "stdout", stream: 0, bytes: new Uint8Array(10) });
@@ -753,19 +767,21 @@ describe("kitshn cp", () => {
     const key = expect.any(String);
     expect(await copy("box:/srv/a", "win:incoming")).toBe(EXIT.ok);
     expect(runs()).toEqual([
+      { cardId: "place-1", argv: ["kitshn-cp-v1", "read", "/srv/a"], stdin: true, key },
       { cardId: "place-1", argv: tarCreate("/srv/a"), stdin: false, key },
       { cardId: "place-2", ...tarExtract("incoming", true), stdin: true, key },
     ]);
     await server?.close();
     expect(await copy("win:saves\\slot 1", "box:/srv")).toBe(EXIT.ok);
     expect(runs()).toEqual([
+      { cardId: "place-2", argv: ["kitshn-cp-v1", "read", "saves\\slot 1"], stdin: true, key },
       { cardId: "place-2", argv: tarCreate("saves\\slot 1", true), stdin: false, key },
       { cardId: "place-1", ...tarExtract("/srv"), stdin: true, key },
     ]);
   });
 
   it("says why a machine side failed, rather than exiting with no word", async () => {
-    const machine = fakeMachine(() => ({
+    const machine = folderMachine(() => ({
       ready: (session) =>
         session.send({ channel: "exit", stream: 0, code: null, signal: null, error: "spawn sh ENOENT" }),
     }));
@@ -776,7 +792,7 @@ describe("kitshn cp", () => {
   it("copies from one machine to another through this client, with credit on both Sessions", async () => {
     const payload = randomBytes(200_000);
     const received: Buffer[] = [];
-    const machine = fakeMachine((input) => {
+    const machine = folderMachine((input) => {
       const reads = (input["argv"] as string[])[0] === "tar";
       return {
         ready: (session) => {
@@ -801,6 +817,7 @@ describe("kitshn cp", () => {
     expect(Buffer.concat(received).equals(payload)).toBe(true);
     const calls = server!.calls.filter((call) => call.path === "/op/exec.run").map((call) => call.input);
     expect(calls).toMatchObject([
+      { cardId: "place-1", argv: ["kitshn-cp-v1", "read", "/srv/data"], stdin: true },
       { cardId: "place-1", argv: tarCreate("/srv/data"), stdin: false },
       { cardId: "place-2", ...tarExtract("/backup"), stdin: true },
     ]);
@@ -813,7 +830,7 @@ describe("kitshn cp from this machine", () => {
     writeFileSync(join(dir, "site/index.html"), "<h1>hi</h1>");
     writeFileSync(join(dir, "site/css/a.css"), "h1{}");
     const received: Buffer[] = [];
-    const machine = fakeMachine(() => ({
+    const machine = folderMachine(() => ({
       frame: (session, frame) => {
         if (frame.channel === "stdin") {
           received.push(Buffer.from(frame.bytes));
@@ -838,7 +855,7 @@ describe("kitshn cp from this machine", () => {
 describe("kitshn cp when one side ends first", () => {
   /** A machine side that sends `size` bytes as stdout (a tar -c), or that exits 2 at its first stdin (a tar -x). */
   const sides = (size: number, bytes: Buffer = randomBytes(size)) =>
-    fakeMachine((input) =>
+    folderMachine((input) =>
       (input["argv"] as string[])[0] === "tar"
         ? {
             ready: (session) => {
@@ -866,7 +883,7 @@ describe("kitshn cp when one side ends first", () => {
   it("stops the reading machine when the writing machine exits early", async () => {
     const machine = sides(2_000_000);
     expect(await cli(["cp", "box:/srv/a", "Pi:/srv"], (call) => machine.grant(call), machine)).toBe(2);
-    expect(machine.sessions).toHaveLength(2);
+    expect(machine.sessions).toHaveLength(3);
   });
 
   it("exits with the code of a local tar that refuses the stream, with no crash on the broken pipe", async () => {

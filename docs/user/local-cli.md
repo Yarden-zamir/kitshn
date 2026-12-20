@@ -346,6 +346,14 @@ kitshn do riffle migrate step=14 --detach
 
 An Action is a command that a recipe or `actions.configure` gave a card, such as a machine or a Compose app. You run it by name with typed params, and never send the command itself. An Action can also run on a UTC cron schedule. See [Card Actions](actions.md).
 
+## Resume a regular file with `kitshn cp`
+
+Repeat the same command after an interruption, for example `kitshn cp archive.zip box:/srv/backups`. The destination is a folder. Use a current daemon on each machine. Each attempt checks access again.
+
+The receiver keeps partial files in a private `.kitshn-cp-v1` folder beside the destination. The sender checks the partial file’s SHA-256 against the same bytes in the source. A matching prefix saves sending those bytes again. A changed file or damaged prefix starts a fresh copy. The receiver checks the full length and SHA-256 before replacing the destination atomically. If the final reply was lost, repeating the command verifies an already complete file.
+
+Each new staged copy clears inactive partials older than 24 hours and keeps at most 15 previous partials. Folders and symbolic links still use tar and start over.
+
 ## Send a file to a machine: `kitshn send`
 
 ```sh
