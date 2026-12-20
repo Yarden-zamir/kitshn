@@ -420,7 +420,11 @@ export const BUNDLE_IDLE_MS = 60_000;
 export async function receiveBundle(
   stdin: AsyncIterable<Uint8Array>,
   archiveFile: string,
-  { maxBytes = MAX_BUNDLE_BYTES, idleMs = BUNDLE_IDLE_MS }: { maxBytes?: number; idleMs?: number } = {},
+  {
+    maxBytes = MAX_BUNDLE_BYTES,
+    idleMs = BUNDLE_IDLE_MS,
+    requireSecretKeys = false,
+  }: { maxBytes?: number; idleMs?: number; requireSecretKeys?: boolean } = {},
 ): Promise<{
   readonly env: Readonly<Record<string, string>>;
   readonly secretKeys: readonly string[];
@@ -472,6 +476,7 @@ export async function receiveBundle(
     }
     if (header === null) throw new Error("the Session ended before the bundle header.");
     if (bytes === 0) throw new Error("the Session sent no bundle.");
+    if (requireSecretKeys && header.secretKeys === undefined) throw new Error("Missing secret key metadata.");
     received = true;
     return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
   } finally {
@@ -846,7 +851,8 @@ export function composePlugin({
           const { volumes } = decode(RemoveInput, context.input);
           projectOf(cardId);
           return withCardLock(data, cardId, async () => {
-            const preview = record(cardId)?.preview;
+            const previous = record(cardId);
+            const preview = previous?.preview;
             await removeReleases(runner, data, cardId, volumes);
             onRemoved?.(cardId);
             rmSync(socketFolder(cardId), { recursive: true, force: true });
@@ -868,7 +874,7 @@ export function composePlugin({
               !records().some((app) => app.cardId !== cardId && app.preview?.group === preview.group)
             )
               await releasePreviewGroup(cgroup, preview, log);
-            return null;
+            return { removedRelease: previous?.activeRelease ?? null };
           });
         },
       },

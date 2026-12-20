@@ -40,14 +40,19 @@ import {
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
+  type SiteIndex,
+  type SiteRequest,
+  type UploadCommit,
+  type UploadStage,
   type SnapshotKv,
   type SqlParam,
   type UploadDeleteResult,
 } from "@kitshn/core/active-site";
+import { compoundFilter, syncIndexes } from "./site-indexes.ts";
 import { fieldSql, rowPagination } from "./site-pagination.ts";
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@kitshn/core/client";
-import { RECEIPT_SCHEMAS, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
+import { RECEIPT_SCHEMAS, actorKey, issueRequest, checkRequest, commitRequest } from "./site-receipts.ts";
 
 export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
   scope      TEXT NOT NULL,
@@ -76,6 +81,7 @@ export const HOOK_SCHEMA = `CREATE TABLE IF NOT EXISTS hook_deliveries (
   target_card   TEXT,
   target_place  TEXT,
   payload_json  TEXT NOT NULL,
+  envelope      TEXT,
   last_status   INTEGER,
   last_error    TEXT,
   created_by    TEXT,
@@ -141,11 +147,28 @@ export const DATA_SCHEMAS = [
   ...USAGE_SCHEMAS,
   "CREATE TABLE IF NOT EXISTS site_shapes (id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL)",
   ...RECEIPT_SCHEMAS,
+  // Keep staging private even during rollback: older SQL guards already exclude site_receipts*.
+  // `started` is 0 once an attempt is fenced: its object may exist until a bucket delete confirms it gone.
+  // `actor` is the keyed visitor of a staged attempt, and null for a file removal. See `#open` for older tables.
+  "CREATE TABLE IF NOT EXISTS site_receipts_uploads (object TEXT PRIMARY KEY, bytes INTEGER NOT NULL, started INTEGER NOT NULL, request TEXT, actor TEXT) WITHOUT ROWID",
+  // An older daemon can open this database. Its unguarded DELETE must fail before it drops bytes.
+  `CREATE TRIGGER IF NOT EXISTS site_upload_referenced BEFORE DELETE ON uploads
+    WHEN NOT EXISTS (SELECT 1 FROM site_receipts_uploads WHERE object=OLD.r2_key AND started=0)
+      AND EXISTS (SELECT 1 FROM rows WHERE id=OLD.id OR instr(data_json,OLD.id)>0)
+    BEGIN SELECT RAISE(ABORT,'A row still references this upload'); END`,
   "CREATE TABLE IF NOT EXISTS site_import_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch TEXT NOT NULL)",
 ] as const;
 
 /** A site holds at most this many uploads. */
 export const MAX_UPLOADS = 10_000;
+const MAX_PENDING_UPLOADS = 32;
+/**
+ * Staged transfers use at most 24 of the 32 slots, so 8 always remain for the file removals of owners and authors.
+ * One visitor stages at most 4 at a time: a page can still send a few files in parallel, and it takes six visitors
+ * to fill the staging slots.
+ */
+const MAX_STAGED_UPLOADS = 24;
+const MAX_STAGED_PER_VISITOR = 4;
 /** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
 export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 /** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
@@ -273,6 +296,8 @@ export class SiteData {
   readonly #windows = new Map<string, { start: number; ms: number; count: number }>();
   /** The fields whose expression index this instance made already, so a read costs no `CREATE INDEX`. */
   readonly #indexed = new Set<string>();
+  /** The last attachment answer of each polled upload, keyed by the connection's change count. */
+  readonly #attachments = new Map<string, { changes: number; answer: "attached" | "unattached" }>();
   #policy: ShapeChange | null = null;
 
   readonly sql: SiteSql;
@@ -291,12 +316,21 @@ export class SiteData {
   reset(): void {
     this.#windows.clear();
     this.#indexed.clear();
+    this.#attachments.clear();
     this.#policy = null;
     this.#open();
   }
 
   #open() {
     for (const schema of DATA_SCHEMAS) this.sql.all(schema);
+    // An earlier build of recoverable uploads made the staging table without these columns.
+    const staging = this.sql.all("PRAGMA table_info(site_receipts_uploads)").map((field) => field["name"]);
+    for (const column of ["request", "actor"])
+      if (!staging.includes(column))
+        this.sql.all(`ALTER TABLE site_receipts_uploads ADD COLUMN ${column} TEXT`);
+    // K-414: a call queued before the body kind was kept has none, so it is sent as `raw`.
+    if (!this.sql.all("PRAGMA table_info(hook_deliveries)").some((field) => field["name"] === "envelope"))
+      this.sql.all("ALTER TABLE hook_deliveries ADD COLUMN envelope TEXT");
     for (const table of ["kv", "rows"]) {
       if (!this.sql.all("PRAGMA table_info(" + table + ")").some((field) => field["name"] === "revision"))
         // A table-specific seed distinguishes existing copies without a full rewrite.
@@ -424,6 +458,16 @@ export class SiteData {
     }
   }
 
+  syncIndexes(indexes: readonly SiteIndex[]) {
+    try {
+      syncIndexes(this.sql, indexes);
+      return true;
+    } catch {
+      // The committed policy is authoritative even on a storage-limited target.
+      return false;
+    }
+  }
+
   /** Pin both policies until the authority confirms which one survived the switch. */
   prepareShapes(change: ShapeChange): string | null {
     // The deadline and the start of the next validation share the kernel clock.
@@ -526,8 +570,9 @@ export class SiteData {
         ? by.field
         : undefined;
     this.#ensureIndexes(query.indexes, required);
-    const where = ["collection = ?"];
-    const bindings: (string | number | null)[] = [query.collection];
+    const compound = compoundFilter(this.sql, query);
+    const where = compound?.conditions ?? ["collection = ?"];
+    const bindings: (string | number | null)[] = compound?.bindings ?? [query.collection];
     if (query.scope === "own") {
       where.push("created_by = ?");
       bindings.push(query.principalId);
@@ -556,7 +601,11 @@ export class SiteData {
     let more = false;
     // On older two-column expression indexes SQLite prefers an ID scan to sorting
     // the few equal keys. A second filter index can cause the same full-page rescan.
-    const source = required === undefined ? "rows" : `rows INDEXED BY ${fieldIndex(required)}`;
+    const source = compound
+      ? "rows INDEXED BY " + compound.name
+      : required === undefined
+        ? "rows"
+        : `rows INDEXED BY ${fieldIndex(required)}`;
     ranges: for (const range of page.ranges) {
       const conditions = range.after ? [...where, range.after] : where;
       const records = this.sql.iterate(
@@ -591,6 +640,22 @@ export class SiteData {
   issueRequest(scope: ReceiptScope) {
     return issueRequest(this.sql, scope, Date.now());
   }
+  bindOp(request: SiteRequest, intent: string) {
+    let accepted: boolean | "recovery-limit" = false;
+    this.sql.transaction(() => {
+      const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), { intent }, request.quota);
+      if (proof.status === "new") commitRequest(this.sql, request.id, proof, { kind: "op" });
+      accepted =
+        proof.status === "limit"
+          ? "recovery-limit"
+          : proof.status === "new" || (proof.status === "committed" && proof.result.kind === "op");
+    });
+    return accepted;
+  }
+  receipt(scope: ReceiptScope, id: string) {
+    const proof = checkRequest(this.sql, scope, id, Date.now());
+    return proof.status === "committed" ? proof.result : null;
+  }
   createdRow(scope: ReceiptScope, id: string, collection: string) {
     const check = checkRequest(this.sql, scope, id, Date.now());
     return check.status === "committed" &&
@@ -606,31 +671,53 @@ export class SiteData {
     write: RowWrite,
     onCreate: (row: SiteRow) => void = (row) => this.rowCreated(row, write.guard.read),
   ): RowWriteResult {
+    if (!write.request || write.change.kind === "create") return this.#applyRow(write, onCreate);
+    // Publish only after both the change and the receipt are durable.
+    let result!: RowWriteResult;
+    let notify: (() => void) | undefined;
+    this.sql.transaction(() => {
+      result = this.#applyRow(write, onCreate, (event) => {
+        notify = event;
+      });
+    });
+    notify?.();
+    return result;
+  }
+
+  #applyRow(
+    write: RowWrite,
+    onCreate: (row: SiteRow) => void,
+    publish: (event: () => void) => void = (event) => event(),
+  ): RowWriteResult {
     const { collection, change, ifMatch, guard } = write;
     this.#ensureIndexes(write.indexes);
     const now = Date.now();
     const by = guard.caller.principalId;
+    if (change.kind === "create" && !ruleAllows(guard.allow, guard.caller, undefined))
+      return { ok: false, reason: "refused" };
+    const request = write.request;
+    const receipt =
+      request &&
+      checkRequest(this.sql, request.scope, request.id, now, { collection, change, ifMatch }, request.quota);
+    if (receipt?.status === "committed") {
+      if (receipt.result.kind !== "row")
+        return { ok: false, reason: "invalid", message: "Unexpected receipt." };
+      return { ok: true, row: null, replayId: receipt.result.id };
+    }
+    if (receipt?.status === "full")
+      return { ok: false, reason: "full", message: "No room for another recoverable action." };
+    if (receipt?.status === "limit")
+      return { ok: false, reason: "recovery-limit", message: "This actor holds its share of receipts." };
+    if (receipt?.status === "unknown" || receipt?.status === "changed")
+      return {
+        ok: false,
+        reason: "invalid",
+        message:
+          receipt.status === "unknown"
+            ? "This action cannot be verified."
+            : "This action ID was used for different input.",
+      };
     if (change.kind === "create") {
-      if (!ruleAllows(guard.allow, guard.caller, undefined)) return { ok: false, reason: "refused" };
-      const request = write.request;
-      const receipt =
-        request && checkRequest(this.sql, request.scope, request.id, now, { collection, change, ifMatch });
-      if (receipt?.status === "committed") {
-        if (receipt.result.kind !== "row")
-          return { ok: false, reason: "invalid", message: "Unexpected receipt." };
-        return { ok: true, row: null, replayId: receipt.result.id };
-      }
-      if (receipt?.status === "full")
-        return { ok: false, reason: "full", message: "No room for another recoverable action." };
-      if (receipt?.status === "unknown" || receipt?.status === "changed")
-        return {
-          ok: false,
-          reason: "invalid",
-          message:
-            receipt.status === "unknown"
-              ? "This action cannot be verified."
-              : "This action ID was used for different input.",
-        };
       if (request?.limit && !this.rateLimit(request.limit.buckets, request.limit.windowSec))
         return { ok: false, reason: "rate-limited", windowSec: request.limit.windowSec };
       const id = change.id ?? crypto.randomUUID();
@@ -671,6 +758,17 @@ export class SiteData {
       onCreate(row);
       return { ok: true, row };
     }
+    if (request && ifMatch?.kind !== "revision")
+      return { ok: false, reason: "invalid", message: "Recoverable edits require the original revision." };
+    const acknowledge = () => {
+      if (request && receipt?.status === "new")
+        commitRequest(this.sql, request.id, receipt, {
+          kind: "row",
+          collection,
+          id: change.id,
+          action: change.kind,
+        });
+    };
     const current = this.getRow(collection, change.id);
     // A caller who could not change a row of no author (an `author` rule) is refused whether the row exists or not,
     // so the answer never tells it which ids other Members hold.
@@ -686,10 +784,13 @@ export class SiteData {
       };
     if (change.kind === "delete") {
       this.sql.all("DELETE FROM rows WHERE collection = ? AND id = ?", collection, change.id);
-      this.#broadcastRow(
-        { type: "row", collection, id: change.id, action: "delete", row: null },
-        guard.read,
-        current.createdBy,
+      acknowledge();
+      publish(() =>
+        this.#broadcastRow(
+          { type: "row", collection, id: change.id, action: "delete", row: null },
+          guard.read,
+          current.createdBy,
+        ),
       );
       return { ok: true, row: null };
     }
@@ -714,10 +815,13 @@ export class SiteData {
       change.id,
     );
     const row = this.getRow(collection, change.id) as SiteRow;
-    this.#broadcastRow(
-      { type: "row", collection, id: change.id, action: "update", row },
-      guard.read,
-      row.createdBy,
+    acknowledge();
+    publish(() =>
+      this.#broadcastRow(
+        { type: "row", collection, id: change.id, action: "update", row },
+        guard.read,
+        row.createdBy,
+      ),
     );
     return { ok: true, row };
   }
@@ -785,14 +889,151 @@ export class SiteData {
 
   // ── Uploads ────────────────────────────────────────────────────────────────
 
-  /** Records an upload whose bytes are in the bucket already; refuses when count or byte quota is exceeded. */
+  // Each attempt has a unique object. A concurrent loser can discard only its own key.
+  stageUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): UploadStage {
+    let result!: UploadStage;
+    this.sql.transaction(() => {
+      result = this.#reserveUpload(request, upload, maxBytes);
+    });
+    return result;
+  }
+
+  #reserveUpload(request: SiteRequest, upload: SiteUpload, maxBytes: number): UploadStage {
+    // Only finishUpload knows the digest. A replay still drains and hashes the incoming bytes.
+    if (this.receipt(request.scope, request.id)?.kind === "upload") return "replay";
+    const proof = checkRequest(this.sql, request.scope, request.id, Date.now(), {}, request.quota);
+    if (proof.status === "limit") return "recovery-limit";
+    if (proof.status !== "new") return proof.status === "full" ? "full" : "invalid";
+    const actor = proof.actor ?? null;
+    const [pending] = this.sql.all<{ n: number; bytes: number; mine: number }>(
+      `SELECT COUNT(*) n, coalesce(sum(CASE WHEN started=0 OR actor IS ? THEN bytes END),0) bytes,
+        coalesce(sum(started>0 AND actor IS ?),0) mine FROM site_receipts_uploads`,
+      actor,
+      actor,
+    );
+    const blocked =
+      pending!.mine >= MAX_STAGED_PER_VISITOR
+        ? "busy"
+        : pending!.n >= MAX_STAGED_UPLOADS ||
+            pending!.bytes + this.uploadStats().totalBytes + upload.sizeBytes > maxBytes
+          ? "full"
+          : null;
+    if (blocked) {
+      // An earlier attempt of this handle may have ended without a reply. When it blocks this one, it can no longer
+      // commit, and the caller sweeps its object before staging again. Concurrent duplicates that fit both proceed.
+      this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE request=? AND started>0", request.id);
+      return blocked;
+    }
+    this.sql.all(
+      "INSERT INTO site_receipts_uploads (object,bytes,started,request,actor) VALUES (?,?,?,?,?)",
+      upload.r2Key,
+      upload.sizeBytes,
+      Date.now(),
+      request.id,
+      actor,
+    );
+    return "ready";
+  }
+
+  abandonUpload(object: string, absent: boolean): void {
+    // Only an attempt still in flight. A fenced one already waits for its bucket delete.
+    if (absent) this.sql.all("DELETE FROM site_receipts_uploads WHERE object=? AND started>0", object);
+    else this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE object=? AND started>0", object);
+  }
+
+  // Fence interrupted attempts before removing bytes. A failed bucket delete stays eligible for another sweep.
+  retireUploads(removed: string[]): string[] {
+    for (const key of removed)
+      this.sql.all("DELETE FROM site_receipts_uploads WHERE object=? AND started=0", key);
+    if (removed.length) return [];
+    const due = this.sql.all<{ object: string; started: number }>(
+      "SELECT object,started FROM site_receipts_uploads WHERE started <= ? LIMIT 4",
+      Date.now() - 3600000,
+    );
+    for (const { object, started } of due)
+      if (started) this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE object=?", object);
+    return due.map((row) => row.object);
+  }
+
+  finishUpload(request: SiteRequest, upload: SiteUpload, digest: string, maxBytes: number): UploadCommit {
+    let result: UploadCommit = "invalid";
+    this.sql.transaction(() => {
+      const { filename, contentType, sizeBytes } = upload;
+      const proof = checkRequest(
+        this.sql,
+        request.scope,
+        request.id,
+        Date.now(),
+        { filename, contentType, sizeBytes, digest },
+        request.quota,
+      );
+      if (proof.status === "committed" && proof.result.kind === "upload")
+        result = this.getUpload(proof.result.id) ?? "removed";
+      const [pending] = this.sql.all<{ actor: string | null }>(
+        "SELECT actor FROM site_receipts_uploads WHERE object=? AND started>0",
+        upload.r2Key,
+      );
+      if (!pending) return;
+      if (proof.status === "new") {
+        const stored = this.#record(upload, maxBytes, pending.actor);
+        if (stored === "ok") {
+          commitRequest(this.sql, request.id, proof, { kind: "upload", id: upload.id });
+          this.sql.all("DELETE FROM site_receipts_uploads WHERE object=?", upload.r2Key);
+          result = upload;
+          return;
+        }
+        result = stored;
+      }
+      this.sql.all("UPDATE site_receipts_uploads SET started=0 WHERE object=?", upload.r2Key);
+    });
+    return result;
+  }
+
+  /**
+   * A status poll scans every row once, then reuses the answer until this connection writes anything. The one
+   * connection of a Site is its only writer. Deletion and the trigger always scan again inside their transaction.
+   */
+  attachment(id: string) {
+    if (!this.getUpload(id)) return "removed";
+    const changes = this.sql.all<{ n: number }>("SELECT total_changes() n")[0]!.n;
+    const seen = this.#attachments.get(id);
+    if (seen?.changes === changes) return seen.answer;
+    const answer = this.#attachment(id);
+    if (this.#attachments.size >= 64) this.#attachments.clear();
+    this.#attachments.set(id, { changes, answer });
+    return answer;
+  }
+
+  #attachment(id: string) {
+    // JSON is serialized by the writer. Conservatively protect IDs anywhere in nested data or URLs.
+    return this.sql.all("SELECT 1 FROM rows WHERE id=? OR instr(data_json,?)>0 LIMIT 1", id, id).length
+      ? "attached"
+      : "unattached";
+  }
+
+  /**
+   * Records an upload whose bytes are in the bucket already; refuses when count or byte quota is exceeded. `quota` is
+   * the uploading visitor, whose own unfinished transfers count against it.
+   */
   recordUpload(
     upload: SiteUpload,
     maxTotalBytes: number = DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+    quota?: string,
   ): "ok" | "count" | "quota" {
+    return this.#record(upload, maxTotalBytes, quota === undefined ? null : actorKey(this.sql, quota));
+  }
+
+  #record(upload: SiteUpload, maxTotalBytes: number, actor: string | null): "ok" | "count" | "quota" {
     const { count, totalBytes } = this.uploadStats();
     if (count >= MAX_UPLOADS) return "count";
-    if (totalBytes + upload.sizeBytes > maxTotalBytes) return "quota";
+    // Charge every outstanding bucket delete, and the caller's own other unfinished transfers. Another visitor's
+    // transfer is charged when it commits, so a stalled body cannot exhaust the quota of everyone else.
+    const [pending] = this.sql.all<{ bytes: number }>(
+      "SELECT coalesce(sum(bytes),0) bytes FROM site_receipts_uploads WHERE object<>? AND (started=0 OR actor IS ?)",
+      upload.r2Key,
+      actor,
+    );
+    if (totalBytes + pending!.bytes + upload.sizeBytes > maxTotalBytes) return "quota";
     this.sql.all(
       `INSERT INTO uploads (id, r2_key, filename, content_type, size_bytes, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -818,8 +1059,23 @@ export class SiteData {
     // As `writeRow`: an author-only caller is refused whether the upload exists or not.
     if (upload === null) return { ok: false, reason: ruleAllows(rule, caller, null) ? "missing" : "refused" };
     if (!ruleAllows(rule, caller, upload.createdBy)) return { ok: false, reason: "refused" };
-    this.sql.all("DELETE FROM uploads WHERE id = ?", id);
-    return { ok: true, upload };
+    let result: UploadDeleteResult = { ok: false, reason: "attached" };
+    this.sql.transaction(() => {
+      if (this.#attachment(id) !== "unattached") return;
+      const [pending] = this.sql.all<{ n: number }>("SELECT COUNT(*) n FROM site_receipts_uploads");
+      if (pending!.n >= MAX_PENDING_UPLOADS) {
+        result = { ok: false, reason: "full" };
+        return;
+      }
+      this.sql.all(
+        "INSERT INTO site_receipts_uploads (object,bytes,started) VALUES (?,?,0)",
+        upload.r2Key,
+        upload.sizeBytes,
+      );
+      this.sql.all("DELETE FROM uploads WHERE id = ?", id);
+      result = { ok: true, upload };
+    });
+    return result;
   }
 
   uploadStats(): { readonly count: number; readonly totalBytes: number } {
@@ -1053,12 +1309,16 @@ export class SiteData {
     for (const socket of targets) send(socket, text);
   }
 
-  /** Sends one event to every socket, such as a `hook` event that holds nothing private. */
-  broadcastAll(message: LiveMessage): void {
+  broadcastHook(message: Extract<LiveMessage, { type: "hook" }>, principal: string | null): void {
     const sockets = this.sockets();
     if (sockets.length === 0) return;
     const text = JSON.stringify(message);
-    for (const socket of sockets) send(socket, text);
+    for (const socket of sockets)
+      if (
+        socket.viewer.level === "control" ||
+        (principal !== null && socket.viewer.principalId === principal)
+      )
+        send(socket, text);
   }
 
   /** Closes every socket, or only the anonymous ones; the sockets that stay get the new presence. */
@@ -1094,6 +1354,16 @@ export class SiteData {
 
 /** Node and Bun both serve local SQLite. Each transport finishes its own WebSocket upgrade. */
 export abstract class DiskSiteBackend implements ActiveSiteBackend {
+  receipt: ActiveSiteBackend["receipt"] = async (scope, id) => this.data.receipt(scope, id);
+  stageUpload: ActiveSiteBackend["stageUpload"] = async (request, upload, maxBytes) =>
+    this.data.stageUpload(request, upload, maxBytes);
+  finishUpload: ActiveSiteBackend["finishUpload"] = async (request, upload, digest, maxBytes) =>
+    this.data.finishUpload(request, upload, digest, maxBytes);
+  retireUploads: ActiveSiteBackend["retireUploads"] = async (removed) => this.data.retireUploads(removed);
+  abandonUpload: ActiveSiteBackend["abandonUpload"] = async (object, absent) =>
+    this.data.abandonUpload(object, absent);
+  attachment: ActiveSiteBackend["attachment"] = async (id) => this.data.attachment(id);
+  bindOp: ActiveSiteBackend["bindOp"] = async (request, intent) => this.data.bindOp(request, intent);
   issueRequest: ActiveSiteBackend["issueRequest"] = async (scope) => this.data.issueRequest(scope);
   createdRow: ActiveSiteBackend["createdRow"] = async (scope, id, collection) =>
     this.data.createdRow(scope, id, collection);
@@ -1115,8 +1385,8 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
     return result;
   };
   runQuery: ActiveSiteBackend["runQuery"] = async (sql, params) => this.data.runQuery(sql, params);
-  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes) =>
-    this.data.recordUpload(upload, maxTotalBytes);
+  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes, quota) =>
+    this.data.recordUpload(upload, maxTotalBytes, quota);
   getUpload: ActiveSiteBackend["getUpload"] = async (id) => this.data.getUpload(id);
   deleteUpload: ActiveSiteBackend["deleteUpload"] = async (id, rule, caller) =>
     this.data.deleteUpload(id, rule, caller);
@@ -1124,6 +1394,7 @@ export abstract class DiskSiteBackend implements ActiveSiteBackend {
   exportSite: ActiveSiteBackend["exportSite"] = async () => this.data.exportSite();
   importSite: ActiveSiteBackend["importSite"] = async (snapshot) => this.data.importSite(snapshot);
   // Disk backends have no hook delivery service.
+  delivery: ActiveSiteBackend["delivery"] = async () => null;
   enqueue: ActiveSiteBackend["enqueue"] = async () => null;
   deliveries: ActiveSiteBackend["deliveries"] = async () => [];
   replay: ActiveSiteBackend["replay"] = async () => null;

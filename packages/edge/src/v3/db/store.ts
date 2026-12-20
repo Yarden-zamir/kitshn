@@ -1349,9 +1349,11 @@ export const EXPORT_EXCLUDED = [
   "job_causes",
   "value_expiry_state",
   "command_receipts",
+  "gateway_routes",
   "site_drops",
   "site_releases",
   "site_heads",
+  "site_file_publications",
 ] as const satisfies ReadonlyArray<TableName | (typeof PRIVATE_IDENTITY_TABLES)[number]>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 type ExportRows = ReadonlyArray<Record<string, SqlStorageValue>>;

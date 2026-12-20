@@ -60,7 +60,7 @@ const demo: MachinePlugin = {
 
 /** A session endpoint on a loopback port whose redeem answers `answer`. */
 function endpoint(
-  answer: (request: RedeemRequest) => Redeemed | Error,
+  answer: (request: RedeemRequest) => Redeemed | Error | Promise<Redeemed>,
   host = new PluginHost([demo]),
   authorized: () => boolean = () => true,
 ) {
@@ -83,7 +83,7 @@ function endpoint(
     host,
     redeem: async (request) => {
       redeems.push(request);
-      const result = answer(request);
+      const result = await answer(request);
       if (result instanceof Error) throw result;
       return result;
     },
@@ -260,6 +260,54 @@ describe("the session endpoint", () => {
     expect(redeems).toEqual([]);
   });
 
+  it("persists a failed exit if a redeemed Action has no service context", async () => {
+    const { port, jobs, reports } = endpoint(() => ({
+      jobId: J("missing"),
+      spec: {
+        kind: "action",
+        service: null,
+        supervised: true,
+        cardId: C("web"),
+        argv: ["true"],
+        cwd: null,
+        env: {},
+        tty: false,
+        stdin: false,
+      },
+    }));
+    const c = await client(port);
+    await c.ended;
+    expect(c.frames).toContainEqual(
+      expect.objectContaining({ channel: "exit", error: expect.stringContaining("Deploy the service") }),
+    );
+    const failure = { jobId: "missing", event: { kind: "exit", code: null, signal: null } };
+    expect(reports).toEqual([failure]);
+    jobs.flushReports();
+    expect(reports).toEqual([failure, failure]);
+  });
+
+  it("ends a redeemed Job when the client disconnects before the reply", async () => {
+    const reply = Promise.withResolvers<Redeemed>();
+    const { port, redeems, reports } = endpoint(() => reply.promise);
+    const c = await client(port);
+    await until(() => redeems.length === 1, "redeem started");
+    c.ws.close();
+    await c.ended;
+    reply.resolve({ jobId: J("closed"), spec: run("true") });
+    await until(() => reports.length > 0, "failed exit");
+    expect(reports).toEqual([{ jobId: "closed", event: { kind: "exit", code: null, signal: null } }]);
+  });
+
+  it("reports one failed exit when the shim cannot launch", async () => {
+    const { port, reports, jobs } = endpoint(() => ({ jobId: J("spawn"), spec: run("true") }));
+    jobs.start = async () => {
+      throw new Error("Cannot start shim");
+    };
+    const c = await client(port);
+    await c.ended;
+    expect(reports).toEqual([{ jobId: "spawn", event: { kind: "exit", code: null, signal: null } }]);
+  });
+
   it("does not open a Session when the lease ends during Pass redemption", async () => {
     let fresh = true;
     const { port, reports } = endpoint(
@@ -272,7 +320,7 @@ describe("the session endpoint", () => {
     );
     const c = await client(port);
     expect((await c.ended).code).toBe(SESSION_CLOSE.lease);
-    expect(reports).toEqual([]);
+    expect(reports).toMatchObject([{ jobId: "late", event: { kind: "exit", code: null } }]);
     expect(c.texts).not.toContain('{"type":"ready"}');
   });
 

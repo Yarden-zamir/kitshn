@@ -56,7 +56,7 @@ function extra(name: string) {
 }
 
 export function logLimitError(kind: string) {
-  return `--tail is unavailable for ${kind} logs. Omit --tail or use it with Compose history.`;
+  return `--tail is unavailable for ${kind} logs. Omit --tail or use it with Compose or supervised service history.`;
 }
 
 /** A null result permits parsing by the handler. This never reads files, credentials or server state. */
@@ -253,7 +253,8 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     if (!(Number.isInteger(Number(v.tail)) && Number(v.tail) >= 1 && Number(v.tail) <= 5000))
       return "--tail takes a number from 1 to 5000.";
     if (has("live")) return logLimitError("live");
-    if (typeof v.plugin === "string" && v.plugin !== "compose") return logLimitError(v.plugin);
+    if (typeof v.plugin === "string" && v.plugin !== "compose" && v.plugin !== "service")
+      return logLimitError(v.plugin);
   }
   if (has("plugin") && has("dir")) return "--dir looks up the plugin. Omit it when using --plugin.";
   if (name === "run" || label === "vault run") {
@@ -278,10 +279,10 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     return "share needs --card for a file.";
   if (name === "share" && has("card") && operands[0]!.startsWith("localhost:") && !has("hostname"))
     return "A localhost card needs --hostname.";
-  if (name === "share" && has("card") && has("wait-for-approval"))
-    return "--wait-for-approval only works for temporary port shares.";
+  if (name === "share" && has("card") && has("wait-for-approval") && operands[0]!.startsWith("localhost:"))
+    return "--wait-for-approval requires a file or a temporary port share.";
   if (name === "share" && has("card") && ["ttl", "room", "public", "machine"].some(has))
-    return "--ttl, --public, --room and --machine only work without --card.";
+    return SHARE_CARD_FLAGS;
   if (name === "ssh-agent") {
     if (has("ask-timeout") && !(Number.isFinite(Number(v["ask-timeout"])) && Number(v["ask-timeout"]) > 0))
       return "--ask-timeout takes positive seconds.";
@@ -316,3 +317,6 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   return null;
 }
+
+export const SHARE_CARD_FLAGS =
+  "Only temporary port shares accept --ttl, --public, --room and --machine. With --card, upload first. If public access was requested, review a separate everyone view grant with kitshn access grant <card-id> everyone --level view --until <expiry> --preview.";

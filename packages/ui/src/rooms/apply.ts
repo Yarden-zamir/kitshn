@@ -235,6 +235,8 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     case "client.review":
     case "client.grant":
     case "client.revoke":
+    case "routes.configure": // Only the gateway can confirm route availability.
+
     case "command.status":
     case "ask.read":
     case "change.undo":

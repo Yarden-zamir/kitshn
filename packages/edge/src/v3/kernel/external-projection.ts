@@ -9,6 +9,7 @@ import {
   type Requirement,
 } from "@kitshn/core/client";
 import { speaksIdentityProjection } from "../../../../daemon/src/v3/protocol.ts";
+import { PROJECTION_DRAIN_KEY as DRAIN } from "../db/identity-migration.ts";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
 import { getMeta, identityEnabled, putMetaIfAbsent } from "../db/store.ts";
 export { projectedSessionDuration } from "../reconcile/plan.ts";
@@ -85,7 +86,6 @@ export function currentProjection(sql: SqlStorage, draining = false) {
   return next;
 }
 
-const DRAIN = "identity-projection-drain";
 // MachinePolicy accepts an issuer clock up to five seconds ahead. A delayed frame
 // cannot extend its absolute deadline. Pre-4.4 policies had no lease at all.
 const DRAIN_MS = LEASE_MS + 5000;

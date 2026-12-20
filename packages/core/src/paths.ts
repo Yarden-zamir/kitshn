@@ -13,6 +13,9 @@ export const isRelativePath = (path: string) =>
  */
 export const isHiddenName = (name: string) => name.startsWith(".");
 
+/** Maximum size of each root _headers and _redirects file on the edge. */
+export const EDGE_SITE_RULES_MAX_BYTES = 16 * 1024;
+
 export type SiteSpa = boolean | { readonly fallback: string };
 
 export function siteFallback(spa: SiteSpa | undefined) {

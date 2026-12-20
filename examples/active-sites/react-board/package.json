@@ -1,0 +1,25 @@
+{
+  "name": "react-board",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --strictPort",
+    "preview": "kitshn try --upstream http://127.0.0.1:5173 --port 8787",
+    "types": "kitshn types --sites",
+    "build": "pnpm types && tsc --noEmit && vite build",
+    "test": "pnpm build && node test.mjs"
+  },
+  "dependencies": {
+    "kitshn": "file:../../../packages/kitshn/dist/kitshn.tgz",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "playwright": "1.65.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

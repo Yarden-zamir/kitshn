@@ -700,6 +700,7 @@ const STATUS_TONE: Readonly<Record<HookDelivery["status"], TagTone>> = {
   queued: "info",
   retrying: "warning",
   delivered: "green",
+  completed: "green",
   failed: "coral",
 };
 
@@ -777,7 +778,9 @@ export function ActiveSiteDeliveries({
                     Next try {new Date(delivery.nextRetryAt).toLocaleTimeString()}
                   </span>
                 )}
-                {(delivery.status === "delivered" || delivery.status === "failed") && (
+                {(delivery.status === "delivered" ||
+                  delivery.status === "completed" ||
+                  delivery.status === "failed") && (
                   <div className="as-row">
                     <Button
                       size="sm"

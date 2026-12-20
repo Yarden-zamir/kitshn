@@ -1,10 +1,18 @@
 // The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
 // read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
-import { PLACE_EDGE_ID, atLeast, higherLevel, type CardId, type Level, type MemberId } from "@kitshn/core";
+import {
+  PLACE_EDGE_ID,
+  atLeast,
+  higherLevel,
+  type CardId,
+  type Graph,
+  type Level,
+  type MemberId,
+} from "@kitshn/core";
 import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
-import { configureNeeds, siteGrants } from "./site-config.ts";
+import { configureNeeds, refuseBorrowedHookGrants, siteGrants } from "./site-config.ts";
 import {
   ActiveConfigSchema,
   DEFAULT_LIST_LIMIT,
@@ -56,8 +64,8 @@ export interface SiteConfig {
   readonly principalOf: (memberId: MemberId) => string | null;
   /** The highest full level of a caller leaf on a card (as `/_kitshn/me` shows it), or null with none. */
   readonly levelOf: (cardId: CardId, memberId: MemberId, passkey: boolean) => Level | null;
-  /** Whether a Member exists, for the recipients of `notify`. */
-  readonly memberExists: (memberId: string) => boolean;
+  /** Read current membership and unattended hook permissions before committing. */
+  readonly graph: () => Graph;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (
     cardId: CardId,
@@ -80,7 +88,7 @@ const Entry = Schema.Struct({
   updatedBy: Schema.NullOr(Schema.String),
 });
 
-const DeliveryStatus = Schema.Literals(["queued", "retrying", "delivered", "failed"]);
+const DeliveryStatus = Schema.Literals(["queued", "retrying", "delivered", "completed", "failed"]);
 const Delivery = Schema.Struct({
   id: Schema.String,
   hook: Schema.String,
@@ -185,7 +193,12 @@ export function sitePlugin(config: SiteConfig): Plugin {
     if (collections === undefined || !Object.hasOwn(collections, name))
       throw new PluginError("not-found", `The site ${cardId} has no collection ${name} (site.configure).`);
     const collection = collections[name]!;
-    return { rules: rulesOf(collection), indexes: collection.indexes ?? [], shape: collection.shape };
+    return {
+      rules: rulesOf(collection),
+      compoundIndexes: collection.compoundIndexes,
+      indexes: collection.indexes ?? [],
+      shape: collection.shape,
+    };
   }
 
   /**
@@ -254,6 +267,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
         requires: configureNeeds,
         requirementOps: ["secrets.read"],
         ask: { text: "set the Active Site features of {card} to {active}" },
+        // An approval can let the caller configure the site, never lend the outright grants that unattended hooks
+        // borrow, so refuse those before asking anyone.
+        beforeAsk(input, memberId) {
+          refuseBorrowedHookGrants(config.graph(), input.active, memberId, Date.now());
+        },
         async run(context, input) {
           readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
           const active = withGrants(input.cardId, input.active, context.caller.memberId);
@@ -300,7 +318,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       replay: callOp({
         description:
-          "Queue a delivered or failed hook call of an Active Site again with fresh attempts; it goes at once. Open pages see it live.",
+          "Retry a delivered, completed or failed Active Site hook immediately with fresh attempts. The caller and Site control see live updates.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           deliveryId: Schema.String.check(Schema.isMaxLength(64)),
@@ -316,7 +334,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           if (delivery === null)
             throw new PluginError(
               "not-found",
-              `${input.cardId} has no delivered or failed hook call ${input.deliveryId}.`,
+              `${input.cardId} has no delivered, completed or failed hook call ${input.deliveryId}.`,
             );
           return delivery;
         },
@@ -348,7 +366,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ...onCard("view"),
         read: "rule",
         async run(context, input) {
-          const { rules, indexes } = collectionOf(input.cardId, input.collection);
+          const { rules, indexes, compoundIndexes } = collectionOf(input.cardId, input.collection);
           const caller = ruleCaller(context, input.cardId, "view");
           const scope = readScope(rules.read, caller);
           if (scope === "none")
@@ -368,6 +386,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             scope,
             principalId: caller.principalId,
             indexes,
+            compoundIndexes,
           });
           if ("problem" in page) throw new PluginError("invalid", page.problem);
           return { ...page, rows: [...page.rows] as SiteRow[] };
@@ -446,6 +465,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             case "rate-limited":
               throw new PluginError("invalid", "Collection create limit reached.");
             case "full":
+            case "recovery-limit":
             case "too-large":
             case "invalid":
               throw new PluginError("invalid", result.message);

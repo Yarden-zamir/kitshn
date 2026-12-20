@@ -4,7 +4,7 @@
 // queued calls, rows and queries to the backend and upload bytes to the bucket. It needs no Worker runtime, so the
 // daemon serves the same routes.
 import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
-import { REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
+import { canonicalJson, REQUEST_HEADER, REQUEST_ID, RECEIPT_TTL } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
 import {
   ACTIVE_PREFIX,
@@ -45,6 +45,7 @@ import {
   byteRangeHeaders,
   downloadsOnly,
   etagOf,
+  envelopeOf,
   hookBody,
   ipBucket,
   isJsonObject,
@@ -69,6 +70,8 @@ import {
   type ActiveSiteBackend,
   type EntryView,
   type HookResolution,
+  type HookDelivery,
+  type HookDispatch,
   type Json,
   type KvChange,
   type RowChange,
@@ -77,6 +80,8 @@ import {
   type RowWriteResult,
   type RuleCaller,
   type SiteOpAnswer,
+  type ButtonProgress,
+  type SiteRequest,
   type SiteRow,
   type SiteUpload,
   type SqlParam,
@@ -206,12 +211,17 @@ function saveScope(site: Site) {
     .update(JSON.stringify([site.cardId, leafId, principalId, signedIn]))
     .digest("base64url");
 }
-function me(site: Site, url: URL): Response {
-  const { caller } = site;
+function me(site: Site, url: URL, edge: boolean): Response {
+  const { caller, config } = site;
+  const actions = [
+    ...(Object.keys(config.collections ?? {}).length ? ["row.create", "patch", "delete"] : []),
+    ...(config.uploads?.enabled ? ["upload"] : []),
+    ...(edge && Object.values(config.hooks ?? {}).some((h) => h.delivery === "queue") ? ["hook"] : []),
+    ...(edge && caller.signedIn && Object.keys(config.ops ?? {}).length ? ["op"] : []),
+  ];
   return json({
-    ...(Object.keys(site.config.collections ?? {}).length &&
-    (site.caller.signedIn || url.protocol === "https:")
-      ? { recovery: { version: 1, actions: ["row.create"], serverTime: Date.now() } }
+    ...((site.caller.signedIn || url.protocol === "https:") && actions.length
+      ? { recovery: { version: 1, actions, serverTime: Date.now() } }
       : {}),
     ...(site.config.state || site.config.kv ? { saveScope: saveScope(site) } : {}),
     signedIn: caller.signedIn,
@@ -389,16 +399,25 @@ export type SiteRuntime = {
   readonly backend: () => ActiveSiteBackend | null;
   /** The R2 bucket of uploads, or null when none is bound. */
   readonly bucket: UploadBucket | null;
+  /** Keeps work running after the client disconnects. A process that never cancels a request omits it. */
+  readonly waitUntil?: (work: Promise<unknown>) => void;
   /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
   readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
-} & (SiteServices | { readonly unavailable: string });
+} & (
+  SiteServices | { readonly unavailable: string; readonly localHooks?: ReadonlyMap<string, HookDispatch> }
+);
 
 interface SiteServices {
   /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
   readonly resolveHook: (hook: string, withTurnstile: boolean) => Promise<HookResolution>;
   readonly fetch: Fetch;
   /** The kernel: one op button call, as the caller of the request. */
-  readonly runOp: (button: string, given: Json) => Promise<SiteOpAnswer>;
+  readonly runOp: (
+    button: string,
+    given: Json,
+    action?: { id: string; config: string },
+  ) => Promise<SiteOpAnswer>;
+  readonly opProgress: (button: string, id: string) => Promise<ButtonProgress>;
   /** The kernel: the state of an Ask that the caller of the request made, else null. */
   readonly askState: (askId: string) => Promise<string | null>;
   /** The kernel: one Web Push to the configured recipients; how many devices took it. */
@@ -438,8 +457,17 @@ async function hook(
     return fail(508, "loop", `This call already passed ${hop} hooks; the limit is ${MAX_HOPS}.`);
   const limit = rateLimitOf(config, site.everyoneUses);
   const queued = config.delivery === "queue";
+  const handle = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/hook/")
+    ? recoverable(request, site, url, "hook", name)
+    : null;
+  if (handle instanceof Response) return handle;
+  if (handle && !queued) return fail(409, "invalid", "This hook no longer queues calls.");
   const backend = limit !== null || queued ? runtime.backend() : null;
   if ((limit !== null || queued) && backend === null) return noBackend();
+  if (handle) {
+    const refused = await commitLimited(backend!, request, site, "hook", name);
+    if (refused) return refused;
+  }
   const ip = request.headers.get("cf-connecting-ip");
   if (limit !== null) {
     const refused = await limited(backend!, name, visitorOf(request, site), limit);
@@ -451,8 +479,13 @@ async function hook(
   const { token, payload } = turnstile
     ? takeTurnstile(request.headers.get(TURNSTILE_HEADER), body.value)
     : { token: null, payload: body.value };
-  if ("unavailable" in runtime) return unsupported(runtime.unavailable);
-  const resolution = await runtime.resolveHook(name, turnstile);
+  let resolution: HookResolution;
+  const send = "unavailable" in runtime ? fetch : runtime.fetch;
+  if ("unavailable" in runtime) {
+    const dispatch = runtime.localHooks?.get(name);
+    if (!dispatch || queued || turnstile) return unsupported(runtime.unavailable);
+    resolution = { ok: true, dispatch, targetCard: null, targetPlace: null, turnstileSecret: null };
+  } else resolution = await runtime.resolveHook(name, turnstile);
   // A queue hook takes a call while the machine is offline or its token is pending; the call waits in the queue.
   const held = !resolution.ok && queued ? (resolution.held ?? null) : null;
   // A visitor sees no URL, store, card address or fetch error; `site.deliveries` shows the details to control.
@@ -464,7 +497,7 @@ async function hook(
     if (token === null)
       return fail(403, "turnstile", `This hook needs a Turnstile token (${TURNSTILE_HEADER}).`);
     const secret = resolution.ok ? resolution.turnstileSecret : (held?.turnstileSecret ?? null);
-    if (secret === null || !(await verifyTurnstile(secret, token, ip, runtime.fetch)))
+    if (secret === null || !(await verifyTurnstile(secret, token, ip, send)))
       return fail(403, "turnstile", "Turnstile did not accept the token.");
   }
   const { caller } = site;
@@ -479,22 +512,34 @@ async function hook(
   );
   if (queued) {
     const delivery = await backend!.enqueue({
+      ...(handle ? { request: { ...handle, payload } } : {}),
       siteId: site.cardId,
       hook: name,
       body: text,
+      envelope: envelopeOf(config.envelope),
       hop,
       maxAttempts: config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
       targetCard: resolution.ok ? resolution.targetCard : (held?.targetCard ?? null),
       targetPlace: resolution.ok ? resolution.targetPlace : (held?.targetPlace ?? null),
       createdBy: caller.principalId,
     });
+    if (delivery === "invalid") return fail(409, "invalid", "Check the saved action before retrying.");
+    if (delivery === "recovery-limit") return recoveryLimit();
     if (delivery === null) return fail(429, "queue-full", "This site has too many calls waiting; try later.");
-    return json({ deliveryId: delivery.id, status: delivery.status }, 202);
+    return json(
+      { ...(handle ? { saved: true } : {}), deliveryId: delivery.id, status: delivery.status },
+      202,
+    );
   }
   if (!resolution.ok) return fail(503, "hook-unavailable", "Hook target unavailable");
-  const outcome = await deliver(resolution.dispatch, text, hop, runtime.fetch);
+  const outcome = await deliver(resolution.dispatch, text, hop, send, envelopeOf(config.envelope));
   return outcome.ok
-    ? json({ status: "delivered", upstreamStatus: outcome.status, body: outcome.body })
+    ? json({
+        status: "delivered",
+        upstreamStatus: outcome.status,
+        body: outcome.body,
+        truncated: outcome.truncated,
+      })
     : json({ status: "failed", upstreamStatus: outcome.status, error: "Hook delivery failed" }, 502);
 }
 
@@ -540,13 +585,81 @@ function recoveryScope(site: Site, url: URL, collection: string, context?: strin
       : null;
   return actor ? { site: site.cardId, origin: url.origin, actor, collection } : null;
 }
+// A colon cannot appear in a collection slug. Keep legacy create handles in their original scope.
+function actionScope(action: string, name: string) {
+  return action === "create" ? name : action + ":" + name;
+}
+function recoverable(
+  request: Request,
+  site: Site,
+  url: URL,
+  action: string,
+  name: string,
+): SiteRequest | Response {
+  const scope = recoveryScope(site, url, actionScope(action, name), browserContext(request));
+  const id = request.headers.get(REQUEST_HEADER);
+  if (!scope || !id || !REQUEST_ID.test(id) || (!site.caller.signedIn && url.protocol !== "https:"))
+    return fail(400, "invalid", "Prepare this action first.");
+  return { scope, id, quota: visitorOf(request, site) };
+}
+/** A commit spends the visitor's rate limit as `prepare` does, so one visitor cannot fill the receipts quickly. */
+const commitLimited = (
+  backend: ActiveSiteBackend,
+  request: Request,
+  site: Site,
+  action: string,
+  name: string,
+) => limited(backend, `!recovery:${action}:${name}`, visitorOf(request, site), DEFAULT_PUBLIC_RATE_LIMIT);
+const recoveryLimit = () =>
+  fail(
+    429,
+    "recovery-limit",
+    "You saved too many recoverable actions in the last 7 days. Submit without recovery, or try again later.",
+  );
+function progress({ id, hook, status, attempts, lastStatus, updatedAt }: HookDelivery) {
+  return { id, hook, status, attempts, lastStatus, updatedAt };
+}
+
+async function deliveryStatus(site: Site, backend: ActiveSiteBackend | null, id: string) {
+  const row = ROW_ID_PATTERN.test(id) && backend ? await backend.delivery(id) : null;
+  if (
+    !row ||
+    (site.caller.level !== "control" &&
+      (!row.createdBy || row.createdBy !== site.caller.principalId || actionAccess(site, "hook", row.hook)))
+  )
+    return fail(404, "not-found", "No such delivery.");
+  return json(progress(row));
+}
+
+function actionAccess(site: Site, action: string, name: string): Response | null {
+  if (action === "upload" && name === "" && site.config.uploads?.enabled) {
+    const need = uploadRulesOf(site.config.uploads).create;
+    return can(site.caller.level, need) ? null : refuse(site, need);
+  }
+  if (action === "op" || action === "hook") {
+    const config = action === "op" ? own(site.config.ops, name) : own(site.config.hooks, name);
+    if (!config || (action === "hook" && own(site.config.hooks, name)?.delivery !== "queue"))
+      return fail(404, "not-found", "No such recoverable action.");
+    if (action === "op" && !site.caller.signedIn) return signIn(site, "Sign in to use this button.");
+    const need = config.level ?? "use";
+    return can(site.caller.level, need) ? null : refuse(site, need);
+  }
+  const collection = own(site.config.collections, name);
+  if (!collection || !["create", "patch", "delete"].includes(action))
+    return fail(404, "not-found", "Unknown collection or action.");
+  const rules = rulesOf(collection);
+  const rule = action === "create" ? rules.create : action === "patch" ? rules.update : rules.delete;
+  return readScope(rule, ruleCaller(site)) === "none" ? refuseRule(site, "change this collection") : null;
+}
 async function recovery(
   request: Request,
   url: URL,
   site: Site,
-  backend: ActiveSiteBackend | null,
+  runtime: SiteRuntime,
   init: boolean,
+  legacy: boolean,
 ) {
+  const backend = runtime.backend();
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   if (!sameSiteWrite(request, url)) return fail(403, "csrf", "Use a same-origin Site request.");
   if (init && site.paused) return fail(503, "paused", "The Site is paused.");
@@ -554,13 +667,14 @@ async function recovery(
   if (!backend) return noBackend();
   const body = await readBody(request, 1024);
   if (body instanceof Response) return body;
-  if (!isJsonObject(body.value) || typeof body.value["collection"] !== "string")
-    return fail(400, "invalid", "Name the collection.");
-  const name = body.value["collection"];
-  const collection = own(site.config.collections, name);
-  if (!collection) return fail(404, "not-found", "Unknown collection.");
-  if (!ruleAllows(rulesOf(collection).create, ruleCaller(site), undefined))
-    return refuseRule(site, "submit to this collection");
+  if (!isJsonObject(body.value)) return fail(400, "invalid", "Name the action.");
+  const action = legacy ? "create" : body.value["action"];
+  const name = body.value[legacy ? "collection" : "name"];
+  if (typeof action !== "string" || typeof name !== "string") return fail(400, "invalid", "Name the action.");
+  if ((action === "hook" || action === "op") && "unavailable" in runtime)
+    return unsupported(runtime.unavailable);
+  const denied = actionAccess(site, action, name);
+  if (denied) return denied;
   if (!site.caller.signedIn && url.protocol !== "https:")
     return unsupported("Anonymous recovery requires HTTPS. Use an HTTPS Site or submit without recovery.");
   const idInput = body.value["id"];
@@ -576,17 +690,36 @@ async function recovery(
   const context =
     browserContext(request) ??
     (init && !site.caller.signedIn ? crypto.randomUUID().replaceAll("-", "") : undefined);
-  const scope = recoveryScope(site, url, name, context);
+  const scope = recoveryScope(site, url, actionScope(action, name), context);
   if (!scope) return json({ status: "unknown" });
   if (init) {
     const headers: Record<string, string> = {};
     if (!site.caller.signedIn)
       headers["set-cookie"] =
         `${RECOVERY_COOKIE}=${context}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${RECEIPT_TTL / 1000}`;
-    return json(await backend.issueRequest(scope), 200, headers);
+    const handle = await backend.issueRequest(scope);
+    return json(legacy ? handle : { ...handle, action, name }, 200, headers);
   }
-  const id = await backend.createdRow(scope, idInput as string, name);
-  return json(id === null ? { status: "unknown" } : { status: "committed", id });
+  const proof = await backend.receipt(scope, idInput as string);
+  if (proof?.kind === "row" && proof.action === action && proof.collection === name)
+    return json({ status: "committed", id: proof.id });
+  if (proof?.kind === "op" && action === "op" && !("unavailable" in runtime))
+    return json(await runtime.opProgress(name, idInput as string));
+  if (proof?.kind === "queued" && action === "hook") {
+    const delivery = await backend.delivery(proof.deliveryId);
+    const latest = delivery ? progress(delivery) : proof.final;
+    return json({ saved: true, deliveryId: proof.deliveryId, ...(latest ?? { status: "saved" }) });
+  }
+  if (proof?.kind === "upload" && action === "upload") {
+    const upload = await backend.getUpload(proof.id);
+    if (upload) {
+      const attachment = await backend.attachment(proof.id);
+      if (attachment !== "removed")
+        return json({ status: "committed", upload: uploadView(upload), attachment });
+    }
+    return json({ status: "removed", id: proof.id });
+  }
+  return json({ status: "unknown" });
 }
 
 const isScalar = (value: Json): value is SqlParam => value === null || typeof value !== "object";
@@ -671,6 +804,7 @@ async function data(
     if (query instanceof Response) return query;
     const page = await backend.listRows({
       ...query,
+      compoundIndexes: collection.compoundIndexes,
       collection: name,
       scope,
       principalId: caller.principalId,
@@ -692,10 +826,10 @@ async function data(
   const ifMatch = parseIfMatch(request.headers.get("if-match"));
   if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes a revision, "v<version>" or *.');
   let change: RowChange;
-  const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/create/")
+  const requestId = url.pathname.startsWith(ACTIVE_PREFIX + "recovery/")
     ? (request.headers.get(REQUEST_HEADER) ?? "")
     : null;
-  let scope: ReturnType<typeof recoveryScope> = null;
+  let scope: SiteRequest["scope"] | null = null;
   let action: string;
   let allow: RowRule;
   if (method === "DELETE") {
@@ -745,7 +879,17 @@ async function data(
     if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
     change = { kind: "create", id: chosen, data: body.value };
   }
-  const rate = collection.createRateLimit;
+  if (requestId !== null && change.kind !== "create") {
+    const denied = actionAccess(site, change.kind, name);
+    if (denied) return denied;
+    const handle = recoverable(request, site, url, change.kind, name);
+    if (handle instanceof Response) return handle;
+    const refused = await commitLimited(backend, request, site, change.kind, name);
+    if (refused) return refused;
+    scope = handle.scope;
+    if (ifMatch?.kind !== "revision") return fail(400, "invalid", "Use the original row revision.");
+  }
+  const rate = change.kind === "create" && collection.createRateLimit;
   const limit =
     rate && requestId !== null
       ? {
@@ -756,7 +900,7 @@ async function data(
   const result: RowWriteResult = await backend.writeRow({
     ...(collection.shape ? { shape: collection.shape } : {}),
     ...(scope && requestId !== null
-      ? { request: { scope, id: requestId, ...(limit ? { limit } : {}) } }
+      ? { request: { scope, id: requestId, quota: visitorOf(request, site), ...(limit ? { limit } : {}) } }
       : {}),
     collection: name,
     change,
@@ -765,7 +909,10 @@ async function data(
     indexes,
   });
   if (result.ok && requestId !== null)
-    return json({ status: "committed", id: result.replayId ?? result.row!.id }, result.replayId ? 200 : 201);
+    return json(
+      { status: "committed", id: result.replayId ?? id ?? result.row!.id },
+      result.replayId || id ? 200 : 201,
+    );
   if (result.ok)
     return result.row === null
       ? new Response(null, { status: 204, headers: HEADERS })
@@ -785,6 +932,8 @@ async function data(
       });
     case "full":
       return fail(409, "full", result.message);
+    case "recovery-limit":
+      return recoveryLimit();
     case "too-large":
       return fail(413, "too-large", result.message);
     case "invalid":
@@ -890,25 +1039,6 @@ async function upload(
   const contentType = safeContentType(request.headers.get("content-type"));
   const id = crypto.randomUUID();
   const key = uploadKey(site.cardId, id, filename);
-  let seen = 0;
-  const counter = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      seen += chunk.byteLength;
-      if (seen > Math.min(cap, length)) controller.error(new UploadTooLarge());
-      else controller.enqueue(chunk);
-    },
-    flush(controller) {
-      if (seen !== length) controller.error(new Error("The body is shorter than its Content-Length."));
-    },
-  });
-  try {
-    await bucket.put(key, request.body.pipeThrough(counter), { contentType, length });
-  } catch (error) {
-    if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
-    if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
-    console.error(`v3 site upload of ${site.cardId} failed`, error);
-    return fail(502, "storage", "kitshn could not store the file.");
-  }
   const record: SiteUpload = {
     id,
     r2Key: key,
@@ -918,20 +1048,82 @@ async function upload(
     createdBy: site.caller.principalId,
     createdAt: Date.now(),
   };
+  const maxTotalBytes = Math.min(
+    uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+    MAX_TOTAL_UPLOAD_BYTES,
+  );
+  const handle =
+    url.pathname === ACTIVE_PREFIX + "recovery/upload" ? recoverable(request, site, url, "upload", "") : null;
+  if (handle instanceof Response) return handle;
+  if (handle) {
+    const refused = await commitLimited(backend, request, site, "upload", "");
+    if (refused) return refused;
+  }
+  const hash = handle ? createHash("sha256") : null;
+  let replay = false;
+  await sweepUploads(backend, bucket);
+  if (handle) {
+    let stage = await backend.stageUpload(handle, record, maxTotalBytes);
+    // A full stage fences the earlier attempts of this handle. Remove their objects, then try once more.
+    if (stage === "full" || stage === "busy") {
+      await sweepUploads(backend, bucket);
+      stage = await backend.stageUpload(handle, record, maxTotalBytes);
+    }
+    if (stage === "invalid") return fail(400, "invalid", "Unknown upload handle.");
+    if (stage === "full") return fail(409, "full", "No space to stage this upload.");
+    if (stage === "busy")
+      return fail(429, "busy", "You already have 4 uploads in progress. Wait for one to finish.");
+    if (stage === "recovery-limit") return recoveryLimit();
+    replay = stage === "replay";
+  }
+  let seen = 0;
+  // Set only when this route ends the body. Then no bucket can hold the object.
+  let refused = false;
+  const counter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      seen += chunk.byteLength;
+      hash?.update(chunk);
+      if (seen > Math.min(cap, length)) {
+        refused = true;
+        controller.error(new UploadTooLarge());
+      } else controller.enqueue(chunk);
+    },
+    flush(controller) {
+      if (seen === length) return;
+      refused = true;
+      controller.error(new Error("The body is shorter than its Content-Length."));
+    },
+  });
+  try {
+    const stream = request.body.pipeThrough(counter);
+    if (replay) await stream.pipeTo(new WritableStream());
+    else await bucket.put(key, stream, { contentType, length });
+  } catch (error) {
+    if (handle && !replay) await releaseAttempt(backend, bucket, key, refused);
+    if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
+    if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
+    console.error(`v3 site upload of ${site.cardId} failed`, error);
+    return fail(502, "storage", "kitshn could not store the file.");
+  }
   // Without its row, an object would be an orphan that no route reaches, so it goes again.
   const drop = () =>
     bucket.delete(key).catch((error: unknown) => {
       console.error(`v3 site upload ${key} not removed`, error);
     });
-  const maxTotalBytes = Math.min(
-    uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
-    MAX_TOTAL_UPLOAD_BYTES,
-  );
+  if (handle && hash) {
+    const result = await backend.finishUpload(handle, record, hash.digest("hex"), maxTotalBytes);
+    if (!replay && (typeof result === "string" || result.id !== record.id)) {
+      await bucket.delete(key);
+      await backend.retireUploads([key]);
+    }
+    if (typeof result !== "string") return json(uploadView(result), result.id === record.id ? 201 : 200);
+    return fail(409, result, "This upload could not be committed. Check its status.");
+  }
   let recorded: "ok" | "count" | "quota";
   try {
-    recorded = await backend.recordUpload(record, maxTotalBytes);
+    recorded = await backend.recordUpload(record, maxTotalBytes, visitorOf(request, site));
   } catch (error) {
-    await drop();
+    // A lost acknowledgement can mean the row committed. Never discard its object here.
     console.error(`v3 site upload of ${site.cardId} not recorded`, error);
     return fail(500, "internal", "kitshn could not record the file.");
   }
@@ -944,6 +1136,44 @@ async function upload(
     return fail(409, "full", "This site holds its maximum number of uploads.");
   }
   return json(uploadView(record), 201);
+}
+
+/**
+ * A refused body frees its slot at once. After a storage error the object may exist, so the slot stays charged until
+ * a bucket delete succeeds, here or in a later sweep. An older backend without the call keeps the one-hour fence.
+ */
+async function releaseAttempt(
+  backend: ActiveSiteBackend,
+  bucket: UploadBucket,
+  key: string,
+  absent: boolean,
+) {
+  try {
+    await backend.abandonUpload(key, absent);
+    if (absent) return;
+    await bucket.delete(key);
+    await backend.retireUploads([key]);
+  } catch (error) {
+    console.error(`v3 site upload attempt ${key} not released`, error);
+  }
+}
+
+// Cleanup never decides an upload. During a rollout the Site object can predate these calls.
+async function sweepUploads(backend: ActiveSiteBackend, bucket: UploadBucket) {
+  try {
+    const removed: string[] = [];
+    for (const key of await backend.retireUploads([])) {
+      try {
+        await bucket.delete(key);
+        removed.push(key);
+      } catch {
+        /* retry on the next upload */
+      }
+    }
+    if (removed.length) await backend.retireUploads(removed);
+  } catch (error) {
+    console.error("v3 site upload sweep failed", error);
+  }
 }
 
 /** `/_kitshn/uploads` (POST) and `/_kitshn/uploads/<id>` (GET, HEAD, DELETE). */
@@ -969,18 +1199,28 @@ async function uploads(
   const bucket = runtime.bucket;
   if (backend === null || bucket === null)
     return fail(503, "internal", "This kitshn has no SITE_DO or BUCKET binding for uploads.");
-  if (method === "POST") return upload(request, url, site, backend, bucket);
+  if (method === "POST") {
+    // A client that drops mid-body must still release its staged slot, finish a stored file or remove its object.
+    const work = upload(request, url, site, backend, bucket);
+    runtime.waitUntil?.(work.catch(() => {}));
+    return work;
+  }
   const rules = uploadRulesOf(config);
   if (method === "DELETE") {
-    const result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
+    let result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
+    if (!result.ok && result.reason === "full") {
+      await sweepUploads(backend, bucket);
+      result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
+      if (!result.ok && result.reason === "full")
+        return fail(503, "full", "File cleanup is busy. Try again later.");
+    }
     if (!result.ok)
-      return result.reason === "missing"
-        ? fail(404, "not-found", "No such upload.")
-        : refuseRule(site, "delete this upload");
-    await bucket.delete(result.upload.r2Key).catch((error: unknown) => {
-      // Known limit: the object stays in R2 until the site is purged; no route reaches it without its row.
-      console.error(`v3 site upload ${result.upload.r2Key} not removed`, error);
-    });
+      return result.reason === "attached"
+        ? fail(409, "attached", "A row still references this upload.")
+        : result.reason === "missing"
+          ? fail(404, "not-found", "No such upload.")
+          : refuseRule(site, "delete this upload");
+    await sweepUploads(backend, bucket);
     return new Response(null, { status: 204, headers: HEADERS });
   }
   if (!can(site.caller.level, rules.read)) return refuse(site, rules.read);
@@ -1066,8 +1306,23 @@ async function opButton(
   if (body instanceof Response) return body;
   if (!isJsonObject(body.value)) return fail(400, "invalid", "The input of an op button is a JSON object.");
   if ("unavailable" in runtime) return unsupported(runtime.unavailable);
-  const answer = await runtime.runOp(name, body.value);
+  let action;
+  if (url.pathname.startsWith(ACTIVE_PREFIX + "recovery/op/")) {
+    const handle = recoverable(request, site, url, "op", name);
+    if (handle instanceof Response) return handle;
+    const backend = runtime.backend();
+    if (!backend) return noBackend();
+    const refused = await commitLimited(backend, request, site, "op", name);
+    if (refused) return refused;
+    const bound = await backend.bindOp(handle, canonicalJson([config, body.value]));
+    if (bound === "recovery-limit") return recoveryLimit();
+    if (!bound) return fail(409, "invalid", "Check the original button action.");
+    action = { id: handle.id, config: canonicalJson(config) };
+  }
+  const answer = await runtime.runOp(name, body.value, action);
   switch (answer.status) {
+    case "progress":
+      return json(answer.progress);
     case "ok":
       return json({ status: "ok", data: answer.data ?? null });
     case "ask":
@@ -1311,10 +1566,17 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const url = new URL(request.url);
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
   const { config } = site;
-  if (path === "me") return request.method === "GET" ? me(site, url) : fail(405, "invalid", "Use GET.");
+  if (path === "me")
+    return request.method === "GET"
+      ? me(site, url, !("unavailable" in runtime))
+      : fail(405, "invalid", "Use GET.");
   if (path === SDK_PATH) return sdk(request);
   if (path === "recovery/init" || path === "recovery/status")
-    return recovery(request, url, site, backend(), path === "recovery/init");
+    return recovery(request, url, site, runtime, path === "recovery/init", true);
+  if (path === "recovery/prepare" || path === "recovery/check")
+    return recovery(request, url, site, runtime, path === "recovery/prepare", false);
+  if (path.startsWith("recovery/edit/") && (request.method === "PATCH" || request.method === "DELETE"))
+    return data(request, url, site, path.slice("recovery/edit/".length), backend());
   // A rollback to a server without recovery must never turn a retry into an ordinary create.
   if (path.startsWith("recovery/create/")) {
     const name = path.slice("recovery/create/".length);
@@ -1322,6 +1584,8 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       return fail(400, "invalid", "Use POST with an initialized action ID.");
     return data(request, url, site, name, backend());
   }
+  if (path.startsWith("recovery/op/"))
+    return opButton(request, url, site, path.slice("recovery/op/".length), runtime);
   if (path.startsWith(OP_ROUTE)) return opButton(request, url, site, path.slice(OP_ROUTE.length), runtime);
   if (path.startsWith(ASK_ROUTE)) return askStatus(request, site, path.slice(ASK_ROUTE.length), runtime);
   if (path.startsWith(INBOUND_ROUTE))
@@ -1332,9 +1596,17 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
       return unsupported(runtime.login.unavailable);
     return url.pathname === LOGOUT_PATH ? logout(request) : login(request, url, site, runtime.login);
   }
+  if (path.startsWith("recovery/hook/"))
+    return hook(request, url, site, path.slice("recovery/hook/".length), runtime);
+  if (path.startsWith("delivery/") && request.method === "GET")
+    return deliveryStatus(site, backend(), path.slice("delivery/".length));
   if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
   if (path.startsWith("data/")) return data(request, url, site, path.slice("data/".length), backend());
   if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());
+  if (path === "recovery/upload" && request.method === "POST")
+    return uploads(request, url, site, "", runtime);
+  if (path.startsWith("recovery/cleanup/") && request.method === "DELETE")
+    return uploads(request, url, site, path.slice("recovery/cleanup/".length), runtime);
   if (path === "uploads" || path.startsWith("uploads/"))
     return uploads(request, url, site, path.slice("uploads/".length), runtime);
   if (path === "live") {

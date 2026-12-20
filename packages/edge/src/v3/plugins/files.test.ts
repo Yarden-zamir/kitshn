@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { filesPlugin, type Bucket } from "./files.ts";
+import { filesPlugin, SitePublications, type Bucket } from "./files.ts";
 import { createRegistry } from "./registry.ts";
 import { callPlugin, cardId, cardsOf, pluginCard } from "./testkit.ts";
 import { world, FakeCloudflare, ZONE, EDGE_SCRIPT } from "../reconcile/testkit.ts";
 import { exposuresOf } from "../kernel/cloudflare.ts";
+
+it("invalidates an empty prefix check while concurrent Site publications finish", async () => {
+  const { bucket } = fakeBucket();
+  const sites = new SitePublications();
+  const id = cardId("docs");
+  const before = await sites.check(bucket, id);
+  expect(before()).toBe(true);
+  const pending = Promise.withResolvers<void>();
+  const first = sites.publish(id, () => pending.promise);
+  await sites.publish(id, async () => {});
+  expect(before()).toBe(false);
+  expect((await sites.check(bucket, id))()).toBe(false);
+  pending.resolve();
+  await first;
+  expect((await sites.check(bucket, id))()).toBe(true);
+  expect((await sites.check(null, id))()).toBe(false);
+});
 
 /** A fake R2 bucket that reads each stream to its end, as R2 does. */
 function fakeBucket() {

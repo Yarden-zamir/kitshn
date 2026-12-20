@@ -1,5 +1,7 @@
 import { identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
+import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
+import { SiteAction } from "./site-actions.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -35,6 +37,7 @@ import {
   type Verifier,
   isPlaceCard,
   workloadDriver,
+  workloadIngress,
   siteFile,
   isJsonObject,
   capabilityConfig,
@@ -167,6 +170,7 @@ import {
   hasSiteSockets,
   cronPayload,
   grantReadsSecret,
+  envelopeOf,
   hookBody,
   hookTokenCards,
   hookTokenName,
@@ -176,6 +180,8 @@ import {
   secretsEqual,
   type ActiveConfig,
   rowShapes,
+  siteIndexes,
+  type SiteIndex,
   machineDataProblem,
   type RowShape,
   type ShapeChange,
@@ -234,7 +240,7 @@ import {
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
-import type { Bucket } from "../plugins/files.ts";
+import { SitePublications, type Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
 import {
   deleteDrop,
@@ -394,6 +400,8 @@ const RELAY_TOKEN_SECRET = "session-relay-token";
  * `plugin_kv` or the state export.
  */
 const hookTokenSecret = (cardId: string) => `site-hook-token:${cardId}`;
+/** The `meta` key of the client id of `hookTokenSecret`. */
+const hookClientKey = (cardId: string) => `site-hook-client:${cardId}`;
 
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
@@ -563,6 +571,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
     migrateV3(ctx.storage);
+    recoverServiceCalls(ctx.storage.sql, Date.now());
     // Reconcile installed and locally attached publishing domains after a restart.
     syncZoneCards(ctx.storage.sql, this.effectiveZones());
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
@@ -1188,8 +1197,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * its env, which clears its drift (#384); a teardown drops them. A failure here only logs: the Job itself succeeded.
    */
   protected async jobDone(job: store.Job): Promise<void> {
-    if (job.state !== "succeeded" || job.cardId === null) return;
+    if (job.cardId === null) return;
     try {
+      if (recordDeployment(this.ctx.storage.sql, job) === false || job.state !== "succeeded") return;
       if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
       else if (job.kind === "deploy" || job.kind === "rollback")
         await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
@@ -1294,15 +1304,40 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
+   * K-414: the hook token client id of each card that a hook may call now. A token that kitshn keeps for a card that
+   * no hook calls any more is left out, so its receiver stops trusting the token at its next kitshn deploy or rollback (a container restart keeps its env). A client
+   * id is no secret, so it lives in `meta` next to the sealed token (`ensureHookTokens`).
+   */
+  protected hookClientIds(graph: Graph, now: number): Map<CardId, string> {
+    const sql = this.ctx.storage.sql;
+    const ids = new Map<CardId, string>();
+    for (const cardId of hookTokenCards(graph, now, pauseModeOf(sql))) {
+      const clientId = store.getMeta(sql, hookClientKey(cardId));
+      if (clientId !== null) ids.set(cardId, clientId);
+    }
+    return ids;
+  }
+
+  /** K-414: `hookClientIds` of one card, or null. */
+  protected hookClientId(cardId: CardId): string | null {
+    return this.hookClientIds(loadGraph(this.ctx.storage.sql), Date.now()).get(cardId) ?? null;
+  }
+
+  /**
    * K-414: one hook token per private card that a hook may call now (`hookTokenCards`), made once. Returns the token
    * id of each; a card whose token could not be made yet is missing, so its hooks wait (`token-pending`).
    * Known limit: a token whose card no longer needs it stays in Access, unused by any app. Revisit if they pile up.
    */
   private async ensureHookTokens(graph: Graph, now: number): Promise<Map<string, string>> {
+    const sql = this.ctx.storage.sql;
     const ids = new Map<string, string>();
-    for (const cardId of hookTokenCards(graph, now, pauseModeOf(this.ctx.storage.sql))) {
+    for (const cardId of hookTokenCards(graph, now, pauseModeOf(sql))) {
       const token = await this.ensureToken(hookTokenSecret(cardId), hookTokenName(cardId));
-      if (token !== null) ids.set(cardId, token.id);
+      if (token === null) continue;
+      ids.set(cardId, token.id);
+      // One write when the token is new, or once for a token made before K-414 kept its client id.
+      if (store.getMeta(sql, hookClientKey(cardId)) !== token.clientId)
+        store.putMeta(sql, hookClientKey(cardId), token.clientId);
     }
     return ids;
   }
@@ -1390,6 +1425,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       zone: deployment?.zone ?? null,
       host: deployment?.host ?? null,
       connected: (placeId) => bridge.connected(placeId),
+      serviceActions: (placeId) => bridge.serviceActions(placeId),
       startJob: (placeId, jobId, spec, wait, startTimeoutMs) =>
         bridge.startJob(placeId, jobId, spec, wait, startTimeoutMs),
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
@@ -1440,6 +1476,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** K-1818: the R2 bucket that the daily run measures for the 8 GB guard. null keeps the last measure (0 at first). */
   protected backupBucket(): BucketLister | null {
     return null;
+  }
+
+  protected readonly publications = new SitePublications();
+  private readonly checkSiteFiles = (id: CardId) => this.publications.check(this.filesBucket(), id);
+
+  protected filesBucket(): Pick<Bucket, "list"> | null {
+    return this.releaseBucket();
   }
 
   /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
@@ -1511,7 +1554,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             preview: runIsPreview(
               caller.oidcEvent,
               caller.oidcRef ?? "",
-              policy?.trustedRefs ?? DEFAULT_TRUSTED_REFS,
+              policy?.trustedRefs ?? (caller.oidcScopedRef ? [caller.oidcScopedRef] : DEFAULT_TRUSTED_REFS),
             ),
           };
     const blocked = this.checkPreviewGate(sql, admitted, policy);
@@ -1695,14 +1738,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     hostnames: readonly string[],
     claimant?: HostClaimant,
     siteRelease = false,
+    lan?: boolean,
   ): void {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
     const claimed = claimedHostnames(sql, graph);
     const retained = siteRelease ? retainedSiteHosts(graph, cardId) : [];
+    // A `lan` card makes no Cloudflare object, so its hostnames may live outside the zones, with DNS and TLS elsewhere.
+    const existing = graph.cards.get(cardId);
+    const external = lan ?? (existing !== undefined && workloadIngress(graph, existing) === "lan");
     for (const raw of hostnames) {
       const host = raw.toLowerCase();
-      this.validateCardHostname(host, true, retained.includes(host));
+      this.validateCardHostname(host, !external, retained.includes(host));
       const owner = claimed.get(host);
       if (owner !== undefined && owner !== cardId)
         throw new PluginError("refused", `Hostname ${host} is already claimed by ${owner}.`);
@@ -2083,7 +2130,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
       inspectRelease: (caller, input) => release.inspect(caller, input),
-      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey()),
+      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
+        this.filesBucket(),
+      ),
       sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
@@ -2105,8 +2154,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
-      validateHostnames: (cardId, hostnames, claimant) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant),
+      validateHostnames: (cardId, hostnames, claimant, lan) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, false, lan),
       zoneRequirements: (claim, op) => this.deployZoneRequirements(claim, op),
       context: () => {
         const zone = this.deployment()?.zone ?? null;
@@ -2131,13 +2180,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const deploy = deployPlugin(deployConfig);
     const release = releasePlugin({
       ...deployConfig,
-      validateHostnames: (cardId, hostnames, claimant) =>
-        this.validateDeployHostnames(cardId, hostnames, claimant, true),
+      validateHostnames: (cardId, hostnames, claimant, lan) =>
+        this.validateDeployHostnames(cardId, hostnames, claimant, true, lan),
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
+        await this.installSiteIndexes(cardId);
         if (!active.live || !active.visitorChoices) await this.closeSiteSockets(cardId, false);
         await this.syncSiteCrons(
           cardId,
@@ -2320,6 +2370,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   return currentZones();
                 },
                 listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
+                hookClientIds: (graph, now) => this.hookClientIds(graph, now),
               },
               (events) => this.publish(events),
               () =>
@@ -2328,10 +2379,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 }),
               (placeId) => this.machineWentOffline(placeId, Date.now()),
               {
-                redeem: (placeId, message) =>
-                  redeemPass(this.ctx.storage, placeId, message, Date.now(), {
-                    inject: (caller, stores) => this.injectStores(caller, stores),
-                  }),
+                redeem: (placeId, message, serviceActions) =>
+                  redeemPass(
+                    this.ctx.storage,
+                    placeId,
+                    message,
+                    Date.now(),
+                    {
+                      inject: (caller, stores) => this.injectStores(caller, stores),
+                    },
+                    serviceActions,
+                  ),
                 sshCaPublicKey: async () => {
                   const ca = await this.sshCa();
                   return ca === null ? null : caPublicLine(ca);
@@ -2463,11 +2521,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Wires, Asks and passkey, and may reach only the card of the button while its configurer still holds the call
    * (`siteButtonRefusal`). The router checked CSRF, Pause and the level on the site.
    */
+  siteOpProgress(siteId: string, button: string, leaf: MemberId, id: string) {
+    return new SiteAction(
+      this.ctx.storage.sql,
+      id,
+      leaf,
+      siteId,
+      button,
+      this.deployment()?.host ?? null,
+    ).progress();
+  }
+  // A Worker must fail against a kernel predating recoverable buttons, even during a rolling rollback.
+  async siteOpWithReceipt(
+    siteId: string,
+    button: string,
+    caller: { readonly leafId: MemberId; readonly passkey: boolean },
+    given: Json,
+    recovery: { id: string; config: string },
+  ) {
+    return this.siteOp(siteId, button, caller, given, recovery);
+  }
   async siteOp(
     siteId: string,
     button: string,
     caller: { readonly leafId: MemberId; readonly passkey: boolean },
     given: Json,
+    recovery?: { id: string; config: string },
   ): Promise<SiteOpAnswer> {
     const fail = (httpStatus: number, code: string, message: string): SiteOpAnswer => ({
       status: "error",
@@ -2485,8 +2564,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (config.grantedBy === undefined)
       return fail(403, "refused", `The op button ${button} has no grant; run site.configure again.`);
     if (!isJsonObject(given)) return fail(400, "invalid", "The input of an op button is a JSON object.");
+    if (recovery && canonicalJson(config) !== recovery.config)
+      return fail(409, "changed", "The button changed.");
+    const action = recovery
+      ? new SiteAction(
+          this.ctx.storage.sql,
+          recovery.id,
+          caller.leafId,
+          siteId,
+          button,
+          this.deployment()?.host ?? null,
+        )
+      : null;
+    const approval = action?.claim();
+    if (approval === false && action) return { status: "progress", progress: action.progress() };
     const outcome = await this.op(
       {
+        ...(action ? { siteAction: { action, approval: approval || null } } : {}),
         memberId: caller.leafId,
         passkey: caller.passkey,
         preview: false,
@@ -2503,6 +2597,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       opButtonInput(config, given),
     );
     const { result } = outcome;
+    if (action) {
+      if (result.ok) {
+        const data = result.data;
+        const job =
+          isJsonObject(data) && data["kind"] === "started" && typeof data["jobId"] === "string"
+            ? data["jobId"]
+            : undefined;
+        action.finish("completed", job);
+      } else if ("askId" in result) {
+        if (action.progress().status === "checking") action.asked(result.askId);
+      } else action.finish(result.error.unconfirmed ? "unknown" : "failed");
+      return { status: "progress", progress: action.progress() };
+    }
     if (result.ok) return { status: "ok", data: result.data };
     if ("askId" in result)
       return {
@@ -2607,6 +2714,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       hook: cron.hook,
       delivery: hook.delivery ?? "sync",
       body: JSON.stringify(body),
+      envelope: envelopeOf(hook.envelope),
       maxAttempts: hook.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     };
   }
@@ -2645,7 +2753,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return shapes.deadline;
   }
 
-  /** Subclasses with a `SITE_DO` binding override this to hand the crons of a site to its `SiteDO`. */
+  protected async syncEdgeIndexes(_cardId: CardId, _indexes: readonly SiteIndex[]) {
+    return false;
+  }
+
+  private async installSiteIndexes(cardId: CardId) {
+    const card = store.getCard(this.ctx.storage.sql, cardId);
+    if (card?.placeId !== PLACE_EDGE_ID) return;
+    const indexes = siteIndexes(activeConfigOf(card) ?? {});
+    if (!(await this.syncEdgeIndexes(cardId, indexes).catch(() => false)))
+      console.warn("Site compound indexes unavailable", cardId);
+  }
+
+  /** Subclasses with a `SITE_DO` binding hand the crons of a site to its `SiteDO`. */
   protected syncSiteCrons(_cardId: CardId, _crons: readonly CronSchedule[]): Promise<void> {
     return Promise.resolve();
   }
@@ -2676,6 +2796,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const now = Date.now();
     let hadCrons = false;
+    let hadIndexes = false;
     let applied: ReturnType<typeof commit> | null = null;
     const changeId = this.ctx.storage.transactionSync(() =>
       authorize(() => {
@@ -2686,6 +2807,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("refused", "The Site changed during validation. Review it again.");
         if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
         const before = activeConfigOf(card);
+        hadIndexes = siteIndexes(before ?? {}).length > 0;
         hadCrons = Object.keys(before?.crons ?? {}).length > 0;
         const writer = new Writer(sql);
         // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
@@ -2702,6 +2824,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       name,
       schedule: cron.schedule,
     }));
+    if (hadIndexes || siteIndexes(active).length) await this.installSiteIndexes(cardId);
     if (hadCrons || crons.length > 0)
       await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);
@@ -3724,6 +3847,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           this.pushGrants();
           invalidate(this.ctx, this.identityRuntime());
         },
+        checkSiteFiles: this.checkSiteFiles,
         sql,
         graph,
         viewer: memberId,
@@ -4126,6 +4250,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
+      checkSiteFiles: this.checkSiteFiles,
       onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),
@@ -4153,7 +4278,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
-    if (outcome.storedAskReference) await this.scheduleAlarm(null);
+    if (outcome.storedAskReference || (caller.siteAction && !outcome.result.ok))
+      await this.scheduleAlarm(null);
     // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
     if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
@@ -4282,6 +4408,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       forgetDeletedSite(sql, cardId);
       sql.exec("DELETE FROM site_drops WHERE card_id=?", cardId);
       sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
+      sql.exec("DELETE FROM site_file_publications WHERE card_id=?", cardId);
       purged.push(cardId);
     }
     return purged;

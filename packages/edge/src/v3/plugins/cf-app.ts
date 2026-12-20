@@ -10,6 +10,7 @@ import {
   workloadDriver,
 } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
+import type { AppAccess } from "@kitshn/core/machine";
 import { Schema } from "effect";
 import type { LogAnswer } from "@kitshn/core/logs";
 import { parseConfigFile, parseManifest, parseWorkerSecrets, workerMetadata } from "./cf-worker.ts";
@@ -150,10 +151,7 @@ export interface CfAppConfig {
   /** The other cards whose Worker script is `script` (`sqlWorkerScriptOwners`). Missing: no card claims another's. */
   readonly scriptOwners?: (script: string) => readonly CardId[];
   /** Optional Access team domain + card audience reader for `KITSHN_ACCESS_*` bindings. */
-  readonly accessOf?: (cardId: CardId) => {
-    readonly teamDomain: string;
-    readonly audiences: readonly string[];
-  };
+  readonly accessOf?: (cardId: CardId) => AppAccess | Promise<AppAccess>;
   /**
    * Called before deploy to reject reserved, out-of-zone, or already-claimed hostnames, and a new hostname in a zone
    * whose zone card the claimant holds no `use` on.
@@ -485,7 +483,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
               {
                 kv: kvMap,
                 secrets: parsedSecrets.secrets,
-                access: config.accessOf?.(input.cardId) ?? { teamDomain: "", audiences: [] },
+                access: (await config.accessOf?.(input.cardId)) ?? { teamDomain: "", audiences: [] },
                 assets: input.assets === undefined ? null : { jwt: input.assets.jwt, headers, redirects },
               },
             );

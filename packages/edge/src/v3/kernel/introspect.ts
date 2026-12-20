@@ -32,6 +32,7 @@ import {
   capabilityRecord,
   isMachineCard,
   machinePlace,
+  workloadIngress,
 } from "@kitshn/core";
 import { ROW_RULES } from "@kitshn/core/active-site";
 import { Schema, Struct } from "effect";
@@ -267,6 +268,9 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
     look: cardLook(card),
     roomId: card.roomId,
     placeId: card.placeId,
+    ...(card.capabilities.workload && machinePlace(card)
+      ? { ingress: workloadIngress(scope.graph, card) }
+      : {}),
     publicView: everyoneViews(audience),
     capabilities: capabilityRecord(
       scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now),
@@ -743,14 +747,22 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
       ops: {
         readiness: readiness(source),
         file_destination: callOp({
-          description: "Check whether an existing file supports verified replacement at its current address.",
+          description:
+            "Check whether a file supports verified upload: replacement of an imported file, or the first version of an ordinary file.",
           level: "view",
           read: "caller",
           passive: true,
           requires: () => [],
           input: Schema.Struct({ cardId: CardIdSchema, _passive: Schema.Literal(true) }),
           output: Schema.Union([
-            Schema.Struct({ kind: Schema.Literal("ordinary"), cardId: CardIdSchema }),
+            // Without revision and binding, an ordinary file accepts only direct uploads.
+            Schema.Struct({
+              kind: Schema.Literal("ordinary"),
+              cardId: CardIdSchema,
+              revision: Schema.optionalKey(Schema.Number),
+              binding: Schema.optionalKey(Schema.String),
+              address: Schema.optionalKey(Schema.String),
+            }),
             Schema.Struct({
               kind: Schema.Literal("unsupported"),
               cardId: CardIdSchema,

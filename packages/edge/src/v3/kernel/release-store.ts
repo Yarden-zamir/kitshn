@@ -2,7 +2,7 @@ import {
   PLACE_EDGE_ID,
   canonicalJson,
   compileAccess,
-  placeIngress,
+  workloadIngress,
   type CardId,
   type Graph,
   type SiteReleaseState,
@@ -16,7 +16,7 @@ export function routeEvidence(graph: Graph, id: CardId, now: number) {
   const place = card.placeId && graph.cards.get(card.placeId);
   return canonicalJson({
     placeId: card.placeId,
-    ingress: place ? placeIngress(place) : null,
+    ingress: place ? workloadIngress(graph, card) : null,
     workload: card.capabilities.workload?.version,
     data: card.capabilities.data?.version,
     access: compileAccess(graph, id, now),

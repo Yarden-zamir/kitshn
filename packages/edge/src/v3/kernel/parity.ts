@@ -50,6 +50,7 @@ export interface MachineStatus {
 }
 
 export interface ParityContext {
+  readonly checkSiteFiles?: import("./workload-placement.ts").CheckSiteFiles;
   readonly signedOut: () => void;
   readonly sql: SqlStorage;
   readonly graph: Graph;

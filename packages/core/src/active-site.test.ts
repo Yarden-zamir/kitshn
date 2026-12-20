@@ -341,6 +341,15 @@ describe("collection, query and upload configs", () => {
     expect(hasActiveFeatures({ uploads: { enabled: false }, collections: {} })).toBe(false);
   });
 
+  it("limits compound indexes across collections and requires distinct bounded filter fields", () => {
+    const index = { where: ["status", "priority"], sort: "createdAt" };
+    const notes = { compoundIndexes: [index] };
+    expect(decode({ collections: { notes } })).toBe("Some");
+    for (const where of [[], ["a.b"], ["a", "a"], ["a", "b", "c", "d"]])
+      expect(decode({ collections: { notes: { compoundIndexes: [{ ...index, where }] } } })).toBe("None");
+    expect(decode({ collections: { notes, other: { compoundIndexes: Array(4).fill(index) } } })).toBe("None");
+  });
+
   it("refuses bad names, unsafe SQL, undeclared or reserved parameters, author creates and caps", () => {
     expect(decode({ collections: { notes: { indexes: ["itemId"], rules: { read: "author" } } } })).toBe(
       "Some",

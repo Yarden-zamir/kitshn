@@ -19,7 +19,8 @@ import {
   evaluateRule,
   jobSpecHash,
   machinePlace,
-  placeIngress,
+  ownWorkloadIngress,
+  workloadIngress,
   previewLink,
   previewOf,
   roomTarget,
@@ -43,7 +44,7 @@ import {
   machineDataProblem,
   type ActiveConfig,
 } from "@kitshn/core/active-site";
-import { siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
+import { EDGE_SITE_RULES_MAX_BYTES, siteFallback, hasSiteRewrite } from "@kitshn/core/paths";
 import { Schema } from "effect";
 import { inspectReleases } from "./release-inspect.ts";
 import { fileProblem, releasePrincipal, dropMatches, findDrop, type Draft } from "./site-drop.ts";
@@ -66,7 +67,7 @@ import type { DeployPluginConfig } from "./deploy.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
 import { commit, gateDeployEnsure, PAUSED_MESSAGE, pauseModeOf, spendApproval } from "./op.ts";
-import { deriveAppCardId, matchingPlaces } from "./placement.ts";
+import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
   siteIngress,
   routeEvidence,
@@ -78,7 +79,7 @@ import {
 
 const File = SiteArtifactFileSchema;
 const Manifest = Schema.Struct({
-  key: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/)),
+  key: DeployAppKey,
   move: Schema.Boolean,
   commit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{7,40}$/))),
   files: Schema.Array(File).check(Schema.isMinLength(1)),
@@ -158,11 +159,33 @@ function validateFiles(files: Manifest["files"]) {
   if (problem) throw new PluginError("invalid", problem);
 }
 
+/**
+ * Why `card` cannot take this Site release, with the next step that fits its driver. kitshn converts no card by
+ * itself: a card with no workload, such as an imported one, stays as it is until someone with control changes it.
+ */
+function notReleasable(card: Card, from: ReturnType<typeof workloadDriver>, caller: PluginCaller) {
+  const siteCard = "Set card in kitshn.recipe.ts to a Site card that you control.";
+  if (from === null)
+    return (
+      `${card.id} has no Site workload, so it cannot take a Site release, and kitshn does not convert it. ` +
+      `${siteCard} To keep this card and its address instead, first give it a Site workload with ` +
+      `card.set_capability (capability workload, driver "site", hostname its address), then deploy again.`
+    );
+  if (from === "site") return `${card.id} serves one shared file, not a Site release. ${siteCard}`;
+  if (from === "compose" || from === "cf-worker")
+    return caller.preview
+      ? `A pull request run never moves ${card.id} from ${from} to a Site. The merge run does.`
+      : `${card.id} runs ${from}, and an app with card never moves. To move it to a Site, remove card from ` +
+          `the app and deploy from a GitHub Actions run of the repo that deployed it. A local deploy cannot ` +
+          `move it. To keep ${from}, deploy the app with its ${from === "compose" ? "compose()" : "cfApp()"} recipe.`;
+  return `${card.id} runs ${from}, and kitshn moves only Compose and Worker apps to a Site. ${siteCard}`;
+}
+
 function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
   const from = workloadDriver(card);
   if (from === "site" && !siteFile(card)) return card.placeId ?? PLACE_EDGE_ID;
   if (!manifest.move || (from !== "compose" && from !== "cf-worker") || caller.preview)
-    throw new PluginError("invalid", "Name a Site card or remove card from the recipe to move an app.");
+    throw new PluginError("invalid", notReleasable(card, from, caller));
   const repo = callerRepo(graph, caller.memberId);
   const repoId = capabilityConfig(card, "workload")?.["repoId"];
   if (
@@ -274,15 +297,21 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         "Finish the current Site move with release.activate before another release.",
       );
   }
-  function tunnelOf(graph: Graph, placeId: CardId) {
+  /** The tunnel that serves the card on `placeId`; null on the edge and for a `lan` card (`workloadIngress`). */
+  function tunnelOf(graph: Graph, placeId: CardId, card: Card) {
     if (placeId === PLACE_EDGE_ID) return null;
     const place = graph.cards.get(placeId);
     if (!place?.capabilities.place) changed();
-    return placeIngress(place) === "lan" ? null : config.tunnelOf(placeId);
+    return workloadIngress(graph, { ...card, placeId }) === "lan" ? null : config.tunnelOf(placeId);
+  }
+  // A driver move can change both the place and the rules for external DNS.
+  function validateDestination(graph: Graph, card: Card, placeId: CardId, hostnames: readonly string[]) {
+    const lan = placeId !== PLACE_EDGE_ID && workloadIngress(graph, { ...card, placeId }) === "lan";
+    config.validateHostnames?.(card.id, hostnames, undefined, lan);
   }
   const grants = siteGrants({
     cards: sqlCards(sql),
-    memberExists: (id) => store.getMember(sql, id) !== null,
+    graph: () => loadGraph(sql),
   });
   async function machineSite(placeId: CardId, cardId: CardId, caller: PluginCaller) {
     const site = (await bridge?.machineCall(placeId, cardId, "site.releases", caller.memberId, {})) as
@@ -320,7 +349,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const machine = machinePlace(card);
     return canonicalJson({
       place: card.placeId,
-      ingress: machine ? placeIngress(graph.cards.get(machine)!) : null,
+      ingress: machine ? workloadIngress(graph, card) : null,
       room: card.roomId,
       workload: card.capabilities.workload,
       data: card.capabilities.data,
@@ -343,7 +372,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         plan.principal !== releasePrincipal(graph, caller.memberId, row.manifest)) ||
       caller.preview !== plan.preview ||
       (caller.oidcRepoId ?? null) !== plan.repoId ||
-      tunnelOf(graph, plan.placeId) !== plan.tunnelId ||
+      tunnelOf(graph, plan.placeId, card) !== plan.tunnelId ||
       (plan.runsOn !== undefined &&
         !matchingPlaces(graph, plan.runsOn, config.machineStatus).some(
           (place) => place.id === plan.placeId,
@@ -446,7 +475,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         .toArray()[0];
     if (prior) {
       if (prior.manifest !== digest)
-        throw new PluginError("invalid", "This request id already names another release.");
+        throw new PluginError(
+          "invalid",
+          "This request ID already names a release with a different manifest. To resume it, use the original build and settings. For changed files or settings, start a new workflow run or use a new request ID. A GitHub rerun reuses the run ID.",
+        );
       if (!prior.current && prior.state !== "staging" && prior.state !== "activating") changed();
       verify(caller, prior);
       return outcome(prior);
@@ -485,6 +517,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     requireNoRetirement(cardId);
     const placeId = target(config, graph, card, caller, manifest);
+    if (placeId === PLACE_EDGE_ID && ownWorkloadIngress(card) === "lan")
+      throw new PluginError("refused", "A LAN workload runs only on a machine. Add runsOn to its recipe.");
     const body = capabilityConfig(card, "workload");
     const hostnames = [
       ...new Set(
@@ -495,7 +529,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const moving = workloadDriver(card) !== "site";
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
-    config.validateHostnames?.(cardId, hostnames);
+    validateDestination(graph, card, placeId, hostnames);
     const requirements: Requirement[] = [
       need,
       ...(config.zoneRequirements?.({ cardId, hostnames }, OP) ?? []),
@@ -509,7 +543,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           op: n.op ?? "site.configure",
         })),
       );
-      grants(cardId, manifest.active, caller.memberId);
+      grants(cardId, manifest.active, caller.memberId, graph);
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
@@ -548,7 +582,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       previousMachineSite:
         placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null),
       before: beforeDigest,
-      tunnelId: tunnelOf(graph, placeId),
+      tunnelId: tunnelOf(graph, placeId, card),
       ...(retire && manifest.runsOn !== undefined ? { runsOn: manifest.runsOn } : {}),
       hostnames,
       placeId,
@@ -636,6 +670,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     }
     const requestId = id ?? "local-" + (await jobSpecHash({ digest, plan }));
     const fresh = getCard(caller, cardId);
+    if (manifest.active?.hooks) grants(cardId, manifest.active, caller.memberId, fresh.graph);
     if (snapshot(fresh.graph, fresh.card) !== before) changed();
     requireNoRetirement(cardId);
     const revision =
@@ -691,8 +726,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const rules: Record<string, string> = {};
     for (const name of ["_headers", "_redirects"]) {
       if (!manifest.files.some((file) => file.path === name)) continue;
-      const file = await bucket.get(prefix + name, { range: { length: 16385 } });
-      if (!file || file.size > 16384) throw new PluginError("invalid", name + " must be at most 16 KiB.");
+      const file = await bucket.get(prefix + name, { range: { length: EDGE_SITE_RULES_MAX_BYTES + 1 } });
+      if (!file || file.size > EDGE_SITE_RULES_MAX_BYTES)
+        throw new PluginError("invalid", name + " must be at most 16 KiB.");
       rules[name] = await file.text();
       if (name === "_redirects" && hasSiteRewrite(rules[name]))
         throw new PluginError(
@@ -719,8 +755,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         target(config, fresh.graph, fresh.card, caller, manifest) !== placeId
       )
         changed();
-      config.validateHostnames?.(card.id, hostnames);
-      return fresh.card;
+      validateDestination(fresh.graph, fresh.card, placeId, hostnames);
+      return {
+        card: fresh.card,
+        active: manifest.active && grants(card.id, manifest.active, caller.memberId, fresh.graph),
+      };
     };
     let socket: string | null = null;
     const rules = placeId === PLACE_EDGE_ID ? await ready(row, manifest) : {};
@@ -783,11 +822,12 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     } else await prepareShapes();
     storage.transactionSync(() => {
       if (Date.now() >= deadline) changed();
-      const fresh = check();
+      const { card: fresh, active } = check();
       const old = capabilityConfig(fresh, "workload") ?? {};
-      const active = manifest.active && grants(card.id, manifest.active, caller.memberId);
       const next: Record<string, JsonObject[string]> = {
         ...(plan.retire ? {} : old),
+        // A move keeps the LAN ingress of the card: it never opens the Site through Cloudflare.
+        ...(old["ingress"] === "lan" ? { ingress: "lan" } : {}),
         driver: "site",
         status: "online",
         appKey: old["appKey"] ?? manifest.key,
@@ -885,7 +925,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const live = rowOf(input);
       const { graph } = verify(caller, live);
       if (!live.current || !routed(live) || live.state === "confirmed") changed();
-      config.validateHostnames?.(card.id, plan.hostnames);
+      validateDestination(graph, card, plan.placeId, plan.hostnames);
       if (plan.retire?.kind === "cf-worker") {
         if (config.account()?.accountId !== plan.retire.accountId) changed();
         validateWorkerScript(card.id, plan.retire.script, sqlWorkerScriptOwners(sql));
@@ -1038,7 +1078,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         } else if (!row.current) return { state: "changed" };
         if (inFlight.has(input.cardId)) return { state: "busy" };
         if (row.state !== "confirmed") {
-          config.validateHostnames?.(card.id, plan.hostnames);
+          validateDestination(graph, card, plan.placeId, plan.hostnames);
           if (plan.placeId !== PLACE_EDGE_ID && (!bridge || !config.machineStatus(plan.placeId).online))
             return { state: "disconnected", phase: row.state, routedAt: row.routed_at };
           if (
@@ -1174,7 +1214,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           const fresh = verify(caller, current);
           if (snapshot(fresh.graph, fresh.card) !== snapshotBefore) changed();
           requireNoRetirement(card.id);
-          config.validateHostnames?.(card.id, hostnames);
+          validateDestination(fresh.graph, fresh.card, placeId, hostnames);
           const { spa, autoindex, headers, commit } = input.manifest;
           const op = "site.deploy_bundle";
           const grant = await bridge.sessionOp(

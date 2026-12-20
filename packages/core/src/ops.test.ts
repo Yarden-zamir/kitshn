@@ -44,6 +44,12 @@ const samples = {
     promoteWireIds: [],
   },
   "card.move": { cardId: "c1", toRoomId: "r1" },
+  "routes.configure": {
+    cardId: "c1",
+    gatewayId: "m1",
+    routes: [{ kind: "tcp", port: 443 }],
+    serveOffline: true,
+  },
   "card.set_place": { cardId: "c1", placeId: "place-edge" },
   "card.create": { name: "Keys", roomId: "r1", placeId: null, capabilities: { values_meta: {} } },
   "card.stage_icon": { cardId: "c1", contentType: "image/png", base64: "aWNvbg==" },

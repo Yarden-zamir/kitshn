@@ -691,12 +691,13 @@ describe("the push of a new issue (K-1907)", () => {
     ]);
   });
 
-  it("widens an existing v19 card_capabilities CHECK constraint idempotently without bumping V3_SCHEMA_VERSION", async () => {
+  it("widens the v19 card_capabilities constraint without requiring workload LAN support", async () => {
     const stub = v3Env.KITSHN.get(v3Env.KITSHN.idFromName("accounts-schema-widening"));
     await runInDurableObject(stub, (instance) => {
       const storage = (instance as unknown as { ctx: DurableObjectState }).ctx.storage;
       const sql = storage.sql;
-      expect(V3_SCHEMA_VERSION).toBe(19);
+      expect(V3_SCHEMA_VERSION).toBe(20);
+      expect(migrateV3(storage)).toBe(19);
       // Simulate a pre-4.6 v19 database whose card_capabilities CHECK did not yet list 'accounts'.
       sql.exec("DROP TABLE card_capabilities");
       sql.exec(`
@@ -731,7 +732,7 @@ describe("the push of a new issue (K-1907)", () => {
         )
         .toArray();
       expect(rows.map((r) => r.capability)).toEqual(["accounts", "place"]);
-      // R2-13: rebuild must restore index and all card_capabilities triggers (3 place-edge + 3 graph guards).
+      // R2-13: rebuild must restore index and all card_capabilities triggers (3 place-edge + 3 graph guards + 3 route invalidations + 6 LAN guards).
       const index = sql
         .exec<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'card_capabilities_capability'",
@@ -743,7 +744,23 @@ describe("the push of a new issue (K-1907)", () => {
           "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'card_capabilities' ORDER BY name",
         )
         .toArray();
-      expect(triggers).toHaveLength(6);
+      expect(triggers.map((row) => row.name)).toEqual([
+        "card_capabilities_place_edge_delete",
+        "card_capabilities_place_edge_kind",
+        "card_capabilities_place_edge_kind_insert",
+        "graph_card_capabilities_DELETE",
+        "graph_card_capabilities_INSERT",
+        "graph_card_capabilities_UPDATE",
+        "routes_DELETE",
+        "routes_place_config",
+        "routes_workload_config",
+        "workload_lan_kept",
+        "workload_lan_not_edge_INSERT",
+        "workload_lan_not_edge_UPDATE",
+        "workload_lan_remove",
+        "workload_lan_version_INSERT",
+        "workload_lan_version_UPDATE",
+      ]);
     });
   });
 });

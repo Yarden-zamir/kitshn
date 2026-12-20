@@ -375,7 +375,7 @@ export type AdapterOperations = {
   readonly "deploy.ensure_card": {
     readonly input: {
       readonly key: string;
-      readonly driver: "compose" | "cf-worker" | "site";
+      readonly driver: "compose" | "cf-worker" | "site" | "service";
       readonly hostnames: globalThis.ReadonlyArray<string>;
       readonly cardId?: string | null;
       readonly runsOn?:
@@ -404,10 +404,13 @@ export type AdapterOperations = {
       readonly hostAccess?: globalThis.ReadonlyArray<string>;
       readonly proxies?: globalThis.ReadonlyArray<string>;
       readonly releaseDigest?: string;
+      readonly ingress?: "lan";
+      readonly existingPlace?: string;
     };
     readonly output: {
       readonly cardId: string;
       readonly created: boolean;
+      readonly ingress?: "lan";
       readonly placeId: string | null;
       readonly roomId: string | null;
       readonly skipped: globalThis.ReadonlyArray<string>;
@@ -591,6 +594,7 @@ export type AdapterOperations = {
             readonly look: string;
             readonly roomId: string;
             readonly placeId: string | null;
+            readonly ingress?: "lan" | "tunnel";
             readonly publicView: boolean;
             readonly capabilities: {
               readonly [x: string]: {
@@ -1185,6 +1189,10 @@ export type AdapterOperations = {
                 readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
+              readonly compoundIndexes?: globalThis.ReadonlyArray<{
+                readonly where: globalThis.ReadonlyArray<string>;
+                readonly sort: "createdAt" | "updatedAt";
+              }>;
               readonly indexes?: globalThis.ReadonlyArray<string>;
               readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly maxCreateBodyBytes?: number;
@@ -1313,6 +1321,10 @@ export type AdapterOperations = {
                 readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
+              readonly compoundIndexes?: globalThis.ReadonlyArray<{
+                readonly where: globalThis.ReadonlyArray<string>;
+                readonly sort: "createdAt" | "updatedAt";
+              }>;
               readonly indexes?: globalThis.ReadonlyArray<string>;
               readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly maxCreateBodyBytes?: number;
@@ -1441,6 +1453,10 @@ export type AdapterOperations = {
                 readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
+              readonly compoundIndexes?: globalThis.ReadonlyArray<{
+                readonly where: globalThis.ReadonlyArray<string>;
+                readonly sort: "createdAt" | "updatedAt";
+              }>;
               readonly indexes?: globalThis.ReadonlyArray<string>;
               readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
               readonly maxCreateBodyBytes?: number;
@@ -1585,14 +1601,14 @@ export type AdapterOperations = {
     readonly input: {
       readonly cardId: string;
       readonly command: globalThis.ReadonlyArray<string>;
-      readonly cwd?: string;
-      readonly env?: { readonly [x: string]: string };
-      readonly secretKeys?: globalThis.ReadonlyArray<string>;
       readonly restart?: "always" | "on-failure" | "never";
       readonly port?: number;
       readonly hostnames?: globalThis.ReadonlyArray<string>;
       readonly recipeKey?: string;
       readonly environment?: string;
+      readonly cwd?: string;
+      readonly env?: { readonly [x: string]: string };
+      readonly secretKeys?: globalThis.ReadonlyArray<string>;
     };
     readonly output: {
       readonly status: {
@@ -1607,6 +1623,27 @@ export type AdapterOperations = {
   readonly "service.logs": {
     readonly input: { readonly cardId: string; readonly lines?: number };
     readonly output: { readonly lines: globalThis.ReadonlyArray<string> };
+  };
+  readonly "service.publish": {
+    readonly input: {
+      readonly cardId: string;
+      readonly command: globalThis.ReadonlyArray<string>;
+      readonly restart?: "always" | "on-failure" | "never";
+      readonly port?: number;
+      readonly hostnames?: globalThis.ReadonlyArray<string>;
+      readonly recipeKey?: string;
+      readonly environment?: string;
+      readonly key: string;
+    };
+    readonly output: {
+      readonly kind: "session";
+      readonly jobId: string;
+      readonly placeId: string;
+      readonly pass: string;
+      readonly expiresAt: number;
+      readonly direct: string;
+      readonly relay: string;
+    };
   };
   readonly "service.remove": { readonly input: { readonly cardId: string }; readonly output: {} };
   readonly "service.start": {
@@ -1704,6 +1741,10 @@ export type AdapterOperations = {
               readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
               readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
             };
+            readonly compoundIndexes?: globalThis.ReadonlyArray<{
+              readonly where: globalThis.ReadonlyArray<string>;
+              readonly sort: "createdAt" | "updatedAt";
+            }>;
             readonly indexes?: globalThis.ReadonlyArray<string>;
             readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
             readonly maxCreateBodyBytes?: number;
@@ -1767,14 +1808,14 @@ export type AdapterOperations = {
     readonly input: {
       readonly cardId: string;
       readonly hook?: string;
-      readonly status?: "queued" | "retrying" | "delivered" | "failed";
+      readonly status?: "queued" | "retrying" | "delivered" | "completed" | "failed";
       readonly limit?: number;
     };
     readonly output: {
       readonly deliveries: globalThis.ReadonlyArray<{
         readonly id: string;
         readonly hook: string;
-        readonly status: "queued" | "retrying" | "delivered" | "failed";
+        readonly status: "queued" | "retrying" | "delivered" | "completed" | "failed";
         readonly attempts: number;
         readonly maxAttempts: number;
         readonly nextRetryAt: number | null;
@@ -1899,7 +1940,7 @@ export type AdapterOperations = {
     readonly output: {
       readonly id: string;
       readonly hook: string;
-      readonly status: "queued" | "retrying" | "delivered" | "failed";
+      readonly status: "queued" | "retrying" | "delivered" | "completed" | "failed";
       readonly attempts: number;
       readonly maxAttempts: number;
       readonly nextRetryAt: number | null;
@@ -2736,7 +2777,13 @@ export type AdapterOperations = {
   readonly "state.file_destination": {
     readonly input: { readonly cardId: string; readonly _passive: true };
     readonly output:
-      | { readonly kind: "ordinary"; readonly cardId: string }
+      | {
+          readonly kind: "ordinary";
+          readonly cardId: string;
+          readonly revision?: number;
+          readonly binding?: string;
+          readonly address?: string;
+        }
       | { readonly kind: "unsupported"; readonly cardId: string; readonly reason: string }
       | {
           readonly kind: "imported";
@@ -2779,6 +2826,7 @@ export type AdapterOperations = {
         readonly look: string;
         readonly roomId: string;
         readonly placeId: string | null;
+        readonly ingress?: "lan" | "tunnel";
         readonly publicView: boolean;
         readonly capabilities: {
           readonly [x: string]: {

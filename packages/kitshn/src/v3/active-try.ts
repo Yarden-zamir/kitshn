@@ -17,10 +17,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { CliError } from "../cli-error.ts";
 import {
   ACTIVE_PREFIX,
+  releaseHeaders,
   hasActiveFeatures,
+  siteIndexes,
   secretsEqual,
   uploadsPrefix,
   type ActiveConfig,
+  type HookDispatch,
   type ActiveSiteBackend,
   type LiveViewer,
 } from "@kitshn/core/active-site";
@@ -36,7 +39,9 @@ import {
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" } as const;
 
 export interface ActiveTryOptions {
+  readonly proxyUpgrades?: boolean;
   readonly fallback?: Uint8Array;
+  readonly localHooks?: ReadonlyMap<string, HookDispatch>;
   readonly config: ActiveConfig;
   readonly cardId: string;
   readonly dataDir: string;
@@ -120,7 +125,7 @@ function localBucket(folder: string, cardId: string): UploadBucket {
 }
 
 const unavailable =
-  "kitshn try has no Access, hook delivery, op buttons, Asks or Web Push. Test these on place-edge.";
+  "kitshn try supports only local sibling sync hooks. Test Access, other hooks, op buttons, Asks and Web Push on place-edge.";
 
 export class ActiveTrySite extends DiskSiteBackend {
   readonly data: SiteData;
@@ -149,11 +154,13 @@ export class ActiveTrySite extends DiskSiteBackend {
       },
       () => [...this.sockets],
     );
+    if (!this.data.syncIndexes(siteIndexes(options.config))) options.log("Site compound indexes unavailable");
     this.runtime = {
       login: { unavailable },
       backend: () => this,
       bucket: localBucket(resolve(options.dataDir, "uploads"), options.cardId),
       unavailable,
+      ...(options.localHooks ? { localHooks: options.localHooks } : {}),
       inboundSecretMatches: async (name, token) => {
         const auth = options.config.inbound?.[name]?.auth;
         if (auth === undefined || auth === "wire") return false;
@@ -298,10 +305,26 @@ async function send(res: ServerResponse, response: Response) {
 }
 
 /** Passes a request to wrangler. While wrangler starts, the connection closes, so the route check of try waits. */
-function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL, fallback?: Uint8Array) {
+function proxy(
+  req: IncomingMessage,
+  res: ServerResponse,
+  upstream: URL,
+  fallback?: Uint8Array,
+  release?: string,
+) {
   const out = httpRequest(
     { host: upstream.hostname, port: upstream.port, method: req.method, path: req.url, headers: req.headers },
     (answer) => {
+      if (release) {
+        const headers = new Headers();
+        // The preview owns its release, even when the upstream also serves a Site.
+        delete answer.headers["x-kitshn-release"];
+        releaseHeaders(headers, release);
+        const timing = answer.headers["server-timing"];
+        if (timing) headers.append("server-timing", String(timing));
+        delete answer.headers["server-timing"];
+        headers.forEach((value, key) => res.setHeader(key, value));
+      }
       if (
         fallback &&
         answer.statusCode === 404 &&
@@ -332,6 +355,37 @@ function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL, fallbac
     if (!req.complete) out.destroy();
   });
   req.pipe(out);
+}
+
+/** Preserve Vite's token, subprotocol and any bytes already read on either side of the upgrade. */
+function proxyUpgrade(req: IncomingMessage, socket: Socket, head: Buffer, upstream: URL) {
+  const out = httpRequest({
+    host: upstream.hostname,
+    port: upstream.port,
+    method: req.method,
+    path: req.url,
+    headers: req.headers,
+  });
+  socket.once("close", () => out.destroy());
+  out.on("error", () => socket.destroy());
+  out.on("response", (answer) => {
+    answer.resume();
+    socket.end(`HTTP/1.1 ${answer.statusCode ?? 502} Upgrade refused\r\nConnection: close\r\n\r\n`);
+  });
+  out.on("upgrade", (answer, peer, first) => {
+    if (socket.destroyed) return peer.destroy();
+    peer.on("error", () => socket.destroy());
+    peer.on("close", () => socket.destroy());
+    socket.on("close", () => peer.destroy());
+    socket.write("HTTP/1.1 101 Switching Protocols\r\n");
+    for (let i = 0; i < answer.rawHeaders.length; i += 2)
+      socket.write(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}\r\n`);
+    socket.write("\r\n");
+    if (first.length) socket.write(first);
+    if (head.length) peer.write(head);
+    peer.pipe(socket).pipe(peer);
+  });
+  out.end();
 }
 
 /** Static Sites need only the HTTP front end, without an identity or a local database. */
@@ -371,10 +425,12 @@ export async function startActiveTry(
   mkdirSync(options.dataDir, { recursive: true });
   const db = new sqlite.DatabaseSync(join(options.dataDir, "site.sqlite"));
   const site = new ActiveTrySite(options, db, visit);
+  const release = crypto.randomUUID();
   const upstream = new URL(options.upstream);
   const server: Server = createServer((req, res) => {
     const origin = `http://${req.headers.host ?? "127.0.0.1"}`;
-    if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX)) return proxy(req, res, upstream, options.fallback);
+    if (!(req.url ?? "/").startsWith(ACTIVE_PREFIX))
+      return proxy(req, res, upstream, options.fallback, release);
     site
       .route(webRequest(req, origin))
       .then((response) => send(res, response))
@@ -391,6 +447,11 @@ export async function startActiveTry(
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     const refuse = (status: number, text: string) =>
       socket.end(`HTTP/1.1 ${status} ${text}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    if (options.proxyUpgrades && !url.pathname.startsWith(ACTIVE_PREFIX)) {
+      upgraded.add(socket);
+      socket.on("close", () => upgraded.delete(socket));
+      return proxyUpgrade(req, socket, head, upstream);
+    }
     if (url.pathname !== `${ACTIVE_PREFIX}live`) return refuse(404, "Not Found");
     const key = req.headers["sec-websocket-key"];
     if (typeof key !== "string" || req.headers.upgrade?.toLowerCase() !== "websocket")

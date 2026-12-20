@@ -1,3 +1,11 @@
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import { gatewayRoutes, readRoutes } from "../src/v3/kernel/gateway-routes.ts";
+import {
+  placements,
+  recordDeployment,
+  teardownProblem,
+  recoverServiceCalls,
+} from "../src/v3/kernel/workload-placement.ts";
 import { actionsPlugin } from "../src/v3/plugins/actions.ts";
 import { editRegistry, structuredEdit } from "./structured-edit.ts";
 import { mcpTools } from "../src/v3/kernel/mcp.ts";
@@ -9,7 +17,7 @@ import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { isMachineCard, type JsonObject } from "@kitshn/core";
+import { isMachineCard, workloadIngress, type JsonObject } from "@kitshn/core";
 import {
   HISTORY_CATEGORIES,
   HISTORY_STATUSES,
@@ -96,11 +104,13 @@ import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
 import { reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
+import { lanCardsOf } from "../src/v3/reconcile/plan.ts";
+import { observeSiteRoutes, pendingSiteRoutes, routeEvidence } from "../src/v3/kernel/release-store.ts";
 import { filesPlugin } from "../src/v3/plugins/files.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
-import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
+import { claimedHostnames, daemonTunnels } from "../src/v3/kernel/hosts.ts";
 import { seesCard } from "../src/v3/kernel/stats.ts";
 import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
 import { sqlCfObjectStore } from "../src/v3/reconcile/client.ts";
@@ -1927,6 +1937,478 @@ describe("workloads by place", () => {
 });
 
 describe("card.set_place", () => {
+  it("ignores abandoned staging during first placement and recovery but fences activation and Active Site writes", async () => {
+    const object = await seed();
+    const move = (cardId: string, placeId: string) =>
+      op(object, "ana", "card.set_place", { cardId, placeId });
+    await inDb(object, (sql) => {
+      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      for (const id of ["docs", "live"]) {
+        putCard(
+          sql,
+          legacyCard({
+            id,
+            kind: "site",
+            placeId: null,
+            roomId: "team",
+            body: id === "live" ? { active: {} } : {},
+          }),
+        );
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES (?,?, 'ana',?,'{}','staging',0,'{}')",
+          id,
+          id,
+          id,
+        );
+      }
+    });
+    expect((await move("docs", "box")).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      for (const id of ["docs", "live"])
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES (?,?, 'ana',?,'{}','confirmed',1,?)",
+          id + "-old",
+          id,
+          id + "-old",
+          JSON.stringify({ placeId: id === "live" ? "box" : "place-edge" }),
+        );
+      sql.exec("UPDATE site_releases SET state='activating' WHERE revision='docs'");
+    });
+    expect((await move("docs", "place-edge")).body.error?.message).toContain("Wait");
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE site_releases SET state='staging' WHERE revision='docs'");
+    });
+    expect((await move("docs", "place-edge")).body.ok).toBe(true);
+    expect((await move("live", "box")).body.error?.message).toContain("site.export");
+  });
+
+  it("checks the legacy edge prefix for placement and Undo, even without an index file", async () => {
+    const object = await seed();
+    const cardId = "docs";
+    await inDb(object, (sql) => {
+      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, legacyCard({ id: cardId, kind: "site", placeId: "box", roomId: "team", body: {} }));
+    });
+    const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
+    const initial = await move("place-edge");
+    const path = "assets/style.css";
+    const response = await request(object, "ana", "/op/files.publish", {
+      method: "POST",
+      body: "hello",
+      headers: { [INPUT_HEADER]: JSON.stringify({ cardId, path, contentType: "text/css" }) },
+    });
+    expect(response.status).toBe(200);
+    expect((await move("box")).body.error?.message).toContain("cannot transfer");
+    const detail = await request(object, "ana", "/api/changes/" + initial.body.data?.changeId);
+    expect(await detail.json()).toMatchObject({
+      undoable: false,
+      undoBlockedReason: expect.stringContaining("cannot transfer"),
+    });
+    expect((await op(object, "ana", "change.undo", { changeId: initial.body.data?.changeId })).body.ok).toBe(
+      false,
+    );
+    expect(await inDb(object, (sql) => getCard(sql, cardId)?.placeId)).toBe("place-edge");
+    expect((await op(object, "ana", "files.delete", { cardId, path })).body.ok).toBe(true);
+    expect((await move("box")).body.ok).toBe(true);
+  });
+
+  it.each(["retained", "durable", "unknown"])(
+    "keeps %s deployment evidence after a no-op teardown",
+    async (source) => {
+      const object = await seed();
+      const cardId = "reader";
+      const job: Job = {
+        id: "ship",
+        placeId: "first",
+        cardId,
+        kind: "deploy",
+        caller: "ana",
+        state: "succeeded",
+        progress: null,
+        summary: null,
+        createdAt: Date.now(),
+      };
+      const remove: Job = {
+        ...job,
+        id: "remove",
+        kind: "teardown",
+        placeId: "second",
+        createdAt: job.createdAt + 1,
+      };
+      await runInDurableObject(stub(object), async (instance, state) => {
+        const sql = state.storage.sql;
+        for (const id of ["first", "second", "third"])
+          putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+        putCard(
+          sql,
+          legacyCard({
+            id: cardId,
+            kind: "compose-app",
+            placeId: "second",
+            roomId: "team",
+            body: { deploy: { activeRelease: "v1" } },
+          }),
+        );
+        putPluginKv(sql, "deploy-env-fp", cardId, new TextEncoder().encode("fp").buffer);
+        if (source === "retained") putJob(sql, job);
+        if (source === "durable") recordDeployment(sql, job);
+        expect(teardownProblem(sql, cardId, "second") === null).toBe(source === "unknown");
+        expect(teardownProblem(sql, cardId, "second", remove.id, "v1") === null).toBe(source === "unknown");
+        expect(teardownProblem(sql, cardId, "second", remove.id, "v2")).not.toBeNull();
+        if (source === "unknown")
+          expect(teardownProblem(sql, cardId, "second", remove.id)).toContain("deployment record remains");
+        putJob(sql, remove);
+        await instance.finishJob(remove);
+        expect(getCard(sql, cardId)?.capabilities.workload?.config["deploy"]).toEqual({
+          activeRelease: "v1",
+        });
+        expect(getPluginKv(sql, "deploy-env-fp", cardId)).not.toBeNull();
+      });
+      const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
+      expect((await move("third")).body.ok).toBe(false);
+      expect((await move("first")).body.ok).toBe(source !== "unknown");
+      if (source === "unknown") {
+        await runInDurableObject(stub(object), async (instance, state) => {
+          await instance.finishJob({ ...remove, progress: { removedRelease: "v1" } });
+          expect(getPluginKv(state.storage.sql, "deploy-env-fp", cardId)).toBeNull();
+        });
+        expect((await move("third")).body.ok).toBe(true);
+      }
+    },
+  );
+  it("protects a mutable edge preview when its parent changes place", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, legacyCard({ id: "docs", kind: "site", placeId: null, roomId: "team", body: {} }));
+    });
+    const preview = () =>
+      op(object, { ...people.ci, preview: true, oidcPr: 42 }, "deploy.preview_ensure", {
+        cardId: "docs",
+        pr: 42,
+        hostname: "docs-pr-42.example.com",
+      });
+    expect((await preview()).body.ok).toBe(true);
+    await runInDurableObject(stub(object), (instance, state) => {
+      instance.bucket.objects.set("files/docs-pr-42/a.txt", { text: "old", contentType: "text/plain" });
+      putCard(state.storage.sql, { ...getCard(state.storage.sql, "docs")!, placeId: "box" });
+    });
+    expect((await preview()).body.error?.message).toContain("cannot transfer");
+    expect(await inDb(object, (sql) => getCard(sql, "docs-pr-42")?.placeId)).toBe("place-edge");
+  });
+
+  it("keeps release evidence after job expiry and refuses a preview refresh on a different machine", async () => {
+    const object = await seed();
+    const input = { cardId: "parent", pr: 42, hostname: "parent-pr-42.example.com" };
+    const preview = () =>
+      op(object, { ...people.ci, preview: true, oidcPr: 42 }, "deploy.preview_ensure", input);
+    const cardId = "parent-pr-42";
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        legacyCard({ id: "parent", kind: "compose-app", placeId: "first", roomId: "team", body: {} }),
+      );
+    });
+    const created = await preview();
+    expect(created.body.ok, JSON.stringify(created.body)).toBe(true);
+    await inDb(object, (sql) => {
+      recordDeployment(sql, {
+        id: "ship",
+        cardId,
+        placeId: "first",
+        caller: "ana",
+        kind: "deploy",
+        state: "succeeded",
+        createdAt: 1,
+        progress: null,
+        summary: null,
+      });
+      putCard(sql, { ...getCard(sql, "parent")!, placeId: "second" });
+    });
+    const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
+    expect(state.placements[cardId]).toEqual({ deployed: true, busy: false, lastDeploy: "first" });
+    expect((await preview()).body.error?.message).toContain("cannot transfer");
+    expect(await inDb(object, (sql) => getCard(sql, cardId)?.placeId)).toBe("first");
+  });
+
+  it("retains matching placement for viewers but hides a different invisible machine", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "owner", body: {} }));
+      for (const id of ["matching", "other"]) {
+        putCard(
+          sql,
+          legacyCard({
+            id,
+            kind: "compose-app",
+            placeId: "first",
+            roomId: "team",
+            body: { deploy: { activeRelease: "v1" } },
+          }),
+        );
+        putPluginKv(
+          sql,
+          "deploy-place",
+          id,
+          new TextEncoder().encode(id === "matching" ? "first" : "second").buffer,
+        );
+      }
+      putWire(sql, wire("web-view", { who: "bob", level: "view" }));
+    });
+    const state = (await (await request(object, "bob", "/api/state")).json()) as V3State;
+    expect(state.admin).toBe(false);
+    expect(state.cards.some((c) => c.id === "first" || c.id === "second")).toBe(false);
+    expect(state.placements["matching"]?.lastDeploy).toBe("first");
+    expect(state.placements["other"]?.lastDeploy).toBeNull();
+  });
+
+  it("protects recorded releases even without a recent Job", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        legacyCard({
+          id: "reader",
+          kind: "compose-app",
+          placeId: "first",
+          roomId: "team",
+          body: { deploy: { activeRelease: "v1" } },
+        }),
+      );
+      putCard(sql, legacyCard({ id: "docs", kind: "site", placeId: null, roomId: "team", body: {} }));
+      sql.exec(
+        "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES ('rev','docs','ana','req','{}','confirmed',1,?)",
+        JSON.stringify({ placeId: "place-edge" }),
+      );
+      sql.exec("INSERT INTO site_heads(card_id,revision) VALUES ('docs','rev')");
+    });
+    for (const cardId of ["reader", "docs", "app"]) {
+      const before = await inDb(object, (sql) => getCard(sql, cardId));
+      expect(
+        (await op(object, "ana", "card.set_place", { cardId, placeId: "second" })).body.error?.message,
+      ).toContain("cannot transfer");
+      expect(await inDb(object, (sql) => getCard(sql, cardId))).toEqual(before);
+    }
+  });
+
+  it("protects deployed Compose through Undo and permits repair and placement after teardown", async () => {
+    const object = await seed();
+    const cardId = "reader";
+    const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
+    const read = () => inDb(object, (sql) => getCard(sql, cardId));
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second", "third"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        legacyCard({ id: cardId, kind: "compose-app", placeId: "first", roomId: "team", body: {} }),
+      );
+    });
+    const initial = await move("second");
+    expect(initial.body.ok).toBe(true);
+    const job: Job = {
+      id: "ship",
+      placeId: "second",
+      cardId,
+      kind: "deploy",
+      caller: "ana",
+      state: "running",
+      progress: null,
+      summary: null,
+      createdAt: Date.now(),
+    };
+    await inDb(object, (sql) => putJob(sql, job));
+    expect((await move("third")).body.error?.message).toContain("Wait");
+    await inDb(object, (sql) => putJob(sql, { ...job, state: "succeeded" }));
+    const before = await read();
+    expect((await move("third")).body.error?.message).toContain("deploy");
+    expect((await op(object, "ana", "change.undo", { changeId: initial.body.data?.changeId })).body.ok).toBe(
+      false,
+    );
+    expect(await read()).toEqual(before);
+    expect((await move("second")).body.ok).toBe(true);
+    await inDb(object, (sql) => putCard(sql, { ...before!, placeId: "first" }));
+    expect((await move("third")).body.ok).toBe(false);
+    expect((await move("second")).body.ok).toBe(true);
+    expect((await read())?.placeId).toBe("second");
+    await inDb(object, (sql) =>
+      putJob(sql, {
+        ...job,
+        id: "remove",
+        kind: "teardown",
+        state: "succeeded",
+        createdAt: job.createdAt + 1,
+      }),
+    );
+    expect((await move("third")).body.ok).toBe(true);
+  });
+
+  it("protects a background service without a tunnel and permits recovery and placement after removal", async () => {
+    const object = await seed();
+    const cardId = "worker-bot";
+    const move = (placeId: string) => op(object, "ana", "card.set_place", { cardId, placeId });
+    const read = () => inDb(object, (sql) => getCard(sql, cardId));
+    const placements = async () =>
+      ((await (await request(object, "ana", "/api/state")).json()) as V3State).placements[cardId];
+    await inDb(object, (sql) => {
+      for (const id of ["first", "second", "third"])
+        putCard(sql, legacyCard({ id, kind: "place", placeId: null, roomId: "team", body: {} }));
+      // No port and no hostnames: the machine reports no tunnel for it.
+      putCard(sql, {
+        ...legacyCard({ id: cardId, kind: "site", placeId: "first", roomId: "team", body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+      });
+    });
+    // Initial placement: nothing was deployed yet.
+    const initial = await move("second");
+    expect(initial.body.ok).toBe(true);
+    const publish: Job = {
+      id: "publish",
+      placeId: "second",
+      cardId,
+      kind: "session",
+      caller: "ana",
+      state: "queued",
+      progress: null,
+      summary: "service.publish",
+      createdAt: Date.now(),
+    };
+    // A queued Session (its Pass is not redeemed yet) and a running apply both hold the place.
+    await inDb(object, (sql) => putJob(sql, publish));
+    expect((await move("third")).body.error?.message).toContain("Wait");
+    // Losing the confirmation reserves the machine without asserting a deployment.
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const lost = { ...publish, state: "lost" as const, endedAt: Date.now() };
+      putJob(state.storage.sql, lost);
+      await instance.finishJob(lost);
+      expect(getPluginKv(state.storage.sql, "service-place", cardId)).toBeNull();
+    });
+    expect(await placements()).toEqual({ deployed: false, busy: false, lastDeploy: null, unconfirmed: true });
+    expect((await move("third")).body.error?.message).toContain("not confirmed");
+    const apply: Job = { ...publish, id: "apply", kind: "deploy", summary: null, state: "running" };
+    await inDb(object, (sql) => putJob(sql, apply));
+    expect((await move("third")).body.error?.message).toContain("Wait");
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const done = { ...apply, state: "succeeded" as const, endedAt: Date.now() };
+      putJob(state.storage.sql, done);
+      await instance.finishJob(done);
+      // The Job table expires, so only the durable record carries the evidence.
+      state.storage.sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
+      // Service drift stays out of the Compose fingerprint.
+      expect(getPluginKv(state.storage.sql, "deploy-env-fp", cardId)).toBeNull();
+    });
+    expect(await placements()).toEqual({ deployed: true, busy: false, lastDeploy: "second" });
+    const before = await read();
+    expect((await move("third")).body.error?.message).toContain("cannot transfer");
+    expect((await op(object, "ana", "change.undo", { changeId: initial.body.data?.changeId })).body.ok).toBe(
+      false,
+    );
+    expect(await read()).toEqual(before);
+
+    // A failed replacement keeps the record of the running service.
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const failed = { ...apply, id: "replace", state: "failed" as const, endedAt: Date.now() };
+      putJob(state.storage.sql, failed);
+      await instance.finishJob(failed);
+    });
+    expect((await placements())?.lastDeploy).toBe("second");
+
+    // A configured place that drifted from the record can be restored, but not moved further.
+    await inDb(object, (sql) => putCard(sql, { ...before!, placeId: "first" }));
+    expect((await move("third")).body.ok).toBe(false);
+    // A removal on another machine proves nothing and keeps the record.
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      expect(teardownProblem(sql, cardId, "first")).toContain("Restore the recorded place");
+      const elsewhere: Job = {
+        ...apply,
+        id: "remove-first",
+        kind: "teardown",
+        placeId: "first",
+        state: "succeeded",
+      };
+      putJob(sql, elsewhere);
+      expect(recordDeployment(sql, elsewhere)).toBe(false);
+      await instance.finishJob(elsewhere);
+      sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
+    });
+    expect((await placements())?.lastDeploy).toBe("second");
+    expect((await move("second")).body.ok).toBe(true);
+    expect((await read())?.placeId).toBe("second");
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      expect(teardownProblem(sql, cardId, "second")).toBeNull();
+      const removed: Job = { ...apply, id: "remove", kind: "teardown", state: "succeeded" };
+      putJob(sql, removed);
+      await instance.finishJob(removed);
+      expect(getPluginKv(sql, "service-place", cardId)).toBeNull();
+    });
+    expect((await move("third")).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      putJob(sql, { ...apply, id: "orphan", placeId: "third", summary: "service.apply" });
+      putJob(sql, { ...publish, id: "still-live", placeId: "third", state: "running" });
+      recoverServiceCalls(sql, Date.now());
+      expect(store.getJob(sql, "orphan")?.state).toBe("lost");
+      expect(store.getJob(sql, "still-live")?.state).toBe("running");
+      sql.exec("DELETE FROM jobs WHERE card_id=?", cardId);
+      expect(teardownProblem(sql, cardId, "second")).toContain("where the service was started");
+    });
+    expect((await move("second")).body.error?.message).toContain("not confirmed");
+    await inDb(object, (sql) => {
+      recordDeployment(sql, {
+        ...apply,
+        id: "cleanup",
+        placeId: "third",
+        kind: "teardown",
+        state: "succeeded",
+      });
+    });
+    expect((await move("second")).body.ok).toBe(true);
+  });
+
+  it("records a verified service publish Session and keeps other drivers' Sessions out", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, {
+        ...legacyCard({ id: "svc", kind: "site", placeId: "box", roomId: "team", body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+      });
+      putCard(sql, legacyCard({ id: "app", kind: "compose-app", placeId: "box", roomId: "team", body: {} }));
+      const base: Job = {
+        id: "svc-publish",
+        placeId: "box",
+        cardId: "svc",
+        kind: "session",
+        caller: "ana",
+        state: "succeeded",
+        progress: null,
+        summary: "service.publish",
+        createdAt: Date.now(),
+      };
+      // Another Session of a service card, such as a shell, is no deployment.
+      const other = { ...base, id: "svc-other", summary: "exec.ssh" };
+      putJob(sql, other);
+      await instance.finishJob(other);
+      expect(getPluginKv(sql, "service-place", "svc")).toBeNull();
+      // A Compose card never reads the service record or a service Session.
+      const compose = { ...base, id: "app-publish", cardId: "app" };
+      putJob(sql, compose);
+      await instance.finishJob(compose);
+      expect(getPluginKv(sql, "deploy-place", "app")).toBeNull();
+      expect(getPluginKv(sql, "service-place", "app")).toBeNull();
+      expect(placements(sql, [getCard(sql, "app")!]).get("app")).toBeUndefined();
+      putJob(sql, base);
+      await instance.finishJob(base);
+      expect(new TextDecoder().decode(getPluginKv(sql, "service-place", "svc")!)).toBe("box");
+    });
+  });
   it("moves a site between place-edge and a machine, never a Worker to a machine, and never a site that holds data", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -2616,6 +3098,295 @@ describe("raw upload approval boundary", () => {
   }
 });
 
+describe("ordinary file first publication", () => {
+  const digest = async (text: string) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), (x) =>
+      x.toString(16).padStart(2, "0"),
+    ).join("");
+  const destination = async (object: string, who: Who, cardId = "app") =>
+    (await op(object, who, "state.file_destination", { _passive: true, cardId })).body;
+  const publish = async (object: string, who: Who, body: string, input: Record<string, unknown>) =>
+    (
+      await request(object, who, "/op/files.publish", {
+        method: "POST",
+        headers: { [INPUT_HEADER]: JSON.stringify({ cardId: "app", contentType: "text/plain", ...input }) },
+        body,
+      })
+    ).json<OpAnswer>();
+  const approve = (object: string, askId: string | undefined) =>
+    op(object, "ana", "ask.answer", {
+      askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+  const served = (object: string, hostname = "app.example.com") =>
+    inDb(object, (sql) =>
+      resolveContent(sql, { kind: "host", hostname, pathname: "/app.txt" }, { login: null, now: Date.now() }),
+    );
+  const stored = (object: string, key = "files/app/app.txt") =>
+    runInDurableObject(stub(object), (instance) => instance.bucket.objects.get(key)?.text);
+  const activeKey = async (object: string) => {
+    const answer = await served(object);
+    if (answer.kind !== "objects") throw new Error("Missing active file");
+    const key = answer.keys[0]!;
+    expect(key).toMatch(/^site-files\/app\//);
+    return key;
+  };
+  async function publicFile() {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" })),
+    );
+    return object;
+  }
+  async function replacementFor(object: string, who: Who, text: string) {
+    const view = await destination(object, who);
+    return {
+      view,
+      replacement: {
+        expectedRevision: view.data?.revision,
+        binding: view.data?.binding,
+        size: new TextEncoder().encode(text).length,
+        sha256: await digest(text),
+      },
+    };
+  }
+
+  it("binds an approved first version to its bytes, destination and revision", async () => {
+    const object = await publicFile();
+    const { view, replacement } = await replacementFor(object, "agent", "report");
+    expect(view).toEqual({
+      ok: true,
+      data: {
+        kind: "ordinary",
+        cardId: "app",
+        revision: 0,
+        binding: expect.stringMatching(/^[0-9a-f]{64}$/),
+        address: "https://app.example.com/app.txt",
+      },
+    });
+    expect((await destination(object, "ana")).data?.binding).not.toEqual(view.data?.binding);
+    const ask = async () => {
+      const answer = await publish(object, "agent", "report", { replacement });
+      expect(answer.askId, JSON.stringify(answer)).toBeTruthy();
+      const read = (await op(object, "ana", "ask.read", { askId: answer.askId })).body.data;
+      expect(read?.requestedDuration).toBe("once");
+      expect(read?.effects).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("text/plain"),
+          expect.stringContaining("Everyone"),
+          expect.stringContaining("app.example.com"),
+          expect.stringContaining(replacement.sha256),
+        ]),
+      );
+      expect((await approve(object, answer.askId)).body.ok).toBe(true);
+    };
+    await ask();
+    expect(await stored(object)).toBeUndefined();
+    // The approval names the declared digest. Other bytes fail verification and stay unserved.
+    expect(await publish(object, "agent", "change", { replacement })).toMatchObject({ ok: false });
+    expect(await stored(object)).toBeUndefined();
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect(await destination(object, "agent")).toEqual(view);
+    await ask();
+    expect(await publish(object, "agent", "report", { replacement })).toMatchObject({
+      ok: true,
+      data: { key: "files/app/app.txt", revision: 1, address: "https://app.example.com/app.txt" },
+    });
+    const active = await activeKey(object);
+    expect(await stored(object, active)).toBe("report");
+    expect(await stored(object)).toBeUndefined();
+    expect(await publish(object, "agent", "report", { replacement })).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect(await destination(object, "agent")).toMatchObject({
+      ok: true,
+      data: { kind: "unsupported", reason: expect.stringContaining("files.publish") },
+    });
+    expect(await destination(object, "ana")).toEqual({ ok: true, data: { kind: "ordinary", cardId: "app" } });
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
+    expect(await stored(object, active)).toBe("direct");
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body.ok).toBe(true);
+    expect(await stored(object, active)).toBeUndefined();
+    expect((await destination(object, "agent")).data).toMatchObject({ kind: "ordinary", revision: 3 });
+  });
+
+  it("publishes a first version without an address", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        legacyCard({
+          id: "quiet",
+          kind: "file",
+          placeId: null,
+          roomId: "team",
+          body: { hostname: null, name: "q.txt" },
+        }),
+      ),
+    );
+    const view = await destination(object, "ana", "quiet");
+    expect(view.data).toEqual({
+      kind: "ordinary",
+      cardId: "quiet",
+      revision: 0,
+      binding: expect.any(String),
+    });
+    const replacement = {
+      expectedRevision: 0,
+      binding: view.data?.binding,
+      size: 5,
+      sha256: await digest("quiet"),
+    };
+    const answer = await (
+      await request(object, "ana", "/op/files.publish", {
+        method: "POST",
+        headers: {
+          [INPUT_HEADER]: JSON.stringify({ cardId: "quiet", contentType: "text/plain", replacement }),
+        },
+        body: "quiet",
+      })
+    ).json<OpAnswer>();
+    expect(answer).toEqual({ ok: true, data: { key: "files/quiet/q.txt", revision: 1 } });
+  });
+
+  it("hides staged bytes and refuses concurrent writes and deletion until access is rechecked", async () => {
+    const object = await publicFile();
+    const { replacement } = await replacementFor(object, "ana", "report");
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let staged!: () => void;
+    const started = new Promise<void>((resolve) => (staged = resolve));
+    await runInDurableObject(stub(object), (instance) => {
+      const bucket = instance.bucket;
+      const put = bucket.put.bind(bucket);
+      bucket.put = async (...args) => {
+        bucket.put = put;
+        const result = await put(...args);
+        staged();
+        await released;
+        return result;
+      };
+    });
+    const pending = publish(object, "ana", "report", { replacement });
+    await started;
+    // A request resolved just before staging (or served by an older Worker) only knows the legacy key.
+    expect(await stored(object)).toBeUndefined();
+    const privateKey = await inDb(
+      object,
+      (sql) =>
+        sql.exec<{ staging: string }>("SELECT staging FROM site_file_publications WHERE card_id='app'").one()
+          .staging,
+    );
+    expect(await stored(object, privateKey)).toBe("report");
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body).toMatchObject({
+      ok: false,
+      error: { code: "refused" },
+    });
+    await inDb(object, (sql) =>
+      putWire(sql, wire("extra", { targetKind: "card", targetId: "app", who: "bob", level: "view" })),
+    );
+    release();
+    expect(await pending).toMatchObject({ ok: false, error: { code: "refused" } });
+    expect(await stored(object, privateKey)).toBeUndefined();
+    expect(await stored(object)).toBeUndefined();
+    expect(await served(object)).toMatchObject({ kind: "objects" });
+    expect((await destination(object, "ana")).data).toMatchObject({ kind: "ordinary", revision: 0 });
+  });
+
+  it("invalidates a first-publication review after a direct write", async () => {
+    const object = await publicFile();
+    const { replacement } = await replacementFor(object, "agent", "report");
+    const { askId } = await publish(object, "agent", "report", { replacement });
+    expect(askId).toBeTruthy();
+    expect((await approve(object, askId)).body.ok).toBe(true);
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.nextAction).toMatchObject({
+      kind: "stop",
+      reason: "changed",
+    });
+    expect(await publish(object, "agent", "report", { replacement })).toMatchObject({ ok: false });
+    expect(await stored(object)).toBe("direct");
+  });
+
+  it("never serves an interrupted staging and recovers it on the next write", async () => {
+    const object = await publicFile();
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO site_file_publications(card_id,revision,staging) VALUES ('app',0,'site-files/app/lost')",
+      ),
+    );
+    await runInDurableObject(stub(object), (instance) => {
+      instance.bucket.objects.set("site-files/app/lost", { text: "partial", contentType: "text/plain" });
+    });
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect((await destination(object, "agent")).data).toMatchObject({ kind: "ordinary", revision: 0 });
+    const { replacement } = await replacementFor(object, "ana", "report");
+    expect(await publish(object, "ana", "report", { replacement })).toMatchObject({
+      ok: true,
+      data: { revision: 1 },
+    });
+    expect(await stored(object, await activeKey(object))).toBe("report");
+    expect(await stored(object, "site-files/app/lost")).toBeUndefined();
+    expect(
+      await inDb(object, (sql) => sql.exec("SELECT revision,staging FROM site_file_publications").toArray()),
+    ).toEqual([{ revision: 1, staging: null }]);
+  });
+
+  it("never maps an interrupted upload through a different filename, a folder or a restored database", async () => {
+    const object = await publicFile();
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO site_file_publications(card_id,revision,staging) VALUES ('app',0,'site-files/app/pending')",
+      ),
+    );
+    await runInDurableObject(stub(object), (instance) => {
+      instance.bucket.objects.set("site-files/app/pending", {
+        text: "unpublished",
+        contentType: "text/plain",
+      });
+      instance.bucket.objects.set("files/app/new.txt", { text: "existing", contentType: "text/plain" });
+    });
+    const configure = async (file?: string) =>
+      inDb(object, (sql) =>
+        sql.exec(
+          "UPDATE card_capabilities SET config=? WHERE card_id='app' AND capability='workload'",
+          JSON.stringify({ driver: "site", hostname: "app.example.com", file }),
+        ),
+      );
+    await configure("new.txt");
+    expect(await served(object)).toMatchObject({ keys: ["files/app/new.txt"] });
+    expect((await destination(object, "agent")).data?.kind).toBe("unsupported");
+    expect(await stored(object, "files/app/new.txt")).toBe("existing");
+    await configure();
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    await configure("app.txt");
+    await inDb(object, (sql) => sql.exec("DELETE FROM site_file_publications"));
+    expect(await served(object)).toMatchObject({ keys: ["files/app/app.txt"] });
+    expect(await stored(object)).toBeUndefined();
+    expect((await op(object, "ana", "files.delete", { cardId: "app", path: null })).body.ok).toBe(true);
+    expect(await stored(object, "site-files/app/pending")).toBeUndefined();
+  });
+
+  it("tells Ask users that only a first version can be approved", async () => {
+    const object = await publicFile();
+    expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
+    expect((await destination(object, "agent")).data).toEqual({
+      kind: "unsupported",
+      cardId: "app",
+      reason: expect.stringContaining("first version"),
+    });
+  });
+});
+
 describe("ask.read", () => {
   const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" } as const;
   const setNote = { cardId: "app", notes: "x" };
@@ -2822,6 +3593,19 @@ describe("alarm after an op that asks for the reconciler", () => {
     await until(async () => (await alarmAt(object)) === endsAt);
     return { object, endsAt };
   }
+
+  it("card.set_place preserves the reported tunnel even without a deployment record", async () => {
+    const { object } = await timedMap();
+    await inDb(object, (sql) =>
+      putCard(sql, legacyCard({ id: "other", kind: "place", placeId: null, roomId: "team", body: {} })),
+    );
+    const routes = () => inDb(object, (sql) => daemonTunnels(sql, loadGraph(sql)));
+    const before = await routes();
+    expect(before.some((route) => route.cardId === "shop" && route.placeId === "box")).toBe(true);
+    const result = await op(object, "ana", "card.set_place", { cardId: "shop", placeId: "other" });
+    expect(result.body.error?.message).toContain("tunnel");
+    expect(await routes()).toEqual(before);
+  });
 
   /** Runs an op as `/op` does and reads the alarm right after it, before the alarm can run. */
   const opThenAlarm = (object: string, name: string, input: unknown) =>
@@ -3325,7 +4109,7 @@ describe("plugin ops", () => {
       await set(null);
       expect((await read()).body.error?.code).toBe("passkey");
       await set("ana");
-      expect((await read()).body.error?.code).toBe(imported ? "passkey" : "refused");
+      expect((await read()).body.error?.code).toBe("passkey");
     },
   );
   it.each([false, true])(
@@ -3949,6 +4733,7 @@ describe("demo seed and /api/state", () => {
         "admin",
         "pauseMode",
         "pendingAsksCount",
+        "placements",
         "recipeCards",
         "recipeNeeds",
         "rooms",
@@ -6708,6 +7493,25 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
   });
   const composeInput = { key: "app", driver: "compose", hostnames: ["shop.example.com"], runsOn: "Docker" };
 
+  it("places a service in the requested deploy set without granting host execution", async () => {
+    const object = await seedDeploy();
+    const input = { ...composeInput, cardId: "service-web", driver: "service", hostnames: [] };
+    const placed = await op(object, "agent", "deploy.ensure_card", input);
+    expect(placed.body).toMatchObject({ ok: true, data: { placeId: "m-a", created: true } });
+    expect(
+      await inDb(object, (sql) => getCard(sql, "service-web")?.capabilities.workload?.config),
+    ).toMatchObject({ driver: "service" });
+    expect(
+      (
+        await op(object, "agent", "deploy.ensure_card", {
+          ...input,
+          cardId: "other-service",
+          runsOn: "Missing",
+        })
+      ).body.ok,
+    ).toBe(false);
+  });
+
   it("keeps automated sets to their keeper, and knows place.set_labels no more", async () => {
     const object = await seedDeploy();
     expect(
@@ -6756,6 +7560,578 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
       true,
     );
     expect(await inDb(object, (sql) => store.membersOf(sql, "all:people"))).toContain("bob");
+  });
+
+  const routesInput = {
+    cardId: "lan-app",
+    gatewayId: "m-b",
+    routes: [
+      { kind: "http", hostname: "demo.example.org", protocols: ["https"] },
+      { kind: "tcp", port: 4242 },
+    ],
+    serveOffline: true,
+  };
+  async function seedRoutes() {
+    const object = await seedDeploy();
+    await inDb(object, (sql) => {
+      for (const id of ["m-a", "m-b"])
+        putCard(
+          sql,
+          fixture(id, {
+            roomId: "owner",
+            capabilities: { place: { ingress: "lan", machine: { clientId: id } } },
+          }),
+        );
+      putCard(
+        sql,
+        fixture("lan-app", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+        }),
+      );
+    });
+    return object;
+  }
+
+  it("requires full control of both cards, binds review to listeners and offline service, and disallows lasting approvals", async () => {
+    const object = await seedRoutes();
+    const run = (who: Who, input: unknown = routesInput) => op(object, who, "routes.configure", input);
+    expect((await run("ci")).body.error?.code).toBe("refused");
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("gateway", { who: "ci", targetKind: "card", targetId: "m-b", ops: ["routes.configure"] }),
+      ),
+    );
+    expect((await run("ci")).body.error?.code).toBe("refused");
+    await inDb(object, (sql) =>
+      putWire(sql, wire("agent-gateway", { who: "agent", targetKind: "card", targetId: "m-b", asks: "ana" })),
+    );
+    const ask = (await run("agent")).body.askId;
+    expect(ask).toBeDefined();
+    const review = JSON.stringify(await askOf(object, "ana", ask));
+    for (const text of ["demo.example.org", "4242", "reconnection"]) expect(review).toContain(text);
+    expect((await op(object, "ana", "ask.answer", { ...approve(ask), duration: "forever" })).body.ok).toBe(
+      false,
+    );
+    expect((await op(object, "ana", "ask.answer", approve(ask))).body).toMatchObject({ ok: true });
+    expect((await run("agent", { ...routesInput, serveOffline: false })).body.ok).toBe(false);
+    expect((await run("agent")).body).toMatchObject({ ok: true });
+    const revision = await inDb(object, (sql) => store.getMeta(sql, "graph_revision"));
+    // The agent needs approval even for workload control. CI controls only the workload directly.
+    expect((await run("agent")).body.ok).toBe(false);
+    expect((await run("ci")).body).toMatchObject({ ok: true, data: { changeId: null } });
+    expect(await inDb(object, (sql) => store.getMeta(sql, "graph_revision"))).toBe(revision);
+    expect((await run("ci", { ...routesInput, routes: [] })).body.ok).toBe(false);
+    expect((await run("ci", { ...routesInput, serveOffline: false })).body.ok).toBe(false);
+    expect((await run("ci", { ...routesInput, routes: [{ kind: "tcp", port: 4243 }] })).body.ok).toBe(false);
+  });
+
+  it("keeps gateway consent through Card lookup and an unrelated edit, but not Card recreation", async () => {
+    const object = await seedRoutes();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("ci-gateway", { who: "ci", targetKind: "card", targetId: "m-b", asks: "ana" })),
+    );
+    const run = (input = routesInput) => op(object, "ci", "routes.configure", input);
+    const ask = (await run()).body.askId;
+    expect(ask).toBeDefined();
+    expect((await op(object, "ana", "ask.answer", approve(ask))).body.ok).toBe(true);
+    const revision = () => inDb(object, (sql) => getMeta(sql, "graph_revision"));
+    const before = await revision();
+    expect(
+      (
+        await op(object, "ci", "deploy.ensure_card", {
+          cardId: "lan-app",
+          driver: "compose",
+          key: "app",
+          hostnames: [],
+        })
+      ).body,
+    ).toMatchObject({ ok: true, data: { created: false } });
+    expect(await revision()).toBe(before);
+    await inDb(object, (sql) => putRoom(sql, { id: "unrelated", parentRoomId: null, name: "Unrelated" }));
+    expect(await revision()).not.toBe(before);
+    expect((await run()).body).toMatchObject({ ok: true });
+    const changed = { ...routesInput, serveOffline: false };
+    const second = (await run(changed)).body.askId;
+    expect((await op(object, "ana", "ask.answer", approve(second))).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      const original = getCard(sql, "lan-app")!;
+      sql.exec("DELETE FROM cards WHERE id='lan-app'");
+      putCard(sql, original);
+    });
+    const recreated = (await run(changed)).body;
+    expect(recreated.askId).toBeTruthy();
+    expect(recreated.askId).not.toBe(second);
+    expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
+  });
+
+  it("upgrades a gateway with pre-existing triggers and retires consent on a gateway rejoin", async () => {
+    const object = await seedRoutes();
+    await runInDurableObject(stub(object), (_, state) => {
+      const { sql } = state.storage;
+      sql.exec("DROP TRIGGER gateway_review_delete");
+      sql.exec("DROP TRIGGER routes_place_config");
+      sql.exec("DROP TRIGGER routes_workload_config");
+      sql.exec(`CREATE TRIGGER routes_UPDATE AFTER UPDATE OF config ON card_capabilities
+        WHEN OLD.capability='place' BEGIN DELETE FROM gateway_routes WHERE gateway_id=OLD.card_id; END`);
+      migrateV3(state.storage);
+      migrateV3(state.storage);
+      putWire(sql, wire("ci-gateway", { who: "ci", targetKind: "card", targetId: "m-b", asks: "ana" }));
+    });
+    const run = () => op(object, "ci", "routes.configure", routesInput);
+    const ask = (await run()).body.askId;
+    expect((await op(object, "ana", "ask.answer", approve(ask))).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      for (const clientId of ["other", "m-b"])
+        sql.exec(
+          "UPDATE card_capabilities SET config=json_set(config,'$.machine.clientId',?) WHERE card_id='m-b' AND capability='place'",
+          clientId,
+        );
+    });
+    const retry = (await run()).body;
+    expect(retry.askId).toBeTruthy();
+    expect(retry.askId).not.toBe(ask);
+    expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
+  });
+
+  it.each(["move", "rejoin", "replace"] as const)(
+    "retires a pending route approval after %s even when the old settings return",
+    async (action) => {
+      const object = await seedRoutes();
+      await inDb(object, (sql) =>
+        putWire(sql, wire("ci-gateway", { who: "ci", targetKind: "card", targetId: "m-b", asks: "ana" })),
+      );
+      const run = () => op(object, "ci", "routes.configure", routesInput);
+      const ask = (await run()).body.askId;
+      expect((await op(object, "ana", "ask.answer", approve(ask))).body.ok).toBe(true);
+      if (action === "replace") {
+        for (const routes of [routesInput.routes, []])
+          expect(
+            (await op(object, "ana", "routes.configure", { ...routesInput, routes, serveOffline: false }))
+              .body.ok,
+          ).toBe(true);
+      } else if (action === "move") {
+        for (const placeId of ["m-b", "m-a"])
+          expect((await op(object, "ana", "card.set_place", { cardId: "lan-app", placeId })).body.ok).toBe(
+            true,
+          );
+      } else {
+        await inDb(object, (sql) => {
+          for (const clientId of ["other", "m-a"])
+            sql.exec(
+              "UPDATE card_capabilities SET config=json_set(config,'$.machine.clientId',?) WHERE card_id='m-a' AND capability='place'",
+              clientId,
+            );
+        });
+      }
+      const retry = (await run()).body;
+      expect(retry.askId).toBeTruthy();
+      expect(retry.askId).not.toBe(ask);
+      expect(await inDb(object, (sql) => readRoutes(sql, "m-b" as CardId))).toEqual([]);
+    },
+  );
+
+  it("projects only public LAN routes through independent Wire expiry, Lockdown and withdrawal", async () => {
+    const object = await seedRoutes();
+    const now = Date.now();
+    const read = (at = now, mode: "off" | "lockdown" = "off") =>
+      inDb(object, (sql) => gatewayRoutes(loadGraph(sql), readRoutes(sql, "m-b" as CardId), at, mode));
+    const configure = (input: unknown) => op(object, "ana", "routes.configure", input);
+    expect(
+      (await configure({ ...routesInput, routes: [...routesInput.routes, ...routesInput.routes] })).body.error
+        ?.code,
+    ).toBe("invalid");
+    const change = await configure(routesInput);
+    expect(change.body).toMatchObject({ ok: true });
+    expect((await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok).toBe(
+      false,
+    );
+    expect(await read()).toEqual([]);
+    const grant = (id: string, endsAt: number | null, extra: Partial<Wire> = {}) =>
+      inDb(object, (sql) =>
+        putWire(
+          sql,
+          wire(id, {
+            targetKind: "card",
+            targetId: "lan-app",
+            level: "view",
+            who: "everyone",
+            endsAt,
+            ...extra,
+          }),
+        ),
+      );
+    await grant("ask", null, { asks: "ana" });
+    await grant("limited", null, { ops: ["card.read"] });
+    expect(await read()).toEqual([]);
+    await grant("short", now + 1000);
+    await grant("long", now + 2000);
+    const expected = { cardId: "lan-app", placeId: "m-a", routes: routesInput.routes };
+    expect(await read()).toEqual([{ ...expected, offlineUntil: now + 2000 }]);
+    expect(await read(now + 2000)).toEqual([]);
+    expect(await read(now, "lockdown")).toEqual([]);
+    await grant("permanent", null);
+    expect(await read()).toEqual([{ ...expected, offlineUntil: null }]);
+    expect((await configure({ ...routesInput, serveOffline: false })).body.ok).toBe(true);
+    expect(await read()).toEqual([expected]);
+    expect((await configure({ ...routesInput, routes: [] })).body.ok).toBe(true);
+    expect(await read()).toEqual([]);
+  });
+
+  it("drops routes across moves, Undo, and reuse of a deleted app ID", async () => {
+    const object = await seedRoutes();
+    const read = () => inDb(object, (sql) => readRoutes(sql, "m-b" as CardId));
+    expect((await op(object, "ana", "routes.configure", routesInput)).body.ok).toBe(true);
+    const move = await op(object, "ana", "card.set_place", { cardId: "lan-app", placeId: "m-b" });
+    expect(move.body.ok).toBe(true);
+    expect(
+      (await op(object, "ana", "change.undo", { changeId: move.body.data?.changeId })).body,
+    ).toMatchObject({ ok: true });
+    expect(await read()).toEqual([]);
+    expect((await op(object, "ana", "routes.configure", routesInput)).body.ok).toBe(true);
+    await inDb(object, (sql) => {
+      const original = getCard(sql, "lan-app")!;
+      sql.exec("DELETE FROM cards WHERE id='lan-app'");
+      putCard(sql, original);
+    });
+    expect(await read()).toEqual([]);
+  });
+
+  it("rejects caller-selected targets, previews and tunnel ingress, and retires routes when ingress changes", async () => {
+    const object = await seedRoutes();
+    const run = (input: unknown = routesInput) => op(object, "ana", "routes.configure", input);
+    expect(
+      (
+        await run({
+          ...routesInput,
+          routes: [{ kind: "tcp", port: 80, target: { host: "localhost", port: 12 } }],
+        })
+      ).body.error?.code,
+    ).toBe("invalid");
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        fixture("preview", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+          links: [{ relation: "preview_of", toCardId: "lan-app", config: { pr: 1 } }],
+        }),
+      ),
+    );
+    expect((await run({ ...routesInput, cardId: "preview" })).body.error?.code).toBe("invalid");
+    const read = () => inDb(object, (sql) => readRoutes(sql, "m-b" as CardId));
+    for (const placeId of ["m-a", "m-b"]) {
+      expect((await run()).body.ok).toBe(true);
+      expect(await read()).toHaveLength(1);
+      const changed = await op(object, "ana", "place.set_ingress", { placeId, ingress: "tunnel" });
+      expect((await run()).body.error?.code).toBe("invalid");
+      expect(changed.body.ok).toBe(true);
+      expect((await op(object, "ana", "place.set_ingress", { placeId, ingress: "lan" })).body.ok).toBe(true);
+      expect(await read()).toEqual([]);
+    }
+  });
+
+  /** Machines finish their join: a client and a place leaf. `m-a` keeps tunnel ingress, so it is a shared host. */
+  async function joinMachines(object: string, ids: readonly string[] = ["m-a", "m-b"]) {
+    await inDb(object, (sql) => {
+      for (const id of ids)
+        store.patchCapabilityConfig(sql, id, "place", (config) => ({
+          ...config,
+          machine: { ...(config["machine"] as JsonObject), clientId: id },
+        }));
+    });
+  }
+  const workloadOf = (object: string, id: string) =>
+    inDb(object, (sql) => getCard(sql, id)?.capabilities.workload?.config ?? null);
+  const lanInput = {
+    ...composeInput,
+    cardId: "nas",
+    hostnames: ["nas.home.arpa"],
+    ingress: "lan",
+  };
+
+  it("creates a LAN workload on a joined shared machine with an external hostname, and refuses the edge", async () => {
+    const object = await seedDeploy();
+    // Not joined yet: no card.
+    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body.error?.code).toBe("refused");
+    expect(await workloadOf(object, "nas")).toBeNull();
+    await joinMachines(object);
+    // A LAN app may name a host with DNS and TLS outside the managed zones.
+    const made = await op(object, "agent", "deploy.ensure_card", lanInput);
+    expect(made.body).toMatchObject({
+      ok: true,
+      data: { cardId: "nas", created: true, placeId: "m-a", ingress: "lan" },
+    });
+    expect(await workloadOf(object, "nas")).toMatchObject({ driver: "compose", ingress: "lan" });
+    // Edge placements and Workers take no LAN ingress.
+    for (const input of [
+      { ...lanInput, cardId: "edge-site", driver: "site", runsOn: undefined },
+      { ...lanInput, cardId: "edge-worker", driver: "cf-worker", runsOn: undefined },
+    ]) {
+      const refused = await op(object, "agent", "deploy.ensure_card", JSON.parse(JSON.stringify(input)));
+      expect(refused.body.error?.code).toBe("invalid");
+      expect(refused.body.error?.message).toContain("LAN workload runs only on a machine");
+    }
+    // The workload is LAN, its neighbour on the same machine stays tunnel, and nothing reaches Cloudflare for it.
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        fixture("neighbour", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+        }),
+      ),
+    );
+    const graph = await inDb(object, (sql) => loadGraph(sql));
+    expect(workloadIngress(graph, graph.cards.get("nas" as CardId)!)).toBe("lan");
+    expect(workloadIngress(graph, graph.cards.get("neighbour" as CardId)!)).toBe("tunnel");
+    expect([...lanCardsOf(graph)]).toEqual(["nas"]);
+    // A redeploy that omits ingress keeps it.
+    expect(
+      (await op(object, "agent", "deploy.ensure_card", { ...lanInput, ingress: undefined })).body,
+    ).toMatchObject({ ok: true, data: { created: false } });
+    expect(await workloadOf(object, "nas")).toMatchObject({ ingress: "lan" });
+  });
+
+  it("binds a first LAN deploy's approval to its ingress", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE id='w-agent-m-a'"));
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-agent-m-a-ask", { targetKind: "card", targetId: "m-a", who: "agent", asks: "ana" }),
+      ),
+    );
+    const asked = await op(object, "agent", "deploy.ensure_card", lanInput);
+    expect(asked.status).toBe(202);
+    expect(JSON.stringify(await askOf(object, "ana", asked.body.askId))).toContain("ingress: lan");
+    const answered = await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"));
+    expect(answered.body.error?.message ?? "ok").toBe("ok");
+    // The approval covers the LAN card only: a tunnel deploy of the same app asks again.
+    const tunnel = { ...lanInput, hostnames: ["nas.example.com"], ingress: undefined };
+    expect((await op(object, "agent", "deploy.ensure_card", JSON.parse(JSON.stringify(tunnel)))).status).toBe(
+      202,
+    );
+    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body).toMatchObject({
+      ok: true,
+      data: { created: true, placeId: "m-a" },
+    });
+    expect(await workloadOf(object, "nas")).toMatchObject({ ingress: "lan" });
+  });
+
+  it("opts an existing app in to LAN ingress with authority over its card and machine, and never drops it", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    const created = await op(object, "agent", "deploy.ensure_card", { ...composeInput, cardId: "web" });
+    expect(created.body.ok).toBe(true);
+    const optIn = { ...composeInput, cardId: "web", ingress: "lan", existingPlace: "m-a" };
+    expect((await op(object, "ana", "deploy.ensure_card", { ...optIn, cardId: "gone" })).body.ok).toBe(false);
+    expect(await workloadOf(object, "gone")).toBeNull();
+    expect((await op(object, "ana", "deploy.ensure_card", { ...optIn, existingPlace: "m-b" })).body.ok).toBe(
+      false,
+    );
+    // Control of the card alone cannot open a LAN door on a shared machine.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob" })),
+    );
+    expect((await op(object, "bob", "deploy.ensure_card", optIn)).body.ok).toBe(false);
+    // A pull request run never changes it.
+    const preview = { ...people.agent, preview: true, oidcPr: 3 };
+    expect((await op(object, preview, "deploy.ensure_card", optIn)).body.error?.code).toBe("refused");
+    expect(await workloadOf(object, "web")).not.toHaveProperty("ingress");
+    const opted = await op(object, "agent", "deploy.ensure_card", optIn);
+    expect(opted.body).toMatchObject({
+      ok: true,
+      data: { cardId: "web", created: false, placeId: "m-a", ingress: "lan" },
+    });
+    expect(await workloadOf(object, "web")).toMatchObject({ ingress: "lan" });
+    const changeId = String(await inDb(object, (sql) => store.recentChanges(sql, 1)[0]?.id));
+    // Undo, generic edits and placement on the edge never drop it.
+    const undo = await op(object, "ana", "change.undo", { changeId });
+    expect(undo.body.ok).toBe(false);
+    expect(undo.body.error?.message).toContain("LAN ingress");
+    const config = (await workloadOf(object, "web")) as JsonObject;
+    const { ingress: _ingress, ...tunnel } = config;
+    const edit = await op(object, "ana", "card.set_capability", {
+      cardId: "web",
+      capability: "workload",
+      config: tunnel,
+    });
+    expect(edit.body.error?.code).toBe("refused");
+    expect(
+      (await op(object, "ana", "card.set_capability", { cardId: "web", capability: "workload", config })).body
+        .ok,
+    ).toBe(true);
+    expect(
+      (
+        await op(object, "ana", "card.create", {
+          name: "lan by hand",
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose", ingress: "lan" } },
+        })
+      ).body.error?.code,
+    ).toBe("invalid");
+    // The database refuses a write that would drop it or put it on the edge.
+    await expect(
+      inDb(object, (sql) =>
+        sql.exec(
+          "UPDATE card_capabilities SET config=json_remove(config,'$.ingress') WHERE card_id='web' AND capability='workload'",
+        ),
+      ),
+    ).rejects.toThrow(/keeps its LAN ingress/);
+    await expect(
+      inDb(object, (sql) => sql.exec("UPDATE cards SET place_id='place-edge' WHERE id='web'")),
+    ).rejects.toThrow(/only on a machine/);
+    expect(await workloadOf(object, "web")).toMatchObject({ ingress: "lan" });
+  });
+
+  it("retains LAN ingress across removal attempts and fences older Workers only after opting in", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    const version = () => inDb(object, (sql) => getMeta(sql, "v3_schema_version"));
+    expect(await version()).toBe("19");
+    expect((await op(object, "agent", "deploy.ensure_card", lanInput)).body.ok).toBe(true);
+    expect(await version()).toBe("20");
+    await runInDurableObject(stub(object), (_, state) => {
+      expect(migrateV3(state.storage)).toBe(20);
+      expect(() => migrateV3(state.storage, 19)).toThrow("no step forward");
+    });
+    const target = { cardId: "nas", capability: "workload" };
+    expect((await op(object, "ana", "card.remove_capability", target)).body.error?.message).toContain("LAN");
+    expect(
+      (await op(object, "ana", "card.set_capability", { ...target, config: { driver: "compose" } })).body.ok,
+    ).toBe(false);
+    await expect(
+      inDb(object, (sql) =>
+        sql.exec("DELETE FROM card_capabilities WHERE card_id='nas' AND capability='workload'"),
+      ),
+    ).rejects.toThrow(/LAN ingress/);
+    expect(await workloadOf(object, "nas")).toMatchObject({ ingress: "lan" });
+    expect((await op(object, "ana", "card.delete", { cardId: "nas" })).body.ok).toBe(true);
+    expect(await version()).toBe("20");
+  });
+
+  it("records LAN route evidence and confirms a LAN Site route without Cloudflare, but never a tunnel neighbour", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    for (const [cardId, ingress] of [
+      ["lan-site", "lan"],
+      ["tunnel-site", undefined],
+    ] as const) {
+      const input = { ...lanInput, cardId, driver: "site", hostnames: [`${cardId}.example.com`], ingress };
+      expect(
+        (await op(object, "agent", "deploy.ensure_card", JSON.parse(JSON.stringify(input)))).body.ok,
+      ).toBe(true);
+    }
+    const now = Date.now();
+    const routed = await inDb(object, (sql) => {
+      const graph = loadGraph(sql);
+      for (const cardId of ["lan-site", "tunnel-site"])
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan,activated,data_ready) VALUES (?,?,?,?,?,'routing',1,?,?,1)",
+          `r-${cardId}`,
+          cardId,
+          "agent",
+          `q-${cardId}`,
+          "m",
+          JSON.stringify({
+            hostnames: [`${cardId}.example.com`],
+            placeId: "m-a",
+            managesData: false,
+            retire: null,
+            tunnelId: null,
+          }),
+          routeEvidence(graph, cardId as CardId, now),
+        );
+      const empty = {
+        objects: [],
+        heldCards: new Map(),
+        missingTokens: [],
+        heldTunnels: [],
+        keptHostnames: [],
+        conflicts: [],
+      };
+      observeSiteRoutes(sql, pendingSiteRoutes(sql), [], graph, empty, "edge", now, () => true);
+      return {
+        rows: sql
+          .exec<{ card_id: string; routed_at: number | null }>(
+            "SELECT card_id,routed_at FROM site_releases ORDER BY card_id",
+          )
+          .toArray(),
+        lan: JSON.parse(routeEvidence(graph, "lan-site" as CardId, now)).ingress,
+        tunnel: JSON.parse(routeEvidence(graph, "tunnel-site" as CardId, now)).ingress,
+      };
+    });
+    expect([routed.lan, routed.tunnel]).toEqual(["lan", "tunnel"]);
+    expect(routed.rows).toEqual([
+      { card_id: "lan-site", routed_at: now },
+      { card_id: "tunnel-site", routed_at: null },
+    ]);
+  });
+
+  it("refuses to move a LAN Site to the edge", async () => {
+    const object = await seedDeploy();
+    await joinMachines(object);
+    const made = await op(object, "agent", "deploy.ensure_card", {
+      ...lanInput,
+      cardId: "lan-site",
+      driver: "site",
+    });
+    expect(made.body).toMatchObject({ ok: true, data: { placeId: "m-a" } });
+    const move = await op(object, "ana", "card.set_place", { cardId: "lan-site", placeId: "place-edge" });
+    expect(move.body.error?.message).toContain("LAN workload runs only on a machine");
+    expect(await inDb(object, (sql) => getCard(sql, "lan-site")?.placeId)).toBe("m-a");
+  });
+
+  it("serves a LAN-only workload of a shared machine through a joined LAN gateway, and only that workload", async () => {
+    const object = await seedRoutes();
+    // m-a serves tunnel cards too; only its LAN workload may use the gateway.
+    expect(
+      (await op(object, "ana", "place.set_ingress", { placeId: "m-a", ingress: "tunnel" })).body.ok,
+    ).toBe(true);
+    await inDb(object, (sql) => {
+      store.patchCapabilityConfig(sql, "lan-app", "workload", (config) => ({ ...config, ingress: "lan" }));
+      putCard(
+        sql,
+        fixture("tunnel-app", {
+          roomId: "team",
+          placeId: "m-a",
+          capabilities: { workload: { driver: "compose" } },
+        }),
+      );
+    });
+    const run = (input: unknown) => op(object, "ana", "routes.configure", input);
+    expect((await run({ ...routesInput, cardId: "tunnel-app" })).body.error?.code).toBe("invalid");
+    expect((await run(routesInput)).body.ok).toBe(true);
+    const read = () => inDb(object, (sql) => readRoutes(sql, "m-b" as CardId));
+    expect(await read()).toHaveLength(1);
+    // A config change of the shared machine keeps the binding; a new client or a gateway leaving LAN drops it.
+    expect((await op(object, "ana", "place.set_mesh", { placeId: "m-a", mesh: "off" })).body.ok).toBe(true);
+    expect(await read()).toHaveLength(1);
+    const now = Date.now();
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("public", { targetKind: "card", targetId: "lan-app", level: "view", who: "everyone" }),
+      ),
+    );
+    expect(
+      await inDb(object, (sql) =>
+        gatewayRoutes(loadGraph(sql), readRoutes(sql, "m-b" as CardId), now, "off"),
+      ),
+    ).toHaveLength(1);
+    // The gateway itself must stay a joined LAN machine.
+    expect(
+      (await op(object, "ana", "place.set_ingress", { placeId: "m-b", ingress: "tunnel" })).body.ok,
+    ).toBe(true);
+    expect(await read()).toEqual([]);
+    expect((await run(routesInput)).body.error?.code).toBe("invalid");
   });
 
   it("sets the ingress of a machine with place.set_ingress, and keeps place-edge on tunnel", async () => {
@@ -7317,7 +8693,17 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
 
   it("takes only a recipe app key", async () => {
     const object = await seedDeploy();
-    for (const key of ["App", "-x", "a/b", "x".repeat(33)])
+    const input = { ...composeInput, key: "x".repeat(100) };
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.body.askId).toBeTruthy();
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
+    const created = await op(object, shop, "deploy.ensure_card", input);
+    expect(created.body.data).toMatchObject({ created: true, placeId: "m-a" });
+    expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({
+      cardId: created.body.data?.cardId,
+      created: false,
+    });
+    for (const key of ["App", "-x", "a/b", ""])
       expect(
         (await op(object, shop, "deploy.ensure_card", { ...composeInput, key })).body.error?.code,
         key,

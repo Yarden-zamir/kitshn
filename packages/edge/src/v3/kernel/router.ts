@@ -103,6 +103,7 @@ export const ForwardedCaller = Schema.Struct({
   oidcOwner: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified git ref (`ref`) of a GitHub Actions run, when present: the repo card's `trustedRefs` read it. */
   oidcRef: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  oidcScopedRef: Schema.optionalKey(Schema.String),
   /** K-110: `iat` of a person's Access token, in seconds. A token from before the last sign-out acts as no one. */
   issuedAt: Schema.optionalKey(Schema.Number),
 });
@@ -122,6 +123,7 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
     ...(identity.oidcActorId === undefined ? {} : { oidcActorId: identity.oidcActorId }),
     ...(identity.oidcEvent === undefined ? {} : { oidcEvent: identity.oidcEvent }),
     ...(identity.oidcOwner === undefined ? {} : { oidcOwner: identity.oidcOwner }),
+    ...(identity.oidcScopedRef === undefined ? {} : { oidcScopedRef: identity.oidcScopedRef }),
     ...(identity.oidcRef === undefined ? {} : { oidcRef: identity.oidcRef }),
     ...(identity.issuedAt === undefined ? {} : { issuedAt: identity.issuedAt }),
   };

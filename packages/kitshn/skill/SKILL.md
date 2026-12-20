@@ -15,8 +15,10 @@ Identify the caller, target Card, environment, intended audience and result the 
 - **Find a target.** Check `kitshn whoami`, then `kitshn ls <query>` and `kitshn show <card> <action>` when needed. Use an exact ID for a change. A visible Action still needs authorization. With MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on `state.read` before requesting `{"_passive":true}`. If support is absent, use known IDs or ask for a selection.
 - **Check readiness.** Use [kitshn ready](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#check-an-operation) for a proposed Wire, static Site upload, Session or release activation. With ordinary MCP, require the passive marker on `state.readiness` itself. Send `_passive: true` and only the listed fields. Check the exact Wire terms. Read the JSON decision before acting. Stop on unknown evidence or a confirmed result. Only a separate, explicit route check contacts the machine. For a staged Site, inspect the original release before continuing. Request approval or proof only for an action the user wants. A ready answer expires with the conditions it checked. Execute once under the same identity, with a request ID where supported. Verify the effect.
 - **Unexpected manual step.** Trace the workflow from the affected person’s starting point. Check whether Kitshn can send the request or resume the operation. Preserve the person’s consent. If a product you maintain forces routine users through an avoidable workaround, fix the cause within scope. Otherwise record the failing step, intended experience, owner and decision needed.
+- **Publish a file or folder.** Check for a Card from an earlier attempt, including one that already claims the hostname. A `card.create` Ask covers creation. Its duration does not authorize an upload or public access. Keep the returned Card ID. If a publishing tool fails after creation, resume on that Card. For one file use `kitshn share report.pdf --card report --wait-for-approval 300` and pass the printed Ask link to the approver while the command waits. For a built folder use a Site recipe with the existing Site Card ID and `kitshn deploy`. Verify the uploaded content before requesting any change to its audience. If public access was requested, check the existing audience, propose only the missing `everyone` view grant, then verify a signed-out download.
+- **Multiple access changes.** Complete and verify one change before submitting the next on the same Card, Room or group. Each decision covers the audience at review time. A change for one recipient can invalidate another recipient’s pending Ask. Refresh access and request only what is still missing.
 - **Missing access.** Check the effective Wires and the actual response. A refusal without an Ask leaves no pending approval. For a new grant to another Member, check for duplicates and specify the recipient, Card, rights and lifetime. If your Wire requires approval for `wire.set`, you can [propose the grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals) with `wireId: null` even beyond your own access. The approver must hold those rights. Replacing an existing Wire requires you to hold them yourself.
-- **Pending Ask.** Share the actual review link. Read `ask.read.nextAction`. On `followJob`, check that card and Job. On `verify` or missing guidance, inspect the target without resubmitting. Only the original client can continue on `retryExact` with the same input and artifact. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
+- **Pending Ask.** Share the actual review link and name the operation it covers. Run `kitshn asks wait <ask-id> --timeout 300 --json` once and keep its exit status. Exit 3 means still pending. Avoid repeated scheduled checks or duplicate requests. Read `ask.read.nextAction`. On `followJob`, check that card and Job. On `verify` or missing guidance, inspect the target without resubmitting. Only the original client can continue on `retryExact` with the same input and artifact. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
 - **Machine connectivity.** Use `kitshn connection <machine> --json` to check the Session endpoint from the intended client. Treat stale results as unknown. A connected agent or successful stats read proves only the control link. Retry a route check without repeating the original command or transfer.
 - **Lost reply.** Check the [command receipt](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals), Job or release and the target. A write can succeed before the response is lost. Verify the effect before retrying.
 - **Interrupted Site deployment.** Use `release.inspect` with the original identity, `cardId` and `requestId`. Follow the matching revision before consulting its Ask. Approval can remain unused until activation. Without a release, follow `ask.read` and repeat the exact call only on `retryExact`. For staged edge files, `release.missing` returns up to 100 paths and their digests. Send only matching files. After activation, resume routing or cleanup with `release.activate` on the same revision. Keep repository runs in their workflow.
@@ -25,6 +27,18 @@ Identify the caller, target Card, environment, intended audience and result the 
 ## [Deploy an app from a repo](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/deploy-app.md)
 
 Each app has a card in a Room. Wires on the card or its Room give Members `view`, `use` or `control`. A `view` Wire for `everyone` makes the app public. Check inherited Wires before you publish. If the app needs a visitor identity, [verify the Access JWT](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/app-identity.md).
+
+### Trust one repository
+
+GitHub Actions can authenticate directly with OIDC. Give the workflow `id-token: write` and `contents: read` for checkout. The kitshn GitHub App is only needed for operations that call GitHub, such as dispatching a workflow from the map.
+
+To accept a repository without trusting its whole organization, set the Worker secret `DEPLOY_REPOSITORIES` (preserved during installation upgrades) to a JSON array like this one.
+
+```json
+[{"ownerId":"7","repoId":"42","repository":"example/site","ref":"refs/heads/main","environment":"prod"}]
+```
+
+Use numeric GitHub IDs as strings, a lowercase repository name, an exact branch ref and the job's GitHub environment. Protect the environment in GitHub. A malformed list grants no repository access. Only production events qualify. Existing owner-wide trust still applies independently. Check inherited Wires on **Repos** before adding trust. Authorize the repo Member for its Cards and destinations separately.
 
 ### Choose a recipe
 
@@ -41,15 +55,68 @@ export default defineApp(site({ build: "npm ci && npm run build", output: "dist"
 | Static files or an [Active Site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md) with shared data | `site({ output: "public" })` on the edge, or add `runsOn` for a machine |
 | Custom Worker code with optional assets, KV, Durable Objects or crons | `cfApp({ main: "src/worker.ts", compatibilityDate: "2026-01-01" })` on the edge |
 | Docker on a machine | `compose()` reads `compose.yaml` or `compose.yml` |
-| A process without Docker | `service({ command: ["bun", "server.ts"] })` on a machine |
+| A process without Docker | `service({ source: true, command: ["bun", "server.ts"] })` on a machine |
 | [Commands or HTTPS checks](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md) on an existing card | `cardActions({ card, actions })` |
 | One file | `file({ path: "report.pdf" })` |
 | A TCP or UDP port on a machine | `ports({ hostname: "game", protocol: "tcp", port: 25565 })` |
 | A custom deployment | `plugin("nix", { flake: ".#app" }, { card: "server" })` calls `nix.deploy` |
 
+### Deploy a service with a recurring command
+
+```ts
+import { action, defineApps, service } from "kitshn";
+
+export default defineApps({
+  web: service({
+    runsOn: "place:os-linux",
+    source: true,
+    command: ["python3", "web.py"],
+    restart: "always",
+    actions: {
+      sync: action({
+        title: "Sync",
+        level: "control",
+        run: () => ["python3", "sync.py"],
+        schedule: "*/5 * * * *",
+      }),
+    },
+  }),
+});
+```
+
+Use `runsOn` for the first deploy from GitHub Actions. It selects a machine from Deploy machines. Later deploys keep that card and machine. To target an existing service, replace `runsOn` with `card`. Without either option, `kitshn deploy` uses the app key as the card id. For `kitshn apply`, omit `runsOn` and select the machine with `--machine`. Starting arbitrary code requires control of the service and permission to run `exec.run` on the machine.
+
+With `source: true`, commit the files first. The CLI streams a Git archive of the recipe directory at HEAD, excluding `.env` and `.env.*`. Keep secrets out of tracked files. The machine needs tar, the runtime and dependencies. Symlinks are refused. Each upload gets a fresh directory. Older directories stay on disk so existing Jobs can finish. Use `KITSHN_DATA_DIR` for data that survives redeployment. Without `source`, the command uses files already on the machine and defaults to the data directory.
+
+The CLI configures Actions after starting the service. If configuration fails, the service can already be running with the previous Actions. Set `actions: {}` to clear them. Omitting the field leaves them alone. Run `kitshn do <card> sync` between ticks. Check Jobs for command output and `kitshn logs <card> --plugin service --tail 50` for the supervised process. A successful start confirms process launch. Check the app endpoint separately. After a daemon restart, redeploy services that report `needs-env`.
+
+### Serve an app only on the LAN
+
+Set `ingress: "lan"` on `compose`, `service` or a machine `site`. kitshn then makes no Cloudflare DNS record, Tunnel route or Access application for the card. A full hostname outside your kitshn zones works, such as a name on your own DNS server.
+
+```ts
+import { defineApps, service } from "kitshn";
+
+export default defineApps({
+  tools: service({
+    runsOn: "place:os-linux",
+    ingress: "lan",
+    hostname: "tools.corp.internal",
+    command: ["bun", "server.ts"],
+  }),
+});
+```
+
+- A `gateway` implies `ingress: "lan"`. You do not need to set both.
+- A deploy without `card` asks `deploy.ensure_card` for a LAN card. When you name an existing tunnel Card, switching to LAN requires control of that Card and its machine. Verify that the app can go offline at its old address before approving.
+- A LAN workload can share a machine with apps that use the Cloudflare Tunnel. The gateway itself needs a joined machine with LAN ingress.
+- The CLI checks ingress before sending secrets or source. For an existing Card, it reads the effective ingress from `state.read` or checks the binding through `routes.configure`. If it cannot verify LAN ingress, it stops. Upgrade an older server before using a shared machine.
+- `kitshn apply` makes a LAN service card only on a machine with LAN ingress.
+- Workers, edge Sites, files and ports cannot use LAN ingress. A LAN app has no previews.
+
 ### Connect apps and supply values
 
-Use `defineApps` for up to ten named apps. Start each key with a lowercase letter. Use lowercase letters and digits. Both constructors accept a function of `{ zone, zones, repo }`.
+Use `defineApps` for named apps. Start each key with a lowercase letter. Use lowercase letters, digits and internal hyphens. Keys have no separate length limit. Set an explicit hostname if the generated DNS label exceeds 63 characters. Set `card` explicitly if the key would otherwise serve as a Card ID longer than 64 characters. Both constructors accept a function of `{ zone, zones, repo }`.
 
 ```ts
 import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";
@@ -105,6 +172,10 @@ kitshn check --server "$KITSHN_SERVER"
 
 `kitshn types` writes `kitshn-env.d.ts`. Add `--server "$KITSHN_SERVER"` for names and keys from your installation. Keep private names out of public repos. `check` validates the recipe locally. With `--server` it also checks key sources and shows the stored recipe diff. `try` uses local values from `.env.local` or `--env`. Omit `--app web` for a single app.
 
+Build the site first so `check` can read its output. On the edge, each root `_headers` and `_redirects` file must fit in 16 KiB. For a new Site without `runsOn`, `check` and `deploy` reject larger files before requesting a Card. An explicit Card can already be on a machine, so `check` warns and `deploy` checks the planned destination before uploading. A machine Site does not apply these rules. Use `headers` and `spa` in the recipe instead.
+
+With `--server`, `check` also compares the hostnames with the zones of your installation. It fails a new app or preview whose hostname lies outside them. For an app that already has a card, it only warns, because that card may serve on the LAN. A LAN app may use names outside the managed zones. Reserved and already claimed names still fail. `check` warns when `suggest.room` names a Room that you cannot see. On a first deploy the approver can create that Room from the Ask. Without an Ask, the deploy creates it only for a caller with `control` on kitshn. Otherwise the card goes to **Deployments**, or to **Private** when there is no Deployments Room.
+
 ### Deploy with GitHub Actions
 
 Save this as `.github/workflows/kitshn.yml`. Replace the example server. Grant the workflow only the secrets it needs.
@@ -127,11 +198,34 @@ jobs:
       server: https://kitshn.example.com
 ```
 
+If your build runs npm and the repository has a root `package-lock.json`, add `npm-cache: true` under `with` next to `server` to reuse downloads on pushes and manual runs. The option has no effect on pull requests.
+
+**Private packages can end up in the cache.** Other workflows, including pull requests from forks, may restore the default branch’s cache. Leaving `npm-cache` off preserves the defaults of `setup-node`. It can still cache downloads automatically when `packageManager` or `devEngines.packageManager` in `package.json` names npm.
+
 1. Set `KITSHN_DEPLOY_OWNERS` to the GitHub user or organization during setup. The workflow uses GitHub OIDC and skips forks. Trusting an owner lets kitshn identify its repositories. Each repository still needs permission to deploy. A configured GitHub App with access to the repository can restart approved workflows. Otherwise check the failed run and rerun it manually after approval.
 2. Deploy production first. A push needs a trusted ref for production. The defaults are `main`, `master` and tags. Check the repo card’s `trustedRefs` and the recipe’s `branch` filter.
-3. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Check whether you can [propose the missing grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals). If only an owner can act, identify the required access. Verify the grant and check for an automatic restart before retrying.
-4. To deploy to one existing card, specify `card` in the recipe and give that repository `control` on the card. To create a card instead, omit `card` and authorize the repository to request `deploy.ensure_card` in a dedicated Room such as **Deployments**. Set the Wire to require owner approval. A missing Room grant can cause refusal before any Ask appears. Review the Room, machine, keys and each suggested Wire at the workflow’s `/ask` link. Creation grants the repository continuing `control` on the new card.
-5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+3. The first trusted GitHub Actions call registers the repository under its lowercase ID. If the repository has never connected, run its intended workflow first. Check `kitshn ls --kind member` for the exact ID. A partial view can hide registered Members. Never substitute `all:repos` for one repository. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Check whether you can [propose the missing grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals). If only an owner can act, identify the required access. Verify the grant and check for an automatic restart before retrying.
+4. The Private Room accepts no Wires. Use an existing deploy Room in `suggest.room`. The `everyone` Member controls audience, not placement. A Room grant limited to `deploy.ensure_card` with an approver lets that approver review the first deploy and the required zones together. To deploy to one existing card, specify `card` in the recipe and give that repository `control` on the card. To create a card instead, omit `card` and authorize the repository to request `deploy.ensure_card` in a dedicated Room such as **Deployments**. Set the Wire to require owner approval. A missing Room grant can cause refusal before any Ask appears. Review the Room, machine, keys and each suggested Wire at the workflow’s `/ask` link. Creation grants the repository continuing `control` on the new card.
+5. Check the Room’s inherited Wires before the first deploy. In a public Room, new content may be public immediately. For private review first, pick a restricted Room and grant public view only after verification. Check the workflow run’s attempts before rerunning an approved deploy. If an automatic retry has started, follow that attempt. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+
+### Deploy one folder at a time
+
+Give each folder its own app key and output path. These sites each get a separate card.
+
+```ts
+import { defineApps, site } from "kitshn";
+
+export default defineApps({
+  "field-notes": site({ output: "field-notes" }),
+  "trip-map": site({ output: "trip-map" }),
+});
+```
+
+Set `app: field-notes` beside `server` under `with`. The workflow runs `kitshn deploy --app field-notes`. The CLI validates the whole recipe and deploys only that key. It skips even the apps in its `needs`. Use the same key for preview cleanup. Omit `app` to deploy all apps in dependency order. An empty or unknown key fails.
+
+Full and single-app deploys share a queue for each Git ref or pull request because they update the same subscriptions and recipe. GitHub allows up to 100 pending jobs per queue.
+
+Each app needs its own deployment authority. The stored recipe, including card mappings and metadata, must fit in 256 KiB.
 
 ### Deploy a Worker locally with approval
 
@@ -147,9 +241,12 @@ Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3
 
 ### Recover a deploy
 
+GitHub reruns use the same run ID. To recover a Site release, keep the build and settings identical. A generated timestamp can change the manifest even at the same commit. For an intentional change, start a fresh workflow run after checking the previous release.
+
 - If a key fails validation, check its source and preview policy. After a store change, `kitshn redeploy web-prod` refreshes the values. A GitHub parameter can require another workflow dispatch.
-- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` only for Compose history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
+- For a machine build, check that the daemon is online. Read `kitshn logs web-prod` and `kitshn stats web-prod`. Use `--tail 50` for Compose or supervised service history. Live streams and other plugins do not accept a line limit. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
 - To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
+- If an edge Site upload fails, the previous app stays active. When retries run out, the CLI names the file and the number of attempts. Fix the cause, such as a denial or a changed release, then run the deploy again. The CLI already retries dropped connections and temporary server errors. See [the move steps](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-an-app-to-a-site).
 - For a Site, check **Releases** after activation. A route can still await verification. If cleanup fails, keep the new Site active and retry the printed `release.activate` command with the same identity. Finish cleanup before another release.
 - Before you [move a Worker or Compose app to a site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.
 
@@ -203,9 +300,9 @@ kitshn access edit wire-123 --require-passkey --preview
 kitshn access revoke wire-123 --preview
 ```
 
-Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. An operation filter alone does not grant Site editor sign-in.
+Replace the example IDs and choose an end time. Use `--permanent` only when access should have no expiry. A grant without `--op` covers every operation at that level. Repeat `--op` to name several operations. Site editor sign-in lets a named Member use their own access on a public Site through its login button. An operation filter alone does not grant that sign-in.
 
-Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Check each Ask separately and verify remaining access after each change. Other Wires can still grant access.
+Remove `--preview` to submit one change. A new grant creates a separate Wire. Edits and revocations require the exact ID of a direct card Wire. Inherited Room Wires are read-only here. If your view hides the committed Wire, ask a card controller to verify the result before retrying. If the Wire changed, look up access again. Finish and verify one change before requesting the next on the same target. A grant to one recipient can invalidate an outstanding Ask for another. Other Wires can still grant access.
 
 ### Call ops and handle approvals
 
@@ -288,9 +385,27 @@ Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per st
 
 ### Replace a file at its existing address
 
-Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. For an imported file on a supporting server, the CLI binds the request to the current file revision, address, access and SHA-256 digest. If approval is required, wait for the decision and repeat the same command with the same file. The Worker verifies the staged bytes and rechecks access before switching the original link. A changed file or destination needs a new review. Imported pages cannot use this path. Ordinary uploads require direct access. Older servers may replace files without checking the revision or digest. Check the destination before retrying an interrupted upload. Check the returned address before announcing a release.
+Use `kitshn share report.pdf --card <card-id>` for one file. To keep a local command open during an exact-file review, run `kitshn share report.pdf --card report --wait-for-approval 300`. The CLI checks the file again and retries once only for an unused approval of the same upload. A timeout or another Ask exits 3. GitHub Actions and older servers without verified uploads return an Ask immediately when one is required. The Card controls the file name, address and access. Omit `--hostname`. The `--public` flag belongs to temporary port shares.
 
-For a new download, create a single-file Site with the workload `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}` in your zone. Upload the file before granting Everyone view access. Check inherited Wires first.
+1. Reuse the Card ID if creation succeeded but a later step failed. An approval of `card.create` covers only that step.
+2. For a first upload to an empty single-file Site or a replacement of an imported library file, the CLI binds the request to the file revision, access, size and SHA-256 digest. If the upload needs approval, wait for the decision. Repeat the exact command with the same file only on `retryExact`. Changed bytes or a changed destination require a new review. Imported pages cannot use this path.
+3. A raw `files.publish` call without a binding requires direct access. For an ordinary file that already has content or an older server without a binding, ask a controller to review temporary `control` limited to `files.publish` on this Card. If you can propose that grant, use `kitshn access grant report <member-id> --level control --op files.publish --until <expiry> --preview` with the exact ID from `kitshn whoami` and a future timestamp with timezone. Check existing Wires before submitting. A direct grant allows multiple uploads until expiry.
+4. Verify the file before requesting public access. Only if requested, preview `kitshn access grant report everyone --level view --until <expiry> --preview`. Choose the intended lifetime and remove `--preview` to submit. Check the resulting access and download the file signed out before sharing its address. A missing address or interrupted reply needs verification before a retry.
+
+Check the Card in `kitshn op state.read` before creating one. A single-file Site already has `capabilities.workload.config.driver` set to `site` and a `file` name. Reuse it. A new download needs that workload, for example `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}`. Without a hostname or an existing library address, granting view access alone creates no download URL. Check inherited Wires before uploading.
+
+Verify the exact returned HTTPS address without credentials. Replace the example URL and source file. Expect HTTP 200 and identical bytes. A redirect to sign-in or an HTML login page fails this check.
+
+~~~sh
+(
+download=$(mktemp) || exit 1
+code=$(curl -q -sS -o "$download" -w '%{http_code}' https://report.example.com/report.pdf) &&
+  test "$code" = 200 && cmp report.pdf "$download"
+result=$?
+rm -f "$download"
+exit "$result"
+)
+~~~
 
 ### Keep services and Actions running on this machine: `kitshn apply`
 
@@ -457,6 +572,21 @@ A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own ca
 
 ## [Where a card runs: place-edge, machines and the LAN](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md)
 
+### Deploy a Site to an existing card
+
+`release.deploy` takes a Site release only on a Site card, or on a Compose or Worker card that it moves. Choose where the deploy runs:
+
+- **From your machine**: set `card` in `kitshn.recipe.ts` to a Site card that you control, then run `kitshn deploy --app <key>`. A local deploy of an app without `card` fails, because only a GitHub Actions run tells kitshn which repo the app belongs to.
+- **From CI**: leave `card` out and run `kitshn deploy` in a GitHub Actions run of the repo. The run finds the card of the repo and app key, or asks to create it.
+
+For an imported folder, check the Card, current hostname and Wires in `kitshn op state.read`. Only if it has **no workload** and the owner wants to use that Card as a Site, propose the following change under the original identity. Replace the example ID and hostname. This operation replaces the workload configuration. Never use it to overwrite an existing workload, convert a single-file Card or switch a running service.
+
+~~~sh
+kitshn op card.set_capability '{"cardId":"guide","capability":"workload","config":{"driver":"site","hostname":"guide.example.com"}}'
+~~~
+
+This sets the workload on the same Card. It does not transfer files or change Wires. Check the address and access before continuing. Set `card: "guide"` in the Site recipe and deploy the complete folder. Once activated, the release supplies the files at that address. Site deploys can return a separate Ask. Use `kitshn asks wait` and follow the decision. The deploy flag `--wait-for-approval` applies to Worker uploads.
+
 ### Which machine a deploy picks: sets and `runsOn`
 
 Machines have no labels. Member sets group them.
@@ -485,10 +615,10 @@ Put the features on `site()` next to `output`. Every field is optional.
 
 | Field | Route | What it gives |
 | --- | --- | --- |
-| `state: true` | `/_kitshn/state` | One shared JSON document. |
-| `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys, and keys of the signed-in person. |
+| `state: true` | `/_kitshn/state` | One shared JSON document. Readers need `view` and writers need `use`. |
+| `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys are readable with `view` and writable with `use`. Personal keys require sign-in and `use`. For editor-only writes, use a collection with `control` write rules. |
 | `visitorChoices: true` | `/_kitshn/live?table=<id>` | Visitors at one table share temporary picks. Each tab controls its own pick. |
-| `live: true` | `/_kitshn/live` | A WebSocket with `kv`, `row`, `hook` and `presence` events. |
+| `live: true` | `/_kitshn/live` | Live updates include presence. Connected viewers, including anonymous visitors on a public Site, can see the names and IDs of signed-in participants. Leave live updates off if those identities must stay private. |
 | `collections` | `/_kitshn/data/<name>` | JSON rows with row rules, filters, sorts and pages. |
 | `queries` | `/_kitshn/query/<name>` | Named read-only SQL over the tables `rows`, `kv` and `uploads`. |
 | `uploads` | `/_kitshn/uploads` | Files in R2, served with a sandbox CSP and byte ranges. |
@@ -497,6 +627,8 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `inbound` | `/_kitshn/in/<name>` | Webhooks from servers that write a row or a shared key. |
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
+
+For owner-only editing, check who actually holds `control`, including inherited grants. A collection with `rules: { read: "view", create: "control", update: "control", delete: "control" }` allows all controllers to edit. Hiding the editor does not restrict writes. Test a valid same-origin write on a test Site. A signed-out visitor should get 401, a signed-in reader without permission should get 403 or a passkey challenge, and an authorized controller should succeed.
 
 Run `kitshn check` to see each named query’s required level. It defaults to `view`. Collection rules do not filter named SQL. Use `collection.list` for scoped rows. A query that accepts `:me` must use it in its own SQL to restrict results.
 
@@ -519,7 +651,7 @@ Kitshn checks existing rows before applying a shape. A large collection can requ
 
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
+`site.configure` needs `control` on the site. A hook needs `use` on its target for both configuration and `site.hook`. Each secret it reads requires `control` for `secrets.read.<KEY>`. Delivery runs unattended, so those delivery permissions must work without an Ask or passkey at configuration, activation and delivery. Inbound webhooks also require permission to read each configured secret. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
 
 To share temporary picks, enable **Visitor choices** on the Active Site tab or set `visitorChoices: true` in your Site recipe. A visitor needs VIEW. Use one fixed 32-character lowercase hexadecimal table ID to put everyone on the Site at the same table, as the [lunch picker](https://kitshn.com/install/lunch.html) does. For separate tables, generate a random ID for each and share it in the link’s fragment. Open the table WebSocket from the Site’s own origin. A table ID groups visitors and grants no access.
 
@@ -546,6 +678,76 @@ site({
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
+### React, Vite and TypeScript
+
+Start with the [notes board](https://github.com/Yarden-zamir/kitshn/blob/main/examples/active-sites/react-board/README.md) or add the same kitshn release package you use for recipes to a Vite app. React is an optional peer. Plain TypeScript needs only `kitshn/site`.
+
+```sh
+pnpm add https://github.com/Yarden-zamir/kitshn/releases/download/edge/kitshn.tgz
+pnpm exec kitshn types --sites
+```
+
+Review the recipe first. `--sites` runs it and adds `KitshnSites` to `kitshn-env.d.ts`. Include that file in your app's TypeScript project. Run the command again after editing the recipe. Use Node 22.16 or later for SQLite column names. Plain `kitshn types` replaces the file with recipe declarations only.
+
+For a recipe that exports `defineApps({ board })`, with `live: true` and a `notes` collection shaped as `{ text: string }`, create one client outside React.
+
+```tsx
+import type { KitshnSites } from "kitshn";
+import { createSite } from "kitshn/site";
+import { createHooks } from "kitshn/react";
+
+const site = createSite<KitshnSites["board"]>();
+const { useCollection, useMe, useMutation } = createHooks(site);
+
+function Notes() {
+  const me = useMe();
+  const page = useCollection("notes", { limit: 10 });
+  const add = useMutation(site.collection("notes").add);
+  const error = me.error ?? page.error ?? add.error;
+  if (error) return <p role="alert">{error.message}</p>;
+  if (!page.data) return <p>Loading notes…</p>;
+  return <>
+    {page.data.rows.map(row => <p key={row.id}>{row.data.text}</p>)}
+    {me.data?.canUse && <button disabled={add.loading}
+      onClick={() => void add.mutate({ text: "Back at six" }).catch(() => {})}>
+      Leave a note
+    </button>}
+  </>;
+}
+```
+
+Use `{ live: false }` in `createSite` when the recipe omits live updates. The client reads from its own origin and loads `/_kitshn/sdk.js` there for writes and live events. The dynamic import targets Vite and needs no external module rule. With another bundler, check that it leaves the SDK URL for the browser to resolve at runtime. The Site checks every request against Wires, even when a button is visible.
+
+Use `site.submitUpload()` and `site.cleanupUpload()` for recoverable uploads. Load the [plain browser SDK](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md#the-client-_kitshnsdkjs) for `upload`, `deleteUpload`, `notify`, debounced autosave and recoverable row creation.
+
+- Reads return `data`, `loading`, `error` and `refresh()`. Pass `page.data.cursor` to the next `useCollection` call through component state. A null cursor ends the list. Use `useRow(name, id)` for one row.
+- Use `useKv(key, "me")` for personal values, `useKv(key)` for shared keys, `useSiteState()` for the shared document and `usePresence()` for live visitors.
+- `useQuery(name, params)` checks declared parameters. Omit `:me` and pass `{}` for a query with no client parameters. Give computed columns simple SQL aliases for typed names. SQLite values can be strings, numbers or null. Collection shapes type reads and writes. Collections without shapes accept JSON objects.
+- `useHook(name)` and `useOp(name)` return a mutation with `mutate(input)`. Hooks take JSON. Op inputs expose the keys the browser can set. Recipe inbound targets suggest known KV keys. Other keys remain valid.
+- Matching readers share a request. The last unmount cancels the read. On reconnect or focus, readers check the visitor again. A changed account or level clears cached results. Key forms by principal to discard your own component state too. A mutation rejects on error. Check uncertain outcomes before repeating a write.
+
+### TanStack Query
+
+With an existing React Query v5 client, install `@tanstack/react-query` 5.108.7 or later in v5. Use the same `site` instance and connect once for the lifetime of the app's `queryClient`.
+
+```tsx
+import { createQueries } from "kitshn/tanstack";
+import { useMutation, useQuery } from "@tanstack/react-query";
+
+const api = createQueries(site);
+const disconnect = api.connect(queryClient);
+
+function useNotes() {
+  const page = useQuery(api.collection("notes", { limit: 10 }));
+  const add = useMutation(api.add("notes"));
+  return { page, add };
+}
+```
+
+Call `disconnect()` when disposing of that client. Query factories also cover `me`, `row`, `kv`, `state` and `query`. Use `api.hook(name)` and `api.op(name)` with `useMutation`. Live events invalidate matching reads. Each adapter uses a fresh key namespace so a restored cache cannot supply another visitor's results during startup. Account changes reset Site queries and remove Site mutations from the cache. Keep the `["kitshn", "site"]` key prefix out of persistence and use a principal key for forms that hold mutation results.
+
+Pass `api.status(handle)` or `api.deliveryStatus(id)` to `useQuery`. The `submitPatch`, `submitDelete`, `submitUpload`, `cleanupUpload`, `submitHook` and `submitOp` mutation factories take the same names and mutation arguments as their React hooks. Automatic mutation retries are off. Save handles separately from the query cache. Use `site.watchRelease(offer, preserve)` for updates and call `stop()` on the returned watcher after awaiting it.
+
 ### Save a draft without racing a delete
 
 Keep one handle per open editor. With `debounceMs`, the SDK checks the Site and account when the handle opens. The server checks them again on each delayed request. Changing the signed-in account or leaf invalidates the handle.
@@ -562,6 +764,27 @@ await draft.delete({ ifRevision: entry.revision });
 - `flush()` sends pending changes now. A full value replaces pending patches in its window and can absorb later patches with the same condition. Separate merge patches run in order so that removing and recreating an object drops its old fields. When patches share a condition, each subsequent request checks the revision returned by the previous write. A concurrent change stops the sequence. Earlier successful writes remain committed. A different condition during the same window is refused. Wait for the first save before editing its result.
 - Call `cancel()` on unmount. It returns the number of unsent requests removed and rejects their promises with `AbortError`. Leaving the page or calling the SDK login or logout methods also cancels pending work. A request already sent can still commit.
 - A debounced key’s `delete()` cancels unsent changes, waits for an in-flight save and checks the revision before deleting. A lost save reply blocks deletion. Keep your draft, check the saved value through a new handle and resolve any uncertainty before retrying. Use a new handle after deletion or failure.
+
+#### Offer an update to a stale tab
+
+Install the watcher when the page opens. It compares the document’s release with a fresh `X-Kitshn-Release` on load, window focus, unhandled rejections and failed script or stylesheet loads. Focus on an element and failed images never probe. Focus and unhandled rejections probe at most once every 30 s. A failed script or stylesheet, Vite’s `vite:preloadError` and a page restored from the back-forward cache always probe. Call `watch.check()` after a caught lazy import failure. It always probes, also when you pass it as an event handler. A connection error alone cannot prove the release changed.
+
+```js
+const button = document.querySelector("#update");
+const watch = kitshn.watchRelease(({ update }) => {
+  button.hidden = false;
+  button.textContent = "Save and update";
+  button.onclick = async () => {
+    try {
+      await update();
+    } catch {
+      button.textContent = "Keep this tab open. Check unsaved changes.";
+    }
+  };
+}, () => !document.querySelector("[data-unsaved]"));
+```
+
+Mark work outside debounced state and KV with `data-unsaved` until saved. The SDK offers the update and waits for a click in this example. It flushes debounced editors first. The second callback must confirm with `true` that other work is safe. A failed save, a new edit during the flush or a missing confirmation prevents reload. Use `watch.stop()` on unmount. In `kitshn try`, a new preview process has a new release ID.
 
 ### Personal checklist with an agent hook
 
@@ -606,7 +829,7 @@ export default defineApp(
         const ask = Object.assign(document.createElement("button"), { textContent: "Ask the agent" });
         ask.onclick = async () => {
           const call = await kitshn.hook("agent", { id: row.id, title: row.data.title });
-          call.onStatus((delivery) => (ask.textContent = delivery.status)); // queued, retrying, delivered, failed
+          call.onStatus((delivery) => (ask.textContent = delivery.status)); // queued, retrying, delivered, completed, failed
         };
         item.append(done, ask);
         return item;
@@ -623,10 +846,11 @@ export default defineApp(
 </script>
 ```
 
-- `laptop-agent` is a card on your laptop, such as a `local-port` card or a Compose app, that takes `POST /todo`. kitshn calls it with its own Access service token, `kitshn hook laptop-agent`.
+- Hooks run at the edge. Choose a target the edge can reach over HTTPS. A LAN-only card cannot receive a Site hook. If the target switches to LAN-only, delivery stops, including queued attempts.
+- `laptop-agent` is a card on your laptop, such as a `local-port` card or a Compose app, that takes `POST /todo`. kitshn calls it with its own Access service token, `kitshn hook laptop-agent`. A Worker, Compose or native `service` target gets the client ID of that token as `KITSHN_HOOK_CLIENT_ID`, so it can tell a hook call from other callers (see [know who opens your app](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/app-identity.md#know-that-a-call-came-from-your-sites-hook)).
 - The target gets the `kitshn` envelope: `{ actor, cardId, hook, at, payload }`. Set `envelope: "raw"` to send the payload alone.
 - A `queue` hook retries after 10 s, 20 s, 40 s and so on, at most every hour, up to `maxAttempts` (default 10). While the machine is offline, a call waits without spending attempts, for at most 7 days.
-- Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. `site.deliveries` lists the queue, and `site.replay` sends a delivered or failed call again.
+- Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. A call that carries the card's hook token also sends `X-Kitshn-Site` (the sending Site) and `X-Kitshn-Envelope` (`kitshn` or `raw`, the kind of the body it carries, fixed when the call was made). A call queued before kitshn kept that kind goes as `raw`, also when replayed. `site.deliveries` lists the queue, and `site.replay` sends a delivered, completed or failed call again.
 
 #### Check a submission after a lost reply
 
@@ -672,7 +896,47 @@ async function checkSubmission() {
 
 A committed result confirms creation and includes the original row ID. The row may have changed or been deleted since then. An identical retry with the same handle returns that ID without creating another row or submission event. Changed input is refused. An unknown result cannot establish whether the write landed. If the result is unknown and you still have the original data, call `submitTask(originalData, true)` to reuse the handle. After expiry or loss of the original data, verify the outcome with the recipient. Once resolved, clear the handle with `sessionStorage.removeItem(pending)` before starting another submission.
 
-The handle belongs to one Site, origin, collection and signed-in leaf. Anonymous submissions require HTTPS and the same browser’s secure HttpOnly cookie. On a plain HTTP LAN or anonymous local preview, use ordinary `add()` if recovery is optional. Check `(await kitshn.me()).recovery` before offering recovery. Preparation, status and submission each allow 30 calls per visitor per collection per minute. Replays count toward the submission limit and leave the collection’s create quota unchanged. Current create permission is required. Handles expire seven days after issuance. A Site retains at most 20,000 receipts, and a full Site refuses new recoverable writes. Ordinary `add()` remains available without recovery.
+The handle belongs to one Site, origin, collection and signed-in leaf. Anonymous submissions require HTTPS and the same browser’s secure HttpOnly cookie. On a plain HTTP LAN or anonymous local preview, use ordinary `add()` if recovery is optional. Check `(await kitshn.me()).recovery` before offering recovery. Preparation, status and submission each allow 30 calls per visitor per collection per minute. Edits, deletions, uploads, queued hooks and buttons each have their own submission limit of the same size, per action and name. All visitors together get 10 times that, 300 calls a minute per route and name. A visitor is a signed-in principal, or for guests an IPv4 address or IPv6 /64. Replays count toward the submission limit and leave the collection’s create quota unchanged. Current create permission is required. Handles expire seven days after issuance. A Site retains at most 20,000 receipts, and a full Site refuses new recoverable writes. One visitor holds at most 1,000 of them. A visitor at that share gets 429 `recovery-limit` for new recoverable actions until its receipts expire. Other visitors are unaffected only while the Site holds fewer than 20,000 receipts. A sender with many addresses, such as several IPv6 /64s, can still fill the Site-wide cap. Each committed action writes two more rows for this share, and pruning an expired receipt writes two or three. Ordinary `add()` remains available without recovery.
+
+#### Recover an edit, upload, queued call or button press
+
+Save the handle before sending. Give each independent action a separate slot, scoped to the account. Keep sensitive inputs out of browser storage. Read the saved handle on return and check `await kitshn.status(handle)` before offering a retry.
+
+```js
+const slot = "tasks.edit." + (await kitshn.me()).leafId;
+const saved = localStorage.getItem(slot);
+if (saved) {
+  const handle = JSON.parse(saved);
+  console.log(await kitshn.status(handle));
+} else {
+  const row = await todos.get("buy-milk");
+  const handle = await kitshn.prepare("patch", "todos");
+  localStorage.setItem(slot, JSON.stringify(handle));
+  await todos.submitPatch(row.id, { done: true }, handle, { ifRevision: row.revision });
+}
+```
+
+| Prepare with `kitshn.prepare(...)` | Send with the same handle | What to check |
+| --- | --- | --- |
+| `"patch", "todos"` | `todos.submitPatch(id, patch, handle, { ifRevision })` | `committed` confirms the original edit. Read again for current data. |
+| `"delete", "todos"` | `todos.submitDelete(id, handle, { ifRevision })` | `committed` still identifies that deletion if the ID was reused. |
+| `"upload"` | `kitshn.submitUpload(file, handle)` | `committed` includes `upload` and `attachment`. An identical retry returns the original file. |
+| `"hook", "agent"` | `kitshn.submitHook("agent", payload, handle)` | `saved: true` confirms the queue accepted one delivery. |
+| `"op", "restart"` | `kitshn.submitOp("restart", input, handle)` | `pending` includes the Ask URL. Only `approved` asks you to submit the same handle and input to continue. |
+
+Use the original row revision on every retry. A fresh revision could apply the intent to a different row. Changed input is refused. Clear the slot after resolving the outcome. The same seven-day lifetime, receipt cap and caller binding apply as for creates. `unknown` gives no proof either way. Never switch to an ordinary write or a new handle to recover a lost reply. Older servers reject recovery routes.
+
+**Uploads.** Save the returned ID or URL in row data. `attachment` is `attached` if a stored row ID matches or its JSON contains the upload ID, including nested URLs. Otherwise it is `unattached`. Use `kitshn.cleanupUpload(upload.id)` only after resolving outstanding row submissions. Cleanup checks all collections again in the deletion transaction. Both cleanup and ordinary deletion return 409 while any row references the file. Remove references first. A removed file stays `removed` on the original handle. Interrupted transfers and pending file removals share 32 slots. Transfers use at most 24, so file removals always keep 8. One visitor stages at most 4 transfers at a time and gets 429 `busy` beyond that. A visitor is a signed-in principal, or for a guest the client address (one IPv6 /64). Guests whose requests carry no client address, such as on a machine Site reached without Cloudflare, or behind one IPv4 NAT, share one allowance. Six visitors who stall their transfers can fill all 24 transfer slots for up to an hour: recoverable uploads then get 409 `full`, while file removals and ordinary uploads keep working. A file awaiting removal counts toward the byte limit until storage confirms deletion. An unfinished transfer counts toward its own visitor’s uploads at its declared size, and toward everyone else’s once it commits. Concurrent uploads from different visitors can each start within the limit, and the commit checks the limit again: a transfer that loses that race gets 409 `quota` after sending its body. kitshn did not store that file, so check the handle and retry the same handle once there is room. Until those losing files are deleted, which happens in the same request, the bucket can briefly hold up to 24 unfinished files beyond the limit. A body shorter or longer than its `Content-Length` frees its slot at once, so the retry fits. After a storage error the file may still exist, so its slot and bytes stay held until a delete succeeds, usually within the same request. A transfer that ended without any reply holds its slot for up to an hour. When such a transfer blocks a retry with the same handle, the retry fences it and removes its file, and the earlier transfer can no longer commit. Later uploads and cleanups retry removal in batches of four. Keys, external links and encoded IDs do not count as row references. Checking references reads every row of the Site, up to 320,000 rows. A status check reuses its answer until the Site changes, so repeated polls of a quiet Site read almost nothing. Each cleanup or deletion always reads every row again.
+
+**Queued hooks.** The current status is `queued`, `retrying`, `delivered`, `completed` or `failed`. A successful response confirms delivery. To confirm completion, the receiver must finish the work and echo the exact delivery ID as `X-Kitshn-Completed` on a successful response other than 202. Deduplicate by delivery ID even after a restart. Status omits the response body. The sender and Site control can also use `kitshn.deliveryStatus(deliveryId)` while the delivery log retains the call. Guests need the original handle and cookie. Live delivery events go to the signed-in sender and control.
+
+**Op buttons.** `saved` records the request. `checking` means the kernel claimed it. An Ask can be `pending`, `denied`, `expired` or `approved`. Approval alone does not confirm dispatch. `started` indicates an operation started. Check again for `completed` or `failed`. Detached Jobs that start on approval report their own outcome. Lost confirmation can leave the last observed step or `unknown`. Check the target before starting a new action. Only the original signed-in caller can recover the button outcome. Queues and buttons require the edge because it owns delivery alarms, Asks and Jobs.
+
+Known limits of button recovery:
+
+- If the kernel stops after it claims a press and before it records an Ask or a start, the handle stays at `checking` until it expires. Treat a `checking` that lasts like `unknown`. Check the target before you press again with a new handle.
+- The R2 state export leaves out button receipts (`command_receipts`). After a restore from that export, an earlier handle reads `saved`, and submitting it again can run the op a second time. Check the target first.
+- When `site.configure` itself waits for an Ask and the approver grants a longer approval, which installs a Wire, the configuration fails at its final recheck with “Site authority changed during validation”. Run `site.configure` again. The new Wire now authorizes it without an Ask.
 
 #### Page through open tasks
 
@@ -692,6 +956,12 @@ The page and total use the same read and the same row permissions. A filtered or
 
 Keep the same reader, filters and sort while paging. Each page sees current data. Refresh from the first page after changes to the sort order. A cursor from an older release using offsets, a replaced dataset or a moved or deleted boundary for a mutable sort returns a restart instruction. Discard the old pages and request the first page again without a cursor.
 
+#### Index a filtered list
+
+Add `compoundIndexes: [{ where: ["status", "priority"], sort: "createdAt" }]` to the collection recipe. Use `list({ where: { status: "open", priority: 1 }, sort: "createdAt", dir: "desc" })`. The index supports both directions. Each index covers one collection, one to three distinct equality fields and either `createdAt` or `updatedAt`. A Site may declare up to four. Each text key keeps its first 64 characters, at most 256 bytes. The query still compares full values, including empty strings. Installing an index writes one index entry per row of its collection. In the worst case that is about 10,001 row writes for a full collection of 10,000 rows, and about 40,000 for four indexes. The Durable Objects free plan allows 100,000 rows written per day, so install indexes on large collections one at a time or on a quiet day. Each later row write also updates every index of its collection.
+
+Kitshn applies indexes after approved configuration changes, when a machine opens or updates its Site database and when local preview starts. If installation fails, the same query still works and can scan more rows. A local Worker measured 1,001 writes to index 1,000 rows. With one index, a subsequent insert used five writes instead of four in Site storage, excluding the submission event.
+
 ### Try it locally
 
 Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` without a kitshn server or a Cloudflare account.
@@ -699,6 +969,14 @@ Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` wi
 ```sh
 kitshn try --port 8787
 ```
+
+For hot updates, run `pnpm exec vite --host 127.0.0.1 --strictPort` in the app folder. In a second terminal run the following command and open `http://127.0.0.1:8787`.
+
+```sh
+pnpm exec kitshn try --upstream http://127.0.0.1:5173 --port 8787
+```
+
+Kitshn skips the Site build, serves `/_kitshn/*` locally and forwards other HTTP requests and WebSocket upgrades to Vite. The upstream must be a local HTTP origin on a separate port. Restart the preview after changing the recipe. Stop Vite separately.
 
 The default test Member has `use`. To check another permission, stop the preview and set `KITSHN_TRY_AS` when you start it again.
 
@@ -719,13 +997,21 @@ The preview uses the same routes, CSRF checks, rate limits and data rules as the
 
 For an inbound webhook with `secretStore`, set its key in `.env.local` or pass `--env KEY=VALUE`. A webhook with `auth: "wire"` uses the test Member.
 
-Test Access login and logout, outgoing hooks, Turnstile, op buttons, Asks and Web Push on the edge. After local checks pass, these routes return `501 unsupported`. The preview warns about crons at startup and skips them.
+For a synchronous hook targeting a sibling Worker or socket-based Compose app, `kitshn try --app board` also starts the referenced backend locally. Review its build and runtime commands first. Compose requires Docker. The [calculator example](https://github.com/Yarden-zamir/kitshn/blob/main/examples/active-sites/worker-calculator/README.md) includes both the page and receiver. The route check alone does not exercise the hook.
+
+Test Access login and logout, literal card and external hooks, queued delivery, Turnstile, op buttons, Asks and Web Push on the edge. After local checks pass, these routes return `501 unsupported`. The preview warns about crons at startup and skips them.
 
 ## [Card Actions: named commands, by hand or on a schedule](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md)
 
 ### Define Actions in a recipe
 
-A `compose` app takes `actions`. For a card that the recipe does not deploy, such as a machine, use `cardActions`:
+Both `compose` and `service` apps take `actions`. A supervised service runs host commands in its working directory by default. Each command shares `KITSHN_DATA_DIR` and `KITSHN_LOG_DIR`. Declare the Action’s own `secrets` to read stores. The service environment stays private to its process.
+
+Supervised Actions require daemon protocol 4.7 or later. Update the daemon if a tick reports `skipped:update-daemon`. To use another directory, set `cwd` in the Action definition. Callers cannot override the directory.
+
+A queued or running command on a supervised service blocks a second manual run of the same Action. A tick skips an active manual run. With `replace`, a tick can stop an earlier scheduled run and wait for its exit.
+
+For a card that the recipe does not deploy, such as a machine, use `cardActions`:
 
 ```ts
 import { action, cardActions, defineApps } from "kitshn";

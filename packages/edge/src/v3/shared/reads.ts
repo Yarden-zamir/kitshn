@@ -124,6 +124,7 @@ export const CardView = Schema.Struct({
   look: Schema.String,
   roomId: Schema.String,
   placeId: Schema.NullOr(Schema.String),
+  ingress: Schema.optionalKey(Schema.Literals(["lan", "tunnel"])),
   /** Anyone gets `view`: a full-level `everyone` Wire on the card or a Room above it. */
   publicView: Schema.Boolean,
   capabilities: Schema.Record(Schema.String, CapabilityView),

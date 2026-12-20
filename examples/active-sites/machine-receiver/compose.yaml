@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    environment:
+      KITSHN_DEFAULT_SOCKET: /sockets/default.sock
+      KITSHN_SOCKET_DIR: /sockets
+      KITSHN_DATA_DIR: /data
+    volumes:
+      - "${KITSHN_SOCKET_DIR:?set the host socket directory}:/sockets"
+      - tasks:/data
+
+volumes:
+  tasks:

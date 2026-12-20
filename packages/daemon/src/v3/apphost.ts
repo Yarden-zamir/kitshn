@@ -261,11 +261,13 @@ export function appEnv(
   }
   const teamDomain = access?.teamDomain ?? null;
   const audiences = access?.audiences(cardId) ?? [];
+  const hookClientId = access?.hookClientId(cardId) ?? null;
   return {
     ...(teamDomain !== null && teamDomain !== "" && audiences.length > 0
       ? {
           KITSHN_ACCESS_TEAM_DOMAIN: teamDomain,
           KITSHN_ACCESS_AUDIENCES: audiences.map((each) => each.aud).join(","),
+          ...(hookClientId === null ? {} : { KITSHN_HOOK_CLIENT_ID: hookClientId }),
         }
       : {}),
     ...env,

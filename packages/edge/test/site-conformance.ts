@@ -26,6 +26,8 @@ export async function checkDiskQuotas(
 ) {
   const legacy = await open();
   try {
+    legacy.data.sql.all("DROP TRIGGER site_upload_referenced");
+    legacy.data.sql.all("DROP TABLE site_receipts_uploads");
     removeUsageSchema((text) => legacy.data.sql.all(text));
     removeRevisions((text) => legacy.data.sql.all(text));
     legacy.data.sql.all("INSERT INTO rows VALUES ('items','old','{}',1,'a',1,1)");
@@ -81,13 +83,71 @@ export async function checkDiskQuotas(
     expect(data.getRow("items", "third")).toBeNull();
     expect(count()).toBe(2);
     expect(broadcast).not.toHaveBeenCalled();
+    const original = data.getRow("items", "second")!;
+    const patchScope = { ...scope, collection: "patch:items" };
+    const patchRequest = { scope: patchScope, id: data.issueRequest(patchScope).id };
+    const patch = {
+      ...base,
+      request: patchRequest,
+      change: { kind: "patch", id: "second", patch: { title: "one" } },
+      ifMatch: { kind: "revision", revision: original.revision! },
+    } as const;
+    await expect(db.writeRow(patch)).rejects.toThrow("receipt failed");
+    expect(data.getRow("items", "second")).toEqual(original);
+    const uploadScope = { ...scope, collection: "upload:" };
+    const fileRequest = { scope: uploadScope, id: data.issueRequest(uploadScope).id };
+    const attempt = { ...data.getUpload("file")!, id: "attempt", r2Key: "pending" };
+    expect(data.stageUpload(fileRequest, attempt, 10)).toBe("ready");
+    expect(() => data.finishUpload(fileRequest, attempt, "digest", 10)).toThrow("receipt failed");
+    expect(data.getUpload(attempt.id)).toBeNull();
+    expect(data.uploadStats()).toEqual({ count: 1, totalBytes: 5 });
+    expect(data.receipt(uploadScope, fileRequest.id)).toBeNull();
     data.sql.all("DROP TRIGGER fail_receipt");
+    // A sweeper has fenced the original attempt. Its late response cannot commit or unlink the retry.
+    data.sql.all("UPDATE site_receipts_uploads SET started=1");
+    expect(data.retireUploads([])).toEqual(["pending"]);
+    expect(data.finishUpload(fileRequest, attempt, "digest", 10)).toBe("invalid");
+    data.retireUploads(["pending"]);
+    const retry = { ...attempt, id: "winner", r2Key: "committed" };
+    expect(data.stageUpload(fileRequest, retry, 10)).toBe("ready");
+    expect(data.finishUpload(fileRequest, retry, "digest", 10)).toEqual(retry);
+    expect(data.finishUpload(fileRequest, attempt, "digest", 10)).toEqual(retry);
+    expect(data.retireUploads([])).toEqual([]);
+    data.sql.all(`UPDATE rows SET data_json='{"file":"winner"}' WHERE id='old'`);
+    expect(() => data.sql.all("DELETE FROM uploads WHERE id='winner'")).toThrow("references");
+    expect(data.deleteUpload(retry.id, "author", caller)).toEqual({ ok: false, reason: "attached" });
+    data.sql.all(`UPDATE rows SET data_json='{}' WHERE id='old'`);
+    expect(data.deleteUpload(retry.id, "author", caller).ok).toBe(true);
+    expect(data.retireUploads([])).toEqual(["committed"]);
+    data.retireUploads(["committed"]);
+    expect(await db.writeRow(patch)).toMatchObject({ ok: true, row: { version: 2 } });
+    expect(await db.writeRow(patch)).toMatchObject({ ok: true, replayId: "second" });
+    const second = data.getRow("items", "second")!;
+    const deleteScope = { ...scope, collection: "delete:items" };
+    const remove = {
+      ...base,
+      request: { scope: deleteScope, id: data.issueRequest(deleteScope).id },
+      change: { kind: "delete", id: "second" },
+      ifMatch: { kind: "revision", revision: second.revision! },
+    } as const;
+    expect(data.syncIndexes([{ collection: "items", where: ["title"], sort: "createdAt" }])).toBe(true);
+    expect(
+      data.listRows({
+        ...view,
+        cursor: null,
+        sort: { by: "createdAt", dir: "desc" },
+        where: [{ field: "title", value: "one" }],
+        compoundIndexes: [{ where: ["title"], sort: "createdAt" }],
+      }),
+    ).toMatchObject({ rows: [second] });
     expect(await db.writeRow(write)).toMatchObject({ ok: true, row: { id: "third" } });
     expect(await db.writeRow(write)).toMatchObject({ ok: true, replayId: "third" });
     expect(broadcast).toHaveBeenCalledTimes(1);
     broadcast.mockRestore();
     expect(data.writeRow({ ...base, change: { kind: "delete", id: "third" } }).ok).toBe(true);
-    expect(data.writeRow({ ...base, change: { kind: "delete", id: "second" } }).ok).toBe(true);
+    expect((await db.writeRow(remove)).ok).toBe(true);
+    expect(await db.writeRow(remove)).toMatchObject({ ok: true, replayId: "second" });
+    expect(data.receipt(deleteScope, remove.request.id)).toMatchObject({ action: "delete", id: "second" });
     expect(count()).toBe(1);
     expect(data.recordUpload({ ...data.getUpload("file")!, id: "second" }, 9)).toBe("quota");
     expect(data.deleteUpload("file", "author", caller).ok).toBe(true);
@@ -246,4 +306,74 @@ export async function checkSite(
   await call("uploads", use ? 201 : denied, "POST");
   const csrf = await send("/_kitshn/state", { method: "PUT", body: "{}" });
   expect([csrf.status, await csrf.json()]).toMatchObject([403, { error: { code: "csrf" } }]);
+}
+
+/**
+ * A compound index changes the plan alone. Compare every indexed page with the same unindexed
+ * page across value types that SQLite and JSON treat differently.
+ */
+export function checkCompoundIndexes(data: SiteData) {
+  const long = "a".repeat(80);
+  const apple = "🍎".repeat(40);
+  const values = [null, 0, 1, 1.5, -1, true, false, "", "0", "1", "true", "null", long + "x", long + "y"];
+  values.push(apple + "a", apple + "b", '{"a":1}', "[1]", "é", "e\u0301");
+  const stored: unknown[] = [...values, { a: 1 }, [1]];
+  let n = 0;
+  for (const status of stored)
+    for (const priority of [null, 1, ""]) {
+      n++;
+      data.sql.all(
+        "INSERT INTO rows(collection,id,data_json,version,created_by,created_at,updated_at) VALUES ('props',?,?,1,'a',?,?)",
+        String(n).padStart(4, "0"),
+        JSON.stringify({ status, priority }),
+        n,
+        (n * 7) % 13,
+      );
+    }
+  const indexes = (["createdAt", "updatedAt"] as const).flatMap((sort) => [
+    { collection: "props", where: ["status"], sort },
+    { collection: "props", where: ["status", "priority"], sort },
+  ]);
+  const pages = () =>
+    indexes.flatMap((index) =>
+      values.flatMap((status) =>
+        (["asc", "desc"] as const).map((dir) => {
+          const where = [
+            { field: "status", value: status },
+            ...(index.where.length > 1 ? [{ field: "priority", value: status === "" ? "" : 1 }] : []),
+          ];
+          const query = {
+            collection: "props",
+            where,
+            sort: { by: index.sort, dir },
+            limit: 3,
+            includeTotal: true,
+            scope: "all",
+            principalId: "a",
+            indexes: [],
+            compoundIndexes: [index],
+          } as const;
+          const ids: string[] = [];
+          let cursor: string | null = null;
+          let total: number | undefined;
+          do {
+            const page = data.listRows({ ...query, cursor });
+            if ("problem" in page) throw Error(page.problem);
+            ids.push(...page.rows.map((row) => row.id));
+            total = page.total;
+            cursor = page.cursor;
+          } while (cursor);
+          return { index: index.where.join() + index.sort, status, dir, ids, total };
+        }),
+      ),
+    );
+  const unindexed = pages();
+  // Each value matches itself at least once, so a dropped row shows as a difference.
+  for (const page of unindexed) expect(page.ids.length, JSON.stringify(page)).toBeGreaterThan(0);
+  expect(data.syncIndexes(indexes)).toBe(true);
+  expect(
+    data.sql.all("SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'"),
+  ).toHaveLength(indexes.length);
+  expect(pages()).toEqual(unindexed);
+  expect(data.syncIndexes([])).toBe(true);
 }

@@ -1,0 +1,276 @@
+import {
+  PLACE_EDGE_ID,
+  ownWorkloadIngress,
+  placementProblem,
+  siteFile,
+  workloadDriver,
+  type CardId,
+  type Placement,
+} from "@kitshn/core/client";
+import * as store from "../db/store.ts";
+import { loadGraph } from "./graph.ts";
+import { daemonTunnels } from "./hosts.ts";
+import { readFingerprint } from "./drift.ts";
+
+// Jobs expire after 30 days. Keep the successful machine separately from editable workload config.
+const DEPLOY_PLACE = "deploy-place";
+// A supervised service keeps its own record, so a driver change never mixes it with a Compose release.
+const SERVICE_PLACE = "service-place";
+// A missed acknowledgement pins cleanup to its original machine without claiming a successful deployment.
+const UNCONFIRMED_SERVICE = "service-unconfirmed";
+function unconfirmedPlace(sql: SqlStorage, id: string) {
+  const value = store.getPluginKv(sql, UNCONFIRMED_SERVICE, id);
+  return value ? new TextDecoder().decode(value) : null;
+}
+
+export function holdServicePlace(sql: SqlStorage, id: string, place: string) {
+  const card = store.getCard(sql, id);
+  if (
+    !card ||
+    workloadDriver(card) !== "service" ||
+    card.placeId !== place ||
+    store.getPluginKv(sql, SERVICE_PLACE, id)
+  )
+    return;
+  store.putPluginKv(sql, UNCONFIRMED_SERVICE, id, new TextEncoder().encode(place).buffer);
+}
+
+// These synchronous RPCs belong to the previous object instance. No pending response can reach this one.
+// Sessions have their own durable completion reporting and must remain live across object restarts.
+export function recoverServiceCalls(sql: SqlStorage, now: number) {
+  for (const { id } of sql
+    .exec<{ id: string }>(
+      "SELECT id FROM jobs WHERE state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))",
+    )
+    .toArray()) {
+    const job = store.getJob(sql, id);
+    if (!job) continue;
+    if (job.cardId && job.placeId && job.kind === "deploy") holdServicePlace(sql, job.cardId, job.placeId);
+    store.putJob(sql, { ...job, state: "lost", endedAt: now });
+  }
+}
+/** The Session op that uploads and starts a service. Its Job keeps kind `session`, so a daemon restart ends it. */
+export const SERVICE_PUBLISH_OP = "service.publish";
+/** The call that replaces a service in place. It records a `deploy` Job. */
+export const SERVICE_APPLY_OP = "service.apply";
+
+/** The placement record of a driver that keeps one. */
+const recordKind = (card: Pick<store.Card, "capabilities">) => {
+  const driver = workloadDriver(card);
+  return driver === "compose" ? DEPLOY_PLACE : driver === "service" ? SERVICE_PLACE : null;
+};
+
+/** What a finished Job did to a service: a verified apply or publish, a removal, or nothing. */
+function serviceOutcome(job: Pick<store.Job, "kind" | "summary">) {
+  if (job.kind === "deploy" || (job.kind === "session" && job.summary === SERVICE_PUBLISH_OP))
+    return "deploy";
+  return job.kind === "teardown" ? "teardown" : null;
+}
+
+/**
+ * A service op runs on the machine that its Job pinned. Refuse it when the configured place changed after the caller's
+ * graph was read, or when a verified deployment sits on another machine: a deploy there would hide the original and a
+ * removal there proves nothing about it.
+ */
+export function serviceProblem(sql: SqlStorage, id: string, place: string): string | null {
+  const card = store.getCard(sql, id);
+  if (!card || workloadDriver(card) !== "service") return null;
+  if (card.placeId !== place) return "The configured place changed. Retry on the configured machine.";
+  const pending = unconfirmedPlace(sql, id);
+  if (pending && pending !== place) return "The unconfirmed service must be checked on its original machine.";
+  const evidence = placements(sql, [card]).get(id);
+  if (evidence?.deployed && evidence.lastDeploy !== place)
+    return "Cannot verify the service on this machine. Restore the recorded place before deploying or removing it.";
+  return null;
+}
+
+/** A successful remove on a different machine says nothing about the deployed release. */
+export function teardownProblem(
+  sql: SqlStorage,
+  id: string,
+  place: string | null,
+  completing?: string,
+  removedRelease?: unknown,
+) {
+  const card = store.getCard(sql, id);
+  if (!card || recordKind(card) === null) return null;
+  if (workloadDriver(card) === "service") {
+    const pending = unconfirmedPlace(sql, id);
+    if (pending && pending !== place) return "Cleanup must run where the service was started.";
+  }
+  const evidence = placements(sql, [card], completing).get(id);
+  // Older deployments can predate the durable record and outlive Job retention. Allow an
+  // authorized removal at the configured place, but a no-op there cannot erase unknown evidence.
+  if (evidence?.deployed && !evidence.lastDeploy) {
+    if (!place || place !== card.placeId) return "Cleanup must run at the configured place.";
+    if (completing === undefined) return null;
+    const deploy = card.capabilities.workload?.config["deploy"];
+    if (
+      typeof removedRelease === "string" &&
+      removedRelease.length > 0 &&
+      deploy &&
+      typeof deploy === "object" &&
+      "activeRelease" in deploy &&
+      deploy.activeRelease === removedRelease
+    )
+      return null;
+    return "Cleanup ran on the configured machine, but Kitshn could not match the release. The deployment record remains. Verify the original machine before redeploying and removing the app again.";
+  }
+  if (evidence?.deployed && (!place || evidence.lastDeploy !== place))
+    return `Cannot verify a ${workloadDriver(card) === "service" ? "service" : "Compose deployment"} on this machine. Restore the recorded place before removing it.`;
+  return null;
+}
+
+export function recordDeployment(sql: SqlStorage, job: store.Job) {
+  if (!job.cardId || job.summary === "site.deploy_bundle") return;
+  if (job.state === "lost" && job.kind === "session" && job.summary === SERVICE_PUBLISH_OP && job.placeId)
+    holdServicePlace(sql, job.cardId, job.placeId);
+  if (job.state !== "succeeded") return;
+  const card = store.getCard(sql, job.cardId);
+  const kind = card && recordKind(card);
+  if (!kind) return;
+  const outcome =
+    kind === SERVICE_PLACE
+      ? serviceOutcome(job)
+      : job.kind === "deploy" || job.kind === "rollback"
+        ? "deploy"
+        : job.kind === "teardown"
+          ? "teardown"
+          : null;
+  if (outcome === "teardown") {
+    const progress = job.progress;
+    const removed =
+      progress && typeof progress === "object" && "removedRelease" in progress
+        ? progress.removedRelease
+        : null;
+    if (teardownProblem(sql, job.cardId, job.placeId, job.id, removed)) return false;
+    store.deletePluginKv(sql, kind, job.cardId);
+  } else if (outcome === "deploy" && job.placeId)
+    store.putPluginKv(sql, kind, job.cardId, new TextEncoder().encode(job.placeId).buffer);
+  if (kind === SERVICE_PLACE && outcome && job.placeId && unconfirmedPlace(sql, job.cardId) === job.placeId)
+    store.deletePluginKv(sql, UNCONFIRMED_SERVICE, job.cardId);
+}
+
+type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;
+
+/** Read recent jobs once per snapshot, including deploys from before durable placement records. */
+export function placements(
+  sql: SqlStorage,
+  cards: readonly WorkloadCard[],
+  excludeJob?: string,
+): Map<string, Placement> {
+  const results = new Map<string, Placement>();
+  const busy = new Set<string>();
+  const latest = new Map<string, string | null>();
+  const services = new Set(cards.filter((card) => recordKind(card) === SERVICE_PLACE).map((card) => card.id));
+  if (cards.some((card) => recordKind(card) !== null)) {
+    // Service publish Sessions predate the durable record, so recent ones count as evidence too.
+    for (const job of sql.exec<{
+      id: string;
+      card_id: string;
+      place_id: string | null;
+      kind: string;
+      state: string;
+    }>(
+      `SELECT id,card_id,place_id,kind,state FROM jobs WHERE (kind IN ('deploy','rollback','teardown')
+       OR (kind='session' AND summary=?)) AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL
+       AND state IN ('running','queued','succeeded') ORDER BY COALESCE(ended_at,created_at) ASC,rowid ASC`,
+      SERVICE_PUBLISH_OP,
+    )) {
+      if (job.id === excludeJob || (job.kind === "session" && !services.has(job.card_id))) continue;
+      if (job.state !== "succeeded") busy.add(job.card_id);
+      else if (job.kind !== "teardown") latest.set(job.card_id, job.place_id);
+      else if (job.place_id && latest.get(job.card_id) === job.place_id) latest.delete(job.card_id);
+    }
+  }
+  for (const card of cards) {
+    const driver = workloadDriver(card);
+    const id = card.id;
+    const kind = recordKind(card);
+    if (kind !== null) {
+      const saved = store.getPluginKv(sql, kind, id);
+      const lastDeploy = saved ? new TextDecoder().decode(saved) : (latest.get(id) ?? null);
+      const config = card.capabilities.workload?.config;
+      const deployed =
+        lastDeploy !== null ||
+        (driver === "compose" &&
+          (config?.["deploy"] != null ||
+            config?.["configDrift"] != null ||
+            readFingerprint(sql, id as CardId) !== null));
+      const unconfirmed = kind === SERVICE_PLACE && !deployed && !!unconfirmedPlace(sql, id);
+      if (deployed || busy.has(id) || unconfirmed)
+        results.set(id, {
+          lastDeploy,
+          deployed,
+          busy: busy.has(id),
+          ...(unconfirmed ? { unconfirmed: true } : {}),
+        });
+    } else if (driver === "site") {
+      const rows = sql
+        .exec<{ current: number; state: string; place: string | null }>(
+          `SELECT current,state,CASE WHEN json_valid(plan) THEN json_extract(plan,'$.placeId') END AS place
+        FROM site_releases WHERE card_id=? AND (current=1 OR state='activating')
+        AND (current=1 OR NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL)`,
+          id,
+        )
+        .toArray();
+      const current = rows.find((row) => row.current);
+      const deployed = !!current || siteFile(card) !== null;
+      if (rows.length || deployed)
+        results.set(id, {
+          lastDeploy: typeof current?.place === "string" ? current.place : null,
+          deployed,
+          busy: rows.some((row) => row.state !== "confirmed"),
+        });
+    }
+  }
+  // A place change immediately drops accepted routes, even for legacy workloads without a release record.
+  const visible = new Set(cards.map((card) => card.id));
+  for (const { cardId } of daemonTunnels(sql, loadGraph(sql))) {
+    if (!visible.has(cardId) || results.has(cardId)) continue;
+    results.set(cardId, { lastDeploy: null, deployed: false, busy: false, tunnelReported: true });
+  }
+  return results;
+}
+
+export type CheckSiteFiles = (id: CardId) => Promise<() => boolean>;
+
+// Legacy files.publish Sites have no SQLite inventory. List before the rule and
+// validate the result after authorization, in the same turn as the place write.
+export async function checkSiteMoves(
+  sql: SqlStorage,
+  check: CheckSiteFiles | undefined,
+  moves: readonly [string, string | null][],
+) {
+  const checks = await Promise.all(
+    moves.map(async ([id, target]) => {
+      const needsCheck = () => {
+        if (target === PLACE_EDGE_ID) return false;
+        const card = store.getCard(sql, id);
+        return (
+          card?.placeId === PLACE_EDGE_ID &&
+          workloadDriver(card) === "site" &&
+          siteFile(card) === null &&
+          !card.capabilities.data &&
+          !sql.exec("SELECT 1 FROM site_releases WHERE card_id=? AND current=1", id).toArray().length
+        );
+      };
+      const empty = needsCheck() ? await check?.(id as CardId) : null;
+      return () => !needsCheck() || empty?.();
+    }),
+  );
+  return () =>
+    checks.every((valid) => valid())
+      ? null
+      : "Changing place cannot transfer published Site files. Verify that the edge folder is empty before changing place.";
+}
+
+export function moveProblem(sql: SqlStorage, card: WorkloadCard, target: string | null) {
+  if (card.placeId === target) return null;
+  if (ownWorkloadIngress(card) === "lan" && (target === null || target === PLACE_EDGE_ID))
+    return "A LAN workload runs only on a machine. Choose a machine.";
+  if (card.capabilities.data)
+    return "An Active Site cannot change or restore place. Back up its data with site.export on the edge or a machine backup.";
+  const placement = placements(sql, [card]).get(card.id);
+  return placement ? placementProblem(placement, target) : null;
+}

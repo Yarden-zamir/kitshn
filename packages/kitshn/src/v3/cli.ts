@@ -2,7 +2,7 @@
 // remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { identityClient } from "./identity.ts";
-import { siteFiles, siteOutputProblem } from "./site-output.ts";
+import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, openAsBlob, readFileSync, rmSync, statSync } from "node:fs";
@@ -50,6 +50,7 @@ import {
   isRecord,
   missing,
   nameWithId,
+  safeText,
   usage,
   type CliIo,
 } from "./common.ts";
@@ -70,6 +71,7 @@ import {
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
 import { sessionKey as newSessionKey } from "./session.ts";
+import { uploadSiteFiles } from "./site-upload.ts";
 import { stats, windowOf } from "./stats.ts";
 import {
   FIELD_TARGETS,
@@ -80,11 +82,12 @@ import {
   isEnsuredField,
   type PluginField,
   hostnamesOf,
+  ingressOf,
   normalizeComposeProxies,
   pluginFieldOf,
   pluginKindOf,
   secretsCardsOf,
-  validateRecipe,
+  storedPluginKind,
   type App,
 } from "./recipe.ts";
 import { StoredRecipe } from "./context.ts";
@@ -102,8 +105,8 @@ import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
 import { discover, discoverySupport, supportsPassive } from "./discover.ts";
-import { logLimitError, validateCommand } from "./grammar.ts";
-import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
+import { logLimitError, validateCommand, SHARE_CARD_FLAGS } from "./grammar.ts";
+import { commandHelp, overview, shellQuote, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
@@ -504,11 +507,77 @@ async function deployComposeBundle(
   return hostnames.map((h) => `https://${h}`);
 }
 
+/** Whether the machine card `placeId` shows `ingress: "lan"` in `state.read` (`placeIngress` of core). */
+function lanMachine(state: Awaited<ReturnType<typeof remote.readState>>, placeId: string | null): boolean {
+  if (placeId === null || placeId === PLACE_EDGE_ID) return false;
+  const place = state.cards.find((card) => card.id === placeId)?.configs["place"];
+  return isRecord(place) && place["ingress"] === "lan";
+}
+
+/** A gateway verifies ingress before accepting routes. Older servers can prove machine-wide LAN only. */
+async function requireLan(
+  client: OpClient,
+  key: string,
+  cardId: string,
+  reported: string | null,
+  app: App,
+): Promise<void> {
+  if (reported !== null) {
+    if (reported === "lan") return;
+    return fail(
+      `${key} asks for LAN ingress, but deploy.ensure_card reports ${reported} ingress for ${cardId}. kitshn sent no source, secrets or routes.`,
+    );
+  }
+  if (app.gateway && !app.card) return;
+  const state = await remote.readState(client);
+  const card = state.cards.find((each) => each.id === cardId);
+  // Only a server reporting workload ingress understands an opt-in. Pin explicit
+  // Cards to the observed driver and machine so a stale selection cannot create a new Card.
+  if (card?.ingress === "tunnel" && card.placeId && card.placeId !== PLACE_EDGE_ID && app.card === cardId) {
+    const field = pluginFieldOf(app);
+    if (!isEnsuredField(field)) return fail("Select a machine workload for LAN ingress.");
+    const result = await callData(client, "deploy.ensure_card", {
+      cardId,
+      key,
+      driver: ensuredDriverOf(field),
+      hostnames: [],
+      ingress: "lan",
+      existingPlace: card.placeId,
+    });
+    if (
+      isRecord(result) &&
+      result["ingress"] === "lan" &&
+      result["cardId"] === cardId &&
+      result["placeId"] === card.placeId
+    )
+      return;
+    return fail(
+      "The server did not confirm LAN ingress on the selected machine. No source or secrets were sent.",
+    );
+  }
+  if (app.gateway) return;
+  if (
+    card?.placeId &&
+    card.placeId !== PLACE_EDGE_ID &&
+    (card.ingress === "lan" || (card.ingress === undefined && lanMachine(state, card.placeId)))
+  )
+    return;
+  return fail(
+    `${key} asks for LAN ingress, and kitshn cannot verify that ${cardId} serves only on the LAN: ${card === undefined ? "state.read does not show the card" : card.placeId === null || card.placeId === PLACE_EDGE_ID ? "the card runs on no machine" : `its machine ${card.placeId} does not show ingress lan`}. kitshn sent no source, secrets or routes. Verify LAN ingress on the workload or update kitshn.`,
+  );
+}
+
 /**
  * `kitshn apply`: puts the `service` and `card-actions` apps of a local recipe (dotfiles, a home server) on a machine,
- * straight through `/op`, with no GitHub run and no bundle. Each app goes to the card that the recipe names, else to the
+ * straight through `/op`, with no GitHub run. Each app goes to the card that the recipe names, else to the
  * card of the machine whose name is the app key, which apply makes when there is none.
  */
+async function configureGateway(client: OpClient, io: CliIo, app: App, cardId: string, label: string) {
+  if (!app.gateway) return;
+  await callData(client, "routes.configure", { ...app.gateway, cardId });
+  io.out(`kitshn: ${label}gateway configuration accepted. Route availability is unconfirmed.`);
+}
+
 async function apply(
   target: remote.Remote,
   dir: string,
@@ -530,6 +599,16 @@ async function apply(
       io.err(`kitshn: ${key} is a ${field} app: kitshn deploy puts it on its card.`);
       continue;
     }
+    if (app.service?.runsOn !== undefined)
+      return fail(
+        "runsOn selects the machine on first deploy. Use kitshn deploy or omit runsOn for kitshn apply.",
+      );
+    const lan = field === "service" && ingressOf(app) === "lan";
+    // card.create takes no ingress. On a shared machine use deploy.ensure_card to opt in atomically.
+    if (lan && app.card === undefined && !lanMachine(state, place.placeId))
+      return fail(
+        `${key} asks for LAN ingress, and ${place.name} does not show ingress lan. kitshn apply makes no card, and sends no source or secrets. Deploy with runsOn to select LAN for this app alone.`,
+      );
     let cardId = app.card ?? null;
     if (cardId === null) {
       // Without `card`, the app's card is the one of this machine named by its key that apply made: a service card, or
@@ -561,10 +640,13 @@ async function apply(
     const label = nameWithId(title, cardId);
     const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
+      if (lan) await requireLan(client, key, cardId, null, app);
+      await configureGateway(client, io, app, cardId, appLabel + ": ");
       const env = await appEnv(client, app, cardId, false, params);
-      await callData(
-        client,
-        FIELD_TARGETS.service.deploy,
+      await deployService(
+        target,
+        dir,
+        app,
         serviceInput(app.service!, { cardId, key, environment: "prod", env }),
       );
       io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
@@ -609,6 +691,36 @@ function serviceInput(
   };
 }
 
+async function deployService(
+  target: remote.Remote,
+  dir: string,
+  app: App,
+  input: ReturnType<typeof serviceInput>,
+) {
+  const { client } = target;
+  const { env, secretKeys, ...settings } = input;
+  let result: unknown;
+  if (app.service?.source) {
+    const sessionKey = await newSessionKey();
+    const grant = await callData(client, "service.publish", { ...settings, key: sessionKey.thumbprint });
+    await openBundleSession(
+      target,
+      input.cardId,
+      dir,
+      grant,
+      sessionKey,
+      { values: env, secretKeys: new Set(secretKeys) },
+      "service",
+    );
+    result = { started: true };
+  } else {
+    result = await callData(client, FIELD_TARGETS.service.deploy, input);
+  }
+  if (app.actions !== undefined)
+    await callData(client, "actions.configure", { cardId: input.cardId, actions: app.actions });
+  return result;
+}
+
 /** Whether a card runs on a machine (`diagnostics.read` names its machine), not on place-edge. */
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
   const where = (await callData(client, "diagnostics.read", { cardId })) as { machine?: unknown };
@@ -626,24 +738,34 @@ async function openBundleSession(
   started: unknown,
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
-  site = false,
+  kind: "compose" | "site" | "service" = "compose",
 ) {
-  const machine =
-    typeof started === "object" && started !== null ? (started as { machine?: unknown }).machine : null;
+  const grant = remote.grantOf(kind === "service" ? "service.publish" : "deploy.start", started);
+  const machine = grant.placeId;
   target.io.err(`kitshn: sending ${cardId} to ${String(machine)}...`);
-  const session = await remote.openSession(
-    target,
-    remote.grantOf("deploy.start", started),
-    sessionKey,
-    await remote.sessionRoute(target),
-  );
-  const tar = spawn(
-    "tar",
-    site
-      ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
-      : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
-    { stdio: ["ignore", "pipe", "inherit"] },
-  );
+  const session = await remote.openSession(target, grant, sessionKey, await remote.sessionRoute(target));
+  const tar =
+    kind === "service"
+      ? spawn(
+          "git",
+          [
+            "archive",
+            "--format=tar.gz",
+            "HEAD",
+            "--",
+            ".",
+            ":(exclude,glob)**/.env",
+            ":(exclude,glob)**/.env.*",
+          ],
+          { cwd: folder, stdio: ["ignore", "pipe", "inherit"] },
+        )
+      : spawn(
+          "tar",
+          kind === "site"
+            ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
+            : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
+          { stdio: ["ignore", "pipe", "inherit"] },
+        );
   const tarDone = new Promise<number>((done, failed) => {
     tar.once("error", failed);
     tar.once("close", (code: number | null) => done(code ?? 1));
@@ -670,7 +792,12 @@ async function ensureCard(
   app: App,
   io: CliIo,
   releaseDigest?: string,
-): Promise<{ readonly cardId: string; readonly pendingMove: PendingMove | null }> {
+): Promise<{
+  readonly cardId: string;
+  readonly pendingMove: PendingMove | null;
+  /** The ingress of the card that the server reports, or null when it reports none. */
+  readonly ingress: string | null;
+}> {
   const driver = ensuredDriverOf(field) ?? fail(`unreachable: ${key} has a card of its own.`);
   const inActions = io.env["GITHUB_ACTIONS"] === "true";
   // Every field with a driver names its address in `hostname`, and a machine field its machines in `runsOn`.
@@ -695,12 +822,19 @@ async function ensureCard(
     ...(composeHostAccess.length > 0 ? { hostAccess: [...composeHostAccess] } : {}),
     ...(composeProxies.length > 0 ? { proxies: composeProxies } : {}),
     ...(releaseDigest === undefined ? {} : { releaseDigest }),
+    // A first deploy makes the card with LAN ingress: no Cloudflare address, so a hostname outside the zones works.
+    ...(ingressOf(app) === "lan" ? { ingress: "lan" } : {}),
   });
   // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.
-  if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid")
+  if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid") {
+    const kind = { site: "Site", compose: "Compose", "cf-worker": "Worker", service: "service" }[driver];
     return fail(
-      `deploy.ensure_card: ${answer.error.message} (invalid). kitshn finds the card of an app without card only in a GitHub Actions run; set card in ${RECIPE_FILE} for a deploy from elsewhere.`,
+      `deploy.ensure_card: ${answer.error.message} (invalid). This deploy runs outside GitHub Actions, so kitshn ` +
+        `cannot find or create the card of ${key}. Deploy from here: set card in ${RECIPE_FILE} to a ${kind} card ` +
+        `that you control, then run kitshn deploy --app ${key} again. Deploy from CI: keep ${key} without card and ` +
+        `run kitshn deploy in a GitHub Actions run of the repo, which finds or creates its card.`,
     );
+  }
   const data = dataOf(client, "deploy.ensure_card", answer);
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
@@ -711,7 +845,8 @@ async function ensureCard(
     isRecord(pending) && (from === "cf-worker" || from === "compose") && typeof pending["note"] === "string"
       ? { from, note: pending["note"] }
       : null;
-  return { cardId: data["cardId"], pendingMove };
+  const ingress = typeof data["ingress"] === "string" ? data["ingress"] : null;
+  return { cardId: data["cardId"], pendingMove, ingress };
 }
 
 /** A pull request run of an app that moves to a site on the merge: the driver that its card still runs. */
@@ -739,6 +874,7 @@ function buildSite(
   key: string,
   label: string,
   site: NonNullable<App["site"]>,
+  existing: boolean,
   artifact: Artifact | null,
   io: CliIo,
 ): { readonly folder: string; readonly paths: string[] } {
@@ -747,7 +883,10 @@ function buildSite(
   const folder = join(dir, site.output);
   const paths = siteFiles(folder);
   if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
-  const issue = siteOutputProblem(folder, paths, site.spa);
+  // Explicit cards keep their placement. Check their actual destination when the plan arrives.
+  const issue =
+    siteOutputProblem(folder, paths, site.spa) ??
+    (!existing && site.runsOn === undefined ? edgeSiteRulesProblem(folder, paths) : null);
   if (issue) return fail(issue);
   return { folder, paths };
 }
@@ -758,14 +897,81 @@ function printSkipped(io: CliIo, key: string, skipped: unknown) {
     io.err(`kitshn: ${key}: suggest: not made: ${String(line)}.`);
 }
 
-async function waitForWorkerApproval(target: remote.Remote, name: string, askId: string, approvalMs: number) {
+async function waitForExactApproval(target: remote.Remote, name: string, askId: string, approvalMs: number) {
   const signal = AbortSignal.timeout(approvalMs);
   const { state, data } = await remote.pollAsk(target, askId, approvalMs, signal);
   if (signal.aborted || state === "pending")
     throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
   if (approvalDecision(data, askId, name) !== "retryExact")
-    return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
+    return fail(`${name} has no usable one-time approval. Check the Ask and any Job before trying again.`);
+}
+
+/** Resolve before building, hashing or asking for consent. Never mutate the saved recipe. */
+function resolveSiteHooks(app: App, deployed: ReadonlyMap<string, string>, preview: boolean, io: CliIo): App {
+  const site = app.site;
+  const active = site?.active;
+  if (!site || !active?.hooks) return app;
+  const hooks = Object.fromEntries(
+    Object.entries(active.hooks).map(([name, hook]) => {
+      const target = hook.target;
+      if (target.kind !== "app") return [name, hook];
+      const cardId = deployed.get(target.app);
+      if (!cardId)
+        return fail(
+          `Hook ${name} needs ${target.app} in this ${preview ? "preview" : "deployment"}. Deploy the full recipe with that app enabled, or bind an existing card explicitly.`,
+        );
+      io.out(`kitshn: hook ${name} → ${target.app} (${cardId}) ${target.method ?? "POST"} ${target.path}`);
+      return [
+        name,
+        {
+          ...hook,
+          target: {
+            kind: "card" as const,
+            cardId,
+            path: target.path,
+            ...(target.method ? { method: target.method } : {}),
+          },
+        },
+      ];
+    }),
+  );
+  return { ...app, site: { ...site, active: { ...active, hooks } } };
+}
+
+/**
+ * The cards that a sibling hook may bind to: the apps deployed earlier in this run, and for a production `--app` run,
+ * the production cards that the stored recipe of the last full production deploy names (`deploy.recipe_read`). A pull
+ * request run binds only to what it deployed itself, never to a production card. With no stored recipe, a single-app
+ * run binds nothing, so its hook fails and asks for a full deploy.
+ */
+async function siblingCards(
+  client: OpClient,
+  repo: string,
+  apps: Readonly<Record<string, App>>,
+  deployed: ReadonlyMap<string, string>,
+  only: string | null,
+  preview: boolean,
+): Promise<ReadonlyMap<string, string>> {
+  const app = only === null ? undefined : apps[only];
+  const hooksSibling = Object.values(app?.site?.active?.hooks ?? {}).some(
+    (hook) => hook.target.kind === "app",
+  );
+  if (only === null || preview || !hooksSibling) return deployed;
+  // By repo, so a Site with no `card:` (its card is ensured) or newly added to the recipe still finds its siblings.
+  const answer = await client.call("deploy.recipe_read", { repo });
+  const stored = answer.ok ? Schema.decodeUnknownOption(StoredRecipe)(answer.data) : Option.none();
+  // Only the recipe of this repository names its siblings. GitHub names are case-insensitive; kitshn stores lower case.
+  if (Option.isNone(stored) || stored.value.repo.toLowerCase() !== repo.toLowerCase()) return deployed;
+  const cards = new Map(deployed);
+  for (const [key, cardId] of Object.entries(stored.value.current.cards)) {
+    const sibling = apps[key];
+    // A sibling that now names another card must deploy first, so never bind to the card it left.
+    const named = sibling === undefined ? null : cardOf(key, sibling);
+    if (key !== only && sibling !== undefined && !cards.has(key) && (named === null || named === cardId))
+      cards.set(key, cardId);
+  }
+  return cards;
 }
 
 /** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
@@ -779,6 +985,7 @@ async function deployApp(
   deployParams: DeployParams,
   artifact: Artifact | null,
   approvalMs: number | null,
+  deployedCards: ReadonlyMap<string, string>,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
   const { client, io } = target;
   const field = pluginFieldOf(app);
@@ -807,9 +1014,11 @@ async function deployApp(
     }
   }
 
+  if (field === "site" && !(preview && gh.action === "closed"))
+    app = resolveSiteHooks(app, deployedCards, preview, io);
   const built =
     field === "site" && !(preview && gh.action === "closed")
-      ? buildSite(dir, key, label, app.site!, artifact, io)
+      ? buildSite(dir, key, label, app.site!, cardOf(key, app) !== null, artifact, io)
       : null;
   const files = built?.paths.map((path) => ({
     path,
@@ -831,8 +1040,12 @@ async function deployApp(
             files && (await jobSpecHash({ site: app.site, files })),
           )
         : fail(`unreachable: ${key} has no card.`)
-      : { cardId: ownCardId, pendingMove: null };
+      : { cardId: ownCardId, pendingMove: null, ingress: null };
   const prodCardId = prod.cardId;
+  // Refuse an unverified LAN card, then an unsupported or unauthorized gateway, before sending source, secrets or
+  // starting the app. A LAN app has no previews.
+  if (ingressOf(app) === "lan") await requireLan(client, key, prodCardId, prod.ingress, app);
+  if (!preview) await configureGateway(client, io, app, prodCardId, label);
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
   let environment = "prod";
@@ -972,7 +1185,7 @@ async function deployApp(
           return dataOf(client, name, answer);
         }
         io.err(`kitshn: ${label}${name} waits for approval: ${link}${warning}`);
-        await waitForWorkerApproval(target, name, askId, approvalMs);
+        await waitForExactApproval(target, name, askId, approvalMs);
         const retry = await client.call(name, input);
         if (!retry.ok && "askId" in retry)
           throw new AskedError(
@@ -1073,16 +1286,23 @@ async function deployApp(
         manifest,
       })) as SiteRelease;
       if (!plan?.revision) return fail("release.deploy returned no revision.");
+      if (plan.placeId === PLACE_EDGE_ID && ingressOf(app) === "lan")
+        return fail(
+          `${key} asks for LAN ingress, but release.deploy plans ${targetCardId} on place-edge. kitshn sent no files.`,
+        );
       const ref = { cardId: targetCardId, revision: plan.revision };
       if (plan.state === "staging") {
         if (plan.placeId === PLACE_EDGE_ID) {
-          for (const { path } of files)
-            await callData(
-              client,
-              "release.upload",
-              { ...ref, path },
-              { body: await openAsBlob(join(built.folder, path)) },
-            );
+          const rules = edgeSiteRulesProblem(built.folder, built.paths);
+          if (rules) return fail(`${rules} kitshn uploaded no files. The current release stays.`);
+          await uploadSiteFiles({
+            client,
+            ref,
+            folder: built.folder,
+            paths: files.map(({ path }) => path),
+            sleep: io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+            note: (line) => io.err(`kitshn: ${label}${line}`),
+          });
         } else {
           const sessionKey = await newSessionKey();
           const started = await callData(client, "release.bundle", {
@@ -1097,13 +1317,14 @@ async function deployApp(
             started,
             sessionKey,
             { values: {}, secretKeys: new Set() },
-            true,
+            "site",
           );
         }
       }
       let result = plan;
+      const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
       for (let attempt = 0; attempt < 8 && result.state !== "confirmed"; attempt++) {
-        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (attempt > 0) await sleep(1000);
         result = (await callData(client, "release.activate", {
           ...ref,
           ...(result.state === "staging" || result.state === "activating" ? { manifest } : {}),
@@ -1114,8 +1335,19 @@ async function deployApp(
       const retry = `kitshn op release.activate '${JSON.stringify(ref)}'`;
       if (result.state === "cleanup")
         io.err(`kitshn: Site active. Cleanup remains for ${targetCardId}. Retry with ${retry}`);
+      // `routing`: the release is current and serves its files; kitshn has not yet seen its route, and retires a
+      // moved app only after it does. `staging` and `activating`: the release is not current, the previous one serves.
+      else if (result.state === "routing")
+        return fail(
+          `Site release ${plan.revision} is active on ${targetCardId}, but kitshn has not ` +
+            `confirmed its route yet. Verify the address. A moved app stays until routing is confirmed. Check with ` +
+            `kitshn op release.inspect '${JSON.stringify({ cardId: targetCardId })}', and finish with ${retry}`,
+        );
       else if (result.state !== "confirmed")
-        return fail(`Site routing is unconfirmed. The previous app stays. Retry with ${retry}`);
+        return fail(
+          `Site release ${plan.revision} is not active (${result.state}). Any previous release remains in place. ` +
+            `Retry the same build with the original caller.`,
+        );
       return done([
         `${files.length} file(s) as release ${plan.revision}`,
         ...(hostnames ?? []).map((host) => "https://" + host),
@@ -1155,9 +1387,10 @@ async function deployApp(
     }
     case "service": {
       const env = await appEnv(client, app, targetCardId, preview, deployParams);
-      const status = await callData(
-        client,
-        FIELD_TARGETS.service.deploy,
+      const status = await deployService(
+        target,
+        dir,
+        app,
         serviceInput(app.service!, { cardId: targetCardId, key, environment, env }),
       );
       return done([`${app.service!.command.join(" ")}`, JSON.stringify(status)]);
@@ -1204,17 +1437,19 @@ async function deploy(
   if ("error" in ordered) return fail(ordered.error);
   const gh = readGithubContext(io.env);
   const closing = gh.eventName === "pull_request" && gh.action === "closed";
-  const artifacts = artifactsByApp(Object.keys(apps), io.env);
+  const keys = Object.keys(apps);
+  const artifacts = artifactsByApp(keys, io.env);
   if (!(artifacts instanceof Map)) return fail(artifacts.error);
   const order = closing ? [...ordered.order].reverse() : ordered.order;
   const results = new Map<string, AppResult>();
+  const deployedCards = new Map<string, string>();
   const cards: Record<string, string> = {};
   /** An app waits for an Ask: it is not a failure, so the run exits 3 unless another app failed. */
   let failed = false;
   for (const key of order) {
     if (only !== null && key !== only) continue;
     const app = apps[key]!;
-    const label = Object.keys(apps).length === 1 ? "" : `[${key}] `;
+    const label = keys.length === 1 ? "" : `[${key}] `;
     const missing = only === null && !closing ? missingNeeds(app, results) : [];
     if (missing.length > 0) {
       io.err(
@@ -1234,9 +1469,19 @@ async function deploy(
         deployParams,
         artifacts.get(key) ?? null,
         approvalMs,
+        await siblingCards(
+          client,
+          `${loaded.inputs.repo.owner}/${loaded.inputs.repo.name}`,
+          apps,
+          deployedCards,
+          only,
+          gh.eventName === "pull_request" || closing,
+        ),
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;
+        if (!closing && (gh.eventName !== "pull_request" || deployed.cardId !== deployed.prodCardId))
+          deployedCards.set(key, deployed.cardId);
         io.out(`kitshn: ${label}deployed ${deployed.cardId}: ${deployed.lines.join(" ")}`);
       }
       results.set(key, "done");
@@ -1293,6 +1538,7 @@ async function saveRecipe(
  */
 function logsInput(kind: string, cardId: string, tail: number, now: number): unknown {
   if (kind === "compose") return { cardId, tail };
+  if (kind === "service") return { cardId, lines: tail };
   if (kind === "cf-app") return { cardId, text: "", from: now - 60 * 60_000, to: now };
   return { cardId };
 }
@@ -1304,7 +1550,8 @@ function printLogs(io: CliIo, data: unknown) {
   }
   if (isRecord(data) && Array.isArray(data["lines"])) {
     for (const line of data["lines"] as unknown[])
-      if (isRecord(line))
+      if (typeof line === "string") io.out(line);
+      else if (isRecord(line))
         io.out(
           `${new Date(Number(line["at"])).toISOString()} ${String(line["source"])} ${String(line["text"])}`,
         );
@@ -1358,7 +1605,10 @@ async function kindOfCard(
     const { cards, apps } = stored.value.current;
     const key = Object.keys(cards).find((each) => cards[each] === cardId);
     const app = key === undefined ? undefined : apps[key];
-    if (key !== undefined && validateRecipe({ [key]: app }).length === 0) return pluginKindOf(app as App);
+    if (key !== undefined) {
+      const kind = storedPluginKind(key, app);
+      if (kind) return kind;
+    }
   }
   if (!existsSync(join(dir, RECIPE_FILE)))
     return usage(`Name the plugin of ${cardId} with --plugin, such as --plugin compose.`);
@@ -1436,21 +1686,25 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 
 const LOCALHOST = "localhost:";
 
-async function importedDestination(client: OpClient, mcp: McpTarget, cardId: string) {
+function fileAddress(value: unknown): value is string {
+  if (typeof value !== "string" || safeText(value) !== value || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && !url.username && !url.password;
+}
+
+async function fileDestination(client: OpClient, mcp: McpTarget, cardId: string) {
   if (!supportsPassive(await discoverySupport(mcp), "state.file_destination")) return null;
 
   const data = await callData(client, "state.file_destination", { _passive: true, cardId });
   if (!isRecord(data) || data.cardId !== cardId)
     return fail("state.file_destination did not confirm the requested card.");
-  if (data.kind === "ordinary") return null;
+  if (data.kind === "ordinary" && !("binding" in data) && !("revision" in data)) return null;
   if (data.kind === "unsupported" && typeof data.reason === "string")
     return fail(`Cannot replace this file. ${data.reason}`);
   const { address, revision, binding } = data;
   if (
-    data.kind !== "imported" ||
-    typeof address !== "string" ||
-    !URL.canParse(address) ||
-    new URL(address).protocol !== "https:" ||
+    (data.kind !== "imported" && data.kind !== "ordinary") ||
+    (address === undefined ? data.kind === "imported" : !fileAddress(address)) ||
     typeof revision !== "number" ||
     !Number.isSafeInteger(revision) ||
     revision < 0 ||
@@ -1474,13 +1728,14 @@ async function replacementOf(body: Blob, destination: { revision: number; bindin
 }
 
 async function share(
-  client: OpClient,
+  session: remote.Remote,
   mcp: McpTarget,
-  io: CliIo,
+  approvalMs: number | null,
   target: string,
   cardId: string,
   hostname: string | undefined,
 ) {
+  const { client, io } = session;
   if (target.startsWith(LOCALHOST)) {
     if (!hostname) return usage("A localhost card needs --hostname.");
     const port = Number(target.slice(LOCALHOST.length));
@@ -1496,17 +1751,44 @@ async function share(
   }
   const file = resolve(io.cwd, target);
   if (!existsSync(file)) return usage(`${target} does not exist.`);
-  const destination = await importedDestination(client, mcp, cardId);
+  const destination = await fileDestination(client, mcp, cardId);
   const body = await openAsBlob(file);
+  const replacement = destination && (await replacementOf(body, destination));
   const input = {
     cardId,
     contentType: contentType(target),
-    ...(destination ? { replacement: await replacementOf(body, destination) } : { path: null }),
+    ...(replacement ? { replacement } : { path: null }),
   };
-  const answer = await client.call("files.publish", input, { body }).catch((error: unknown) => {
-    if (!destination || !(error instanceof UnconfirmedCommandError)) throw error;
-    return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
-  });
+  const send = (body: Blob) =>
+    client.call("files.publish", input, { body }).catch((error: unknown) => {
+      if (!destination || !(error instanceof UnconfirmedCommandError)) throw error;
+      return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
+    });
+  let answer = await send(body);
+  if (
+    destination &&
+    replacement &&
+    approvalMs !== null &&
+    !answer.ok &&
+    "askId" in answer &&
+    io.env["GITHUB_ACTIONS"] !== "true" &&
+    !hasOidc(io.env)
+  ) {
+    const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
+    io.err(`kitshn: files.publish waits for approval: ${askLink(client.server, answer.askId)}${warning}`);
+    await waitForExactApproval(session, "files.publish", answer.askId, approvalMs);
+    const retry = await openAsBlob(file);
+    if ((await replacementOf(retry, destination)).sha256 !== replacement.sha256)
+      return fail(
+        "The file changed during approval. Nothing was retried. Review the new file before sharing it.",
+      );
+    answer = await send(retry);
+    if (!answer.ok && "askId" in answer)
+      throw new AskedError(
+        `files.publish still needs approval after one retry: ${askLink(client.server, answer.askId)}. Check this Ask before trying again.` +
+          (answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+      );
+  }
   const data = dataOf(client, "files.publish", answer);
   // The R2 exposure serves the objects under `files/<card>/` at the card's hostname.
   const prefix = `files/${cardId}/`;
@@ -1516,13 +1798,16 @@ async function share(
   const address = isRecord(data) ? data["address"] : undefined;
   if (
     destination &&
-    (address !== destination.address || !isRecord(data) || data.revision !== destination.revision + 1)
+    ((destination.address !== undefined && address !== destination.address) ||
+      (address !== undefined && !fileAddress(address)) ||
+      !isRecord(data) ||
+      data.revision !== destination.revision + 1)
   )
     return fail(
       "files.publish did not confirm the existing address and next revision. Check the file before retrying.",
     );
   if (typeof address === "string") io.out(address);
-  else if (hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
+  else if (!destination && hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
   else io.out(`Uploaded to ${cardId}. The server returned no web address.`);
   return EXIT.ok;
 }
@@ -1555,7 +1840,28 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
       return usage(`The input of ${name} is not JSON: ${shown}`);
     }
   }
-  io.out(JSON.stringify(dataOf(client, name, await client.call(name, input, options)), null, 2));
+  const answer = await client.call(name, input, options);
+  // A publishing client may have created the card before this call and display only the last error line.
+  if (
+    name === "files.publish" &&
+    !answer.ok &&
+    "error" in answer &&
+    answer.error.code === "refused" &&
+    isRecord(input) &&
+    typeof input.cardId === "string" &&
+    (input.path === null || typeof input.path === "string") &&
+    !("replacement" in input)
+  ) {
+    const id = shellQuote(safeText(input.cardId));
+    const next =
+      input.path === null
+        ? `Use kitshn share <file> --card ${id} to check for an exact-file approval.`
+        : "For a Site folder, use kitshn deploy with this card in the recipe. Raw path uploads require direct files.publish access.";
+    return fail(
+      `files.publish: ${safeText(answer.error.message)} (refused). Check card ${id} before creating another. ${next}`,
+    );
+  }
+  io.out(JSON.stringify(dataOf(client, name, answer), null, 2));
   return EXIT.ok;
 }
 
@@ -1587,6 +1893,8 @@ export const OPTIONS = {
   port: { type: "string" },
   env: { type: "string", multiple: true },
   check: { type: "boolean" },
+  upstream: { type: "string" },
+  sites: { type: "boolean" },
   "no-build": { type: "boolean" },
   cwd: { type: "string" },
   secrets: { type: "string", multiple: true },
@@ -1812,7 +2120,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     };
     if (command === "check") return (await check(dir, io, localClient())) ? EXIT.ok : EXIT.failed;
     if (command === "types") {
-      await types(dir, io, localClient());
+      await types(dir, io, localClient(), values.sites);
       return EXIT.ok;
     }
     if (command === "try") {
@@ -1830,6 +2138,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           env: values.env ?? [],
           check: values.check ?? false,
           build: !(values["no-build"] ?? false),
+          upstream: values.upstream,
         },
         io,
         io.tryDeps ?? nodeTryDeps(),
@@ -1902,7 +2211,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         if (!Number.isInteger(tail) || tail < 1 || tail > 5000)
           return usage("--tail takes a number from 1 to 5000.");
         const kind = await kindOfCard(client, io, dir, cardId, values.plugin);
-        if (values.tail !== undefined && kind !== "compose") return usage(logLimitError(kind));
+        if (values.tail !== undefined && kind !== "compose" && kind !== "service")
+          return usage(logLimitError(kind));
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
       case "share": {
@@ -1910,15 +2220,21 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const what = rest[0] ?? usage("share needs a file, a port or localhost:<port>.");
         const port = values.card === undefined ? portOf(what) : null;
         if (port === null) {
-          if (wait !== undefined) return usage("--wait-for-approval only works for temporary port shares.");
           if (
             values.ttl !== undefined ||
             values.public === true ||
             values.room !== undefined ||
             values.machine !== undefined
           )
-            return usage("--ttl, --public, --room and --machine only work without --card.");
-          return await share(client, mcp, io, what, required("card"), values.hostname);
+            return usage(SHARE_CARD_FLAGS);
+          return await share(
+            target,
+            mcp,
+            wait === undefined ? null : Math.round(Number(wait) * 1000),
+            what,
+            required("card"),
+            values.hostname,
+          );
         }
         return await shareEphemeral(target, {
           ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),

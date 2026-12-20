@@ -99,7 +99,7 @@ it("interrupts split sends at the fence and rechecks resumed and refresh sockets
       expect(resumed.connected(place)).toBe(false);
       expect(sent).toEqual([]);
     }
-    attachment = { ...attachment, protocol: "4.7.0" };
+    attachment = { ...attachment, protocol: "4.8.0" };
     await bridge().message(socket, JSON.stringify({ type: "policy-refresh" }), () => graph);
     expect(sent).toHaveLength(1);
     const first = sent[0]!;

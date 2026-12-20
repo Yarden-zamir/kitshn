@@ -10,6 +10,7 @@ import {
   type StoredRecipe as StoredRecipeType,
 } from "../../../../kitshn/src/v3/context.ts";
 import { EnvSchema, type EnvSchema as EnvSchemaType } from "../../../../kitshn/src/v3/env.ts";
+import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
 import { recipeNeedsOf } from "../shared/store-env.ts";
 
@@ -56,29 +57,50 @@ export const recipeCards = (sql: SqlStorage): CardId[] =>
     .toArray()
     .map((row) => row.scope_key as CardId);
 
-/**
- * Stores a production snapshot: the last one becomes `previous`, and every card of it points at the repo. A deploy of
- * some apps only (`--app`) keeps the cards of the other apps that the recipe still has.
- */
+const RECIPE_MAX_BYTES = 256 * 1024;
+
+export function checkRecipeSize(value: unknown): void {
+  if (encode(value).byteLength > RECIPE_MAX_BYTES)
+    throw new PluginError("invalid", `A stored recipe holds at most ${RECIPE_MAX_BYTES} bytes.`);
+}
+
+/** Rotate history and change only the card indexes affected by this production deploy. */
 export function saveRecipe(
-  sql: SqlStorage,
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   repoId: string,
   repo: string,
   snapshot: RecipeSnapshot,
 ): StoredRecipeType {
-  const before = recipeByRepoId(sql, repoId);
-  const kept = Object.fromEntries(
-    Object.entries(before?.current.cards ?? {}).filter(([key]) => Object.hasOwn(snapshot.apps, key)),
-  );
-  const current: RecipeSnapshot = { ...snapshot, cards: { ...kept, ...snapshot.cards } };
-  const stored: StoredRecipeType = { repoId, repo, current, previous: before?.current ?? null };
-  store.putPluginKv(sql, RECIPE_KIND, repoId, encode(stored));
-  // A card that left the recipe keeps no index row, so it reads no stale env.
-  for (const cardId of Object.values(before?.current.cards ?? {}))
-    store.deletePluginKv(sql, RECIPE_CARD_KIND, cardId);
-  for (const cardId of Object.values(current.cards))
-    store.putPluginKv(sql, RECIPE_CARD_KIND, cardId, new TextEncoder().encode(repoId).buffer as ArrayBuffer);
-  return stored;
+  return storage.transactionSync(() => {
+    const { sql } = storage;
+    const previous = recipeByRepoId(sql, repoId)?.current ?? null;
+    const oldCards = previous?.cards ?? {};
+    const owner = new TextEncoder().encode(repoId).buffer as ArrayBuffer;
+    // A different repo may have deployed a sibling since our last snapshot.
+    const candidates = [...new Set([...Object.values(oldCards), ...Object.values(snapshot.cards)])];
+    const owned = new Set(
+      sql
+        .exec<{ scope_key: string }>(
+          "SELECT scope_key FROM plugin_kv WHERE plugin_kind = ? AND scope_key IN (SELECT value FROM json_each(?)) AND blob = ?",
+          RECIPE_CARD_KIND,
+          JSON.stringify(candidates),
+          owner,
+        )
+        .toArray()
+        .map((row) => row.scope_key),
+    );
+    const kept = Object.fromEntries(
+      Object.entries(oldCards).filter(([key, id]) => Object.hasOwn(snapshot.apps, key) && owned.has(id)),
+    );
+    const current = { ...snapshot, cards: { ...kept, ...snapshot.cards } };
+    checkRecipeSize(current);
+    const stored = { repoId, repo, current, previous };
+    store.putPluginKv(sql, RECIPE_KIND, repoId, encode(stored));
+    const active = new Set(Object.values(current.cards));
+    for (const id of owned) if (!active.has(id)) store.deletePluginKv(sql, RECIPE_CARD_KIND, id);
+    for (const id of active) if (!owned.has(id)) store.putPluginKv(sql, RECIPE_CARD_KIND, id, owner);
+    return stored;
+  });
 }
 
 export interface CardEnv {

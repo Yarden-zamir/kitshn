@@ -1,8 +1,11 @@
 import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
 import { cardTarget, machinePolicy } from "@kitshn/core";
+import { SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
+import { GITHUB_ISSUER } from "../src/v3/plugins/github.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "@kitshn/core/attest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
@@ -23,6 +26,7 @@ import {
   putMember,
   putCfObject,
   putPluginKv,
+  deletePluginKv,
   putRoom,
   putWire,
   removeMemberEdge,
@@ -381,6 +385,156 @@ describe("/connect", () => {
     }
   });
 
+  it("drops the tunnel host of a LAN workload on a shared tunnel machine and keeps its neighbours", async () => {
+    const key = await seedWithMachine();
+    const daemon = await connect();
+    type Table = { cardId: string; tunnelHosts?: string[] };
+    const hostsOf = (message: Record<string, unknown>) =>
+      Object.fromEntries(
+        (message["tables"] as Table[]).map((table) => [table.cardId, table.tunnelHosts ?? []]),
+      );
+    try {
+      await answer(daemon, key, V3_PROTOCOL);
+      expect(hostsOf(await daemon.next("grants"))["groceries"]).toEqual(["groceries.example.com"]);
+      // A second app of the same machine opts in to LAN; groceries keeps its tunnel host.
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+        const sql = durable.storage.sql;
+        const groceries = getCard(sql, "groceries")!;
+        putCard(sql, {
+          ...withCapability(groceries, "workload", {
+            ...groceries.capabilities.workload!.config,
+            hostname: "nas.example.com",
+            ingress: "lan",
+          }),
+          id: "nas" as CardId,
+          name: "nas",
+        });
+      });
+      const seen = daemon.messages.length;
+      daemon.send({ type: "policy-refresh" });
+      const hosts = hostsOf(await daemon.next("grants", seen));
+      expect(hosts["nas"]).toEqual([]);
+      expect(hosts["groceries"]).toEqual(["groceries.example.com"]);
+    } finally {
+      daemon.socket.close();
+      // This file shares storage between tests: leave the demo map as it was.
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
+        durable.storage.sql.exec("DELETE FROM cards WHERE id='nas'"),
+      );
+    }
+  });
+
+  it("checks the destination zone before moving from a LAN machine to an edge Site", async () => {
+    await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const cardId = "lan-to-edge";
+    await runInDurableObject(object, (_, state) => {
+      const sql = state.storage.sql;
+      putCard(
+        sql,
+        legacyCard({
+          id: "lan-source",
+          kind: "place",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: { ingress: "lan" },
+        }),
+      );
+      putCard(sql, {
+        ...legacyCard({ id: cardId, kind: "site", placeId: "lan-source", roomId: PRIVATE_ROOM_ID, body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },
+      });
+    });
+    try {
+      const result = await op("owner", "release.deploy", {
+        cardId,
+        requestId: "lan-destination",
+        manifest: {
+          key: "app",
+          move: true,
+          hostnames: ["external.corp.internal"],
+          files: [{ path: "index.html", contentType: "text/html", sha256: "a".repeat(64) }],
+        },
+      });
+      expect(JSON.stringify(result.body)).toContain("Hostname external.corp.internal is not allowed");
+      await runInDurableObject(object, (_, state) => {
+        expect(getCard(state.storage.sql, cardId)?.placeId).toBe("lan-source");
+        expect(
+          state.storage.sql.exec("SELECT 1 FROM site_releases WHERE card_id=?", cardId).toArray(),
+        ).toEqual([]);
+      });
+    } finally {
+      await runInDurableObject(object, (_, state) => {
+        deleteCard(state.storage.sql, cardId);
+        deleteCard(state.storage.sql, "lan-source");
+      });
+    }
+  });
+
+  it("allows external hostnames only for a LAN Site and still reserves the control host", async () => {
+    await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const cardId = "lan-host-edit";
+    const set = (hostname: string, lan: boolean) =>
+      op("owner", "card.set_capability", {
+        cardId,
+        capability: "workload",
+        config: { driver: "site", hostnames: [hostname], ...(lan ? { ingress: "lan" } : {}) },
+      });
+    try {
+      await runInDurableObject(object, (_, state) => {
+        putCard(state.storage.sql, {
+          ...legacyCard({ id: cardId, kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+          capabilities: { workload: { version: 1, config: { driver: "site" }, grantedBy: null } },
+        });
+      });
+      expect((await set("app.corp.internal", false)).body.ok).toBe(false);
+      expect(
+        (
+          await op("owner", "deploy.ensure_card", {
+            cardId,
+            key: "local",
+            driver: "site",
+            ingress: "lan",
+            hostnames: [],
+          })
+        ).body.ok,
+      ).toBe(true);
+      expect((await set("app.corp.internal", true)).body.ok).toBe(true);
+      expect((await set(HOST, true)).body.ok).toBe(false);
+    } finally {
+      await runInDurableObject(object, (_, state) => deleteCard(state.storage.sql, cardId));
+    }
+  });
+
+  it("sends LAN routes only on the gateway's own leased table and withdraws them on removal", async () => {
+    await seedWithMachine();
+    const key = await addSecondMachine();
+    for (const placeId of ["vps-1", "vps-2"])
+      expect((await op("owner", "place.set_ingress", { placeId, ingress: "lan" })).status).toBe(200);
+    const { id: _, ...share } = shareWire("minecraft");
+    expect((await op("owner", "wire.set", { ...share, wireId: null })).status).toBe(200);
+    const routes = [{ kind: "tcp", port: 25565 }];
+    const input = { cardId: "minecraft", gatewayId: "vps-2", routes };
+    const daemon = await connect("machine2");
+    try {
+      await answer(daemon, key, V3_PROTOCOL, "vps-2");
+      await daemon.next("grants");
+      const seen = daemon.messages.length;
+      expect((await op("owner", "routes.configure", input)).status).toBe(200);
+      expect((await daemon.next("grants", seen))["tables"]).toMatchObject([
+        { cardId: "vps-2", gatewayRoutes: [{ cardId: "minecraft", placeId: "vps-1", routes }] },
+      ]);
+      const after = daemon.messages.length;
+      expect((await op("owner", "routes.configure", { ...input, routes: [] })).status).toBe(200);
+      expect((await daemon.next("grants", after))["tables"]).not.toContainEqual(
+        expect.objectContaining({ gatewayRoutes: expect.anything() }),
+      );
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
@@ -503,6 +657,7 @@ describe("/connect", () => {
         },
       ],
     });
+    let removedRelease: string | null = null;
     daemon.socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
       const message = JSON.parse(event.data) as Message;
@@ -511,7 +666,10 @@ describe("/connect", () => {
           type: "result",
           id: message["id"],
           ok: true,
-          data: { text: `logs of ${String(message["cardId"])}` },
+          data:
+            message["op"] === "compose.remove"
+              ? { removedRelease }
+              : { text: `logs of ${String(message["cardId"])}` },
         });
     });
     await daemon.next("grants");
@@ -533,6 +691,45 @@ describe("/connect", () => {
     const remove = await op("partner", "compose.remove", { cardId: "groceries", volumes: false });
     expect(remove.status).toBe(403);
     expect(daemon.messages.filter((message) => message.type === "op").length).toBe(ops);
+
+    // A previous pointer edit left the release on vps-2. A successful no-op
+    // from vps-1 would otherwise erase the only way back to it.
+    const object = v3Env.KITSHN.getByName("kitshn");
+    await runInDurableObject(object, (_, durable) =>
+      putPluginKv(durable.storage.sql, "deploy-place", "groceries", new TextEncoder().encode("vps-2").buffer),
+    );
+    try {
+      expect((await op("owner", "compose.remove", { cardId: "groceries", volumes: false })).status).toBe(403);
+      expect(daemon.messages.filter((message) => message.type === "op").length).toBe(ops);
+    } finally {
+      await runInDurableObject(object, (_, durable) =>
+        deletePluginKv(durable.storage.sql, "deploy-place", "groceries"),
+      );
+    }
+
+    await runInDurableObject(object, (_, durable) => {
+      putCard(
+        durable.storage.sql,
+        legacyCard({
+          id: "legacy-app",
+          kind: "compose-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: { deploy: { activeRelease: "v1" } },
+        }),
+      );
+    });
+    const cleanup = () => op("owner", "compose.remove", { cardId: "legacy-app", volumes: false });
+    const unresolved = await cleanup();
+    expect(unresolved.status).toBe(403);
+    expect(JSON.stringify(unresolved.body)).toContain("deployment record remains");
+    removedRelease = "v1";
+    expect(await cleanup()).toEqual({ status: 200, body: { ok: true, data: null } });
+    await runInDurableObject(object, (_, durable) => {
+      expect(
+        getCard(durable.storage.sql, "legacy-app")?.capabilities.workload?.config["deploy"],
+      ).toBeUndefined();
+    });
 
     // A card that no connected machine runs reads as an unknown op.
     expect((await op("owner", "compose.logs", { cardId: "photos", tail: 10 })).status).toBe(404);
@@ -574,6 +771,7 @@ describe("/connect", () => {
           capability: { workload: ["service"] },
           ops: [
             { name: "service.apply", mode: "call", level: "control" },
+            { name: "service.publish", mode: "session", level: "control" },
             { name: "service.stop", mode: "call", level: "control", lowersAccess: true },
           ],
         },
@@ -590,6 +788,12 @@ describe("/connect", () => {
     try {
       const apply = { cardId: "bot", command: ["sh", "-c", "id"] };
       expect((await op("partner", "service.apply", apply)).status).toBe(403);
+      const publish = { ...apply, key: "a".repeat(43) };
+      expect((await op("partner", "service.publish", publish)).status).toBe(403);
+      expect(
+        (await op("owner", "service.publish", { ...publish, env: { TOKEN: "private" } })).status,
+      ).not.toBe(200);
+      expect((await op("owner", "service.publish", publish)).status).toBe(200);
       // Control on the card still stops it.
       expect((await op("partner", "service.stop", { cardId: "bot" })).status).toBe(200);
       expect(forwarded()).toEqual(["service.stop"]);
@@ -599,6 +803,282 @@ describe("/connect", () => {
       await runInDurableObject(object, (_, durable) => {
         durable.storage.sql.exec("DELETE FROM wires WHERE id = 'w-partner-bot'");
         durable.storage.sql.exec("DELETE FROM cards WHERE id = 'bot'");
+      });
+      daemon.socket.close();
+    }
+  });
+
+  it("deploys a service from one scoped production ref without a GitHub App or owner grant", async () => {
+    const key = await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const ref = "refs/heads/production";
+    const trust = { ownerId: "7", repoId: "42", repository: "acme/scoped", ref, environment: "prod" };
+    const scoped = { ...v3Env, DEPLOY_REPOSITORIES: JSON.stringify([trust]) };
+    expect(scoped.GITHUB_APP_ID).toBeFalsy();
+    expect(scoped.GITHUB_APP_KEY).toBeFalsy();
+    expect(scoped.DEPLOY_OWNER_IDS).toBeFalsy();
+    const cardId = "scoped-service";
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "service",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["service"] },
+          ops: [{ name: "service.apply", mode: "call", level: "control" }],
+        },
+      ],
+    });
+    const received: string[] = [];
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type !== "op") return;
+      received.push(String(message["op"]));
+      daemon.send({ type: "result", id: message["id"], ok: true, data: {} });
+    });
+    await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 1);
+    const keys = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(keys.publicKey)), kid: "test-github", alg: "RS256" };
+    const fetchKeys = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === GITHUB_ISSUER + "/.well-known/jwks") return Response.json({ keys: [jwk] });
+      throw Error("Unexpected request outside the signing key fixture");
+    });
+    const call = async (name: string, input: object, environment = "prod") => {
+      const token = await new SignJWT({
+        repository: trust.repository,
+        repository_id: trust.repoId,
+        repository_owner: "acme",
+        repository_owner_id: trust.ownerId,
+        ref,
+        environment,
+        event_name: "push",
+        actor: "alice",
+        run_id: "1234",
+        run_attempt: "1",
+      })
+        .setProtectedHeader({ alg: "RS256", kid: jwk.kid })
+        .setIssuer(GITHUB_ISSUER)
+        .setAudience("https://" + HOST)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(keys.privateKey);
+      return worker.fetch(
+        new Request("https://" + HOST + "/deploy/op/" + name, {
+          method: "POST",
+          headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+          body: JSON.stringify(input),
+        }),
+        scoped,
+      );
+    };
+    try {
+      await runInDurableObject(object, (_, durable) => {
+        putCard(durable.storage.sql, {
+          ...legacyCard({ id: cardId, kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+          capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+        });
+      });
+      const input = { cardId, command: ["sleep", "10"] };
+      expect((await call("service.apply", input, "wrong")).status).toBe(401);
+      expect((await call("service.apply", input)).status).toBe(403);
+      expect(received).toEqual([]);
+      await runInDurableObject(object, (_, durable) => {
+        const sql = durable.storage.sql;
+        expect(getMember(sql, "repo:acme/scoped")?.body).toMatchObject({ repoId: "42" });
+        for (const id of [cardId, "vps-1"])
+          putWire(sql, { ...shareWire(id), id: "scoped-" + id, who: "repo:acme/scoped", level: "control" });
+      });
+      const resolve = await call("deploy.ensure_card", {
+        cardId,
+        key: "scoped",
+        driver: "service",
+        hostnames: [],
+      });
+      expect(await resolve.json()).toMatchObject({
+        ok: true,
+        data: { cardId, created: false, placeId: "vps-1" },
+      });
+      const result = await call("service.apply", input);
+      expect(await result.json()).toMatchObject({ ok: true });
+      expect(received).toEqual(["service.apply"]);
+      await runInDurableObject(object, (_, durable) =>
+        expect(new TextDecoder().decode(getPluginKv(durable.storage.sql, "service-place", cardId)!)).toBe(
+          "vps-1",
+        ),
+      );
+    } finally {
+      fetchKeys.mockRestore();
+      daemon.socket.close();
+    }
+  });
+
+  it("records a verified service on its machine and refuses moves, deploys and removals elsewhere", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const key = await seedWithMachine();
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      putCard(
+        sql,
+        legacyCard({ id: "vps-2", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
+      );
+      // A background service: no port, no hostnames and so no tunnel report.
+      putCard(sql, {
+        ...legacyCard({ id: "worker", kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+      });
+    });
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "service",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["service"] },
+          ops: [
+            { name: "service.apply", mode: "call", level: "control" },
+            { name: "service.publish", mode: "session", level: "control" },
+            { name: "service.remove", mode: "call", level: "control", lowersAccess: true },
+          ],
+        },
+      ],
+    });
+    let fail = false;
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type !== "op") return;
+      daemon.send(
+        fail
+          ? { type: "result", id: message["id"], ok: false, error: "start failed" }
+          : { type: "result", id: message["id"], ok: true, data: {} },
+      );
+    });
+    await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 1);
+    const forwarded = () => daemon.messages.filter((message) => message.type === "op").length;
+    const record = () =>
+      runInDurableObject(object, (_, durable) => {
+        const saved = getPluginKv(durable.storage.sql, "service-place", "worker");
+        return saved === null ? null : new TextDecoder().decode(saved);
+      });
+    const jobs = () =>
+      runInDurableObject(object, (_, durable) =>
+        durable.storage.sql
+          .exec<{ kind: string; state: string; place_id: string }>(
+            "SELECT kind,state,place_id FROM jobs WHERE card_id='worker' ORDER BY created_at,rowid",
+          )
+          .toArray()
+          .map((row) => ({ ...row })),
+      );
+    const apply = { cardId: "worker", command: ["sh", "-c", "sleep 1000"] };
+    const move = (placeId: string) => op("owner", "card.set_place", { cardId: "worker", placeId });
+    try {
+      // A failed first apply proves nothing, so the initial placement can still change.
+      fail = true;
+      expect((await op("owner", "service.apply", apply)).status).not.toBe(200);
+      fail = false;
+      expect(await record()).toBeNull();
+      expect(await jobs()).toEqual([{ kind: "deploy", state: "failed", place_id: "vps-1" }]);
+
+      expect((await op("owner", "service.apply", apply)).status).toBe(200);
+      expect(await record()).toBe("vps-1");
+      const moved = await move("vps-2");
+      expect(JSON.stringify(moved.body)).toContain("cannot transfer");
+      await runInDurableObject(object, (_, durable) =>
+        expect(getCard(durable.storage.sql, "worker")?.placeId).toBe("vps-1"),
+      );
+      // A failed replacement keeps the record of the service that still runs.
+      fail = true;
+      expect((await op("owner", "service.apply", apply)).status).not.toBe(200);
+      fail = false;
+      expect(await record()).toBe("vps-1");
+
+      // A record on another machine: deploying or removing here would hide or skip the original.
+      await runInDurableObject(object, (_, durable) =>
+        putPluginKv(durable.storage.sql, "service-place", "worker", new TextEncoder().encode("vps-2").buffer),
+      );
+      const before = forwarded();
+      for (const [name, input] of [
+        ["service.apply", apply],
+        ["service.remove", { cardId: "worker" }],
+        ["service.publish", { ...apply, key: "a".repeat(43) }],
+      ] as const) {
+        const refused = await op("owner", name, input);
+        expect(refused.status, name).toBe(403);
+        expect(JSON.stringify(refused.body), name).toContain("Restore the recorded place");
+      }
+      expect(forwarded()).toBe(before);
+      expect(await record()).toBe("vps-2");
+
+      // The Pass yields before its Job pins the machine; a place change in between refuses the Session.
+      await runInDurableObject(object, async (instance, durable) => {
+        const sql = durable.storage.sql;
+        putPluginKv(sql, "service-place", "worker", new TextEncoder().encode("vps-1").buffer);
+        putCard(sql, { ...getCard(sql, "worker")!, placeId: "vps-2" });
+        const bridge = (instance as unknown as { connectOnce: ConnectBridge }).connectOnce;
+        await expect(
+          bridge.sessionOp(
+            "vps-1" as CardId,
+            "worker" as CardId,
+            "service.publish",
+            { ...apply, key: "b".repeat(43) },
+            {
+              memberId: "owner" as never,
+              preview: false,
+              passkey: false,
+              requirements: [],
+              spec: {
+                kind: "op",
+                op: "service.publish",
+                cardId: "worker",
+                caller: null,
+                input: apply,
+              } as never,
+            },
+          ),
+        ).rejects.toThrow("configured place changed");
+        putCard(sql, { ...getCard(sql, "worker")!, placeId: "vps-1" });
+      });
+
+      // A verified publish Session records its machine; the removal there clears it and frees the card.
+      const published = await op("owner", "service.publish", { ...apply, key: "c".repeat(43) });
+      expect(published.status).toBe(200);
+      const { jobId } = published.body.data as { jobId: string };
+      await runInDurableObject(object, (_, durable) => {
+        const sql = durable.storage.sql;
+        // Start from no record, so only this Session can supply the evidence.
+        deletePluginKv(sql, "service-place", "worker");
+        expect(getJob(sql, jobId)).toMatchObject({ kind: "session", state: "queued", placeId: "vps-1" });
+      });
+      // The queued Session holds the place until its outcome is known.
+      expect(JSON.stringify((await move("vps-2")).body)).toContain("Wait");
+      daemon.send({ type: "job-report", jobId, event: { kind: "start" } });
+      daemon.send({ type: "job-report", jobId, event: { kind: "exit", code: 0, signal: null } });
+      await vi.waitFor(async () => expect(await record()).toBe("vps-1"));
+
+      expect((await op("owner", "service.remove", { cardId: "worker" })).status).toBe(200);
+      expect(await record()).toBeNull();
+      expect((await move("vps-2")).body.ok).toBe(true);
+    } finally {
+      await runInDurableObject(object, (_, durable) => {
+        const sql = durable.storage.sql;
+        sql.exec("DELETE FROM jobs WHERE card_id = 'worker'");
+        deletePluginKv(sql, "service-place", "worker");
+        sql.exec("DELETE FROM cards WHERE id = 'worker'");
+        sql.exec("DELETE FROM cards WHERE id = 'vps-2'");
       });
       daemon.socket.close();
     }
@@ -2067,6 +2547,7 @@ describe("hosts of the production Worker", () => {
     const shell = await get("/tasks/1.2?a=b");
     expect(await shell.text()).toBe("shell.html");
     expect(shell.headers.get("x-kitshn-release")).toBe("rev1");
+    expect(shell.headers.get("server-timing")).toContain('kitshn;desc="rev1"');
     const tag = shell.headers.get("etag")!;
     for (const method of ["GET", "HEAD"]) {
       const warm = await get("/tasks/1.2", { "if-none-match": tag }, method);
@@ -4517,6 +4998,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const asked = await op("partner", "exec.run", { cardId: "vps-1", argv: ["backup.sh"], detach: true });
       const askId = (asked.body as { askId?: string }).askId;
       const job = "Start unconfirmed. Check Jobs before retrying.";
+      const button = (sql: SqlStorage) =>
+        new SiteAction(sql, "lost-ack", "partner" as MemberId, "board", "backup", null);
+      await inObject((sql) => {
+        expect(button(sql).claim()).toBeNull();
+        button(sql).asked(askId!);
+      });
       expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { job } });
       expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
         state: "approved",
@@ -4527,6 +5014,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       });
       expect((await approveOnce(askId)).status).not.toBe(200);
       expect(daemon.messages.filter((m) => m.type === "job-start")).toHaveLength(1);
+      await inObject((sql) => {
+        expect(button(sql).progress()).toEqual({ askId, approved: true, status: "failed" });
+        expect(button(sql).claim()).toBe(false);
+      });
     } finally {
       await dropWires();
       daemon.socket.close();

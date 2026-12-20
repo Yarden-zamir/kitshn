@@ -1,6 +1,7 @@
-import { EVERYONE_MEMBER_ID, type CardId, type PauseMode } from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, type CardId, type MemberId, type PauseMode } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PluginError } from "../plugins/contract.ts";
+import { siteGrants, refuseBorrowedHookGrants } from "../plugins/site-config.ts";
 import { T0, wire, world } from "../reconcile/testkit.ts";
 import type { HookConfig, HookResolution, SecretRef } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook, type HookResolveDeps } from "./hooks.ts";
@@ -80,6 +81,35 @@ describe("resolveHook", () => {
     tokensAsked = [];
   });
 
+  it.each([true, false])(
+    "refuses a LAN-only target before approval, at commit and on delivery (public %s)",
+    async (publicApp) => {
+      const hooks = { submit: toCard };
+      const input = deps(hooks, { publicApp });
+      const cards = new Map(input.graph.cards);
+      const app = cards.get("app" as CardId)!;
+      const workload = app.capabilities.workload!;
+      cards.set(app.id, {
+        ...app,
+        capabilities: {
+          ...app.capabilities,
+          workload: { ...workload, config: { ...workload.config, ingress: "lan" } },
+        },
+      });
+      const graph = { ...input.graph, cards };
+      const caller = "alice" as MemberId;
+      expect(() => refuseBorrowedHookGrants(graph, { hooks }, caller, T0)).toThrow("LAN-only");
+      const grant = siteGrants({ cards: { get: () => null }, graph: () => graph });
+      expect(() => grant("board" as CardId, { hooks }, caller)).toThrow("LAN-only");
+      expect(failure(await resolveHook({ ...input, graph }, "board", "submit", false))).toEqual({
+        code: "target",
+        status: 400,
+        permanent: true,
+      });
+      expect(tokensAsked).toEqual([]);
+    },
+  );
+
   it("sends a card only its own token, and only when it is private and kitshn exposes its address", async () => {
     const headersOf = async (input: HookResolveDeps) => {
       const resolution = await resolveHook(input, "board", "submit", false);
@@ -113,7 +143,11 @@ describe("resolveHook", () => {
       dispatch: {
         url: "https://app.example.com/api/hooks/in?x=1",
         method: "POST",
-        headers: { "cf-access-client-id": "hooks.access", "cf-access-client-secret": "hooks-secret" },
+        headers: {
+          "cf-access-client-id": "hooks.access",
+          "cf-access-client-secret": "hooks-secret",
+          "x-kitshn-site": "board",
+        },
       },
       targetCard: "app",
       targetPlace: "mac",

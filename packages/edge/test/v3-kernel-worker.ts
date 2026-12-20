@@ -1,4 +1,5 @@
 import { libraryUpload } from "../src/v3/kernel/library.ts";
+import { siteFileWrites } from "../src/v3/kernel/site-file.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
@@ -181,6 +182,10 @@ export class TestKitshnV3 extends KitshnV3 {
     };
   }
 
+  protected override filesBucket() {
+    return this.bucket;
+  }
+
   protected override releaseBucket() {
     return (this.env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
   }
@@ -267,7 +272,9 @@ export class TestKitshnV3 extends KitshnV3 {
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({
+        publications: this.publications,
         library: (id) => libraryUpload(sql, id, "files.example.com"),
+        siteFile: (id) => siteFileWrites(sql, id),
         bucket: this.bucket,
         cards,
         revision: (id) => activeSiteRevision(sql, id),

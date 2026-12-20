@@ -4,6 +4,9 @@
 // the plugin registry.
 import { isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
 import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
+import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
+import { previewCardId } from "./deploy.ts";
+import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
 import { bindDrop, dropAudience } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
@@ -17,6 +20,7 @@ import {
   KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
+  previewOf,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   SELF_REPORTED_SET_MESSAGE,
@@ -34,6 +38,8 @@ import {
   type JsonObject,
   isJsonObject,
   capabilityConfig,
+  ownWorkloadIngress,
+  workloadIngress,
   canonicalJson,
   OrganizeError,
   organizeEffects,
@@ -148,6 +154,7 @@ import {
   restoreConflict,
   touchedLater,
   undoProblem,
+  undoMoves,
 } from "./changes.ts";
 import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
@@ -156,8 +163,7 @@ import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf 
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
-import { fileSnapshot } from "./file-destination.ts";
-import { libraryUpload } from "./library.ts";
+import { destinationSnapshot } from "./file-destination.ts";
 import { sha256Hex } from "./parity.ts";
 import { cardHostnames, claimedHostnames, configHostnames } from "./hosts.ts";
 import {
@@ -212,6 +218,7 @@ export interface Caller {
   readonly plugin: PluginCaller | null;
   /** An op button of an Active Site (`/_kitshn/op/<name>`): the call may reach only this card (`siteButtonRefusal`). */
   readonly siteButton?: SiteButtonScope;
+  readonly siteAction?: { action: import("./site-actions.ts").SiteAction; approval: string | null };
   /**
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
@@ -430,6 +437,7 @@ export interface OpOutcome {
 export interface PluginRun {
   /** Installed only by authenticated identity transport. */
   readonly identityRequest?: OperationRequest;
+  readonly checkSiteFiles?: CheckSiteFiles;
   readonly requestId?: string | undefined;
   readonly command?: Command;
   /** K-1714: the key of `askBinding`, from a Worker secret (secrets.ts). */
@@ -685,6 +693,12 @@ async function run(
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
+  if (
+    call.op === "routes.configure" &&
+    (caller.preview || caller.plugin !== null || caller.memberId === EVERYONE_MEMBER_ID)
+  )
+    throw new OpFailure("refused", "Gateway routes need a signed-in caller outside pull request previews.");
+  const route = call.op === "routes.configure" ? routeApproval(storage.sql, call.input) : null;
   let binding = null;
   if (call.op === "organize.createRoomAndMove") {
     const before = loadGraph(storage.sql);
@@ -706,13 +720,20 @@ async function run(
   const audienceHash = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
-  const [hash, joinCode] = await Promise.all([
+  const moves: [string, string | null][] = [];
+  if (call.op === "card.set_place") moves.push([call.input.cardId, call.input.placeId]);
+  if (call.op === "change.undo")
+    moves.push(...undoMoves(readChange(storage.sql, changeNumber(call.input.changeId))?.patch ?? []));
+  const [hash, joinCode, verifyMoves] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
-      reviewed ?? (binding === null ? call.input : { input: call.input, binding }),
+      route
+        ? { input: call.input, generations: route.generations }
+        : (reviewed ?? (binding === null ? call.input : { input: call.input, binding })),
     ),
     call.op === "machine.join" ? newJoinCode() : null,
+    moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay && plugins.identityRequest?.parentId !== undefined)
@@ -744,6 +765,8 @@ async function run(
     if (outcome) return outcome;
   }
   const graph = loadGraph(sql);
+  if (route && route.revision !== store.getMeta(sql, "graph_revision"))
+    throw invalid("The map changed. Review gateway routes again.");
   if (
     draft &&
     audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
@@ -862,6 +885,24 @@ async function run(
           ...hostRequirements(graph, claimed, call),
           ...keyActionRequirements(graph, caller, call, now),
         ];
+  // Confirm an exact match without requesting gateway control. Never use this narrower
+  // requirement for a write, even after a retry or a change to the graph.
+  if (call.op === "routes.configure") {
+    const workload = [
+      { ...cardTarget(call.input.cardId), level: "control", op: null },
+    ] satisfies Requirement[];
+    if (
+      operationVerdict(graph, caller, { op: call.op, requirements: workload }, now).verdict === "run" &&
+      routesMatch(sql, graph, call.input)
+    ) {
+      const scoped = siteButtonRefusal(graph, caller, workload, now);
+      if (scoped !== null) throw scoped;
+      plugins.command?.requireExactAsk(undefined);
+      const data = { changeId: null };
+      plugins.command?.confirm(data);
+      return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
+    }
+  }
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
@@ -874,6 +915,16 @@ async function run(
             text,
             hash,
             requirements,
+            ...(call.op === "routes.configure" && route
+              ? {
+                  onAsk: route.remember,
+                  oneTimeReview: () => {
+                    const effects = routeReview(sql, graph, call.input);
+                    if (typeof effects === "string") throw invalid(effects);
+                    return effects;
+                  },
+                }
+              : {}),
             ...(call.op === "card.create"
               ? {
                   ...(save ? { oneUse: true, onAsk: (id: string) => save(null, id) } : {}),
@@ -894,6 +945,8 @@ async function run(
           plugins.command,
         );
   if (gated.kind === "ask") return gated.outcome;
+  const moveError = verifyMoves?.();
+  if (moveError) throw invalid(moveError);
   // An outright run, including a caller with only wire.set, has no approver to confer access.
   if (requestedWire && !gated.approval) capWire(graph, caller, requestedWire, now);
   // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
@@ -909,8 +962,10 @@ async function run(
         : undefined;
   const siteHosts = workload?.driver === "site" ? configHostnames(workload) : [];
   const retained = siteHosts.length && claim?.cardId ? retainedSiteHosts(graph, claim.cardId) : [];
+  const siteCard = siteHosts.length && claim?.cardId ? graph.cards.get(claim.cardId) : undefined;
+  const localSite = siteCard !== undefined && workloadIngress(graph, siteCard) === "lan";
   for (const host of claim?.hostnames ?? [])
-    plugins.validateCardHostname?.(host, siteHosts.includes(host), retained.includes(host));
+    plugins.validateCardHostname?.(host, siteHosts.includes(host) && !localSite, retained.includes(host));
   const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
   if (taken !== null)
     throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);
@@ -1169,6 +1224,8 @@ export function gate(
     recheckOnly?: boolean;
     onAsk?: (id: string) => void;
     oneTimeReview?: () => readonly string[];
+    /** The op's `beforeAsk`: refuses what no approval of this call can grant, before any Ask or approval lookup. */
+    beforeAsk?: () => void;
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
@@ -1238,7 +1295,11 @@ export function gate(
   }
   const verdict = operationVerdict(graph, caller, call, now);
   if (verdict.verdict === "direct-upload") throw new OpFailure("refused", UNBOUND_UPLOAD);
-  if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
+  if (verdict.verdict === "refuse") {
+    // A passkey step-up would only lead to the same refusal that `beforeAsk` gives now.
+    if (verdict.reason === "missing" && verdict.passkeyHelps) call.beforeAsk?.();
+    throw refusal(graph, caller.memberId, verdict, call.op, now);
+  }
   // A refused caller cannot learn which identities are managed. An Ask must still describe a possible change.
   const input = call.memberChange;
   if (input && "kind" in input) {
@@ -1257,8 +1318,32 @@ export function gate(
   const effects = call.oneTimeReview?.();
   if (verdict.verdict === "run") {
     command?.requireExactAsk(undefined);
+    if (caller.siteAction?.approval) {
+      // A longer approval installs a Wire. The graph already authorizes this call outright.
+      // Consume only its original Ask so two handles sharing it cannot both continue.
+      const approval = unusedApproval(
+        storage.sql,
+        { caller: caller.memberId, op: call.op, argsHash: call.hash },
+        now,
+      );
+      if (
+        !approval ||
+        approval.id !== caller.siteAction.approval ||
+        !decodeSpec(approval.spec).answer?.grants?.length
+      )
+        throw new OpFailure("refused", "The button approval changed.");
+      const { action } = caller.siteAction;
+      storage.transactionSync(() => {
+        markUsed(storage.sql, approval.id as AskId, now);
+        action.started(approval.id);
+      });
+      // Dispatch must still require the Wire if the graph changes before a Job starts.
+      return { kind: "run", approval: null };
+    }
+    caller.siteAction?.action.started();
     return { kind: "run", approval: null };
   }
+  call.beforeAsk?.();
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
@@ -1274,8 +1359,12 @@ export function gate(
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
   if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire)) {
     command?.requireExactAsk(approval.id);
+    if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
+      throw new OpFailure("refused", "The button approval changed.");
+    caller.siteAction?.action.started(approval.id);
     return { kind: "run", approval };
   }
+  if (caller.siteAction?.approval) throw new OpFailure("refused", "The button approval is no longer valid.");
   if (call.recheckOnly) throw new OpFailure("refused", "Site approval changed during validation.");
   if (anonymous && retry) {
     const pending = store.findPendingAsk(
@@ -1350,11 +1439,9 @@ function reviewedFile(
 ) {
   const target = requirements[0];
   if (target?.targetKind !== "card") return null;
-  const id = target.targetId;
-  const file = libraryUpload(sql, id, null);
-  const card = graph.cards.get(id);
-  if (!file || !card) return null;
-  return fingerprint(hash, fileSnapshot(sql, graph, card, file, now));
+  const card = graph.cards.get(target.targetId);
+  const snapshot = card ? destinationSnapshot(sql, graph, card, now) : null;
+  return snapshot ? fingerprint(hash, snapshot) : null;
 }
 function changedFile(sql: SqlStorage, graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
   return (
@@ -1381,6 +1468,21 @@ async function runPlugin(
   // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
   const sql = storage.sql;
+  let verifyPreview: (() => string | null) | undefined;
+  if (name === "deploy.preview_ensure" && isRecord(call.input)) {
+    const parent = call.input["cardId"] as CardId;
+    const preview = previewCardId(parent, call.input["pr"] as number);
+    const target = store.getCard(sql, parent)?.placeId ?? null;
+    if (!caller.preview || caller.oidcPr === call.input["pr"]) {
+      const verify = await checkSiteMoves(sql, plugins.checkSiteFiles, [[preview, target]]);
+      verifyPreview = () => {
+        const existing = store.getCard(sql, preview);
+        if (!existing || previewOf(existing) !== parent) return null;
+        if (store.getCard(sql, parent)?.placeId !== target) return "The preview destination changed. Retry.";
+        return verify();
+      };
+    }
+  }
   let graph = loadGraph(sql);
   let verifiedFile: string | undefined;
   let uploadEffects: string[] | undefined;
@@ -1406,9 +1508,11 @@ async function runPlugin(
       now,
       body: null,
     });
+    // An ordinary destination offers a binding only for a first publication.
     if (
       !isRecord(view) ||
-      view["kind"] !== "imported" ||
+      (view["kind"] !== "imported" && view["kind"] !== "ordinary") ||
+      typeof view["binding"] !== "string" ||
       view["binding"] !== replacement["binding"] ||
       view["revision"] !== replacement["expectedRevision"]
     )
@@ -1422,14 +1526,24 @@ async function runPlugin(
     if (!initial || reviewedFile(sql, graph, call.requirements, Date.now(), hash) !== initial)
       throw invalid("File destination changed during review.");
     verifiedFile = initial;
+    const bytes = `${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`;
+    const hostnames = hosts.length
+      ? "Hostnames: " + hosts.map(showValue).join(", ")
+      : "No hostname serves it yet.";
     uploadEffects = [
       "Served content type: " + showValue(call.input["contentType"]),
       everyoneViews(effectiveAudience(graph, target, now))
         ? "Everyone can view this file."
         : "The file keeps its existing access.",
-      "All library links keep serving this file." +
-        (hosts.length ? " Hostnames: " + hosts.map(showValue).join(", ") : ""),
-      `Replace revision ${view["revision"]} at ${view["address"]} with ${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`,
+      ...(view["kind"] === "imported"
+        ? [
+            "All library links keep serving this file." + (hosts.length ? " " + hostnames : ""),
+            `Replace revision ${view["revision"]} at ${view["address"]} with ${bytes}`,
+          ]
+        : [
+            hostnames,
+            `Publish the first version${typeof view["address"] === "string" ? " at " + view["address"] : ""} with ${bytes}`,
+          ]),
     ];
   }
   const replay = plugins.command?.replay();
@@ -1464,6 +1578,7 @@ async function runPlugin(
           hash,
           requirements: call.requirements,
           ...(call.op.oneTimeReview ? { oneTimeReview: () => call.op.oneTimeReview!(call.input, hash) } : {}),
+          ...(call.op.beforeAsk ? { beforeAsk: () => call.op.beforeAsk!(call.input, caller.memberId) } : {}),
           ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
         },
         paused,
@@ -1471,6 +1586,8 @@ async function runPlugin(
         plugins.command,
       );
   if (gated.kind === "ask") return gated.outcome;
+  const previewProblem = verifyPreview?.();
+  if (previewProblem) throw invalid(previewProblem);
   const used = gated.approval;
   const siteConfig = name === "site.configure";
   // Used before the first await, so a second re-send cannot run on the same approval.
@@ -1581,11 +1698,12 @@ async function withJob(
     caller: caller.memberId,
     state: "running",
     progress: context,
-    summary: null,
+    summary: call.name === "service.apply" || call.name === "service.remove" ? call.name : null,
     createdAt: now,
   };
   const save = (next: store.Job) => {
     store.putJob(storage.sql, next);
+    if (next.state === "running") caller.siteAction?.action.trackJob(next.id);
     const { id: jobId, state, cardId, kind, progress } = next;
     const line = typeof progress === "string" ? progress : null;
     publish([
@@ -1595,8 +1713,21 @@ async function withJob(
   save(job);
   if (caller.cause !== undefined) store.putJobCause(storage.sql, job.id, caller.cause);
   let output: unknown;
+  let removedRelease: string | undefined;
   try {
     output = await run();
+    if (call.name === "compose.remove" && cardId !== null) {
+      if (isRecord(output) && typeof output["removedRelease"] === "string")
+        removedRelease = output["removedRelease"];
+      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id, removedRelease);
+      if (problem) throw new PluginError("refused", problem);
+      output = null;
+    }
+    // A removal succeeds only when it clears the recorded service, never as a no-op on another machine.
+    if (call.name === "service.remove" && cardId !== null) {
+      const problem = teardownProblem(storage.sql, cardId, job.placeId, job.id);
+      if (problem) throw new PluginError("refused", problem);
+    }
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
     const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
@@ -1613,6 +1744,7 @@ async function withJob(
     state: "succeeded",
     endedAt: Date.now(),
     ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
+    ...(removedRelease === undefined ? {} : { progress: { ...context, removedRelease } }),
   };
   save(done);
   await onJobDone?.(done);
@@ -1855,7 +1987,10 @@ export function createAsk(
       },
       now,
     );
-    if (result.kind !== "capped") ask.onAsk?.(result.ask.id);
+    if (result.kind !== "capped") {
+      ask.onAsk?.(result.ask.id);
+      caller.siteAction?.action.asked(result.ask.id);
+    }
     const recovery = result.kind !== "capped" && command?.associate(result.ask.id);
     return { created: result, recovery };
   });
@@ -2539,6 +2674,7 @@ async function answer(
     try {
       const originalReview = reviewKey(graph, ask, spec, now, recorded);
       const proof = {
+        askId,
         argsHash: spec.runHash ?? ask.argsHash,
         recheck(current: Graph) {
           if (
@@ -2572,12 +2708,7 @@ async function answer(
       if (isJsonObject(value) && value.kind === "started" && typeof value.jobId === "string") {
         const job = `Job ${value.jobId} started. Check Jobs for the outcome.`;
         storage.transactionSync(() => {
-          sql.exec(
-            "UPDATE asks SET spec=json_set(spec, '$.job', ?, '$.jobId', ?) WHERE id=?",
-            job,
-            value.jobId,
-            askId,
-          );
+          sql.exec("UPDATE asks SET spec=json_set(spec, '$.job', ?) WHERE id=?", job, askId);
           command?.confirmApprovedJob(job);
         });
         return { result: { ok: true, data: { ...data, job } }, events };
@@ -3169,6 +3300,26 @@ function execute(
         for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
       return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
     }
+    case "routes.configure": {
+      const placeId = routeSource(graph, call.input);
+      if (!placeId)
+        throw invalid(
+          "Choose a non-preview LAN workload on a joined machine and a gateway on a joined LAN machine.",
+        );
+      writeRoutes(sql, call.input, placeId);
+      if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
+      return {
+        changeId: commit(
+          sql,
+          writer,
+          caller,
+          `routes.configure ${call.input.cardId} ${call.input.gatewayId}`,
+          now,
+          null,
+          "Configure gateway routes again to change them.",
+        ),
+      };
+    }
     case "card.set_place": {
       const { cardId, placeId } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
@@ -3177,13 +3328,9 @@ function execute(
       if (!isPlaceCard(getCard(graph, placeId))) throw invalid(`Card ${placeId} is not a place.`);
       const driver = card.capabilities.workload?.config["driver"];
       if (driver === undefined) throw invalid(`Card ${cardId} has no workload to move.`);
-      // The data of an Active Site lives where the site runs (the SiteDO of place-edge, or site.db on its machine), so
-      // it never moves with the card.
-      if (card.capabilities.data !== undefined && placeId !== card.placeId)
-        throw invalid(
-          `Card ${cardId} holds data (an Active Site) that stays where it runs: copy it out (site.export on place-edge, a backup on a machine) and remove its data before it moves.`,
-        );
       checkWorkloadPlace(driver, placeId);
+      const problem = moveProblem(sql, card, placeId);
+      if (problem) throw invalid(problem);
       writer.cardRow(cardId, { ...card, placeId });
       // K-818: the host access that an owner of one machine approved never follows the card to another machine.
       const workload = card.capabilities.workload;
@@ -3213,6 +3360,10 @@ function execute(
         capabilities["workload"]["hostAccess"].length > 0
       )
         throw invalid("card.create sets no hostAccess: approve host access through deploy instead.");
+      if (capabilities["workload"]?.["ingress"] !== undefined)
+        throw invalid(
+          "card.create sets no ingress: opt in to LAN ingress through deploy.ensure_card instead.",
+        );
       checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
@@ -3277,6 +3428,12 @@ function execute(
             "refused",
             "hostAccess changes only through deploy with full machine control (K-818).",
           );
+        // A LAN opt-in binds its own consent, and leaving LAN would open the workload through Cloudflare.
+        if ((card?.capabilities.workload?.config["ingress"] ?? null) !== (config["ingress"] ?? null))
+          throw new OpFailure(
+            "refused",
+            "Workload ingress changes only through deploy.ensure_card with ingress lan. A LAN workload stays LAN.",
+          );
       }
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
       return { changeId: done(`card.set_capability ${cardId} ${capability}`) };
@@ -3293,6 +3450,11 @@ function execute(
           capabilityConfig(card, "values_meta"),
           null,
           now,
+        );
+      if (capability === "workload" && card && ownWorkloadIngress(card) === "lan")
+        throw new OpFailure(
+          "refused",
+          "Removing this workload would discard LAN protection. Delete the Card to retire it.",
         );
       if (capability === "workload" && hasPendingRetirement(sql, cardId))
         throw invalid("Finish Site cleanup before removing the workload.");

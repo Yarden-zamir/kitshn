@@ -17,18 +17,11 @@ const setup = {
   reload: vi.fn(async () => {}),
 };
 
-function renderCard(cardId: string) {
+function renderCard(cardId: string, snapshot = {}, card = graph.cards.get(cardId as CardId)!) {
   const run = vi.fn(async () => ({ ok: true, data: {} }));
-  const store = { run, runBatch: vi.fn(), setNotice: vi.fn() } as unknown as RoomsStore;
+  const store = { snapshot, run, runBatch: vi.fn(), setNotice: vi.fn() } as unknown as RoomsStore;
   render(
-    <CardCapabilities
-      card={graph.cards.get(cardId as CardId)!}
-      graph={graph}
-      viewer={DEMO_VIEWER}
-      now={NOW}
-      store={store}
-      setup={setup}
-    />,
+    <CardCapabilities card={card} graph={graph} viewer={DEMO_VIEWER} now={NOW} store={store} setup={setup} />,
   );
   return { run, section: screen.getByRole("region", { name: "Capabilities" }) };
 }
@@ -153,14 +146,106 @@ describe("card capabilities", () => {
       "Cloudflare edge",
     ]);
     await userEvent.click(menuItem("Cloudflare edge"));
-    const dialog = await screen.findByRole("dialog", { name: "Run handbook on Cloudflare edge?" });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Set Cloudflare edge as the place for handbook?",
+    });
     expect(run).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Change place" }));
     expect(run).toHaveBeenCalledWith("card.set_place", { cardId: "handbook", placeId: "place-edge" });
   });
 
+  it("distinguishes configuration from missing deployment evidence and blocks moving a release", () => {
+    const { section } = renderCard("riffle");
+    expect(section.textContent).toContain("Configured placestudio");
+    expect(section.textContent).toContain("Last deploymentPlace unknown");
+    expect(section.textContent).toContain("cannot transfer a deployment");
+    expect(within(section).queryByText("Change place")).toBeNull();
+  });
+
+  it("distinguishes no deployment from a hidden deployment", () => {
+    const { section } = renderCard("handbook");
+    expect(section.textContent).toContain("Last deploymentNo deployment recorded");
+  });
+  it.each([
+    [true, "Activation unconfirmed"],
+    [false, "studio"],
+  ] as const)("reports service placement when unconfirmed is %s", (unconfirmed, label) => {
+    const base = graph.cards.get("riffle" as CardId)!;
+    const card = {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        workload: { ...base.capabilities.workload!, config: { driver: "service" } },
+      },
+    };
+    const { section } = renderCard(
+      "riffle",
+      {
+        placements: {
+          riffle: {
+            unconfirmed,
+            deployed: !unconfirmed,
+            busy: false,
+            lastDeploy: unconfirmed ? null : "studio",
+          },
+        },
+      },
+      card,
+    );
+    expect(section.textContent).toContain("Last deployment" + label);
+    expect(within(section).queryByText("Change place")).toBeNull();
+  });
+
+  it("keeps an individual LAN Site off the edge on a shared machine", async () => {
+    const base = graph.cards.get("handbook" as CardId)!;
+    const workload = base.capabilities.workload!;
+    const { section } = renderCard(
+      "handbook",
+      {},
+      {
+        ...base,
+        capabilities: {
+          ...base.capabilities,
+          workload: { ...workload, config: { ...workload.config, ingress: "lan" } },
+        },
+      },
+    );
+    expect(section.textContent).toContain("IngressLAN only");
+    expect(within(section).queryByRole("button", { name: "Remove the Workload capability" })).toBeNull();
+    await userEvent.click(within(section).getByRole("button", { name: "Change place" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["studio", "pi"]);
+  });
+
+  it("never prints a hidden machine ID", () => {
+    const { section } = renderCard("riffle", {
+      placements: { riffle: { deployed: true, busy: false, lastDeploy: "private-machine" } },
+    });
+    expect(section.textContent).toContain("Last deploymentPlace unknown");
+    expect(section.textContent).not.toContain("private-machine");
+  });
+  it("offers only the recorded machine for repair", async () => {
+    const { section } = renderCard("riffle", {
+      placements: { riffle: { deployed: true, busy: false, lastDeploy: "pi" } },
+    });
+    expect(section.textContent).toContain("Last deploymentpi");
+    await userEvent.click(within(section).getByText("Restore place"));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["pi"]);
+  });
+
+  it("blocks changing a published Site", () => {
+    const { section } = renderCard("handbook", {
+      siteReleases: { handbook: { active: "rev", state: "confirmed" } },
+    });
+    expect(within(section).queryByText("Change place")).toBeNull();
+    expect(section.textContent).toContain("cannot transfer a deployment");
+  });
+
   it("keeps an Active Site where it runs", () => {
-    const { section } = renderCard("trek-site");
+    const { section } = renderCard("trek-site", {
+      placements: { "trek-site": { deployed: true, busy: false, lastDeploy: "pi" } },
+    });
+    expect(within(section).queryByText("Restore place")).toBeNull();
+    expect(section.textContent).toContain("Back up and remove the Active Site data");
     expect(within(section).queryByRole("button", { name: "Change place" })).toBeNull();
   });
 

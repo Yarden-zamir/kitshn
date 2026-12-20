@@ -1,5 +1,6 @@
 // The typed OpRegistry (docs/v3/architecture.md section 6.1). The Worker decodes every op input with these
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
+import { validateGatewayRoute } from "./routing.ts";
 import { SITE_DROP_LIMIT } from "./deploys.ts";
 import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
@@ -58,6 +59,27 @@ export const SiteDropSchema = Schema.Struct({
     Schema.isMaxLength(SITE_DROP_LIMIT),
   ),
 });
+
+const GatewayRouteInput = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("tcp"), port: Schema.Int }),
+  Schema.Struct({
+    kind: Schema.Literal("http"),
+    hostname: Schema.String,
+    protocols: Schema.Array(Schema.Literals(["http", "https"])),
+    pathPrefix: Schema.optionalKey(Schema.String),
+    stripPrefix: Schema.optionalKey(Schema.Boolean),
+    streaming: Schema.optionalKey(Schema.Boolean),
+  }),
+]).check(
+  Schema.makeFilter((route) => {
+    try {
+      validateGatewayRoute(route);
+      return true;
+    } catch (error) {
+      return error instanceof Error ? error.message : "Invalid gateway route";
+    }
+  }),
+);
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
 const Level = Schema.Literals(LEVELS);
@@ -355,12 +377,26 @@ export const kernelOps = {
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
   }),
+  "routes.configure": defineOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      gatewayId: CardId,
+      routes: Schema.Array(GatewayRouteInput),
+      serveOffline: Schema.optionalKey(Schema.Boolean),
+    }),
+    output: Schema.Struct({ changeId: Schema.NullOr(ChangeId) }),
+    description:
+      "Replace one LAN workload's routes on a joined LAN gateway. Send an empty list to remove them. Changes require full control of both cards. Workload controllers can confirm unchanged routes without a new approval. Only public workloads can be served.",
+    ask: {
+      text: "replace all routes for {cardId} on gateway {gatewayId} with {routes}. Anyone can connect while the app is public.[ If disconnected, keep serving until public access expires, possibly indefinitely. Revocation must wait for reconnection.{serveOffline}]",
+    },
+  }),
   "card.set_place": defineOp({
     input: Schema.Struct({ cardId: CardId, placeId: CardId }),
     output: Changed,
     description:
-      "Move the workload of a card to another place: place-edge or a machine (a site runs on either). Needs control on the card and on the place. The new place serves it after its next deploy; a card with data (an Active Site) stays where it runs: copy its data out with site.export first.",
-    ask: { text: "move the card {cardId} to the place {placeId}" },
+      "Set the configured place before deployment or restore a recorded deployment place. Requires control on the Card and the place. This does not transfer a release or its data.",
+    ask: { text: "set the configured place of {cardId} to {placeId}" },
   }),
   "card.create": defineOp({
     input: Schema.Struct({
@@ -659,5 +695,8 @@ export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOp
 /** Decodes the input of a kernel op. Throws a `SchemaError` on input that does not match. */
 export function decodeOpInput<K extends OpName>(name: K, input: unknown): OpInput<K> {
   const schema: Schema.Decoder<OpInput<K>> = kernelOps[name].input;
-  return Schema.decodeUnknownSync(schema)(input);
+  return Schema.decodeUnknownSync(schema)(
+    input,
+    name === "routes.configure" ? { onExcessProperty: "error" } : undefined,
+  );
 }

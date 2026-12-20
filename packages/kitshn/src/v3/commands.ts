@@ -305,9 +305,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "write kitshn-env.d.ts for the editor",
     server: false,
-    usage: ["types [--dir <app>] [--server <url>]"],
+    usage: ["types [--sites] [--dir <app>] [--server <url>]"],
     flags: [
       DIR,
+      { name: "sites", about: "evaluate the recipe and include Active Site browser types" },
       {
         name: "server",
         value: "url",
@@ -323,7 +324,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "run one app on 127.0.0.1 with env from .env.local",
     server: false,
     usage: [
-      "try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--server <url>]",
+      "try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--upstream <url>] [--server <url>]",
     ],
     flags: [
       DIR,
@@ -331,6 +332,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "port", value: "n", about: "the local port" },
       { name: "env", value: "KEY=VALUE", multiple: true, about: "an env value over .env.local (repeat)" },
       { name: "check", about: "stop after the route check" },
+      {
+        name: "upstream",
+        value: "url",
+        about: "serve an Active Site with a local HTTP dev server instead of its build",
+      },
       { name: "no-build", about: "skip the build command of a site or cf-app" },
       { name: "server", value: "url", about: "warn about values that the stored recipe does not trust" },
     ],
@@ -433,7 +439,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [
       { name: "plugin", value: "kind", about: "the plugin of the card, such as compose" },
       { name: "live", about: "follow new lines" },
-      { name: "tail", value: "n", about: "Compose history only (1 to 5000 lines, default 200)" },
+      {
+        name: "tail",
+        value: "n",
+        about: "Compose and supervised service history (1 to 5000 lines, default 200)",
+      },
       DIR,
     ],
     examples: ["kitshn logs my-app-prod", "kitshn logs my-app-prod --plugin compose --tail 50"],
@@ -523,7 +533,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: 1,
     usage: [
       "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]",
-      "share <file> --card <id>",
+      "share <file> --card <id> [--wait-for-approval <s>]",
       "share localhost:<port> --card <id> --hostname <name>",
     ],
     args: ["file"],
@@ -531,14 +541,19 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       {
         name: "wait-for-approval",
         value: "s",
-        about: "wait for one-time approval of each temporary share step",
+        about: "wait for an exact file approval or each temporary port share step",
       },
       { name: "ttl", value: "dur", about: "how long a port share lives (default 1h)" },
       { name: "machine", value: "name", about: "the machine that runs the port", completes: "machine" },
       { name: "room", value: "room", about: "the Room of the temporary card", completes: "room" },
       { name: "hostname", value: "name", about: "the hostname of the share" },
-      { name: "public", about: "let anyone open it" },
-      { name: "card", value: "id", about: "publish to this card for good", completes: "card" },
+      { name: "public", about: "let anyone open the temporary port share" },
+      {
+        name: "card",
+        value: "id",
+        about: "publish to an existing card without changing its access",
+        completes: "card",
+      },
     ],
     examples: [
       "kitshn share 3000",

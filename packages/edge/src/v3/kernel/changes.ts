@@ -1,7 +1,9 @@
 // Undo patches (K-1502). Every kernel write goes through a Writer, which records the state of each row before
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
+import { moveProblem } from "./workload-placement.ts";
 import {
   cardTarget,
+  dropsWorkloadLan,
   childrenOf,
   roomTarget,
   targetKey,
@@ -100,6 +102,13 @@ const RowPatch = Schema.Union([
 const Patch = Schema.Array(RowPatch);
 
 export type RowPatch = typeof RowPatch.Type;
+
+export function undoMoves(patch: readonly RowPatch[]) {
+  const moves: [string, string | null][] = [];
+  for (const entry of patch)
+    if (entry.table === "cards" && entry.before) moves.push([entry.id, entry.before.placeId]);
+  return moves;
+}
 export type MemberState = typeof MemberState.Type;
 export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabilities" }>;
 
@@ -531,6 +540,18 @@ function hostAccessUndoProblem(sql: SqlStorage, entry: RowPatch): string | null 
 }
 
 /**
+ * Why Undo may not write back this workload config, or null: it would drop LAN ingress and open the workload through
+ * Cloudflare. Undo of a LAN opt-in, or of a card's creation, removes nothing that is exposed.
+ */
+function lanUndoProblem(sql: SqlStorage, entry: RowPatch): string | null {
+  if (entry.table !== "card_capabilities" || entry.capability !== "workload") return null;
+  const current = store.getCard(sql, entry.cardId)?.capabilities.workload?.config;
+  return dropsWorkloadLan(current, entry.before?.config)
+    ? `it removes LAN ingress from ${entry.cardId}, which would expose it through Cloudflare. Deploy a separate card instead`
+    : null;
+}
+
+/**
  * Why Undo may not write back this patch, or null: the one check of `change.undo` and of `GET /api/changes/<id>`, so the
  * History never offers an Undo that the op refuses. As `card.delete` does, the values of a card never leave with an
  * Undo, which History could not bring back.
@@ -541,6 +562,13 @@ export function undoProblem(
   rulesFor: (key: CapabilityKey) => CapabilityRules,
 ): string | null {
   for (const entry of patch) {
+    if (entry.table === "cards" && entry.before !== null) {
+      const card = store.getCard(sql, entry.id);
+      if (card && card.placeId !== entry.before.placeId) {
+        const problem = moveProblem(sql, card, entry.before.placeId);
+        if (problem) return problem;
+      }
+    }
     const remove =
       entry.table === "cards" && entry.before === null
         ? entry.id
@@ -556,7 +584,8 @@ export function undoProblem(
     const problem =
       linkUndoProblem(sql, entry) ??
       proxyTokenUndoProblem(sql, patch, entry) ??
-      hostAccessUndoProblem(sql, entry);
+      hostAccessUndoProblem(sql, entry) ??
+      lanUndoProblem(sql, entry);
     if (problem !== null) return problem;
   }
   for (const entry of patch)

@@ -11,8 +11,12 @@ import {
   previewOf,
   runtimeConfig,
 } from "@kitshn/core";
+import { Schema } from "effect";
 import { PluginError } from "../plugins/contract.ts";
 import { cardTitle, findLeaf } from "./graph.ts";
+
+/** Direct deploys also accept legacy keys starting with a digit or ending in a hyphen. */
+export const DeployAppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/));
 
 export interface PlaceRuntimeInfo {
   readonly online: boolean;

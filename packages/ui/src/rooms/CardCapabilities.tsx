@@ -16,7 +16,12 @@ import {
   isMachineCard,
   opWritesCapability,
   placeIngress,
+  ownWorkloadIngress,
+  workloadIngress,
   placeMesh,
+  placementProblem,
+  siteFile,
+  type CardId,
   rulesOf,
   workloadDriver,
   workloadPlaceProblem,
@@ -189,6 +194,7 @@ function moveTargets(card: Card, graph: Graph): Card[] {
     (place) =>
       (place.id === PLACE_EDGE_ID || isMachineCard(place)) &&
       place.id !== card.placeId &&
+      !(ownWorkloadIngress(card) === "lan" && place.id === PLACE_EDGE_ID) &&
       workloadPlaceProblem(driver, place.id) === null,
   );
 }
@@ -250,15 +256,35 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
     void store.run("card.remove_capability", { cardId: card.id, capability: key });
   const removable = (key: CapabilityKey) =>
     canRemove &&
+    !(key === "workload" && ownWorkloadIngress(card) === "lan") &&
     opWritesCapability(key, "card.remove_capability") &&
     capabilitySetProblem(
       keys.filter((each) => each !== key),
       card.placeId,
     ) === null;
   const [adding, setAdding] = useState(false);
-  const moves = allowed("card.set_place") ? moveTargets(card, graph) : [];
   const machine = isMachineCard(card);
   const snapshot = store.snapshot ?? null;
+  const release = snapshot?.siteReleases?.[card.id];
+  const placement = snapshot?.placements?.[card.id] ?? {
+    lastDeploy: null,
+    deployed:
+      !!release?.active || siteFile(card) !== null || card.capabilities.workload?.config["deploy"] != null,
+    busy: !!release && release.state !== "confirmed",
+  };
+  const placeName = (id: string | null) => {
+    const place = id && graph.cards.get(id as CardId);
+    return place ? cardFace(place).title : id ? "Place unknown" : "Unassigned";
+  };
+  const moves = allowed("card.set_place")
+    ? moveTargets(card, graph).filter((place) => !placementProblem(placement, place.id))
+    : [];
+  const repair = moves.length > 0 && placement.deployed;
+  const reason = hasCapability(card, "data")
+    ? "Back up and remove the Active Site data before changing place."
+    : repair
+      ? "Restore the last deployment’s place after checking that the release is still there."
+      : placementProblem(placement, null);
   const mesh = machine ? meshStatus(placeMesh(card), snapshot?.liveMachines?.[card.id]) : null;
   return (
     <section className="card-capabilities" aria-label="Capabilities">
@@ -280,14 +306,14 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                   <span className="grow" />
                   {key === "workload" && moves.length > 0 && (
                     <MenuButton
-                      label={`Run ${cardFace(card).title} on another place`}
+                      label={repair ? "Restore deployment place" : `Change place for ${cardFace(card).title}`}
                       items={moves.map((place) => ({
                         id: place.id,
                         label: cardFace(place).title,
                         onSelect: () => setMoving(place),
                       }))}
                     >
-                      Change place
+                      {repair ? "Restore place" : "Change place"}
                     </MenuButton>
                   )}
                   {removable(key) && (
@@ -304,6 +330,39 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
                     </Button>
                   )}
                 </div>
+                {key === "workload" && (
+                  <>
+                    <dl className="capability-fields">
+                      <div>
+                        <dt>Configured place</dt>
+                        <dd>{placeName(card.placeId)}</dd>
+                      </div>
+                      {workloadIngress(graph, card) === "lan" && (
+                        <div>
+                          <dt>Ingress</dt>
+                          <dd>LAN only</dd>
+                        </div>
+                      )}
+                      {(workloadDriver(card) === "compose" ||
+                        workloadDriver(card) === "site" ||
+                        workloadDriver(card) === "service") && (
+                        <div>
+                          <dt>Last deployment</dt>
+                          <dd>
+                            {placement.unconfirmed
+                              ? "Activation unconfirmed"
+                              : !placement.deployed
+                                ? "No deployment recorded"
+                                : placement.lastDeploy
+                                  ? placeName(placement.lastDeploy)
+                                  : "Place unknown"}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                    {reason && <p className="capability-sum">{reason}</p>}
+                  </>
+                )}
                 {key === "place" && machine && (
                   <div className="capability-head">
                     <span className="muted">Ingress</span>
@@ -400,16 +459,18 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
         <p>{removing?.warning}</p>
       </Dialog>
       <Dialog
-        open={moving !== null}
+        open={moving !== null && moves.some((place) => place.id === moving.id)}
         onClose={() => setMoving(null)}
-        heading={moving === null ? "" : `Run ${cardFace(card).title} on ${cardFace(moving).title}?`}
+        heading={
+          moving === null ? "" : `Set ${cardFace(moving).title} as the place for ${cardFace(card).title}?`
+        }
         footer={
           <>
             <Button onClick={() => setMoving(null)}>Keep it here</Button>
             <Button
               variant="primary"
               onClick={() => {
-                if (moving !== null)
+                if (moving !== null && moves.some((place) => place.id === moving.id))
                   void store.run("card.set_place", { cardId: card.id, placeId: moving.id });
                 setMoving(null);
               }}
@@ -420,8 +481,10 @@ export function CardCapabilities(props: CardCapabilitiesProps) {
         }
       >
         <p>
-          Its address stops serving now, and {moving === null ? "the new place" : cardFace(moving).title}{" "}
-          serves it after its next deploy there. Undo moves it back.
+          This changes routing immediately. It does not deploy the workload or copy its data.
+          {repair
+            ? " Check that the previous release is still available there."
+            : " Deploy there before directing traffic to this Card."}
         </p>
       </Dialog>
     </section>

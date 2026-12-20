@@ -140,6 +140,7 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
     delivery("d-104", "retrying", 3, 503, "riffle answered 503 Service Unavailable", 2 * MINUTE),
     delivery("d-103", "queued", 0, null, null, MINUTE),
     delivery("d-102", "delivered", 1, 200, null, 25 * MINUTE),
+    delivery("d-100", "completed", 1, 200, null, 45 * MINUTE),
     delivery("d-101", "failed", 10, null, "riffle is offline", 26 * 60 * MINUTE),
   ];
 
@@ -214,8 +215,11 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
       await wait();
       site(cardId);
       const found = deliveries.find((each) => each.id === deliveryId);
-      if (found === undefined || (found.status !== "delivered" && found.status !== "failed"))
-        throw new PluginOpRefused(`${cardId} has no delivered or failed hook call ${deliveryId}.`);
+      if (
+        found === undefined ||
+        (found.status !== "delivered" && found.status !== "completed" && found.status !== "failed")
+      )
+        throw new PluginOpRefused(`${cardId} has no delivered, completed or failed hook call ${deliveryId}.`);
       const next: HookDelivery = {
         ...found,
         status: "queued",

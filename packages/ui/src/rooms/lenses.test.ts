@@ -436,6 +436,18 @@ describe("canvas lenses", () => {
     expect(studio.tiles.get(C("jellyfin"))?.outline).toBeNull();
   });
 
+  it.each(["pi", null])(
+    "shows placement problems without a running host for a last place of %s",
+    (lastDeploy) => {
+      const lens = input(
+        { id: "placement", placeFilter: C("studio"), problemsOnly: true },
+        { placements: { jellyfin: { deployed: true, busy: false, lastDeploy } } },
+      );
+      const result = resolveLens(lens, null);
+      expect(result.tiles.get(C("jellyfin"))).toMatchObject({ tone: "hit", outline: "warn", host: null });
+      expect(edgeKeys(result.edges)).not.toContain("tether studio>jellyfin");
+    },
+  );
   it("outlines Placement problems from card health and config drift", () => {
     const problemsOnly: BaseLens = { id: "placement", placeFilter: "all", problemsOnly: true };
     // riffle has a config that is out of date in the demo (deployments.ts), so it needs a look even when healthy.

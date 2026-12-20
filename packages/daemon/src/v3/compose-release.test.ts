@@ -493,7 +493,14 @@ describe("compose releases", () => {
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
     await host.call("compose.deploy", at("shop", deployInput));
-    await host.call("compose.remove", at("shop", { volumes: false }));
+    const tag = readRecord(data, C("shop"))?.activeRelease;
+    expect(tag).toBeTruthy();
+    expect(await host.call("compose.remove", at("shop", { volumes: false }))).toEqual({
+      removedRelease: tag,
+    });
+    expect(await host.call("compose.remove", at("shop", { volumes: false }))).toEqual({
+      removedRelease: null,
+    });
     for (const project of ["shop", "shop-b", "shop-g"])
       expect(commandsOf(calls)).toContain(`docker compose -p ${project} down --remove-orphans`);
     expect(commandsOf(calls)).toContain("docker image ls --format {{.Repository}}:{{.Tag}} kitshn-rel/shop");

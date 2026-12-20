@@ -11,6 +11,7 @@ import {
 import { createRegistry } from "./registry.ts";
 import {
   GITHUB_ISSUER,
+  deployRepositories,
   githubPlugin,
   githubVerifier,
   parsePreviewTrustEnv,
@@ -52,6 +53,60 @@ async function setup(config: Partial<GithubVerifyConfig> = {}) {
 }
 
 describe("github OIDC verifier", () => {
+  const trust = {
+    ownerId: "7",
+    repoId: "42",
+    repository: "ann/site",
+    ref: "refs/heads/main",
+    environment: "production",
+  };
+  it("accepts one protected branch and environment without owner-wide trust or an App", async () => {
+    const repositories = deployRepositories(JSON.stringify([trust]));
+    const { run } = await setup({ ownerIds: [], repositories, deferPreviewGate: true });
+    expect(await run(claims({ environment: "production" }))).toMatchObject({
+      verdict: "trusted",
+      identity: { preview: false },
+    });
+    expect(await run(claims())).toMatchObject({ verdict: "invalid" });
+    for (const mismatch of [
+      { environment: "other" },
+      { repository_id: "43" },
+      { repository: "Ann/Other" },
+      { repository_owner_id: "8" },
+      { ref: "refs/tags/main" },
+      { ref: "refs/heads/other" },
+      { event_name: "pull_request_target" },
+      { event_name: "pull_request" },
+    ])
+      expect(await run({ ...claims({ environment: "production" }), ...mismatch })).toMatchObject({
+        verdict: "invalid",
+      });
+  });
+  it("forwards only a verified exact branch as a production default", async () => {
+    const ref = "refs/heads/production";
+    const { run } = await setup({ ownerIds: [], repositories: [{ ...trust, ref }], previewTrust: "strict" });
+    expect(await run(claims({ ref, environment: "production" }))).toMatchObject({
+      verdict: "trusted",
+      identity: { preview: false, oidcScopedRef: ref },
+    });
+    expect(await run(claims({ ref, environment: "preview" }))).toMatchObject({ verdict: "invalid" });
+  });
+
+  it("rejects malformed deployment grants as a unit", () => {
+    for (const raw of [
+      "{",
+      "null",
+      "{}",
+      ...[
+        { environment: "" },
+        { ref: "refs/heads/*" },
+        { repoId: 42 },
+        { extra: true },
+        { repository: "ann/*" },
+      ].map((change) => JSON.stringify([trust, { ...trust, ...change }])),
+    ])
+      expect(deployRepositories(raw)).toEqual([]);
+  });
   it("proves a repo leaf by its lower-case name for a branch run, including a bot push to main", async () => {
     const { run } = await setup({ previewTrust: "strict", blockedActors: () => ["tick3d-agents[bot]"] });
     expect(await run(claims())).toMatchObject({

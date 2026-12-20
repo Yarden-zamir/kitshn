@@ -35,6 +35,8 @@ interface Targets {
   readonly access: AccessTable;
   readonly reach: ReachTable;
   readonly close: (ids: readonly JobId[] | null, expired: boolean) => void;
+  readonly gateway?:
+    { expire(): void; apply(view: PolicyView | null, lease: number): Promise<void> } | undefined;
   readonly sync: () => Promise<void>;
   readonly log: (message: string) => void;
 }
@@ -140,7 +142,9 @@ export class MachinePolicy {
     clearTimeout(this.#timer);
     const policy = this.#policy;
     const now = this.#now();
-    if (!policy || policy.expiresAt <= now) return this.clear();
+    if (!policy) return this.clear();
+    // After suspend, an unobserved transition may have revoked even an unlimited route.
+    if (policy.expiresAt <= now) return this.#clear(this.#index === policy.transitions.length);
     let view = initial;
     while (this.#index < policy.transitions.length && policy.transitions[this.#index]!.at <= now)
       view = policy.transitions[this.#index++]!.value;
@@ -186,10 +190,14 @@ export class MachinePolicy {
     if (!view) return;
     this.#revoked = view.revoked;
     if (view.revoked === null || view.revoked.length > 0) close(view.revoked, false);
-    this.#sync();
+    this.#sync(this.targets.gateway?.apply(view, policy.expiresAt));
   }
 
   clear() {
+    this.#clear(false);
+  }
+
+  #clear(expired: boolean) {
     clearTimeout(this.#timer);
     this.#policy = null;
     this.#view = null;
@@ -199,11 +207,14 @@ export class MachinePolicy {
     reach.replace([]);
     grants.replace([], "", [], 0);
     close(null, true);
-    this.#sync();
+    if (expired) this.targets.gateway?.expire();
+    this.#sync(expired ? undefined : this.targets.gateway?.apply(null, 0));
   }
 
-  #sync() {
-    this.#application = this.targets.sync();
+  #sync(gateway?: Promise<void>) {
+    this.#application = gateway
+      ? Promise.all([gateway, this.targets.sync()]).then(() => {})
+      : this.targets.sync();
     void this.#application.catch(() =>
       this.targets.log("Machine policy did not apply. The next refresh retries it."),
     );

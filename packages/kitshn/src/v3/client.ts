@@ -169,6 +169,8 @@ export function opClient(
             throw new TransientHttpError("Could not read the Ask.", { cause: error });
           if (parent && !hasCommandReceipt(name))
             return fail("Lost request reply. Verify the target before acting again.");
+          if (name === "release.upload" && !options.signal?.aborted && error instanceof TypeError)
+            throw new TransientHttpError("The upload connection failed.", { cause: error });
           throw error;
         };
         const response = await fetcher(
@@ -185,7 +187,12 @@ export function opClient(
           );
         }
         const raw: unknown = await response.json().catch((error: unknown) => {
-          if (name === "ask.read" && response.ok && !(error instanceof SyntaxError)) transportFailure(error);
+          if (
+            (name === "ask.read" || name === "release.upload") &&
+            response.ok &&
+            !(error instanceof SyntaxError)
+          )
+            transportFailure(error);
           return null;
         });
         if (isRecord(raw) && ("identityRequest" in raw || ("code" in raw && "askId" in raw))) {

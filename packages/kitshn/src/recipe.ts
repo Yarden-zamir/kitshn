@@ -71,8 +71,8 @@ export const workerBindingNames = (app: {
 
 /** K-806, K-815: how Cloudflare serves the assets folder of a Worker app. */
 export const WORKER_ASSETS = { html_handling: "auto-trailing-slash" } as const;
-/** K-804: the key of an app; it has no `-`, so a card id reads left to right. */
-export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9]{0,19}$/));
+/** K-804: app keys also form the end of default hostname labels. */
+export const AppKey = Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]*[a-z0-9])?$/));
 
 /**
  * K-820: the keys in deploy order: each app after the apps that it names in `needs.apps`, ties by key. A key that no app
@@ -82,24 +82,57 @@ export function deployOrder(apps: {
   readonly [key: string]: { readonly needs?: { readonly apps?: ReadonlyArray<string> } };
 }): { readonly order: ReadonlyArray<string> } | { readonly error: string } {
   const keys = Object.keys(apps).sort();
-  for (const key of keys)
-    for (const before of apps[key]?.needs?.apps ?? []) {
+  const dependents = new Map(keys.map((key) => [key, [] as string[]]));
+  const remaining = new Map<string, number>();
+  // Initially sorted, so the ready keys already form a min-heap.
+  const ready: string[] = [];
+  for (const key of keys) {
+    const needs = apps[key]?.needs?.apps ?? [];
+    for (const before of needs) {
       if (before === key) return { error: `The app ${key} needs itself (K-820).` };
-      if (!keys.includes(before))
-        return { error: `The app ${key} needs ${before}, but no app has that key (K-820).` };
+      const after = dependents.get(before);
+      if (!after) return { error: `The app ${key} needs ${before}, but no app has that key (K-820).` };
+      after.push(key);
     }
-  const order: Array<string> = [];
-  while (order.length < keys.length) {
-    const next = keys.find(
-      (key) =>
-        !order.includes(key) && (apps[key]?.needs?.apps ?? []).every((before) => order.includes(before)),
-    );
-    if (next === undefined) {
-      const left = keys.filter((key) => !order.includes(key));
-      return { error: `The apps ${left.join(", ")} need each other, a cycle (K-820).` };
-    }
-    order.push(next);
+    if (needs.length === 0) ready.push(key);
+    else remaining.set(key, needs.length);
   }
+  const order: string[] = [];
+  while (ready.length) {
+    const next = ready[0]!;
+    order.push(next);
+    const last = ready.pop()!;
+    if (ready.length) {
+      let i = 0;
+      while (2 * i + 1 < ready.length) {
+        let child = 2 * i + 1;
+        if (child + 1 < ready.length && ready[child + 1]! < ready[child]!) child++;
+        if (last <= ready[child]!) break;
+        ready[i] = ready[child]!;
+        i = child;
+      }
+      ready[i] = last;
+    }
+    for (const key of dependents.get(next)!) {
+      const count = remaining.get(key)! - 1;
+      if (count > 0) {
+        remaining.set(key, count);
+        continue;
+      }
+      remaining.delete(key);
+      // Newly unblocked apps compete with all ready apps, even from earlier rounds.
+      let i = ready.length;
+      while (i > 0) {
+        const parent = Math.floor((i - 1) / 2);
+        if (ready[parent]! <= key) break;
+        ready[i] = ready[parent]!;
+        i = parent;
+      }
+      ready[i] = key;
+    }
+  }
+  if (remaining.size)
+    return { error: `The apps ${[...remaining.keys()].join(", ")} need each other, a cycle (K-820).` };
   return { order };
 }
 
