@@ -51,6 +51,12 @@ export const toSpan = (w: number, h: number): Span => ({ w: toCells(w), h: toCel
 /** A card face at 1 wide is an icon over its name, so a 1-wide card is always 1 high. */
 export const cardShape = (span: Span): Span => (span.w === 1 ? { w: 1, h: 1 } : span);
 
+/** Clamps a tile's footprint to `cols`, keeping 1-wide cards 1 high (`cardShape`) while Folders stay free. */
+export const fitSpan = (id: string, w: number, h: number, cols: number): Span => {
+  const span = toSpan(Math.max(1, Math.min(w, cols)), h);
+  return id.startsWith("card:") ? cardShape(span) : span;
+};
+
 const overlaps = (a: GridRect, b: GridRect) =>
   a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
 
@@ -140,10 +146,11 @@ export interface PushLayout {
  * nearest free slot, preferring the same row and the rows below.
  */
 export function computePushLayout(rects: readonly GridRect[], cols: number, moving: GridRect): PushLayout {
-  const w = Math.max(1, Math.min(moving.w, cols));
+  const { w, h } = fitSpan(moving.id, moving.w, moving.h, cols);
   const slot: GridRect = {
     ...moving,
     w,
+    h,
     col: Math.max(0, Math.min(cols - w, moving.col)),
     row: Math.max(0, moving.row),
   };
@@ -157,20 +164,20 @@ export function computePushLayout(rects: readonly GridRect[], cols: number, movi
   const pushed = new Map<string, Cell>();
   const lastRow = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), 0) + 2;
   for (const rect of displaced) {
-    const rw = Math.min(rect.w, cols);
+    const { w: rw, h: rh } = fitSpan(rect.id, rect.w, rect.h, cols);
     let best: Cell | null = null;
     let bestScore = Number.POSITIVE_INFINITY;
-    for (let row = 0; row <= lastRow + rect.h; row += 1)
+    for (let row = 0; row <= lastRow + rh; row += 1)
       for (let col = 0; col + rw <= cols; col += 1) {
-        if (!fits(placed, { id: rect.id, col, row, w: rw, h: rect.h }, cols)) continue;
+        if (!fits(placed, { id: rect.id, col, row, w: rw, h: rh }, cols)) continue;
         const score = Math.hypot(col - rect.col, (row - rect.row) * 1.15) + (row < rect.row ? 0.4 : 0);
         if (score < bestScore) {
           bestScore = score;
           best = { col, row };
         }
       }
-    const spot = best ?? firstFree(placed, rect.id, rw, rect.h, cols);
-    placed.push({ ...rect, ...spot, w: rw });
+    const spot = best ?? firstFree(placed, rect.id, rw, rh, cols);
+    placed.push({ ...rect, ...spot, w: rw, h: rh });
     pushed.set(rect.id, spot);
   }
   const rows = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), 1);
@@ -198,12 +205,12 @@ export function placeBatch(
 ) {
   const taken = [...placed];
   return rest.map((item): GridRect => {
-    const w = Math.max(1, Math.min(item.w, cols));
-    const preferred = item.prefer && { id: item.id, ...item.prefer, w, h: item.h };
+    const { w, h } = fitSpan(item.id, item.w, item.h, cols);
+    const preferred = item.prefer && { id: item.id, ...item.prefer, w, h };
     const rect =
       preferred && fits(taken, preferred, cols)
         ? preferred
-        : { id: item.id, ...firstFree(taken, item.id, w, item.h, cols, lead.row), w, h: item.h };
+        : { id: item.id, ...firstFree(taken, item.id, w, h, cols, lead.row), w, h };
     taken.push(rect);
     return rect;
   });
@@ -235,7 +242,7 @@ export function packGrid(items: readonly PackItem[], cols: number, minRows = 1) 
     else rest.push(saved ? { ...item, span: toSpan(saved.w, saved.h) } : item);
   }
   for (const item of rest) {
-    const span = toSpan(Math.min(item.span.w, cols), item.span.h);
+    const span = fitSpan(item.id, item.span.w, item.span.h, cols);
     placed.push({ id: item.id, ...firstFree(placed, item.id, span.w, span.h, cols), w: span.w, h: span.h });
   }
   const rows = placed.reduce((max, rect) => Math.max(max, rect.row + rect.h), minRows);

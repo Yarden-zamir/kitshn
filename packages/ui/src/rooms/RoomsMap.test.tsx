@@ -1031,6 +1031,38 @@ describe("Folders", () => {
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
     expect(await screen.findByText(/Folder Previews was empty, so it is gone/)).toBeTruthy();
   });
+
+  it("opens the Folder actions menu on a 2-column Folder window and turns it into a Room", async () => {
+    localStorage.setItem(
+      "kitshn-layout-demo",
+      JSON.stringify({ version: 1, windows: { previews: { x: 40, y: 40, cols: 2, rows: 2 } } }),
+    );
+    const { call } = renderApp();
+    const sites = await room("Sites");
+    await userEvent.click(folderTile(sites));
+    const win = await screen.findByRole("region", { name: "Folder Previews" });
+    expect(within(win).queryByRole("button", { name: "Turn into room" })).toBeNull();
+    await userEvent.click(within(win).getByRole("button", { name: "Folder Previews actions" }));
+    const menu = screen.getByRole("menu", { name: "Folder Previews actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Turn into Room" }));
+    expect(call).toHaveBeenCalledWith("room.turn_into_room", { roomId: "previews" }, { passkey: true });
+  });
+
+  it("reaches Access through the actions menu on a 1-column Folder window", async () => {
+    localStorage.setItem(
+      "kitshn-layout-demo",
+      JSON.stringify({ version: 1, windows: { previews: { x: 40, y: 40, cols: 1, rows: 2 } } }),
+    );
+    renderApp();
+    const sites = await room("Sites");
+    await userEvent.click(folderTile(sites));
+    const win = await screen.findByRole("region", { name: "Folder Previews" });
+    expect(within(win).queryByRole("button", { name: "Access" })).toBeNull();
+    await userEvent.click(within(win).getByRole("button", { name: "Folder Previews actions" }));
+    const menu = screen.getByRole("menu", { name: "Folder Previews actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: /^(Share|Access Matrix)$/ }));
+    expect(await screen.findByRole("dialog", { name: "Access for Previews" })).toBeTruthy();
+  });
 });
 
 describe("canvas lenses", () => {

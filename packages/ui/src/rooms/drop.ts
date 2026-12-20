@@ -13,6 +13,7 @@ import {
   type Target,
 } from "@kitshn/core/client";
 import {
+  cardShape,
   cellAt,
   computePushLayout,
   edgeInsertCell,
@@ -159,7 +160,7 @@ export function planGroupSlots(
   const rest = group.map(({ card, rect }): BatchItem => {
     // A card in a closed Folder has no tile now: it keeps the size that the layout saves for it.
     const size = rect ?? savedSpan(layout, card);
-    const span = toSpan(Math.min(size.w, grid.cols), size.h);
+    const span = cardShape(toSpan(Math.min(size.w, grid.cols), size.h));
     const keeps = rect && lead.rect && card.roomId === lead.card.roomId;
     const prefer = keeps
       ? {

@@ -12,6 +12,7 @@ import {
   hitZone,
   mobileSnapView,
   packGrid,
+  placeBatch,
   snapSpan,
   spanPx,
   type GridRect,
@@ -85,6 +86,36 @@ describe("logical grid", () => {
     expect(packed.rects.find((rect) => rect.id === "b")).toMatchObject({ w: 3, h: 2 });
     const narrow = packGrid([{ id: "c", saved: { col: 2, row: 0, w: 3, h: 3 }, span: { w: 2, h: 1 } }], 2);
     expect(narrow.rects[0]).toMatchObject({ col: 0, w: 2, h: 3 });
+  });
+
+  it("keeps 1-wide cards 1 high when clamped to a 1-column Folder while Folders stay tall", () => {
+    const packed = packGrid(
+      [
+        { id: "card:tall", saved: { col: 0, row: 0, w: 2, h: 2 }, span: { w: 2, h: 2 } },
+        { id: "room:folder", saved: { col: 0, row: 2, w: 2, h: 2 }, span: { w: 2, h: 2 } },
+      ],
+      1,
+    );
+    expect(packed.rects.find((rect) => rect.id === "card:tall")).toMatchObject({ col: 0, w: 1, h: 1 });
+    expect(packed.rects.find((rect) => rect.id === "room:folder")).toMatchObject({ col: 0, w: 1, h: 2 });
+
+    const pushed = computePushLayout([{ id: "card:existing", col: 0, row: 0, w: 2, h: 2 }], 1, {
+      id: "card:drop",
+      col: 0,
+      row: 0,
+      w: 2,
+      h: 2,
+    });
+    expect(pushed.slot).toMatchObject({ col: 0, row: 0, w: 1, h: 1 });
+    expect(pushed.pushed.get("card:existing")).toEqual({ col: 0, row: 1 });
+
+    const batch = placeBatch(
+      [{ id: "card:lead", col: 0, row: 0, w: 1, h: 1 }],
+      1,
+      { id: "card:lead", col: 0, row: 0, w: 1, h: 1 },
+      [{ id: "card:other", w: 2, h: 3, prefer: null }],
+    );
+    expect(batch[0]).toMatchObject({ col: 0, row: 1, w: 1, h: 1 });
   });
 
   it("keeps valid saved slots and packs the rest without overlap", () => {
