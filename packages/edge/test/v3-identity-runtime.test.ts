@@ -1205,7 +1205,10 @@ scenario(
       ),
     };
     const post = (path: string, body: unknown) => jo.post(path, body, rotated);
-    expect((await post("sharing/status", { requestId })).status).toBe(200);
+    expect(await (await post("sharing/status", { requestId })).json()).toMatchObject({
+      state: "pending",
+      resume: true,
+    });
     putCard(sql, card("unrelated"));
     expect(await admin.inbox(first.parent)).toMatchObject([{ state: "pending" }]);
     expect(await (await post("sharing/commit", { ...review, effects: [] })).json()).toEqual({
@@ -1233,6 +1236,14 @@ scenario(
     );
     expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
     expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+    const renewed = await accessToken(
+      "admin",
+      { email: "jo@example.com" },
+      { expiresAt: Math.floor(Date.now() / 1000) + 1200 },
+    );
+    expect(
+      await (await jo.post("sharing/status", { requestId }, { "cf-access-jwt-assertion": renewed })).json(),
+    ).toEqual({ state: "committed" });
     expect(await (await active.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
     expect(sql.exec("SELECT 1 FROM changes WHERE summary='Updated sharing'").toArray()).toHaveLength(1);
   },

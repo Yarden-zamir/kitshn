@@ -155,6 +155,7 @@ export function SharingReceipts() {
                 checking: "Checking the result…",
                 unknown: "Result unconfirmed. Check again before making another change.",
                 waiting: "Waiting for the required responses. Review any requests below.",
+                resume: "Your login renewed. Resume to check the remaining requirements.",
                 ready: "Requirements met. Retry to apply the reviewed change.",
                 committed: "Change saved. The destination has not confirmed the change.",
                 stale: "This session cannot confirm the change. Check current access before starting again.",
@@ -166,9 +167,9 @@ export function SharingReceipts() {
               To verify on another device, enter <strong className="mono">{code}</strong> there.
             </p>
           )}
-          {state === "ready" && (
+          {(state === "resume" || state === "ready") && (
             <Button variant="primary" onClick={() => void client.retry(id, map)}>
-              Retry reviewed change
+              {state === "resume" ? "Resume review" : "Retry reviewed change"}
             </Button>
           )}
           {(state === "waiting" || state === "unknown" || state === "ready") && (

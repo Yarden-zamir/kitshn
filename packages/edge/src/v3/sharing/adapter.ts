@@ -30,7 +30,7 @@ type Ticket = {
   session: string;
   frozen?: { binding: string; revisionProof: string };
 };
-type Result = { state: "committed" | "stale" | "pending"; parent?: string; code?: string };
+type Result = { state: "committed" | "stale" | "pending"; parent?: string; code?: string; resume?: boolean };
 const stale: Result = { state: "stale" };
 const who = (memberId: MemberId): Identity => ({ memberId, plugin: null, preview: false });
 function enabled(s: Sessions, h: SharingHooks) {
@@ -62,9 +62,9 @@ function owner(s: Sessions, h: SharingHooks, member: string) {
     .update(canonicalJson(["sharing", s.auth.installation, s.auth.origin, member, authority]))
     .digest("hex");
 }
-// Only the committing login can recover a receipt, including after a lost reply.
-function receiptPrefix(subject: string, session: string) {
-  return fingerprint(subject, ["receipt", session]) + ".";
+// A renewed assertion on the same client handle can recover a lost reply.
+function receiptPrefix(s: Sessions, subject: string, session: string) {
+  return fingerprint(subject, ["receipt", s.live(session).handle_hash]) + ".";
 }
 function record(s: Sessions, id: string, subject: string) {
   return s.sql
@@ -147,7 +147,7 @@ function save(
   const { subject, binding, before, after, review } = plan(s, h, ticket);
   if (parent) requireValid(review.reviewKey === parent.scopeDigest);
   requireValid(expected === binding && live(s, ticket.session, p.viewer));
-  const receipt = receiptPrefix(subject, ticket.session) + binding;
+  const receipt = receiptPrefix(s, subject, ticket.session) + binding;
   const { viewer: member, requestId, ...edit } = { ...p, revision: before.snapshot.revision };
   changeIdentity(s.store, edit, {
     extendedWrites: true,
@@ -308,8 +308,12 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     const row = record(s, id, subject);
     if (!row || row.expires <= s.now()) return stale;
     if (!row.proposal)
-      return row.binding.startsWith(receiptPrefix(subject, session)) ? { state: "committed" } : stale;
-    if (row.session !== session) return stale;
+      return row.binding.startsWith(receiptPrefix(s, subject, session)) ? { state: "committed" } : stale;
+    if (row.session !== session) {
+      if (!row.session || live(s, row.session, member)) return stale;
+      const prior = pendingStatus(row);
+      return prior.state === "pending" ? { ...prior, resume: true } : prior;
+    }
     return pendingStatus(row);
   }
   function pendingStatus(row: RecordRow): Result {
@@ -332,7 +336,9 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
       if (prior) {
         if (prior.expires <= s.now()) return stale;
         if (!prior.proposal)
-          return prior.binding === receiptPrefix(subject, session) + binding ? { state: "committed" } : stale;
+          return prior.binding === receiptPrefix(s, subject, session) + binding
+            ? { state: "committed" }
+            : stale;
         if (prior.binding !== binding || pendingStatus(prior).state !== "pending") return stale;
         if (prior.session !== session && live(s, prior.session!, member)) return stale;
         ticket.frozen = stored(prior).frozen;

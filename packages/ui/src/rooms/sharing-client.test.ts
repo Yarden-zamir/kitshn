@@ -178,9 +178,11 @@ it.each(["changed effects", "new revision", "wrong request", "lost status", "den
       .mockResolvedValueOnce({ state: "committed" });
     await Promise.all([client.retry(proposal.requestId, map), client.retry(proposal.requestId, map)]);
     const attempts = send.mock.calls.filter(([path]) => path === "sharing/commit");
-    expect(attempts.map(([, body]) => body)).toEqual(variant === "unchanged" ? [review, review] : [review]);
+    expect(attempts.map(([, body]) => body)).toEqual(
+      variant === "unchanged" || variant === "new revision" ? [review, review] : [review],
+    );
     expect(client.list()[0]?.state).toBe(
-      variant === "unchanged"
+      variant === "unchanged" || variant === "new revision"
         ? "committed"
         : variant === "wrong request" || variant === "lost status"
           ? "unknown"

@@ -78,7 +78,7 @@ function decode(data: Record<string, unknown>, map: RoomsSnapshot): Snapshot {
 type Outcome = Awaited<ReturnType<IdentitySharing["commit"]>>;
 export interface Receipt {
   id: string;
-  state: "checking" | "unknown" | "waiting" | "ready" | "saving" | "committed" | "stale";
+  state: "checking" | "unknown" | "waiting" | "resume" | "ready" | "saving" | "committed" | "stale";
   parent?: string;
   code?: string;
   effects?: readonly string[];
@@ -242,7 +242,7 @@ export class SharingClient {
     this.update({
       id,
       parent,
-      state: request.state === "ready" ? "ready" : "waiting",
+      state: result.resume === true ? "resume" : request.state === "ready" ? "ready" : "waiting",
       effects: request.effects,
       expires: Math.min(
         request.expiresAt,
@@ -277,7 +277,9 @@ export class SharingClient {
   };
   async retry(id: string, map: RoomsSnapshot) {
     const ready = () =>
-      this.receipts.some((r) => r.id === id && r.state === "ready" && r.expires! > Date.now());
+      this.receipts.some(
+        (r) => r.id === id && (r.state === "resume" || r.state === "ready") && r.expires! > Date.now(),
+      );
     const reviewed = ready();
     await this.status(id);
     if (!reviewed || !ready()) return;
@@ -290,9 +292,13 @@ export class SharingClient {
       check(p.requestId === id && p.viewer === map.viewer);
       const signal = new AbortController().signal;
       const current = await this.snapshot(map, signal);
-      if (current.revision !== p.revision) return this.apply(id, { state: "stale" });
-      // Stored data is untrusted. Only resend the exact authority review in the originating session.
-      const fresh = await this.editor(current, signal).review(p);
+      // Only an already reserved parent may outlive an unrelated map edit.
+      // The authority recomputes its scope. Require an identical complete review.
+      check(
+        current.extendedWrites && current.viewer === p.viewer && (!("trust" in p) || current.manageTrust),
+      );
+      const fresh = await this.send("review", p, signal);
+      validateReview(fresh, p);
       if ((await digest(fresh)) !== stored.digest) return this.apply(id, { state: "stale" });
       await this.commit(fresh);
     } catch {
