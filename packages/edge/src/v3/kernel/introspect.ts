@@ -679,7 +679,8 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
+/** The whole-system diagnosis of `diagnostics.read` without `cardId`, which `GET /api/diagnostics` also serves. */
+export function diagnoseSystem(source: IntrospectSource, graph: Graph, viewer: MemberId, now: number) {
   const sql = source.sql;
   const counts: Record<string, number> = {};
   for (const row of sql.exec<{ kind: string; n: number }>(

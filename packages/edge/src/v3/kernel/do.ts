@@ -271,7 +271,13 @@ import {
   type LiveEvent,
 } from "./events.ts";
 import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
-import { introspectionPlugins, type Deployment } from "./introspect.ts";
+import {
+  diagnoseSystem,
+  introspectionPlugins,
+  listPlugins,
+  type Deployment,
+  type IntrospectSource,
+} from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
@@ -342,6 +348,7 @@ import {
   CONNECT_PATH,
   DEPLOY_OP_PREFIX,
   DEVICE_MACHINES_PATH,
+  DIAGNOSTICS_PATH,
   PUBLIC_OP_PREFIX,
   ForwardedCaller,
   LAYOUT_PATH,
@@ -2115,17 +2122,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The plugins that the kernel itself serves: introspection, deploy/preview orchestration, and backups.
+   * What the introspection ops read, and all that the map reads of plugins and diagnostics need. The kernel plugins add
+   * the release and file-destination lookups.
    */
-  private kernelPlugins(): Plugin[] {
-    const sql = this.ctx.storage.sql;
-    const zone = this.deployment()?.zone;
-    const introspection = introspectionPlugins({
-      inspectRelease: (caller, input) => release.inspect(caller, input),
-      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
-        this.filesBucket(),
-      ),
-      sql,
+  private introspectSource(): IntrospectSource {
+    return {
+      sql: this.ctx.storage.sql,
       registry: () => this.registry(),
       off: () => this.offOnce,
       machine: (placeId) => this.bridge()?.report(placeId) ?? OFFLINE,
@@ -2136,6 +2138,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         backupConfigured: this.backupKey() !== null,
         cloudflareApiConfigured: this.accountApi() !== null,
       }),
+    };
+  }
+
+  /**
+   * The plugins that the kernel itself serves: introspection, deploy/preview orchestration, and backups.
+   */
+  private kernelPlugins(): Plugin[] {
+    const sql = this.ctx.storage.sql;
+    const zone = this.deployment()?.zone;
+    const introspection = introspectionPlugins({
+      ...this.introspectSource(),
+      inspectRelease: (caller, input) => release.inspect(caller, input),
+      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey(), () =>
+        this.filesBucket(),
+      ),
     });
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deployConfig: DeployPluginConfig = {
@@ -3784,9 +3801,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (path === PLUGINS_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the plugins with GET.");
-      // The same op and rule as `/op/plugins.list`, with the bare answer of a read route.
+      // A person who reads the whole map reads its plugins as `/api/state` and `/api/machines` do: on the plain login,
+      // without a write. `/op/plugins.list` keeps the passkey rule of its Wire.
+      if (canReadState(graph, memberId) && holdsTopRoom(graph, memberId, "plugins.list", now))
+        return Response.json(listPlugins(this.introspectSource(), graph, memberId, now));
+      // Anyone else: the same op and rule as `/op/plugins.list`, with the bare answer of a read route.
       const outcome = await this.op(caller, "plugins.list", {});
       return outcome.result.ok ? Response.json(outcome.result.data) : answer(outcome);
+    }
+    if (path === DIAGNOSTICS_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read the diagnostics with GET.");
+      // The Health view of the map, under the rule of `/api/plugins`. Agents and `/op/diagnostics.read` keep the op rule.
+      if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
+        return error(
+          403,
+          "refused",
+          `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
+        );
+      const source = this.introspectSource();
+      return sampleSql(sql, "diagnostics.system", (measured, json) =>
+        json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
+      );
     }
     const site = siteRoute(path);
     if (site !== null) return this.site(request, graph, memberId, site, now);
