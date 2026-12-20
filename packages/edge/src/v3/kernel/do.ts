@@ -91,6 +91,7 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
+import { removeAddress } from "./site-address.ts";
 import { releasePlugin } from "./release.ts";
 import { pendingSiteRoutes } from "./release-store.ts";
 import {
@@ -2172,6 +2173,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
       account: () => this.accountApi(),
       bucket: this.releaseBucket(),
+      addressApi: (purpose) =>
+        this.cloudflare() && (purpose === "retire" || this.releaseBucket()) ? this.accountApi() : null,
+      probe: this.siteFetch(),
       checkShapes: (id, place, member, active) => this.checkSiteShapes(id, place, member, active),
       applyData: async (cardId, active) => {
         await this.installSiteIndexes(cardId);
@@ -2326,7 +2330,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private effectiveZones() {
     return [...this.zones(), ...this.addedZones().map((zone) => zone.name)];
   }
-  private cloudflare(): CloudflareConfig | null {
+  protected cloudflare(): CloudflareConfig | null {
     if (this.cloudflareOnce === undefined) {
       const config = this.createCloudflare();
       this.cloudflareOnce = config && {
@@ -4337,6 +4341,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { cardId } of deletedSites(sql)) {
       if (!claimSitePurge(sql, cardId, now)) continue;
       try {
+        try {
+          await removeAddress(sql, cardId, this.cloudflare() ? this.accountApi() : null, () => this.askKey());
+        } catch {
+          throw new Error("Site Worker ownership or retirement unconfirmed.");
+        }
         await this.purgeSite(cardId as CardId);
       } catch (purgeError) {
         console.error(`v3 deleted site ${cardId} not purged; it runs again`, purgeError);

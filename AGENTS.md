@@ -14,6 +14,7 @@ Read [the pillars](docs/v3/pillars.md). Use [the index](docs/README.md) to find 
 ## Invariants
 
 - Derive resource access from the graph. Check the original caller's authority and owner lockout before a change.
+- Show the audience from live Card and inherited Room Wires beside Publish and Save. Neither action changes access. Never add an audience toggle, confirmation flag or extra public deploy permission. Recheck the reviewed audience before committing.
 - Distinguish consent, commit and confirmed effects. Preserve the outcome across interruption. Retire only the verified predecessor.
 - Give protected access a lifetime. Keep secrets out of ordinary logs, history and consent. Carry secret metadata with values.
 - Keep machine traffic and artifacts on direct paths. Account for database writes within the free plan.

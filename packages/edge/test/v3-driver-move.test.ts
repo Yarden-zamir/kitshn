@@ -1398,6 +1398,10 @@ it.each(["pending", "approved", "staged", "expired", "passkey"])(
     });
     const input = staticInput();
     const { requestId, files } = input.siteDrop;
+    expect((await request("release.address", { roomId: input.roomId })).body).toMatchObject({
+      ok: true,
+      data: { public: false, automatic: null },
+    });
     const inspect = async () => (await request("release.inspect", { requestId })).body.data;
     const ask = await request("card.create", input);
     expect(ask.body).toMatchObject({ ok: false, askId: expect.any(String) });

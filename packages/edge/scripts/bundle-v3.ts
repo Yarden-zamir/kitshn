@@ -16,7 +16,7 @@ run("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", built, "-c",
 const worker = join(built, "worker.js");
 // `public/install` binds `KITSHN` to the class `Kitshn` and `SITE_DO` to `SiteDO`; an upload without them would fail.
 const exports = readFileSync(worker, "utf8").slice(-2000);
-for (const name of ["as Kitshn", "ProductionKitshnV3", "SiteDO", "as default"])
+for (const name of ["as Kitshn", "ProductionKitshnV3", "SiteDO", "StaticSite", "as default"])
   if (!exports.includes(name)) throw new Error(`${worker} does not export ${name}.`);
 
 const publicDir = join(root, "public");

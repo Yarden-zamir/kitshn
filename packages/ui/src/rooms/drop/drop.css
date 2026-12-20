@@ -48,6 +48,29 @@
 .drop-dialog .panel-foot {
   flex-wrap: wrap;
 }
+.site-audience {
+  flex-basis: 100%;
+  font-size: 0.85rem;
+}
 .drop-dialog .form {
   gap: 8px;
+}
+.site-address {
+  overflow-wrap: anywhere;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+.site-address .mono {
+  font-size: 0.8rem;
+  color: var(--ink);
+}
+.site-address-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+@media (max-height: 880px) {
+  .drop-dialog:has(.site-address) .drop-preview > div {
+    height: 10dvh;
+  }
 }

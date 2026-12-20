@@ -42,6 +42,11 @@ export const DEPLOY_REDEPLOY_ASK = {
 export const redeployCommand = (appKey: string | null) =>
   appKey === null ? "kitshn deploy" : `kitshn deploy --app ${appKey}`;
 
+/** Managed Site origins are distinct from user-controlled Worker script names and DNS claims. */
+export const AUTOMATIC_SITE_SCRIPT = /^ks-[a-f0-9]{20}$/;
+export const AUTOMATIC_SITE_HOST =
+  /^(ks-[a-f0-9]{20})\.([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.workers\.dev$/;
+
 /** A Site artifact identifies the bytes at each visible path. Machine tar headers vary between builds. */
 export interface SiteArtifactFile {
   readonly path: string;
@@ -64,7 +69,13 @@ export type SiteDrop = NonNullable<import("./ops.ts").OpInput<"card.create">["si
 
 /** The only manifest the map can reconstruct after a restart. Headers and Active Site inputs stay with their client. */
 export function dropManifest(drop: SiteDrop) {
-  return { key: "site", move: false, files: drop.files, hostnames: drop.hostname ? [drop.hostname] : [] };
+  return {
+    ...(drop.addressReview ? { addressReview: drop.addressReview } : {}),
+    key: "site",
+    move: false,
+    files: drop.files,
+    hostnames: drop.hostname ? [drop.hostname] : [],
+  };
 }
 
 export interface ReleaseProgress {
@@ -78,6 +89,8 @@ export interface ReleaseProgress {
   readonly name: string;
   readonly total: number;
   readonly routedAt: number | null;
+  /** What the caller reviewed, never evidence that the address works. */
+  readonly destination?: { readonly public: boolean; readonly host: string | null };
   readonly manifestDigest: string | null;
   /** Only for a single requested map drop. */
   readonly draft?: import("./ops.ts").OpInput<"card.create"> & { siteDrop: SiteDrop };

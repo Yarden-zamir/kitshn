@@ -1131,6 +1131,11 @@ export type AdapterOperations = {
       readonly revision: string;
       readonly manifest?: {
         readonly key: string;
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly move: boolean;
         readonly commit?: string;
         readonly files: globalThis.ReadonlyArray<{
@@ -1253,8 +1258,21 @@ export type AdapterOperations = {
         readonly autoindex?: boolean;
         readonly headers?: { readonly [x: string]: string };
       };
+      readonly observed?: string;
     };
     readonly output: unknown;
+  };
+  readonly "release.address": {
+    readonly input: { readonly roomId: string; readonly cardId?: string };
+    readonly output: {
+      readonly audience: string;
+      readonly public: boolean;
+      readonly automatic: string | null;
+      readonly proposal?: string;
+      readonly remaining: number | null;
+      readonly closed?: { readonly revision: string; readonly automatic: string };
+      readonly reason: string | null;
+    };
   };
   readonly "release.bundle": {
     readonly input: {
@@ -1263,6 +1281,11 @@ export type AdapterOperations = {
       readonly key: string;
       readonly manifest: {
         readonly key: string;
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly move: boolean;
         readonly commit?: string;
         readonly files: globalThis.ReadonlyArray<{
@@ -1395,6 +1418,11 @@ export type AdapterOperations = {
       readonly requestId?: string;
       readonly manifest: {
         readonly key: string;
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly move: boolean;
         readonly commit?: string;
         readonly files: globalThis.ReadonlyArray<{
@@ -1528,10 +1556,25 @@ export type AdapterOperations = {
     readonly input: { readonly cardId: string; readonly revision: string };
     readonly output: unknown;
   };
+  readonly "release.retire_address": {
+    readonly input: {
+      readonly cardId: string;
+      readonly revision: string;
+      readonly host?: string;
+      readonly automatic: string;
+      readonly observed?: string;
+    };
+    readonly output: unknown;
+  };
   readonly "release.revise": {
     readonly input: {
       readonly requestId: string;
       readonly siteDrop: {
+        readonly addressReview?: {
+          readonly audience: string;
+          readonly automatic: string | null;
+          readonly proposal?: string;
+        };
         readonly requestId: string;
         readonly source: "html" | "markdown" | "folder" | "dist";
         readonly hostname: string | null;

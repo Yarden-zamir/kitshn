@@ -14,8 +14,9 @@ import {
   selectedPages,
   type Missing,
 } from "./drop/static-site.ts";
+import { checkSiteLink } from "./AutomaticLink.tsx";
+import type { DropResult, DropOps } from "./drop/types.ts";
 import type { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
-import type { DropOps } from "./drop/types.ts";
 import "./site-recovery.css";
 
 type Props = Pick<DropOps, "kernel"> & {
@@ -233,10 +234,21 @@ function ReleaseRow({
         "Continue",
       ];
     return [
-      left ? left.count + " of " + row.total + " files missing" : "Ready to continue",
+      !left
+        ? "Ready to continue"
+        : row.total === 1
+          ? "1 file missing"
+          : left.count + " of " + row.total + " files missing",
       "Kitshn checks the original files and sends only missing ones.",
       folder ? "Choose the same folder" : "Choose the same file",
     ];
+  }
+  async function complete(result: DropResult) {
+    if (result.route && !result.route.confirmed && (await checkSiteLink(ops, result.route)))
+      return done("Release confirmed.");
+    if (result.releaseState === "routing" || result.releaseState === "cleanup")
+      done(result.releaseState === state ? headline + "." : "", true);
+    else done(result.notice ?? "");
   }
   async function act(files?: File[], cancel = false) {
     if (busy) return;
@@ -267,9 +279,7 @@ function ReleaseRow({
         setLeft(result.missing);
         return;
       }
-      if (result.releaseState === "routing" || result.releaseState === "cleanup")
-        done(result.releaseState === state ? headline + "." : "", true);
-      else done(result.notice ?? "");
+      await complete(result);
     } catch (e) {
       if (e instanceof PendingSite || renew || review) done(messageOf(e), !renew && !review);
       else setError(messageOf(e));
@@ -314,6 +324,12 @@ function ReleaseRow({
         <Tag tone={stopped ? "coral" : "warning"}>{headline}</Tag>
       </div>
       <p>{explanation}</p>
+      {row.destination && (
+        <p>
+          {row.destination.public ? "Anyone can view this Site" : "Restricted access"} ·{" "}
+          <span className="mono">{row.destination.host ?? "No web link"}</span>
+        </p>
+      )}
       {left && !review && (
         <details>
           <summary>

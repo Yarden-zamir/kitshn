@@ -1,6 +1,7 @@
 // The CapabilitySpec registry: each built-in capability with the schema of its config and its rules (card.ts). The
 // kernel checks a config against its schema in the transaction that writes it. A plugin that owns a capability can
 // decode the config more strictly when it reads it.
+import { AUTOMATIC_SITE_SCRIPT } from "./deploys.ts";
 import { Schema } from "effect";
 import { ActiveConfigSchema } from "./active-site.ts";
 import { CapabilityConfig } from "./capability-config.ts";
@@ -38,6 +39,7 @@ export const KITSHN_WORKER_SCRIPT = "kitshn";
 export function workerScriptProblem(script: unknown): string | null {
   if (typeof script !== "string" || !WORKER_SCRIPT_PATTERN.test(script))
     return `The Worker script ${JSON.stringify(script)} is not a valid name: use 1 to 63 lowercase letters, digits and dashes.`;
+  if (AUTOMATIC_SITE_SCRIPT.test(script)) return "This Worker name is reserved for automatic Site addresses.";
   if (script === KITSHN_WORKER_SCRIPT) return `The Worker script ${script} is the kitshn Worker itself.`;
   return null;
 }

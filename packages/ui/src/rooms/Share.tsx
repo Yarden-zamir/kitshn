@@ -14,6 +14,7 @@ import {
 import { useEffect, useState, useLayoutEffect, useRef } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
+import { AutomaticLink } from "./AutomaticLink.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import { MatrixDiff, memberIcon } from "./MatrixDiff.tsx";
@@ -70,21 +71,46 @@ function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
   );
 }
 
-function Address({ graph, target, committed }: { graph: Graph; target: Target; committed: boolean }) {
+function Address({
+  graph,
+  snapshot,
+  target,
+  committed,
+}: {
+  snapshot: RoomsSnapshot;
+  graph: Graph;
+  target: Target;
+  committed: boolean;
+}) {
   if (target.targetKind !== "card") return null;
   const card = graph.cards.get(target.targetId);
+  const release = snapshot.siteReleases[target.targetId];
+  if (release?.state === "routing")
+    return <p className="share-note">Kitshn is checking this Site’s address. You can share access now.</p>;
+  const automatic =
+    release?.state === "confirmed" && release.active === release.revision && release.automatic;
   const address = card && cardFace(card).address;
   const url = address && addressUrl(address);
-  if (!address)
+  if (!address && !automatic)
     return <p className="share-note">No web address. Members can still use this Card in kitshn.</p>;
   const label = committed && url ? "Copy link" : "Copy address";
   return (
     <div className="share-address">
-      <div className="share-line">
-        <span className="mono">{url || address}</span>
-        <CopyButton text={url || address} idle={label} label={label} />
-      </div>
-      <p>Copying grants no access. This address has not been checked as the recipient.</p>
+      {automatic && (
+        <AutomaticLink key={release.revision + automatic} automatic={automatic} revision={release.revision} />
+      )}
+      {address && (
+        <div className="share-line">
+          <span className="mono">{url || address}</span>
+          <CopyButton text={url || address} idle={label} label={label} />
+        </div>
+      )}
+      <p>
+        Copying grants no access.{" "}
+        {automatic
+          ? "Anyone can open the automatic address."
+          : "This address has not been checked as the recipient."}
+      </p>
     </div>
   );
 }
@@ -699,11 +725,7 @@ export function useSharing(props: Props) {
               {snapshot.pauseMode === "off" ? "Control is required to invite someone." : "Sharing is paused."}
             </p>
           )}
-          {target.targetKind === "card" && snapshot.siteReleases[target.targetId]?.state === "routing" ? (
-            <p className="share-note">Kitshn is checking this Site’s address. You can share access now.</p>
-          ) : (
-            <Address graph={graph} target={target} committed={committed} />
-          )}
+          <Address snapshot={snapshot} graph={graph} target={target} committed={committed} />
         </>
       )}
     </div>

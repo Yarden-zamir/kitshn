@@ -2,6 +2,8 @@ import {
   cardTarget,
   roomTarget,
   evaluateRule,
+  effectiveAudience,
+  everyoneViews,
   PLACE_EDGE_ID,
   type AskId,
   type CardId,
@@ -67,6 +69,9 @@ export function inspectReleases(
           retire?: unknown;
           managesData?: boolean;
           principal?: string;
+          mapDrop?: boolean;
+          automatic?: { host: string };
+          reviewed?: boolean;
           preview: boolean;
           repoId: string | null;
           placeId: CardId;
@@ -118,9 +123,9 @@ export function inspectReleases(
     else if (
       row?.current &&
       card &&
-      (plan?.retire || plan?.managesData || plan?.placeId !== PLACE_EDGE_ID) &&
+      (plan?.automatic || plan?.retire || plan?.managesData || plan?.placeId !== PLACE_EDGE_ID) &&
       row.state !== "confirmed" &&
-      routeEvidence(graph, card.id, Date.now()) !== row.activated
+      routeEvidence(graph, card.id, Date.now(), plan?.reviewed) !== row.activated
     )
       state = "changed";
     else if (card && card.roomId !== (drop?.room ?? plan?.roomId)) state = "changed";
@@ -144,6 +149,9 @@ export function inspectReleases(
       }
     }
     if (!input.requestId && (state === "confirmed" || state === "superseded")) return;
+    const destination = draft?.siteDrop.addressReview
+      ? { host: draft.siteDrop.addressReview.automatic ?? draft.siteDrop.hostname }
+      : plan?.automatic;
     result.push({
       cardId,
       requestId,
@@ -158,6 +166,14 @@ export function inspectReleases(
       routedAt: row?.routed_at ?? null,
       manifestDigest: row?.manifest ?? null,
       ...(input.requestId && draft ? { draft } : {}),
+      ...(destination
+        ? {
+            destination: {
+              public: everyoneViews(effectiveAudience(graph, target, Date.now())),
+              host: destination.host,
+            },
+          }
+        : {}),
     });
   }
   for (const drop of sql.exec<DropRow>(

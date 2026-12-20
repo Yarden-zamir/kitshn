@@ -3,15 +3,18 @@ import {
   canonicalJson,
   compileAccess,
   workloadIngress,
+  cardTarget,
+  effectiveAudience,
   type CardId,
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
+import { createHash } from "node:crypto";
 import { loadGraph } from "./graph.ts";
 import { ingressOf, type daemonTunnels } from "./hosts.ts";
 import { routesSite, lanCardsOf, type Plan } from "../reconcile/plan.ts";
 
-export function routeEvidence(graph: Graph, id: CardId, now: number) {
+export function routeEvidence(graph: Graph, id: CardId, now: number, reviewed = false) {
   const card = graph.cards.get(id)!;
   const place = card.placeId && graph.cards.get(card.placeId);
   return canonicalJson({
@@ -19,6 +22,14 @@ export function routeEvidence(graph: Graph, id: CardId, now: number) {
     ingress: place ? workloadIngress(graph, card) : null,
     workload: card.capabilities.workload?.version,
     data: card.capabilities.data?.version,
+    // A reviewed Wire can change without changing the compiled login policy.
+    ...(reviewed
+      ? {
+          audience: createHash("sha256")
+            .update(canonicalJson(effectiveAudience(graph, cardTarget(id), now)))
+            .digest("hex"),
+        }
+      : {}),
     access: compileAccess(graph, id, now),
   });
 }
@@ -97,13 +108,18 @@ export function observeSiteRoutes(
   let confirmed = false;
   const fresh = pending.length ? loadGraph(sql) : null;
   for (const row of pending) {
-    const { hostnames, retire, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
+    const { hostnames, retire, tunnelId, placeId, managesData, automatic, reviewed } = JSON.parse(
+      row.plan,
+    ) as {
+      automatic?: unknown;
+      reviewed?: boolean;
       hostnames: string[];
       placeId: CardId;
       managesData: boolean;
       retire: unknown;
       tunnelId: string | null;
     };
+    if (automatic && !hostnames.length) continue;
     const card = graph.cards.get(row.card_id);
     const local = retire === null && (!hostnames.length || lanCardsOf(graph).has(row.card_id));
     // routesSite checks the socket and DNS agree. The matching tunnel must also be the approved one.
@@ -127,15 +143,18 @@ export function observeSiteRoutes(
           approvedTunnel &&
           (row.socket === null || endpoint !== null) &&
           routesSite(plan, row.card_id, hostnames, edgeScript, endpoint)));
-    const observed = verified ? routeEvidence(graph, row.card_id, now) : null;
+    const observed = verified ? routeEvidence(graph, row.card_id, now, reviewed) : null;
     const evidence =
-      observed && fresh?.cards.has(row.card_id) && routeEvidence(fresh, row.card_id, Date.now()) === observed
+      observed &&
+      fresh?.cards.has(row.card_id) &&
+      routeEvidence(fresh, row.card_id, Date.now(), reviewed) === observed
         ? observed
         : null;
     // A provider reply can arrive after a Wire edit. Never confirm the old audience.
     if (
       evidence &&
       hostnames.length &&
+      !automatic &&
       !retire &&
       !managesData &&
       placeId === PLACE_EDGE_ID &&
@@ -146,7 +165,7 @@ export function observeSiteRoutes(
         sql.exec(
           // A later Wire change is safe only after the current access plan was verified.
           // Keep the activation fence on workload, data, placement and ingress.
-          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND json_remove(activated,'$.access')=json_remove(?,'$.access') AND (routed_at IS NULL OR routed_at<=?)",
+          "UPDATE site_releases SET state='confirmed',routed_at=?,activated=? WHERE revision=? AND current=1 AND state='routing' AND json_remove(activated,'$.access','$.audience')=json_remove(?,'$.access','$.audience') AND (routed_at IS NULL OR routed_at<=?)",
           now,
           evidence,
           row.revision,

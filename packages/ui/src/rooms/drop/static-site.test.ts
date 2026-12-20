@@ -72,6 +72,58 @@ describe("resume the original static Site", () => {
     ]);
     expect(plugin.mock.calls[2]?.[1]).toEqual({ cardId, revision: "v1", path: "menu.css" });
   });
+  it("keeps the public destination through reselection, lost replies and a second tab", async () => {
+    const { row, draft, files } = await fixture();
+    const automatic = "ks-0123456789abcdefabcd.sample.workers.dev";
+    const addressReview = {
+      audience: "a".repeat(64),
+      proposal: "b".repeat(64),
+      automatic,
+    };
+    const reviewed = { ...draft, siteDrop: { ...draft.siteDrop, addressReview } };
+    const current = { ...row, draft: reviewed };
+    const selection = await selectedPages(reviewed, files);
+    expect(selection.updated.addressReview).toEqual(addressReview);
+    const kernel = vi.fn<DropOps["kernel"]>();
+    let left = reviewed.siteDrop.files.slice(1);
+    const plugin = vi.fn<DropOps["plugin"]>(async (name, input) => {
+      if (name === "release.inspect") return success([current]);
+      if (name === "release.missing") return success({ count: left.length, files: left });
+      if (name === "release.upload") {
+        left = [];
+        throw Error("lost reply");
+      }
+      expect(input).toMatchObject({ revision: "v1", manifest: { hostnames: [], addressReview } });
+      return success({ revision: "v1", state: "confirmed" });
+    });
+    let locked = true;
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: async (_key: string, _options: unknown, act: (lock: object | null) => Promise<unknown>) =>
+          act(locked ? null : {}),
+      },
+    });
+    try {
+      const resume = () => resumeSite({ kernel, plugin }, current, selection.pages);
+      await expect(resume()).rejects.toThrow("Another tab");
+      locked = false;
+      await expect(resume()).rejects.toThrow("lost reply");
+      expect(await resume()).toMatchObject({ route: { automatic, confirmed: true, revision: "v1", cardId } });
+      expect(plugin.mock.calls.map(([op]) => op)).toEqual([
+        "release.inspect",
+        "release.inspect",
+        "release.missing",
+        "release.upload",
+        "release.inspect",
+        "release.missing",
+        "release.activate",
+      ]);
+      expect(kernel).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("compares content and relative paths and reproduces the Markdown output", async () => {
     const { draft } = await fixture();
     const selection = await selectedPages(draft, [file("index.html", "changed"), file("style.css", "blue")]);

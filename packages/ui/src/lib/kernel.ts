@@ -28,6 +28,7 @@ import { isRedirectResponse } from "./op.ts";
 export const LAYOUT_SCOPE = "map";
 
 export interface SiteReleaseStatus {
+  readonly automatic?: string;
   readonly revision: string;
   readonly state: SiteReleaseState;
   readonly active: string | null;

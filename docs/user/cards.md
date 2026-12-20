@@ -14,9 +14,17 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 
 Drag an HTML page, Markdown document or site folder onto a Room. Under **Make it**, focus or hover over a choice to see what it does. **Other formats** lists inputs for other plugins and shows which capabilities the map can verify.
 
+If **Review Site storage** appears, [check storage](infrastructure.md) and return to the draft in the same tab. Repairing storage never publishes the Site.
+
 The local preview shows a static view of the front page with inline styles. Scripts and external resources stay off. A large page or a page that needs JavaScript may have no preview. Review the source before publishing.
 
-Open **Room** to browse Folders. The arrow expands a branch without selecting it. Check the audience after changing Rooms. For a Site, choose a suggested address, enter your own or leave it blank to save the Site without a web link. Kitshn checks the address before creating the Card and again when you deploy.
+Open **Room** to browse Folders. The arrow expands a branch without selecting it. Check the audience after changing Rooms. Kitshn checks inherited access even if you cannot see every Wire. The audience beside **Publish Site** or **Save Site** comes from the Room’s Wires. Neither action changes access.
+
+- **Automatic** gives a public static Site its own Cloudflare `workers.dev` address. Drop HTML, Markdown or a folder with an `index.html` at its root or inside `dist`. Each automatic address uses one Worker. Kitshn allows 20 per installation. A deleted Site counts until cleanup succeeds after the seven-day recovery period. Kitshn warns you when two or fewer automatic addresses remain. Cloudflare account limits still apply.
+- **Custom domain** uses a connected domain. You need permission to use its Zone Card. Kitshn checks the domain before creating the Card and again when you deploy. Choose this for private sign-in or an Active Site.
+- **Save without a link** keeps the Site on the map with the Room’s existing access. Use this for restricted content without a domain.
+
+Choose **Publish Site**. For an automatic address, **Copy link** appears after this browser reaches the current revision. If routing is unconfirmed, choose **Check routing**. Keep the same release. Later, open the Card or **⋯ → Share** and choose **Check automatic address**. A browser challenge or a different revision keeps **Copy link** hidden. Renaming the Card keeps the address. Removing public access closes live reads. People can keep copies they already saved.
 
 When a change requires a passkey, Kitshn tries to open confirmation from the action you chose. If the browser blocks the popup, use the confirmation button to continue.
 
@@ -38,7 +46,7 @@ Select a direct Wire and choose **Review removal** to see which grants remain. *
 
 ## Continue an interrupted Site drop
 
-Open **Activity → Needs attention** or the Site Card with the same login. Kitshn keeps the file list and checksums on the server. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
+Open **Activity → Needs attention** or the Site Card with the same login. Kitshn keeps the reviewed audience and destination with the file list and checksums on the server. Check who will see the files before continuing. If the Room or access changed, cancel the pending deployment and review the new destination. The browser keeps a request reference until the first reply. If Card creation is unconfirmed, check the Room before dropping again.
 
 - **Check approval** follows the existing Ask. After approval, continue with the original login. If approval expires before activation, request fresh approval.
 - **Continue** checks the upload and activates the Site if all files are present. If files are missing, choose the original HTML file, Markdown document or folder, including either `dist/` or its parent for a built Site. Kitshn compares the paths and contents locally and sends only missing files. Review changed files before starting a new revision on the same Card.

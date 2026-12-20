@@ -5,7 +5,7 @@
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
-import { bindDrop, dropAudience } from "./site-drop.ts";
+import { bindDrop, dropAudience, audienceKey } from "./site-drop.ts";
 import { clientOperation, approveClient, closeClientAsk, retireChangedGrants } from "./client-grants.ts";
 import { allowsWireEdit, checkOAuthChanges, oauthMember, oauthRefusal } from "./oauth-members.ts";
 import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
@@ -677,14 +677,17 @@ async function run(
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const draft = call.op === "card.create" && call.input.siteDrop ? call.input : null;
-  const audienceHash = draft
+  const audience = draft
     ? dropAudience(plugins.askKey, loadGraph(storage.sql), caller.memberId, draft.roomId, now)
     : null;
   const moves: [string, string | null][] = [];
   if (call.op === "card.set_place") moves.push([call.input.cardId, call.input.placeId]);
   if (call.op === "change.undo")
     moves.push(...undoMoves(readChange(storage.sql, changeNumber(call.input.changeId))?.patch ?? []));
-  const [hash, joinCode, verifyMoves] = await Promise.all([
+  const review = draft?.siteDrop?.addressReview;
+  const publicRoom =
+    draft && audience && everyoneViews({ target: roomTarget(draft.roomId), grants: audience.grants });
+  const [hash, joinCode, verifyMoves, reviewedAudience] = await Promise.all([
     askBinding(
       plugins.askKey,
       text,
@@ -694,6 +697,9 @@ async function run(
     ),
     call.op === "machine.join" ? newJoinCode() : null,
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
+    review && draft && audience
+      ? audienceKey(plugins.askKey, caller.memberId, draft.roomId, audience.grants)
+      : null,
   ]);
   const replay = plugins.command?.replay();
   if (replay) return replay;
@@ -703,7 +709,11 @@ async function run(
     throw invalid("The map changed. Review gateway routes again.");
   if (
     draft &&
-    audienceHash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now())
+    audience &&
+    (audience.hash !== dropAudience(plugins.askKey, graph, caller.memberId, draft.roomId, Date.now()).hash ||
+      (review && review.audience !== reviewedAudience) ||
+      (publicRoom && !review) ||
+      (review?.automatic && (!publicRoom || draft.siteDrop?.hostname !== null)))
   )
     throw invalid("The Room changed. Review this Site again.");
   const paused = isPaused(sql);
@@ -810,7 +820,7 @@ async function run(
       if (claimed.has(host)) throw new OpFailure("refused", "This Site address is already in use.");
     }
   }
-  const save = draft && audienceHash ? bindDrop(sql, graph, caller, draft, hash, audienceHash, now) : null;
+  const save = draft && audience ? bindDrop(sql, graph, caller, draft, hash, audience.hash, now) : null;
   const requirements =
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)

@@ -15,7 +15,7 @@ import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isHiddenName, isRelativePath } from "@kitshn/core/paths";
 import { contentType } from "@kitshn/core/media";
 import type { PluginOpName, PluginOpResult } from "../../lib/op.ts";
-import { pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
+import { callPluginOp, pluginData, PluginOpRefused, publishData } from "../../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../../lib/op-passkey.ts";
 import { grantOf } from "../../lib/stream.ts";
 import { openSession, sessionKey } from "../../lib/session.ts";
@@ -170,7 +170,7 @@ export async function deploySite(
   if (!visitorChoices) {
     ops.progress?.("Checking files");
     const name = input.title.slice(0, 120);
-    const siteDrop = await prepareSite(pages, source, input.hostname);
+    const siteDrop = await prepareSite(pages, source, input.hostname, input.addressReview);
     const draft = {
       name,
       roomId: input.roomId,
@@ -623,7 +623,10 @@ export const httpDropOps = (
 ): DropOps => ({
   ...(viewer ? { viewer } : {}),
   kernel,
-  plugin: (name, input, bytes) => callPluginOpWithPasskey(name, input, bytes ?? null),
+  plugin: (name, input, bytes) =>
+    name === "release.address"
+      ? callPluginOp(name, input)
+      : callPluginOpWithPasskey(name, input, bytes ?? null),
   deployBundle: (cardId, start, bundle) => deployBundle(cardId, start, bundle, progress),
   ...(progress === undefined ? {} : { progress }),
 });
