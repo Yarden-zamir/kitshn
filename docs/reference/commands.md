@@ -334,7 +334,7 @@ kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
 
-**Flags**  `--json`, `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
+**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -717,6 +717,7 @@ kitshn mcp
 ~~~text
 kitshn requests [inbox] [--json]
 kitshn requests read <id> [--json]
+kitshn requests sharing-status <id> [--json]
 kitshn requests answer <id> <row> <approve|deny> [--json]
 ~~~
 
@@ -725,6 +726,7 @@ kitshn requests answer <id> <row> <approve|deny> [--json]
 **Daemon only**  `--as-machine`
 
 - `inbox` — list your requests
+- `sharing-status` — check a sharing receipt under the original login
 - `read` — review one request and its effects
 - `answer` — approve or deny one eligible row
 

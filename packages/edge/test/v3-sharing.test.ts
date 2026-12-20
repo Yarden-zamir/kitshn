@@ -74,7 +74,6 @@ async function fixture(storage: DurableObjectStorage) {
       state.capable || id !== "bob"
         ? [{ id: "access-passkey", assurance: "access-session", boundsConfirmed: true }]
         : [],
-    mapVerified: () => () => true,
     allowed: () => state.allowed,
     providers: () => [],
     stage: () => undefined,

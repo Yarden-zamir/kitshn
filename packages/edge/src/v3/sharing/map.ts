@@ -1,5 +1,13 @@
 import {
   buildGraph,
+  callerLeaves,
+  inheritanceChain,
+  isActive,
+  leavesOf,
+  opPatternCovers,
+  targetKey,
+  type Target,
+  INITIAL_VERIFICATION_AGE_MS,
   externalProjection,
   normalizeWireRequirements,
   type MemberId,
@@ -30,6 +38,23 @@ export function policyMap(snapshot: ReturnType<typeof identitySnapshot>, member:
   const admin = holdsTopRoom(authority, member, READ_MAP, now);
   const visible = admin ? { ...entities, wires } : visibleGraph(display, member, now, authority);
   const ids = new Set(visible.wires.map((w) => w.id));
+  // Offer review only. The request evaluates every condition and delegation.
+  const leaves = [...callerLeaves(display, member)];
+  const reviewTargets = { "wire.set": new Set<string>(), "wire.delete": new Set<string>() };
+  for (const w of visible.wires) {
+    if (w.level !== "control" || !isActive(w, now) || !leaves.some((id) => leavesOf(display, w.who).has(id)))
+      continue;
+    for (const [op, targets] of Object.entries(reviewTargets))
+      if (w.ops === null || w.ops.some((pattern) => opPatternCovers(pattern, op))) targets.add(targetKey(w));
+  }
+  const canReview = (target: Target, op: keyof typeof reviewTargets) =>
+    inheritanceChain(display, target).some((on) => reviewTargets[op].has(targetKey(on)));
+  // member.set still uses the legacy graph reader. Do not offer enrollment
+  // when any extended Wire or a changed inherited window would block it.
+  const canEnroll =
+    snapshot.trust.defaultAgeMs === INITIAL_VERIFICATION_AGE_MS &&
+    !sources.some((wire) => "requirements" in wire) &&
+    holdsTopRoom(authority, member, "member.set", now);
   const details = new Map(
     sources
       .filter((w) => ids.has(w.id) && "requirements" in w)
@@ -40,6 +65,9 @@ export function policyMap(snapshot: ReturnType<typeof identitySnapshot>, member:
   );
   const conditions = (id: Wire["id"]) => details.get(id) ?? {};
   return {
+    canReview,
+    canEdit: Object.values(reviewTargets).some((targets) => targets.size > 0),
+    canEnroll,
     authority,
     conditions,
     projection,

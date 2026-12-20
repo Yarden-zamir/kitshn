@@ -210,27 +210,35 @@ export function IdentitySettings({
                 {inherited.length} visible {inherited.length === 1 ? "Wire follows" : "Wires follow"} this
                 default. Overrides stay unchanged. Review any loss of access before saving.
               </p>
-              <h3>Signed checks</h3>
-              <p>
-                Trust only the public key for the named claim and subject. Each check covers one request and
-                its exact effects. Trust changes can invalidate pending answers and proofs.
-              </p>
-              {providers.map((provider, index) => (
-                <ProviderEditor
-                  key={index}
-                  provider={provider}
-                  change={(next) => setProviders(providers.map((p, i) => (i === index ? next : p)))}
-                  remove={() => setProviders(providers.filter((_, i) => i !== index))}
-                />
-              ))}
-              <Button
-                disabled={providers.length >= 128}
-                onClick={() => setProviders([...providers, newProvider])}
-              >
-                + Add trusted provider
-              </Button>
-              {!validPins(providers) && (
-                <p role="alert">Use unique provider IDs, complete claims and public base64url key fields.</p>
+              {!identity.partial ? (
+                <>
+                  <h3>Signed checks</h3>
+                  <p>
+                    Trust only the public key for the named claim and subject. Each check covers one request
+                    and its exact effects. Trust changes can invalidate pending answers and proofs.
+                  </p>
+                  {providers.map((provider, index) => (
+                    <ProviderEditor
+                      key={index}
+                      provider={provider}
+                      change={(next) => setProviders(providers.map((p, i) => (i === index ? next : p)))}
+                      remove={() => setProviders(providers.filter((_, i) => i !== index))}
+                    />
+                  ))}
+                  <Button
+                    disabled={providers.length >= 128}
+                    onClick={() => setProviders([...providers, newProvider])}
+                  >
+                    + Add trusted provider
+                  </Button>
+                  {!validPins(providers) && (
+                    <p role="alert">
+                      Use unique provider IDs, complete claims and public base64url key fields.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p>Trusted providers are hidden and will stay unchanged.</p>
               )}
               <Button
                 variant="primary"

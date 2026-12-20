@@ -13,7 +13,6 @@ import {
   supportsVerification,
   targetKey,
   type MemberId,
-  type PolicyCall,
   type PolicyWire,
   type Target,
   type VerificationMethod,
@@ -25,10 +24,11 @@ import { fingerprint } from "../kernel/asks.ts";
 import { visibleDescendants } from "../kernel/descendants.ts";
 import { projectIdentity } from "../kernel/external-projection.ts";
 import { cardTitle, toCard, toMember, toRoom } from "../kernel/graph.ts";
-import { READ_MAP, onTopRoom } from "../kernel/state.ts";
+import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
 import type { Source, Operation } from "../requests/planning.ts";
+import { policyMap } from "./map.ts";
 import { uuid, type Proposal, type Pin } from "./proposal.ts";
 
 type Snapshot = ReturnType<typeof identitySnapshot>;
@@ -37,8 +37,6 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
   extendedWrites(): boolean;
   /** Live enrollment and route capability, including identity generation and device revocations. */
   methods(leaf: MemberId): readonly VerificationMethod[];
-  /** Only evidence usable for state.read on this exact login. */
-  mapVerified(session: string): PolicyCall["verified"];
   /** Check issuer, key, predicate, subject, maximum lifetime and revocation against installed adapters. */
   allowed(
     pin: Pin,
@@ -88,20 +86,9 @@ export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
 }
 type State = ReturnType<typeof current>;
 
-export function viewer(state: State, h: SharingHooks, member: MemberId, session: string, now: number) {
+export function viewer(state: State, member: MemberId, now: number) {
   const person = state.source.input.members.find((m) => m.id === member);
   requireValid(person?.kind === "leaf" && person.verifier === "person");
-  const result = state.policy.evaluate(
-    {
-      caller: member,
-      requirements: [onTopRoom(READ_MAP)],
-      verified: h.mapVerified(session),
-      answerVerified: () => false,
-      signedCheck: () => "unavailable",
-    },
-    now,
-  );
-  requireValid(result.verdict === "run");
   const owners = state.policy.checkK105(now);
   return owners.ok && owners.owners.includes(member);
 }
@@ -260,7 +247,8 @@ export function prepare(
 ) {
   const snapshot = before.snapshot;
   requireValid(p.revision === snapshot.revision);
-  const owner = viewer(before, h, p.viewer, session, now);
+  const owner = viewer(before, p.viewer, now);
+  const map = policyMap(snapshot, p.viewer, now);
   const change = p.wires?.[0];
   const old = before.source.input.wires.find((w) => w.id === change?.id);
   const wire = change && !("delete" in change) ? toPolicyWire(change) : null;
@@ -272,21 +260,29 @@ export function prepare(
     targets.set(targetKey(w), asTarget(w));
     affected.add(w.id);
   };
+  let trust = snapshot.trust;
   if (p.trust) {
-    requireValid(owner && p.trust.providers.every((pin) => h.allowed(pin) === true));
+    requireValid(owner);
     const { revision: _, ...prior } = snapshot.trust;
-    requireValid(canonicalJson(prior) !== canonicalJson(p.trust));
+    // A redacted Settings form edits only the default. Neither echo nor replace
+    // hidden pins. The write must consume this prepared trust, never the form.
+    if (map.admin) requireValid(p.trust.providers.every((pin) => h.allowed(pin) === true));
+    else requireValid(p.trust.providers.length === 0);
+    const providers = map.admin ? p.trust.providers : prior.providers;
+    trust = { ...snapshot.trust, defaultAgeMs: p.trust.defaultAgeMs, providers };
+    requireValid(
+      prior.defaultAgeMs !== trust.defaultAgeMs ||
+        canonicalJson(prior.providers) !== canonicalJson(providers),
+    );
     labels.push(
       "Verification default " + prior.defaultAgeMs + " → " + p.trust.defaultAgeMs + " ms",
-      "Replace trust and invalidate evidence and outstanding reviews bound to the old trust version.",
+      map.admin
+        ? "Replace trust and invalidate evidence and outstanding reviews bound to the old trust version."
+        : "Keep trusted providers unchanged. Invalidate evidence and outstanding reviews bound to the old trust version.",
     );
-    for (const pin of [...prior.providers, ...p.trust.providers]) {
+    for (const pin of [...prior.providers, ...providers]) {
       const was = prior.providers.includes(pin);
-      if (
-        !(was ? p.trust.providers : prior.providers).some(
-          (other) => canonicalJson(other) === canonicalJson(pin),
-        )
-      )
+      if (!(was ? providers : prior.providers).some((other) => canonicalJson(other) === canonicalJson(pin)))
         labels.push(
           (was ? "Remove " : "Trust ") +
             pin.id +
@@ -308,13 +304,32 @@ export function prepare(
   } else {
     requireValid(change && (old || (wire && uuid(wire.id))));
     if (old) {
+      requireValid(map.sources.some((source) => source.id === old.id));
       add(old);
       const holder = before.source.input.members.find((m) => m.id === old.who);
-      requireValid(!(holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)));
+      if (holder?.kind === "leaf" && isRestrictedVerifier(holder.verifier)) {
+        requireValid(!wire);
+        if (!snapshot.wires.some((w) => w.who === old.who && w.id !== old.id))
+          labels.push("Revoke the remaining " + holder.verifier + " credential for " + old.who);
+      }
       labels.push("Remove " + describe(old));
     }
     if (wire) {
       requireValid(wire.endsAt === null || wire.endsAt > now);
+      if (!map.admin) {
+        // A gated owner may address a known leaf by exact ID without a passive directory.
+        const visibleLeaf = (id: MemberId) =>
+          map.visible.members.some((m) => m.id === id && m.kind === "leaf") ||
+          (owner &&
+            before.source.input.members.some(
+              (m) => m.id === id && m.kind === "leaf" && m.verifier === "person",
+            ));
+        requireValid(visibleLeaf(wire.who));
+        for (const row of normalizeWireRequirements(wire)) {
+          if (row.kind === "approval") requireValid(visibleLeaf(row.memberId));
+          if (row.kind === "signed-check") requireValid(owner);
+        }
+      }
       const { id: _, ...scope } = wire;
       requireValid(
         !before.source.input.wires.some(
@@ -329,15 +344,16 @@ export function prepare(
   const after = current(s, h, {
     ...snapshot,
     wires: change && !("delete" in change) ? [...remaining, change] : remaining,
-    trust: { ...snapshot.trust, ...p.trust },
+    trust,
   });
   const leaves = wire ? recipients(after, wire, h) : [];
   const owners = after.policy.checkK105(now);
   requireValid(owners.ok);
-  labels.push(
-    ...effects(before, after, [...targets.values()], affected, now),
-    "Viable owners · " + owners.owners.join(", "),
-  );
+  // Bind hidden impact too. Only whole-map readers see unrelated access paths,
+  // expanded members, external audiences and the owner list in review.
+  const impact = effects(before, after, [...targets.values()], affected, now);
+  if (map.admin) labels.push(...impact, "Viable owners · " + owners.owners.join(", "));
+  else labels.push("Some access paths and external routes are hidden. Other grants may still apply.");
   const requirements = p.trust
     ? [{ ...onTopRoom(op), op: null }]
     : [...targets.values()].map((t) => ({ ...t, level: "control" as const, op }));
@@ -365,6 +381,8 @@ export function prepare(
       snapshot.trust.revision,
       s.auth.trustVersion(),
       labels,
+      impact,
+      owners.owners,
       leaves.map((id) => [id, after.source.settings.methods(id)]),
     ]),
   };

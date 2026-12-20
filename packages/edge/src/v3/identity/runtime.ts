@@ -98,8 +98,6 @@ export function runtimeRequests(
     browser: browserVerifier,
     stage: hooks.stage,
     methods: (id) => (methods ??= operationSource(hooks).settings.methods)(id),
-    // No map-specific challenge issuer yet. Never borrow another operation's proof.
-    mapVerified: () => () => false,
     allowed: (pin, check) => policy.allowed?.(pin, check) === true,
     providers: (row, locator) => operationSource(hooks).providers(row, locator),
     extendedWrites: () => policy.sharing?.extendedWrites() === true,

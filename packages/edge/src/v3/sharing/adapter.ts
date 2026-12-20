@@ -97,15 +97,7 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   // Only a stored review can advance the optimistic write revision. Recompute its
   // exact scope below, without using map evidence from a dead login.
   const edit = ticket.frozen ? { ...p, revision: before.snapshot.revision } : p;
-  const { operation, after } = prepare(
-    s,
-    active ? h : { ...h, mapVerified: () => () => false },
-    before,
-    edit,
-    session,
-    now,
-    subject,
-  );
+  const { operation, after } = prepare(s, h, before, edit, session, now, subject);
   // K-1714. The global revision is a separate storage precondition.
   const { revision: _, ...input } = p;
   const { op, text } = operation.spec;
@@ -149,7 +141,7 @@ function save(
   requireValid(expected === binding && live(s, ticket.session, p.viewer));
   const receipt = receiptPrefix(s, subject, ticket.session) + binding;
   const { viewer: member, requestId, ...edit } = { ...p, revision: before.snapshot.revision };
-  changeIdentity(s.store, edit, {
+  changeIdentity(s.store, edit.trust ? { ...edit, trust: after.snapshot.trust } : edit, {
     extendedWrites: true,
     supported: (w, row) =>
       after.source.input.wires
@@ -268,19 +260,19 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     return login.sessionRef;
   }
   function snapshot() {
-    const session = authenticate(),
-      now = s.now();
+    authenticate();
+    const now = s.now();
     const state = current(s, h, identitySnapshot(s.sql));
     const map = policyMap(state.snapshot, member, now);
-    const manageTrust = map.admin && viewer(state, h, member, session, now);
+    const manageTrust = viewer(state, member, now);
     const { revision: _, ...trust } = state.snapshot.trust;
     return {
       viewer: member,
       revision: state.snapshot.revision,
-      trust: map.admin ? trust : { ...trust, providers: [] },
+      trust: map.admin && manageTrust ? trust : { ...trust, providers: [] },
       wires: map.sources,
       methods: state.source.settings.methods(member),
-      extendedWrites: map.admin && writable(s, h, now),
+      extendedWrites: (manageTrust || map.canEdit) && writable(s, h, now),
       manageTrust,
     };
   }

@@ -12,7 +12,14 @@ import {
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
 import { PRIVATE_IDENTITY_TABLES, PROJECTION_DRAIN_KEY, SHARING_SYNC_KEY } from "./identity-migration.ts";
-import { deleteMeta, identityEnabled, putWire, policyGraphRows, type StoredPolicyWire } from "./store.ts";
+import {
+  deleteMember,
+  putWire,
+  deleteMeta,
+  identityEnabled,
+  policyGraphRows,
+  type StoredPolicyWire,
+} from "./store.ts";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Provider = Omit<CheckTrust, "revision">;
@@ -105,6 +112,29 @@ export function identitySnapshot(sql: SqlStorage) {
 type Snapshot = ReturnType<typeof identitySnapshot>;
 type Review = (snapshot: Snapshot) => boolean;
 
+// Only the last Wire retires the credential. A connection may still cover other
+// cards. Retain its audit record and revoke the entire token family before
+// deleting the leaf (the foreign key clears member_id on deletion).
+function retireCredential(sql: SqlStorage, before: Snapshot, who: string) {
+  const member = before.members.find((m) => m.id === who);
+  if (member?.kind !== "leaf" || (member.verifier !== "oauth" && member.verifier !== "proxy_token")) return;
+  if (sql.exec("SELECT 1 FROM wires WHERE who=? LIMIT 1", who).toArray().length) return;
+  if (member.verifier === "oauth") {
+    const now = Date.now();
+    sql.exec(
+      "UPDATE oauth_tokens SET revoked_at=? WHERE connection_id IN (SELECT id FROM oauth_connections WHERE member_id=?) AND revoked_at IS NULL",
+      now,
+      who,
+    );
+    sql.exec(
+      "UPDATE oauth_connections SET state='revoked', revoked_at=?, revoked_reason='Last grant removed' WHERE member_id=? AND state='connected'",
+      now,
+      who,
+    );
+  }
+  deleteMember(sql, who);
+}
+
 export interface IdentityChange {
   readonly revision: string;
   readonly wires?: readonly ({ readonly id: string; readonly delete: true } | StoredPolicyWire)[];
@@ -137,6 +167,7 @@ export function changeIdentity(
         if (!old || next.delete !== true || Object.keys(next).length !== 2)
           throw new Error("Invalid Wire deletion");
         sql.exec("DELETE FROM wires WHERE id=?", next.id);
+        retireCredential(sql, before, old.who);
         continue;
       }
       if (!("requirements" in next)) throw new Error("Explicit requirements required");

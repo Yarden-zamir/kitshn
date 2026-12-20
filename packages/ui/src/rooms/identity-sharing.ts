@@ -51,6 +51,7 @@ export interface IdentitySharing {
   readonly methods: readonly VerificationMethod[];
   readonly extendedWrites: boolean;
   readonly manageTrust: boolean;
+  readonly partial: boolean;
   review(proposal: Proposal): Promise<IdentityReview>;
   /** Recheck the exact review and proof at consumption. Resolve only after a durable receipt. */
   commit(review: IdentityReview): Promise<"committed" | "stale" | "pending">;
