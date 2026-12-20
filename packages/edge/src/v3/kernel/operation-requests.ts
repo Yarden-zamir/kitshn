@@ -103,7 +103,7 @@ export function operationSource(hooks: OperationHooks): Source {
       defaultAgeMs: trust.defaultAgeMs,
       methods(leaf) {
         const available: VerificationMethod[] = [];
-        if (s.auth.passkeyPolicyConfirmed())
+        if (s.canPlanPasskey())
           available.push({ id: methods.access, assurance: "access-session", boundsConfirmed: true });
         const authority = hooks.keyAuthority?.(leaf);
         if (authority) {

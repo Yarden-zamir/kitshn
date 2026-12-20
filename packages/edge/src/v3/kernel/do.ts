@@ -3779,7 +3779,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
       try {
         const actor = await operationSession(request, runtime, member);
-        await runtime.bindings.preparePolicy?.();
+        await runtime.sessions.preparePlanning();
         const caller: Caller = {
           memberId: member as MemberId,
           preview: false,
@@ -3989,7 +3989,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (!policy || caller.plugin || caller.preview)
           return error(403, "refused", "Unsupported automated request.");
         try {
-          await automated.bindings.preparePolicy?.();
+          await automated.sessions.preparePlanning();
           const hooks = operations(automated.sessions, policy);
           const outcome = await this.runOperation(
             caller,

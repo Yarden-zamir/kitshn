@@ -21,6 +21,9 @@ export interface Authority {
   // Version must change on trust revocation or replacement, including restoration after drift.
   trustVersion(): string;
   preparePolicy?(): Promise<void>;
+  // Planning may keep an existing route pending during a provider outage.
+  // Only passkeyPolicyConfirmed can authorize proof or an enrollment.
+  passkeyPolicyPossible?(): boolean;
   passkeyPolicyConfirmed(): boolean;
 }
 export type IdentityStore = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -126,6 +129,16 @@ export class Sessions {
     );
     const email = payload.email.toLowerCase();
     return { email, issued, expires, digest: digest(token), ...this.subject(email, issued) };
+  }
+  async preparePlanning() {
+    try {
+      await this.auth.preparePolicy?.();
+    } catch (error) {
+      if (!(error instanceof IdentityUnavailable) || !this.auth.passkeyPolicyPossible) throw error;
+    }
+  }
+  canPlanPasskey() {
+    return this.auth.passkeyPolicyPossible?.() ?? this.auth.passkeyPolicyConfirmed();
   }
   async passkey(token: string, session: string) {
     const evidence = await this.verify(token, true);

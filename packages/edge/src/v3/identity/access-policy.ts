@@ -93,6 +93,10 @@ export class AccessPolicy {
     private readonly audience: string,
     private readonly now: () => number = Date.now,
   ) {}
+  possible() {
+    // Preserve possible choices until a successful observation disproves them.
+    return this.observation?.confirmed ?? true;
+  }
   confirmed() {
     if (!this.observation || this.observation.until <= this.now())
       throw new Error("Check the Access passkey policy again.");

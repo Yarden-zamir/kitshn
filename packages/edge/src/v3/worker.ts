@@ -277,6 +277,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       installation: this.ctx.id.toString(),
       runtime,
       preparePolicy: () => policy.prepare(),
+      passkeyPolicyPossible: () => policy.possible(),
       passkeyPolicyConfirmed: () => policy.confirmed(),
       authorizeKey: (actor, action, id) => {
         // Enrollment has already checked possession and an independent Access

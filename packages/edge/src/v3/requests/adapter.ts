@@ -97,7 +97,7 @@ class Authority implements RequestAuthority {
           defaultAgeMs: settings.defaultAgeMs,
           methods: (leaf) =>
             settings.methods(leaf).filter((method) => {
-              if (method.id === methods.access) return this.s.auth.passkeyPolicyConfirmed();
+              if (method.id === methods.access) return this.s.canPlanPasskey();
               if (method.id === methods.browser) return !!this.kernel.browser;
               return method.id === methods.native;
             }),

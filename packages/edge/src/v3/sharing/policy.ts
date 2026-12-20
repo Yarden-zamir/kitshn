@@ -66,7 +66,7 @@ export function current(s: Sessions, h: SharingHooks, snapshot: Snapshot) {
         .methods(id)
         .filter((m) =>
           m.id === methods.access
-            ? m.assurance === "access-session" && m.boundsConfirmed && s.auth.passkeyPolicyConfirmed()
+            ? m.assurance === "access-session" && m.boundsConfirmed && s.canPlanPasskey()
             : m.assurance === "verified-time" &&
               (m.id === methods.native || (m.id === methods.browser && !!h.browser)),
         ),

@@ -14,7 +14,7 @@ import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
-import { IdentityUnavailable, requireValid, type Session, type Sessions } from "./session.ts";
+import { requireValid, type Session, type Sessions } from "./session.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
@@ -104,6 +104,8 @@ export function runtimeRequests(
     providers: (row, locator) => operationSource(hooks).providers(row, locator),
     extendedWrites: () => policy.sharing?.extendedWrites() === true,
     changed: (before, after, member) => {
+      // A possible method alone cannot establish owner viability on an edit.
+      if (s.auth.passkeyPolicyPossible) requireValid(s.auth.passkeyPolicyConfirmed() === s.canPlanPasskey());
       requireValid(policy.sharing && policy.sharing.changed(before, after, member) === undefined);
       // Keep public keys, request details and evidence out of ordinary history.
       const trust = before.trust.revision !== after.trust.revision;
@@ -142,13 +144,7 @@ export function runtimeRequests(
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
   return {
     async prepare() {
-      // Emergency revocation must remain available during an Access outage.
-      // Operations consulting an inconclusive policy still fail at confirmed().
-      try {
-        await s.auth.preparePolicy?.();
-      } catch (error) {
-        if (!(error instanceof IdentityUnavailable)) throw error;
-      }
+      await s.preparePlanning();
       askKey = await key();
     },
     actions,

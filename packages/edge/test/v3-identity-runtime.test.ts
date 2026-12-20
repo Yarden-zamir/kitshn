@@ -1,3 +1,4 @@
+import { IdentityUnavailable } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
@@ -65,6 +66,7 @@ async function fixture(state: DurableObjectState) {
     fail: false,
     writes: true,
     confirmed: true,
+    outage: false,
   };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
@@ -92,7 +94,14 @@ async function fixture(state: DurableObjectState) {
     protected override identityActivation() {
       return {
         installation: "home",
-        passkeyPolicyConfirmed: () => flags.confirmed,
+        passkeyPolicyPossible: () => flags.confirmed,
+        passkeyPolicyConfirmed: () => {
+          if (flags.outage) throw Error("inconclusive");
+          return flags.confirmed;
+        },
+        preparePolicy: async () => {
+          if (flags.outage) throw new IdentityUnavailable();
+        },
         runtime,
       };
     }
@@ -1082,5 +1091,21 @@ scenario(
     expect((await browser.post("/op/room.rename", input)).status).toBe(403);
     const created = await browser.post("/op/room.create", { name: "Orchard", parentRoomId: "garden" });
     expect(await created.json()).toMatchObject({ ok: true });
+  },
+);
+
+scenario(
+  "a management outage keeps an approval pending and permits independent operations",
+  async ({ grant, login, admin, flags, room }) => {
+    await grant([approval]);
+    const sam = await login("sam");
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    flags.outage = true;
+    expect((await admin.op("state.read", {})).ok).toBe(true);
+    expect(await sam.inbox(askId)).toMatchObject([{ state: "pending" }]);
+    const response = await admin.action(askId, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect((await sam.op("room.rename", input, askId)).ok).toBe(true);
+    expect(room()).toBe("Orchard");
   },
 );
