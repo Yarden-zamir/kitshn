@@ -1,5 +1,7 @@
+import { MapSharing } from "./MapSharing.tsx";
+import { RecoveryUnavailable } from "./sharing-client.ts";
 import { canonicalJson } from "@kitshn/core/client";
-import { useRef, useState, type ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import type { IdentityEdit, IdentityReview, IdentitySharing, Proposal } from "./identity-sharing.ts";
 
@@ -16,6 +18,7 @@ export function useIdentityReview(
   summary: (proposal: Proposal) => ReactNode,
   canConfirm: (proposal: Proposal) => boolean = () => true,
 ) {
+  const runtime = useContext(MapSharing);
   const [stage, setStage] = useState<Stage>({ kind: "editing" });
   const lock = useRef(false);
   const busy = stage.kind === "saving" || stage.kind === "checking" || stage.kind === "checking receipt";
@@ -70,8 +73,10 @@ export function useIdentityReview(
         onCommitted(proposal);
       } else if (result === "stale") failed("Access changed. Review the current settings again.");
       else setStage({ kind: "pending", proposal });
-    } catch {
-      setStage({ kind: "pending", proposal });
+    } catch (error) {
+      if (error instanceof RecoveryUnavailable)
+        failed("Nothing sent. Allow browser storage to recover this change.");
+      else setStage({ kind: "pending", proposal });
     } finally {
       lock.current = false;
     }
@@ -93,6 +98,11 @@ export function useIdentityReview(
       {stage.kind === "pending" && (
         <>
           <p role="status">Change unconfirmed. Check the result before trying again.</p>
+          {runtime && (
+            <Button variant="primary" onClick={runtime.openInbox}>
+              Continue in Inbox
+            </Button>
+          )}
           <Button
             disabled={!identity || identity.viewer !== stage.proposal.viewer}
             onClick={() => void finish(stage.proposal)}

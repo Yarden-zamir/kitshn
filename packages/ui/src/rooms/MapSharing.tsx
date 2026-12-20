@@ -1,0 +1,184 @@
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Identity } from "../ask/identity.ts";
+import type { IdentityState } from "../ask/use-identity.ts";
+import { Button } from "../primitives/Button.tsx";
+import { SharingClient, type Receipt } from "./sharing-client.ts";
+import type { RoomsSnapshot } from "./source.ts";
+import type { ReadAccess } from "./sharing.ts";
+
+const empty: Receipt[] = [];
+const none = () => empty;
+const noop = () => () => {};
+export const MapSharing = createContext<ReturnType<typeof useMapSharing>>(null);
+
+export function useMapSharing(
+  connection: IdentityState | null,
+  map: RoomsSnapshot | null,
+  refresh: () => unknown,
+  openInbox: () => void,
+) {
+  const login = connection?.state;
+  const [version, reload] = useState(0);
+  const client = useMemo(
+    () => (login instanceof Identity ? new SharingClient(login, () => reload((n) => n + 1)) : null),
+    [login],
+  );
+  const receipts = useSyncExternalStore(client?.subscribe ?? noop, client?.list ?? none);
+  // A verification may also be listed in the authenticated request inbox.
+  const count = receipts.filter(
+    (item) =>
+      item.state !== "committed" &&
+      item.state !== "stale" &&
+      (!item.parent || !connection?.pending.includes(item.parent)),
+  ).length;
+  useEffect(() => {
+    if (!client || !(login instanceof Identity)) return;
+    const stop = login.subscribe(client.recover);
+    window.addEventListener("focus", client.recover);
+    window.addEventListener("online", client.recover);
+    client.recover();
+    return () => {
+      stop();
+      window.removeEventListener("focus", client.recover);
+      window.removeEventListener("online", client.recover);
+    };
+  }, [client, login]);
+  useEffect(() => {
+    if (!client) return;
+    const expires = receipts.flatMap((item) =>
+      item.expires && item.expires > Date.now() ? [item.expires] : [],
+    );
+    if (!expires.length) return;
+    const timer = setTimeout(client.recover, Math.max(0, Math.min(...expires) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [client, receipts]);
+  useEffect(() => {
+    if (version) void refresh();
+  }, [version]);
+  return connection && map ? { count, client, login, map, receipts, openInbox, refresh, version } : null;
+}
+
+export function useSharingSurface(read?: ReadAccess) {
+  const runtime = useContext(MapSharing);
+  const client = runtime?.client;
+  const login = runtime?.login;
+  const map = runtime?.map;
+  const [attempt, reload] = useState(0);
+  const [loaded, setLoaded] = useState<
+    | {
+        client: SharingClient;
+        map: RoomsSnapshot;
+        snapshot: Awaited<ReturnType<SharingClient["snapshot"]>>;
+        signal: AbortSignal;
+      }
+    | "failed"
+  >();
+  useEffect(() => {
+    if (!client || !map || !(login instanceof Identity)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let sequence = 0;
+    const load = async () => {
+      sequence += 1;
+      const token = sequence;
+      const snapshot = await client.snapshot(map, signal).catch(() => null);
+      if (!signal.aborted && sequence === token)
+        setLoaded(snapshot ? { client, map, snapshot, signal } : "failed");
+    };
+    const stop = login.subscribe(load);
+    window.addEventListener("focus", load);
+    void load();
+    return () => {
+      controller.abort();
+      stop();
+      window.removeEventListener("focus", load);
+    };
+  }, [client, login, map?.graph, attempt, runtime?.version]);
+  const source =
+    loaded && loaded !== "failed" && loaded.client === client && loaded.snapshot.viewer === map?.viewer
+      ? loaded
+      : null;
+  const access = useMemo(
+    () => (source && read ? source.client.access(read, source.map, source.snapshot, source.signal) : read),
+    [source, read],
+  );
+  if (!runtime) return null;
+  if (!source || !map || !(login instanceof Identity)) {
+    const failed = loaded === "failed" || (login !== "loading" && !client);
+    return {
+      message: failed ? (
+        <div className="identity-stack">
+          <p role="alert">Could not check sharing for this account.</p>
+          {client ? (
+            <Button
+              onClick={() => {
+                void runtime.refresh();
+                reload((n) => n + 1);
+              }}
+            >
+              Reload access
+            </Button>
+          ) : (
+            <Button onClick={runtime.openInbox}>Reconnect in Inbox</Button>
+          )}
+        </div>
+      ) : (
+        <p role="status">Checking sharing…</p>
+      ),
+    };
+  }
+  return {
+    refreshing: source.map.graph !== map.graph || source.signal.aborted,
+    key: JSON.stringify([login.account.installation, map.viewer]),
+    identity: source.client.editor(source.snapshot, source.signal),
+    access,
+  };
+}
+
+export function SharingReceipts() {
+  const runtime = useContext(MapSharing);
+  if (!runtime?.client || !runtime.receipts.length) return null;
+  const { client, map, receipts } = runtime;
+  return (
+    <section className="identity-stack sharing-receipts" aria-label="Sharing changes">
+      <h3>Sharing changes</h3>
+      {receipts.map(({ id, state, effects, code }) => (
+        <div className="identity-row identity-stack" key={id}>
+          <strong>Change {id.slice(0, 8)}</strong>
+          {effects?.map((text, i) => (
+            <p key={i}>{text}</p>
+          ))}
+          <p role="status">
+            {
+              {
+                saving: "Saving…",
+                checking: "Checking the result…",
+                unknown: "Result unconfirmed. Check again before making another change.",
+                waiting: "Waiting for the required responses. Review any requests below.",
+                ready: "Requirements met. Retry to apply the reviewed change.",
+                committed: "Change saved. The destination has not confirmed the change.",
+                stale: "This session cannot confirm the change. Check current access before starting again.",
+              }[state]
+            }
+          </p>
+          {state === "waiting" && code && (
+            <p>
+              To verify on another device, enter <strong className="mono">{code}</strong> there.
+            </p>
+          )}
+          {state === "ready" && (
+            <Button variant="primary" onClick={() => void client.retry(id, map)}>
+              Retry reviewed change
+            </Button>
+          )}
+          {(state === "waiting" || state === "unknown" || state === "ready") && (
+            <Button onClick={() => void client.status(id)}>Check result</Button>
+          )}
+          {(state === "committed" || state === "stale") && (
+            <Button onClick={() => client.dismiss(id)}>Dismiss</Button>
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}

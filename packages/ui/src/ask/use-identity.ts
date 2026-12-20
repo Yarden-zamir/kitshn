@@ -103,6 +103,7 @@ export function useIdentity(enabled: boolean, viewer?: string, visible = false) 
   if (!active) return null;
   return {
     state: current,
+    pending,
     count: current instanceof Identity ? pending.length : 0,
     announce: current instanceof Identity && pending.some((id) => !dismissed.includes(id)),
     dismiss: () => dismiss(pending),

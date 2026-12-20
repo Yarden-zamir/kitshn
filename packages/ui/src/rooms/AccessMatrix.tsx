@@ -22,6 +22,7 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import {
+  Activity,
   memo,
   useLayoutEffect,
   useImperativeHandle,
@@ -76,6 +77,7 @@ import type { PendingAction } from "./pending-actions.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
 import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
+import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
@@ -222,7 +224,7 @@ export interface AccessMatrixProps {
   /** Adds `+ New Member…` to the Who picker of a new Wire. */
   readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
   readonly style?: CSSProperties;
-  readonly ref?: Ref<HTMLDivElement>;
+  readonly ref?: Ref<HTMLDivElement> | undefined;
   /**
    * A change of the Wires of `target` under way (`accessPending`): the matrix says that it waits, and shows the Wires
    * as they are until the Worker answers.
@@ -230,10 +232,52 @@ export interface AccessMatrixProps {
   readonly pending?: PendingAction | null | undefined;
 }
 
-export const AccessMatrix = memo(function AccessMatrix(props: AccessMatrixProps) {
+export const AccessMatrix = memo(function AccessMatrix({ ref, ...props }: AccessMatrixProps) {
+  const surface = useSharingSurface(props.store?.access);
+  if (surface) {
+    const status = (
+      <div
+        className="matrix"
+        role="dialog"
+        aria-label="Sharing"
+        ref={ref}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        {surface.message ?? (
+          <p role="status">{surface.refreshing ? "Checking sharing…" : "Access unavailable."}</p>
+        )}
+        {props.onClose && <Button onClick={props.onClose}>Close access</Button>}
+      </div>
+    );
+    if (
+      !surface.identity ||
+      !props.store ||
+      !surface.access ||
+      surface.identity.viewer !== props.snapshot.viewer
+    )
+      return status;
+    // A graph reload must preserve the invitation, draft and pending result without
+    // displaying a legacy projection while the matching source is unavailable.
+    return (
+      <>
+        {surface.refreshing && status}
+        <Activity mode={surface.refreshing ? "hidden" : "visible"}>
+          <MatrixNavigation
+            key={surface.key + targetKey(props.target)}
+            ref={ref}
+            {...props}
+            identity={surface.identity}
+            store={{ ...props.store, access: surface.access }}
+          />
+        </Activity>
+      </>
+    );
+  }
   if (props.identity && props.identity.viewer !== props.snapshot.viewer)
     return <p role="alert">Access changed. Reload the map.</p>;
-  return <MatrixNavigation key={props.snapshot.viewer + ":" + targetKey(props.target)} {...props} />;
+  return (
+    <MatrixNavigation ref={ref} key={props.snapshot.viewer + ":" + targetKey(props.target)} {...props} />
+  );
 });
 
 function MatrixNavigation(props: AccessMatrixProps) {

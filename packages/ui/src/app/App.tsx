@@ -74,6 +74,7 @@ import {
   isRunning,
   type Activity,
 } from "../rooms/activity.ts";
+import { MapSharing, useMapSharing } from "../rooms/MapSharing.tsx";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import { CardAbout } from "../rooms/CardAbout.tsx";
 import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
@@ -552,6 +553,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   };
 
   const snapshot = store.snapshot;
+  const sharing = useMapSharing(identity, snapshot, store.refresh, openInbox);
   // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
   // can remove one without changing map access. Discard both cached and pending reads immediately.
   const viewKey = useMemo(() => {
@@ -997,7 +999,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           <ViewNav
             current={route.view}
             onSelect={selectView}
-            inbox={asks.length + (identity?.count ?? 0)}
+            inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
             health={criticalCount}
             disabled={ready === null}
           />
@@ -1600,7 +1602,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       live={demo || store.live === "open"}
     >
       <Placements value={snapshot?.placements}>
-        <SiteReleases value={snapshot?.siteReleases ?? {}}>{shell}</SiteReleases>
+        <SiteReleases value={snapshot?.siteReleases ?? {}}>
+          <MapSharing value={sharing}>{shell}</MapSharing>
+        </SiteReleases>
       </Placements>
     </Connections>
   );

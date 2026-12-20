@@ -115,7 +115,7 @@ export function IdentitySettings({
   onCommitted,
 }: {
   identity: IdentitySharing;
-  onCommitted: () => void;
+  onCommitted?: () => void;
 }) {
   const [baseline] = useState(() => ({ revision: identity.revision, viewer: identity.viewer }));
   const [trust, setTrust] = useState(identity.trust);
@@ -124,7 +124,7 @@ export function IdentitySettings({
     identity,
     () => {
       setSaved(true);
-      onCommitted();
+      onCommitted?.();
     },
     (proposal) => {
       if (!("trust" in proposal)) return null;
