@@ -1310,12 +1310,16 @@
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   padding: 7px 8px 7px 10px;
   font-size: 0.82rem;
   background: var(--raised);
   border-bottom: var(--bw) solid var(--border);
+}
+.matrix-head:has(.btn) {
+  flex-wrap: nowrap;
 }
 .matrix-head strong {
   flex: 1;
@@ -1327,6 +1331,9 @@
   font-size: 0.7rem;
   color: var(--muted);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .matrix-public {
   display: grid;

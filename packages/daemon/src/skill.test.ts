@@ -46,6 +46,9 @@ describe("kitshn skill (K-618)", () => {
     expect(readlinkSync(join(home, "Github", "dotfiles", "main", ".claude", "skills", "kitshn"))).toBe(
       "../../../../../.local/share/kitshn/skills/kitshn",
     );
+    expect(readlinkSync(join(home, ".agents", "skills", "kitshn"))).toBe(
+      "../../.local/share/kitshn/skills/kitshn",
+    );
     const copy = readFileSync(join(home, ".claude", "skills", "kitshn", "SKILL.md"), "utf8");
     // The front matter stays first, and the next line names the release and the update.
     expect(copy.startsWith("---\nname: kitshn\n")).toBe(true);
@@ -69,6 +72,7 @@ describe("kitshn skill (K-618)", () => {
     installGlobalSkill(home, A, SKILL, "win32");
     const target = realpathSync(join(home, ".local", "share", "kitshn", "skills", "kitshn"));
     expect(readlinkSync(link)).toBe(target);
+    expect(readlinkSync(join(home, ".agents", "skills", "kitshn"))).toBe(target);
     // A second run keeps the junction, and the check and the refusal know it.
     const before = lstatSync(link).ino;
     installGlobalSkill(home, B, SKILL, "win32");
@@ -116,16 +120,75 @@ describe("kitshn skill (K-618)", () => {
     expect(readlinkSync(link)).toBe("../../mine-gone");
   });
 
+  it("repairs a missing second link on startup, but never creates an unrequested global install", () => {
+    const home = stowedHome();
+    const link = join(home, ".agents", "skills", "kitshn");
+    expect(refreshGlobalSkill(home, A)).toBeNull();
+    expect(existsSync(link)).toBe(false);
+    installGlobalSkill(home, A, SKILL);
+    unlinkSync(link);
+    const missing = checkSkill(home, tmpdir(), A);
+    expect(missing.ok).toBe(false);
+    expect(missing.lines.join("\n")).toContain(link);
+    expect(refreshGlobalSkill(home, A)).toContain("edge-" + A);
+    expect(refreshGlobalSkill(home, A)).toBeNull();
+    expect(checkSkill(home, tmpdir(), A).ok).toBe(true);
+    unlinkSync(link);
+    symlinkSync("../../mine", link);
+    expect(refreshGlobalSkill(home, B)).toContain("links to ../../mine");
+    expect(refreshGlobalSkill(home, B)).toBeNull();
+    expect(readlinkSync(link)).toBe("../../mine");
+    expect(skillVersion(readFileSync(join(home, ".claude/skills/kitshn/SKILL.md"), "utf8"))).toBe(A);
+  });
+
+  it("refuses user-owned .agents paths before writing either copy", () => {
+    for (const install of [installGlobalSkill, installRepoSkill]) {
+      for (const folder of [false, true]) {
+        const root = install === installGlobalSkill ? stowedHome() : repo();
+        const link = join(root, ".agents", "skills", "kitshn");
+        mkdirSync(join(root, ".agents", "skills"), { recursive: true });
+        if (folder) mkdirSync(link);
+        else symlinkSync("../../mine", link);
+        expect(() => install(root, A, SKILL)).toThrow(".agents");
+        expect(existsSync(join(root, ".local/share/kitshn"))).toBe(false);
+        expect(existsSync(join(root, ".claude/skills/kitshn"))).toBe(false);
+        if (folder) expect(lstatSync(link).isDirectory()).toBe(true);
+        else expect(readlinkSync(link)).toBe("../../mine");
+      }
+    }
+  });
+
+  it("leaves a hand-written repo skill and linked repo parents untouched", () => {
+    const root = repo();
+    const dir = join(root, ".claude/skills/kitshn");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "SKILL.md");
+    writeFileSync(file, SKILL);
+    expect(() => installRepoSkill(root, A, SKILL)).toThrow("not a kitshn copy");
+    expect(readFileSync(file, "utf8")).toBe(SKILL);
+    unlinkSync(file);
+    symlinkSync(".claude", join(root, ".agents"));
+    expect(() => installRepoSkill(root, A, SKILL)).toThrow("is a link");
+    expect(existsSync(file)).toBe(false);
+  });
+
   it("writes the repo copy, refuses a linked skill folder, and checks both copies against the release", () => {
     const home = stowedHome();
     const dir = repo();
     expect(() => installRepoSkill(tmpdir(), A, SKILL)).toThrow("no git repo");
     installRepoSkill(dir, A, SKILL);
+    const mirror = join(dir, ".agents/skills/kitshn");
+    expect(readlinkSync(mirror)).toBe("../../.claude/skills/kitshn");
     const copy = readFileSync(join(dir, ".claude", "skills", "kitshn", "SKILL.md"), "utf8");
+    expect(readFileSync(join(mirror, "SKILL.md"), "utf8")).toBe(copy);
     expect(copy).toContain(`<!-- kitshn edge-${A}. Update it with: kitshn skill install --repo -->`);
 
     expect(checkSkill(home, dir, A)).toMatchObject({ ok: false });
     installGlobalSkill(home, A, SKILL);
+    expect(checkSkill(home, dir, A).ok).toBe(true);
+    unlinkSync(mirror);
+    expect(checkSkill(home, dir, A).ok).toBe(false);
+    installRepoSkill(dir, A, SKILL);
     expect(checkSkill(home, dir, A).ok).toBe(true);
     const old = checkSkill(home, dir, B);
     expect(old.ok).toBe(false);

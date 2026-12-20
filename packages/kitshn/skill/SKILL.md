@@ -250,6 +250,67 @@ GitHub reruns use the same run ID. To recover a Site release, keep the build and
 - For a Site, check **Releases** after activation. A route can still await verification. If cleanup fails, keep the new Site active and retry the printed `release.activate` command with the same identity. Finish cleanup before another release.
 - Before you [move a Worker or Compose app to a site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.
 
+## [Know who opens your app](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/app-identity.md)
+
+Tunnel ingress checks the Access JWT (K-603), so a request reaches an app only through Access. That check does not tell the app who the user is. Access also sends `Cf-Access-Authenticated-User-Email`, but that header is not signed, and anything on the machine that reaches the socket can set it.
+
+An app that needs the user identity verifies the `Cf-Access-Jwt-Assertion` header itself ([validate JWTs](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)):
+
+1. Get the signing keys from `https://$KITSHN_ACCESS_TEAM_DOMAIN/cdn-cgi/access/certs`.
+2. Check the signature and the expiry of the token.
+3. Check that `iss` is `https://$KITSHN_ACCESS_TEAM_DOMAIN`.
+4. Check that `aud` contains one of the tags in `KITSHN_ACCESS_AUDIENCES`, a comma list. An empty list accepts no token.
+5. Read the identity from the verified token: `email`, or `common_name` for a service token.
+
+Where kitshn sets the two variables (K-822):
+
+- A Worker app (`"cf-app"` with `main`) gets both as plain vars at each deploy. A var or secret of the app with the same name wins.
+- A Compose app gets both in every service, with no line in the Compose file. A native `service` app gets them in its process env. This is true for an app with images only and for an app that kitshn builds from source. A value that a service sets itself wins.
+- kitshn reads the values when the deploy starts. When the Access application of the card does not exist yet, that deploy gets neither value. Deploy again to get them.
+
+A tag changes when kitshn makes the Access application again. A running app gets the new tag only with its next deploy.
+
+A card that the built-in Member `everyone` views (a full-level `view` Wire of `everyone` on the card or a Room above it) compiles to an Access Bypass policy, and Access sends no JWT for Bypass. On such a site, do not require the token. Treat a request without a token as a visitor with no identity.
+
+### Know that a call came from your Site's hook
+
+While an Active Site hook may call the card, kitshn also sets `KITSHN_HOOK_CLIENT_ID` in the same places as the two variables above. It is the Access client ID of the card's hook token (`kitshn hook <cardId>`). A request whose verified service token has `common_name` equal to that value came through a Site hook. A client ID is no secret.
+
+- The token is shared by every Site whose hook calls the card, and any Member with outright `use` on the card (for `site.configure` and `site.hook`) who controls a Site can add one. On each call the Worker also sends `X-Kitshn-Site` (the sending Site card) and `X-Kitshn-Envelope` (`kitshn` or `raw`). A visitor sets neither. A Site with `envelope: "raw"` lets its visitors choose the whole body, so trust the `kitshn` envelope only when `X-Kitshn-Envelope` is `kitshn`, and check `X-Kitshn-Site` when only some Sites may call.
+- kitshn makes the token in the first reconcile after a Site hook names the card. The first deploy of a new target, including each new PR preview, comes before that, so it has no value and the receiver refuses hook calls (a `queue` hook keeps retrying). After the Site deploy, once kitshn has reconciled, deploy the target again to get it. Known limit: kitshn does not yet refresh the env of a running app.
+- When no hook calls the card any more, or kitshn is paused, the next deploy or rollback leaves the variable out, so the receiver refuses hook calls again. If a target was deployed during a Pause, deploy it again after the Pause ends.
+- `kitshn try` sets no Access values, so a receiver that verifies Access refuses its local calls. Test the envelope handling without Access locally, as the example receivers do.
+
+## [Publishing domains and Site storage](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/infrastructure.md)
+
+Open **Settings → Infrastructure**. From a blocked drop, choose **Review Site storage**. Keep that tab open while you work. **Keep draft** takes you back with the same files, Room, title and address. Reloading the page can lose local files.
+
+An owner with permanent control of the top Room can make changes with a fresh passkey while Pause is off. Other Members can ask an owner to check storage or add a domain. No one needs to send credentials.
+
+### Add a publishing domain
+
+Choose **Check** beside an active zone in the same Cloudflare account. This read needs no change approval. Kitshn checks the zone, DNS read access, Worker routes and custom domains. An overlapping zone, existing Worker route or custom domain blocks attachment. The map lists up to 50 visible active zones. A scope-limited token can hide others.
+
+**Add** creates its Zone Card in Private. A Member needs Use on that Card to claim a new address. Adding a domain changes no DNS records. The map URL, passkeys, machine Session hosts and existing addresses stay where they are. A map without a primary zone still has no machine Session hosts or legacy pages and files hosts. Attaching a publishing domain does not move the map.
+
+The installer owns installed zones. For a domain added here, move listed addresses and wait for outstanding routes to settle before detaching. Remove direct Wires and return the Zone Card to its original state. **Detach** removes only the unused Zone Card and publishing configuration.
+
+### Repair storage
+
+1. If Cloudflare asks you to enable R2, review billing and enable it there. Return to the map. It checks again when the window regains focus. If permissions are missing, expand **Review token permissions** and edit the existing token in Cloudflare.
+2. Use only the dedicated `kitshn` bucket. If it is missing, create it in Infrastructure. Creating an empty bucket cannot restore previous files. Stop and check backups first if you expected data.
+3. If the Worker lacks `BUCKET`, save the version shown for rollback. Stop if a deployment is in progress or Cloudflare shows a different version. Ask whoever manages deployments to resolve any pending upload or split deployment first.
+4. Choose **Open Worker bindings**. In Cloudflare, go to **Workers & Pages → kitshn → Bindings → Add binding → R2 bucket**. Set the variable name to `BUCKET`, select the `kitshn` bucket and deploy only this change. Use your Cloudflare account. The map never needs a deployment credential for this step.
+5. Return to the map and choose **Test upload**. This writes, reads and removes one small object. **Return to draft** keeps the original selection. Review the Room and audience again before publishing.
+
+If the result is unclear, choose **Check again** before repeating a change. If the map stops working, open **Workers & Pages → kitshn → Deployments** in Cloudflare. From the saved version’s menu choose **Rollback**. Keep the bucket and its data. [Cloudflare’s rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#limits) apply.
+
+### Recover a single-file Site
+
+After the first verified upload to a new file Card, the active file needs both its R2 object and the matching publication record in the Durable Object. The ordinary state export includes that record, so restoring it serves the file at its original address while the bucket still holds the object. The export leaves out an upload that was still being verified. Upload that file again after the restore.
+
+Avoid rolling back past this feature. An older Worker cannot see these files. Deleting or replacing one through that Worker can leave the previous version visible when you upgrade again. If a rollback already happened, pause file changes, reconcile the intended version and its access on a compatible Worker, then check each affected address and compare its bytes with the original.
+
 ## [Use kitshn from your terminal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md)
 
 ### Before you start
@@ -337,7 +398,9 @@ For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only whe
 
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 
-Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` installs the global skill. Inside a Git repo, `kitshn skill install --repo` writes a copy in `.claude/skills/kitshn`. Use `kitshn skill check` to compare versions.
+Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` links both `~/.claude/skills/kitshn` and `~/.agents/skills/kitshn` to one global copy. The daemon refreshes an installed copy at startup.
+
+To share the guide in a Git repo, run `kitshn skill install --repo`. Commit both `.claude/skills/kitshn/SKILL.md` and the relative symlink `.agents/skills/kitshn`. If you already maintain a skill at either path, kitshn stops. Inspect it before moving it aside. Run `kitshn skill check` inside the repo to check the links and compare both copies with the installed release.
 
 ### Keep secrets off your disk: `kitshn vault`
 

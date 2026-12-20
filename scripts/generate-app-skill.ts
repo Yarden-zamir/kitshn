@@ -1,6 +1,8 @@
 // The installed skill is one file. Keep task instructions and examples in docs/user.
 // Run from any folder with Node 24+. --check compares without changing the checkout.
-import { readFileSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const output = new URL("../packages/kitshn/skill/SKILL.md", import.meta.url);
 const header = `---
@@ -16,6 +18,8 @@ license: MIT
 const guides: Record<string, string[]> = {
   "agent-guide": [],
   "deploy-app": [],
+  "app-identity": [],
+  infrastructure: [],
   "local-cli": [
     "Before you start",
     "Find a card or Action",
@@ -98,6 +102,17 @@ const skill =
 const args = process.argv.slice(2);
 if (!args.length) writeFileSync(output, skill);
 else if (args.length === 1 && args[0] === "--check") {
+  const source = join(import.meta.dirname, "../.claude/skills");
+  const mirror = join(import.meta.dirname, "../.agents/skills");
+  const names = readdirSync(source).sort();
+  assert.deepEqual(readdirSync(mirror).sort(), names, "Mirror every .claude skill in .agents/skills");
+  const app = "../../packages/kitshn/skill";
+  assert.equal(readlinkSync(join(source, "kitshn")), app);
+  for (const name of names) {
+    const link = join(mirror, name);
+    assert.equal(readlinkSync(link), name === "kitshn" ? app : `../../.claude/skills/${name}`, link);
+    assert.ok(statSync(join(link, "SKILL.md")).isFile(), `Missing SKILL.md in ${link}`);
+  }
   if (readFileSync(output, "utf8") !== skill) {
     console.error("The installed app skill is stale. Run node scripts/generate-app-skill.ts.");
     process.exitCode = 1;
