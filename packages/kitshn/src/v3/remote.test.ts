@@ -1369,12 +1369,56 @@ describe("kitshn login", () => {
 });
 
 describe("Session", () => {
-  async function openOn(machine: FakeMachine) {
+  async function openOn(machine: FakeMachine, log?: (line: string) => void) {
     const key = await sessionKey();
     const reply = machine.grant({ input: { cardId: "place-1", key: key.thumbprint } } as unknown as Recorded);
     const grant = (reply.json as { data: SessionGrant }).data;
-    return Session.open(grant, key, { kind: "direct", headers: {} }, machine.open);
+    return Session.open(grant, key, { kind: "direct", headers: {} }, machine.open, undefined, log);
   }
+
+  it("drains accepted output before reporting a missing exit and stops a failed sink", async () => {
+    const machine = fakeMachine(() => ({
+      ready(socket) {
+        for (let i = 0; i < 3; i++) socket.send({ channel: "stdout", stream: 0, bytes: Buffer.from([i]) });
+        socket.close(1006, "sensitive close text");
+      },
+    }));
+    const logs: string[] = [];
+    const session = await openOn(machine, (line) => logs.push(line));
+    const release = Promise.withResolvers<void>();
+    const writes: number[] = [];
+    let returned = false;
+    const done = pumpJob(session, {
+      stdin: null,
+      stderr: () => {},
+      stdout: async (bytes) => {
+        await release.promise;
+        writes.push(bytes[0]!);
+        if (bytes[0] === 1) throw new Error("disk full");
+      },
+    }).catch((error) => {
+      returned = true;
+      return String(error);
+    });
+    await session.ended;
+    await new Promise((resolve) => setImmediate(resolve));
+    const early = returned;
+    release.resolve();
+    const reason = await done;
+    expect(early).toBe(false);
+    expect(writes).toEqual([0, 1]);
+    expect(reason).toContain("disk full");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).not.toContain("sensitive close text");
+    expect(JSON.parse(logs[0]!)).toMatchObject({
+      side: "client",
+      closeCode: 1006,
+      reason: "missing-handshake",
+      receivedBytes: 3,
+      maxQueuedBytes: 3,
+      exitCode: null,
+    });
+  });
 
   it("widens stream 0 and each dial stream to STREAM_WINDOW_BYTES with one credit, after the dial", async () => {
     const machine = fakeMachine(() => ({

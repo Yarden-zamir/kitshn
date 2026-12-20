@@ -13,6 +13,7 @@ import {
   proveSession,
 } from "@kitshn/core/client";
 import { createHash } from "node:crypto";
+import { Session as ClientSession, sessionKey } from "../../../kitshn/src/v3/session.ts";
 import { runCli } from "kitshn/v3";
 import { fakeKitshn, run as answer, refuse } from "../../../kitshn/src/v3/testkit.ts";
 import { writeFileSync, readFileSync, readdirSync } from "node:fs";
@@ -26,7 +27,7 @@ import { type JobEvent, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
 import { beamPlugin } from "./plugins/beam.ts";
 import type { JobSpec, Redeemed } from "./protocol.ts";
-import { type RedeemRequest, SessionServer, processOf } from "./sessions.ts";
+import { type RedeemRequest, Session, SessionServer, processOf } from "./sessions.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
 
 const PASS = "p".repeat(43);
@@ -68,6 +69,7 @@ function endpoint(
   answer: (request: RedeemRequest) => Redeemed | Error | Promise<Redeemed>,
   host = new PluginHost([demo]),
   authorized: () => boolean = () => true,
+  diagnostics?: string[],
 ) {
   const data = tempFolder();
   const reports: Array<{ jobId: string; event: JobEvent }> = [];
@@ -92,7 +94,8 @@ function endpoint(
       if (result instanceof Error) throw result;
       return result;
     },
-    log: () => {},
+    log: (line) => diagnostics?.push(line),
+    env: { ...process.env, KITSHN_SESSION_DIAGNOSTICS: diagnostics ? "1" : "0" },
     home: data,
   });
   server.listen({ port: 0 });
@@ -237,11 +240,148 @@ describe("processOf", () => {
 });
 
 describe("the session endpoint", () => {
+  it.each([-1, 0])(
+    "handles Bun send status %i without skipping a frame or sending a false exit",
+    async (status) => {
+      const { jobs } = endpoint(() => new Error("unused"));
+      const frames: SessionFrame[] = [];
+      const logs: string[] = [];
+      let closed = 0;
+      const socket = {
+        data: { passId: PASS },
+        sendText: () => 1,
+        getBufferedAmount: () => 10,
+        sendBinary: (raw: Uint8Array) => {
+          const frame = decodeFrame(raw);
+          frames.push(frame);
+          return frame.channel === "stdout" ? status : 1;
+        },
+        close: (code: number) => {
+          closed = code;
+        },
+      } as unknown as ConstructorParameters<typeof Session>[0];
+      const session = new Session(
+        socket,
+        {
+          jobs,
+          host: new PluginHost([demo]),
+          home: tempFolder(),
+          log: (line) => logs.push(line),
+          env: { KITSHN_SESSION_DIAGNOSTICS: "1" },
+          redeem: async () => ({
+            jobId: J("send"),
+            spec: { kind: "op", op: "demo.tail", cardId: C("test"), caller: owner, input: {} },
+          }),
+        },
+        () => {},
+      );
+      const proof = await proveSession(await newSessionKey(), {
+        passId: PASS,
+        jobId: "j",
+        placeId: "m1",
+        nonce: session.nonce,
+      });
+      session.message(JSON.stringify(proof));
+      await until(() => frames.some((f) => f.channel === "stdout"), "first write");
+      expect(frames.some((f) => f.channel === "exit")).toBe(false);
+      if (status === -1) {
+        expect(closed).toBe(0);
+        session.drain();
+        await until(() => closed === 1000, "exit after drain");
+        expect(frames.at(-1)).toMatchObject({ channel: "exit", code: 0 });
+      } else expect(closed).toBe(1011);
+      expect(frames.filter((f) => f.channel === "stdout")).toHaveLength(1);
+      expect(JSON.parse(logs[0]!)).toMatchObject({
+        side: "daemon",
+        backpressure: status === -1 ? 1 : 0,
+        dropped: status === 0 ? 1 : 0,
+        closeCode: closed,
+      });
+    },
+  );
+
+  it.each([1, 2])(
+    "compares %i concurrent echo streams and both endpoint counts across the credit windows",
+    async (count) => {
+      const echo = createServer((socket) => socket.pipe(socket));
+      await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", resolve));
+      onTestFinished(() => void echo.close());
+      const tcp = (echo.address() as { port: number }).port;
+      const logs: string[] = [];
+      const { port } = endpoint(
+        () => ({ jobId: J("echo"), spec: { kind: "forward", ports: [tcp] } }),
+        undefined,
+        undefined,
+        logs,
+      );
+      const key = await sessionKey();
+      const session = await ClientSession.open(
+        {
+          jobId: J("echo"),
+          placeId: C("box"),
+          pass: PASS,
+          direct: `ws://127.0.0.1:${port}/session?pass=${PASS}`,
+        },
+        key,
+        { kind: "direct", headers: {} },
+        undefined,
+        undefined,
+        (line) => logs.push(line),
+      );
+      const size = 2 * STREAM_WINDOW_BYTES + 13;
+      await Promise.all(
+        Array.from({ length: count }, async (_, index) => {
+          const stream = session.nextStream();
+          const data = Buffer.alloc(size, index + 8);
+          const checksum = createHash("sha256");
+          const end = Promise.withResolvers<void>();
+          session.on(stream, (frame) => {
+            if (frame.channel === "stdout") {
+              checksum.update(frame.bytes);
+              session.grant(stream, frame.bytes.length);
+            }
+            if (frame.channel === "close") end.resolve();
+          });
+          session.send({ channel: "dial", stream, port: tcp });
+          session.grant(stream, STREAM_WINDOW_EXTRA);
+          await session.write(stream, data);
+          session.send({ channel: "close", stream });
+          await end.promise;
+          expect(checksum.digest("hex")).toBe(createHash("sha256").update(data).digest("hex"));
+        }),
+      );
+      session.close(1000, "private reason");
+      await session.ended;
+      await until(() => logs.length === 2, "client and daemon close records");
+      for (const line of logs) {
+        expect(line).not.toContain("private reason");
+        expect(line).not.toContain(PASS);
+        expect(JSON.parse(line)).toMatchObject({
+          streams: count,
+          receivedBytes: count * size,
+          sentBytes: count * size,
+          closeCode: 1000,
+          reason: "ended",
+          startUtc: expect.stringMatching(/Z$/),
+          endUtc: expect.stringMatching(/Z$/),
+        });
+      }
+      expect(JSON.parse(logs.find((line) => line.includes('"client"'))!).creditWaits).toBeGreaterThan(0);
+    },
+    SHIM.timeout,
+  );
+
   it(
     "copies regular files in all directions across real Sessions, and rechecks access on retry",
     async () => {
       const grants = new Map<string, Redeemed>();
-      const { port, redeems } = endpoint(({ passId }) => grants.get(passId) ?? new Error("unknown Pass"));
+      const records: string[] = [];
+      const { port, redeems } = endpoint(
+        ({ passId }) => grants.get(passId) ?? new Error("unknown Pass"),
+        undefined,
+        undefined,
+        records,
+      );
       const dir = tempFolder();
       const bytes = Buffer.alloc(2 * STREAM_WINDOW_BYTES + 19, 43);
       writeFileSync(join(dir, "payload.bin"), bytes);
@@ -275,7 +415,7 @@ describe("the session endpoint", () => {
       const logs: string[] = [];
       const copy = (from: string, to: string) =>
         runCli(["cp", from, to], {
-          env: { KITSHN_SERVER: api.url, KITSHN_TOKEN: "id:secret" },
+          env: { KITSHN_SERVER: api.url, KITSHN_TOKEN: "id:secret", KITSHN_SESSION_DIAGNOSTICS: "1" },
           cwd: dir,
           out: () => {},
           err: (line) => logs.push(line),
@@ -293,6 +433,17 @@ describe("the session endpoint", () => {
         expect(readFileSync(file).equals(bytes)).toBe(true);
       }
       expect(redeems).toHaveLength(4);
+      await until(() => records.length === 4, "file sink diagnostics");
+      expect(JSON.parse(records[0]!)).toMatchObject({
+        side: "daemon",
+        streams: 1,
+        exitCode: 0,
+        closeCode: 1000,
+      });
+      expect(JSON.parse(records[0]!).receivedBytes).toBeGreaterThan(bytes.length);
+      expect(JSON.parse(records[0]!).maxQueuedBytes).toBeGreaterThan(0);
+      expect(records.join(" ")).not.toContain(dir);
+      expect(logs.join(" ")).not.toContain("id:secret");
       revoked = true;
       expect(await copy("payload.bin", "box:" + remote)).not.toBe(0);
       expect(redeems).toHaveLength(4);

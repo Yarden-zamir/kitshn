@@ -351,19 +351,26 @@ export function openSession(
   key: SessionKey,
   route: SessionRoute,
 ): Promise<Session> {
-  return Session.open(grant, key, route, remote.io.openSocket ?? webSocket, async (failure) => {
-    switch (route.kind) {
-      case "direct":
-        return directProblem(grant.direct, route.headers, remote.fetch, grant.placeId);
-      case "relay": {
-        // The probe asks the relay with the credentials of the dial, so it hears the same refusal.
-        const { url, headers } = await dialOf(grant, route);
-        return relayProblem(url, headers, remote.fetch, grant.placeId);
+  return Session.open(
+    grant,
+    key,
+    route,
+    remote.io.openSocket ?? webSocket,
+    async (failure) => {
+      switch (route.kind) {
+        case "direct":
+          return directProblem(grant.direct, route.headers, remote.fetch, grant.placeId);
+        case "relay": {
+          // The probe asks the relay with the credentials of the dial, so it hears the same refusal.
+          const { url, headers } = await dialOf(grant, route);
+          return relayProblem(url, headers, remote.fetch, grant.placeId);
+        }
+        case "link":
+          return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
       }
-      case "link":
-        return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
-    }
-  });
+    },
+    remote.io.env["KITSHN_SESSION_DIAGNOSTICS"] === "1" ? (line) => remote.io.err(line) : undefined,
+  );
 }
 
 const decoder = () => new TextDecoder();

@@ -85,6 +85,7 @@ export interface SocketEvents {
 }
 
 export interface SessionSocket {
+  readonly bufferedAmount?: number;
   send(data: string | Uint8Array<ArrayBuffer>): void;
   close(code?: number, reason?: string): void;
 }
@@ -109,7 +110,13 @@ export const webSocket: OpenSocket = (url, headers, events) => {
     if (typeof message === "string" && message !== "") events.failed(message);
   });
   socket.addEventListener("close", (event) => events.closed(event.code, event.reason));
-  return { send: (data) => socket.send(data), close: (code, reason) => socket.close(code, reason) };
+  return {
+    get bufferedAmount() {
+      return socket.bufferedAmount;
+    },
+    send: (data) => socket.send(data),
+    close: (code, reason) => socket.close(code, reason),
+  };
 };
 
 /** What one close code of a Session means to the caller. */
@@ -135,7 +142,101 @@ const FRAME_BYTES = 64 * 1024;
 
 type Handler = (frame: SessionFrame) => void;
 
+declare const KITSHN_VERSION: string;
+
+// Opt-in, one record per socket. Never include a peer's free-form reason, errors, paths, IDs or frame contents.
+export class SessionDiagnostics {
+  readonly #start = new Date().toISOString();
+  readonly #streams = new Set<number>();
+  readonly #log: (line: string) => void;
+  readonly #side: "client" | "daemon";
+  #sent = 0;
+  #received = 0;
+  #waits = 0;
+  #waitMs = 0;
+  #maxBuffered = 0;
+  #maxWriteMs = 0;
+  #queued = 0;
+  #maxQueued = 0;
+  #exit: number | null = null;
+  #keepalives = 0;
+  #lastProgress = this.#start;
+  #closed = false;
+  backpressure = 0;
+  dropped = 0;
+  socketError = false;
+  constructor(side: "client" | "daemon", log: (line: string) => void) {
+    this.#side = side;
+    this.#log = log;
+  }
+  frame(frame: SessionFrame, sent: boolean, buffered = 0) {
+    this.#maxBuffered = Math.max(this.#maxBuffered, buffered);
+    if (frame.channel === "keepalive") this.#keepalives++;
+    if (frame.channel === "exit") this.#exit = frame.code;
+    if (frame.channel === "stdout" || frame.channel === "stderr" || frame.channel === "stdin") {
+      this.#streams.add(frame.stream);
+      if (sent) this.#sent += frame.bytes.byteLength;
+      else this.#received += frame.bytes.byteLength;
+      this.#lastProgress = new Date().toISOString();
+    }
+  }
+  waiting() {
+    this.#waits++;
+    const start = performance.now();
+    return () => {
+      this.#waitMs += performance.now() - start;
+    };
+  }
+  queued(bytes: number) {
+    this.#queued += bytes;
+    this.#maxQueued = Math.max(this.#queued, this.#maxQueued);
+    const start = performance.now();
+    return () => {
+      this.#queued -= bytes;
+      this.#maxWriteMs = Math.max(this.#maxWriteMs, performance.now() - start);
+    };
+  }
+  close(code: number, local: boolean) {
+    if (this.#closed) return;
+    this.#closed = true;
+    const reason =
+      code === 1006
+        ? "missing-handshake"
+        : (Object.entries(SESSION_CLOSE).find(([, value]) => value === code)?.[0] ?? "other");
+    this.#log(
+      JSON.stringify({
+        event: "session.close",
+        side: this.#side,
+        version: typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev",
+        runtime: process.versions.bun ?? process.version,
+        uptimeSeconds: Math.floor(process.uptime()),
+        startUtc: this.#start,
+        endUtc: new Date().toISOString(),
+        lastProgressUtc: this.#lastProgress,
+        streams: this.#streams.size,
+        sentBytes: this.#sent,
+        receivedBytes: this.#received,
+        creditWaits: this.#waits,
+        creditWaitMs: Math.round(this.#waitMs),
+        maxBufferedBytes: this.#maxBuffered,
+        maxQueuedBytes: this.#maxQueued,
+        maxWriteMs: Math.round(this.#maxWriteMs),
+        backpressure: this.backpressure,
+        dropped: this.dropped,
+        keepalives: this.#keepalives,
+        exitCode: this.#exit,
+        closeCode: code,
+        reason,
+        local,
+        socketError: this.socketError,
+      }),
+    );
+  }
+}
+
 export class Session {
+  readonly diagnostics: SessionDiagnostics | undefined;
+  #closing = false;
   readonly #socket: SessionSocket;
   readonly #streams = new Map<number, Handler>();
   /** The frames of a stream that has had no handler yet, such as stream 0 between `ready` and its pump. */
@@ -151,7 +252,8 @@ export class Session {
   readonly #ended: Promise<{ readonly code: number; readonly reason: string }>;
   #resolveEnded!: (end: { readonly code: number; readonly reason: string }) => void;
 
-  private constructor(socket: SessionSocket) {
+  private constructor(socket: SessionSocket, log?: (line: string) => void) {
+    if (log) this.diagnostics = new SessionDiagnostics("client", log);
     this.#socket = socket;
     this.#ended = new Promise((resolve) => (this.#resolveEnded = resolve));
   }
@@ -167,6 +269,7 @@ export class Session {
     open: OpenSocket = webSocket,
     problem: (failure: string | null) => Promise<string> = async (failure) =>
       `the Session did not open${failure === null ? "" : `: ${failure}`}.`,
+    diagnosticLog?: (line: string) => void,
   ): Promise<Session> {
     const { url, headers } = await dialOf(grant, route);
     return new Promise((resolve, reject) => {
@@ -212,7 +315,10 @@ export class Session {
           if (phase === "open") session!.#receive(bytes);
           else refuse("sent a frame before ready");
         },
-        failed: (message) => (failure = message),
+        failed: (message) => {
+          failure = message;
+          if (session?.diagnostics) session.diagnostics.socketError = true;
+        },
         closed: (code, reason) => {
           if (phase === "open") return session!.#closed(code, reason);
           // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
@@ -225,9 +331,9 @@ export class Session {
         },
       };
       try {
-        session = new Session(open(url, headers, events));
-      } catch (error) {
-        reject(new SessionError(`cannot open ${url}: ${errorText(error)}`));
+        session = new Session(open(url, headers, events), diagnosticLog);
+      } catch {
+        reject(new SessionError("cannot open the Session socket."));
       }
     });
   }
@@ -259,7 +365,9 @@ export class Session {
   }
 
   send(frame: SessionFrame) {
-    if (this.#end === null) this.#socket.send(encodeFrame(frame));
+    if (this.#end !== null || this.#closing) return;
+    this.#socket.send(encodeFrame(frame));
+    this.diagnostics?.frame(frame, true, this.#socket.bufferedAmount);
   }
 
   /** Gives the machine `bytes` more credit on `stream`, after this client took them. */
@@ -272,10 +380,17 @@ export class Session {
     let offset = 0;
     while (offset < bytes.byteLength) {
       if (this.#end !== null) throw new SessionError(closeText(this.#end.code, this.#end.reason));
+      if (this.#closing) throw new SessionError("the Session is closing.");
       if (!this.#streams.has(stream)) throw new SessionError(`the stream ${stream} of the Session ended.`);
       const credit = this.#credit.get(stream) ?? INITIAL_CREDIT_BYTES;
       if (credit === 0) {
-        await new Promise<void>((wake) => this.#waiting.add(wake));
+        const end = this.diagnostics?.waiting();
+        await new Promise<void>((wake) =>
+          this.#waiting.add(() => {
+            end?.();
+            wake();
+          }),
+        );
         continue;
       }
       const size = Math.min(credit, FRAME_BYTES, bytes.byteLength - offset);
@@ -286,7 +401,9 @@ export class Session {
   }
 
   close(code: number = SESSION_CLOSE.ended, reason = "") {
-    if (this.#end === null) this.#socket.close(code, reason);
+    if (this.#end !== null || this.#closing) return;
+    this.#closing = true;
+    this.#socket.close(code, reason);
   }
 
   #start() {
@@ -301,6 +418,7 @@ export class Session {
       if (!(error instanceof SessionFrameError)) throw error;
       return this.close(SESSION_CLOSE.protocol, error.message);
     }
+    this.diagnostics?.frame(frame, false);
     if (frame.channel === "keepalive") return;
     if (frame.channel === "credit") {
       // A stream that ended here takes no more credit. One that has no handler yet keeps it for its first write.
@@ -327,6 +445,7 @@ export class Session {
     this.#end = { code, reason };
     clearInterval(this.#keepalive);
     this.#wake();
+    this.diagnostics?.close(code, this.#closing);
     this.#resolveEnded(this.#end);
   }
 }
@@ -424,15 +543,19 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
       if (frame.channel === "stdout" || frame.channel === "stderr") {
         const sink = frame.channel === "stdout" ? io.stdout : io.stderr;
         const size = frame.bytes.byteLength;
-        flushed = flushed
-          .then(() => sink(frame.bytes))
-          .then(
-            () => session.grant(0, size),
-            (error: unknown) => {
-              sinkError ??= error;
-              session.close(SESSION_CLOSE.ended, "the local output failed");
-            },
-          );
+        const done = session.diagnostics?.queued(size);
+        flushed = flushed.then(async () => {
+          try {
+            if (sinkError !== null) return;
+            await sink(frame.bytes);
+            session.grant(0, size);
+          } catch (error) {
+            sinkError = error;
+            session.close(SESSION_CLOSE.ended, "the local output failed");
+          } finally {
+            done?.();
+          }
+        });
         return;
       }
       if (frame.channel === "exit")
@@ -455,19 +578,21 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
           session.close(SESSION_CLOSE.ended, "the local input failed");
           throw error;
         });
-  try {
-    const ended = session.ended.then(({ code, reason }) => {
-      throw new SessionError(closeText(code, reason));
-    });
-    const result = await Promise.race([exit, ended, stdinFailed]);
-    await flushed;
-    if (sinkError !== null) throw sinkError;
-    return result;
-  } finally {
-    stop.abort();
-    session.off(0);
-    session.close();
-  }
+  const ended = session.ended.then(({ code, reason }) => {
+    throw new SessionError(closeText(code, reason));
+  });
+  const result = await Promise.race([exit, ended, stdinFailed]).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  stop.abort();
+  session.off(0);
+  session.close();
+  // A missing exit must not return ownership of a file while accepted writes can still mutate it.
+  await flushed;
+  if (sinkError !== null) throw sinkError;
+  if ("error" in result) throw result.error;
+  return result.value;
 }
 
 /** Sends `source` on stream 0, then its `close`. Rejects only when the source fails; it never resolves. */
