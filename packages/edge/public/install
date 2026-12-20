@@ -126,6 +126,13 @@ if [ "${1:-}" = --interactive ]; then
   trap 'rm -rf "$WORK"' EXIT
   printf '\n' >&2
 fi
+normalize_login() {
+  printf '%s' "$1" | jq -Rrs 'gsub("^\\s+|\\s+$"; "") | ascii_downcase'
+}
+if [ "${1:-}" = --google-login ]; then
+  KITSHN_HOST=$(normalize_login "${KITSHN_HOST:-}")
+  KITSHN_OWNER_EMAILS=$(normalize_login "${KITSHN_OWNER_EMAILS:-}")
+fi
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
 [ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kitshn.example.com."
 [ -n "${KITSHN_OWNER_EMAILS:-}" ] || die "set KITSHN_OWNER_EMAILS to your email (a comma-separated list for more)."
@@ -446,6 +453,7 @@ google_snapshot() {
     [$apps[] | select(.domain == $host)] | select(length == 1) | .[0] as $admin |
     [$apps[] | select(.domain == ($host+"/op/passkey"))] | select(length == 1) | .[0] as $passkey |
     select($worker.ACCESS_TEAM_DOMAIN == $team and
+      ($passkey.path_cookie_attribute == true and $passkey.allow_authenticate_via_warp != true) and
       ($passkey.aud | type == "string" and length > 0) and
       ($hiddenPasskeyAud or ($worker.ACCESS_PASSKEY_AUD | split(",") | index($passkey.aud) != null)) and
       all(($passkey.self_hosted_domains[]?,$passkey.destinations[]?.uri); . == $passkey.domain) and
@@ -463,8 +471,11 @@ google_snapshot() {
       any($admin.policies[]; .id as $id | any($policies[]; .id == $id and admits)) and
       any($providers[]; .type == "onetimepin" and (.id as $id |
         all(($admin,$passkey); .allowed_idps | length == 0 or index($id) != null)))) |
-    [$policies[] | select(.name == "kitshn fresh passkey" and admits)] | select(length == 1) |
-    {admin:$admin,passkey:$passkey,fresh:.[0],providers:$providers,policies:$policies}' >"$WORK/snapshot" ||
+    [$policies[] | select(.name == "kitshn fresh passkey" and admits and
+      all(.include[]; keys == ["email"] and (.email | keys) == ["email"] and
+        (.email.email | type == "string" and test("^[^@,[:space:]]+@[^@,[:space:]]+$"))))] | select(length == 1) |
+    {admin:$admin,passkey:$passkey,fresh:.[0],providers:$providers,policies:$policies,
+      inheritors:($apps | map(select(.allowed_idps | length == 0)) | sort_by(.id))}' >"$WORK/snapshot" ||
     die "Cannot verify the installed admin app, owner email, PIN fallback and fresh passkey policy."
 }
 
@@ -480,7 +491,7 @@ select_logins() {
   observed=$(api GET "$apps_path/$id")
   printf '%s' "$observed" | jq -e --argjson wanted "$replacement" "$APP_BODY"' |
     (.allowed_idps | sort) == ($wanted.allowed_idps | sort) and .name == $wanted.name and
-    .domain == $wanted.domain and .policies == $wanted.policies and .auto_redirect_to_identity == $wanted.auto_redirect_to_identity' >/dev/null ||
+    .domain == $wanted.domain and .policies == $wanted.policies and (.auto_redirect_to_identity // false) == ($wanted.auto_redirect_to_identity // false)' >/dev/null ||
     die "Access has not confirmed the login settings. Check the application before retrying."
 }
 
@@ -567,7 +578,7 @@ google_setup() {
   read -r answer <&3 || answer=""
   verify_trial
   api DELETE "$apps_path/$trial_id" >/dev/null
-  [ "$answer" = "$KITSHN_OWNER_EMAILS" ] || die "Cancelled. Admin login is unchanged."
+  [ "$(normalize_login "$answer")" = "$KITSHN_OWNER_EMAILS" ] || die "Cancelled. Admin login is unchanged."
   check_worker
   google_snapshot
   [ "$(cat "$WORK/approved")" = "$(cat "$WORK/snapshot")" ] || die "Access changed during the test. Review it and retry."

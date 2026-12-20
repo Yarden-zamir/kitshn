@@ -224,6 +224,7 @@ export interface ReconcileInput {
 }
 
 export interface ReconcileResult {
+  readonly effects: number;
   readonly calls: number;
   /** The earliest time this needs another run, for the single DO alarm. `now` when the call budget ran out. */
   readonly nextRetryAt: number | null;
@@ -658,6 +659,7 @@ export async function reconcile({
   }
   return {
     calls,
+    effects,
     nextRetryAt,
     settled: sharedReady && !pendingHosts.size,
     routesSettled: (hosts) => sharedReady && hosts.every((host) => !pendingHosts.has(host)),

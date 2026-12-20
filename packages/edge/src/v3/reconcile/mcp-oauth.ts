@@ -404,7 +404,7 @@ async function reconcileMcpAccess(input: {
     },
   });
   const changed = !sameJson(before.settings, input.settings());
-  const deferred = result.calls === 0 && result.nextRetryAt !== null && result.nextRetryAt <= input.now;
+  const deferred = result.effects === 0 && result.nextRetryAt !== null && result.nextRetryAt <= input.now;
   return {
     status: "reconciled" as const,
     calls: calls + result.calls,

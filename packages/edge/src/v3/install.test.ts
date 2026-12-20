@@ -1305,6 +1305,38 @@ describe("Google login through Access", { timeout: 30000 }, () => {
     expect(run.stderr).toContain("inherits all providers");
     expect(calls.every((c) => c.method === "GET")).toBe(true);
   });
+  it("aborts before pinning if another inheritor appears during confirmation", () => {
+    const inherited = { ...admin, allowed_idps: [] };
+    const { run, calls } = setup(
+      {
+        [providers]: ok([pin, github]),
+        ["GET " + apps]: {
+          ...ok([inherited, passkey]),
+          onRefresh: ok([inherited, passkey, existingApp("elsewhere.example.org", "Corp", [])]),
+        },
+        ["GET " + apps + "/" + admin.id]: ok(inherited),
+      },
+      "pin\n",
+    );
+    expect(run.stderr).toContain("Access changed before pinning");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+  it("normalizes the login input and accepts an explicit false redirect default", () => {
+    const { run, bodies } = bootstrap(
+      {
+        ...routes,
+        ["GET " + apps + "/" + passkey.id]: {
+          ...ok(passkey),
+          onRefresh: ok({ ...enabledPasskey, auto_redirect_to_identity: false }),
+        },
+      },
+      { KITSHN_HOST: " " + HOST.toUpperCase() + " ", KITSHN_OWNER_EMAILS: " Owner@Example.com " },
+      "g2\nOWNER@EXAMPLE.COM\n",
+      "--google-login",
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(bodies("PUT", apps + "/" + admin.id)).toHaveLength(1);
+  });
   it("pins an inherited admin selection before giving external setup instructions", () => {
     const inherited = { ...admin, allowed_idps: [] };
     const { run, bodies } = setup(
@@ -1323,6 +1355,21 @@ describe("Google login through Access", { timeout: 30000 }, () => {
     { [providers]: { success: false, httpStatus: 403, errors: [{ message: "must-stay-private" }] } },
     { [providers]: { ...ok([pin, google]), result_info: pageInfo(2, 2) } },
     { ["GET " + apps]: ok([admin]) },
+    { ["GET " + apps]: ok([admin, { ...passkey, path_cookie_attribute: false }]) },
+    { ["GET " + apps]: ok([admin, { ...passkey, allow_authenticate_via_warp: true }]) },
+    {
+      "GET /accounts/acc/access/policies": ok(
+        ["kitshn fresh passkey", "kitshn circle Owner"].map((name) => ({
+          id: policyId(name),
+          name,
+          decision: "allow",
+          include: [{ email: { email: owner } }, { everyone: {} }],
+          require: [],
+          exclude: [],
+          mfa_config: freshMfa,
+        })),
+      ),
+    },
     { ["GET " + apps]: ok([admin, { ...passkey, aud: "unknown" }]) },
     { ["GET " + apps]: ok([{ ...admin, name: "foreign" }, passkey]) },
     { ["GET " + apps]: ok([{ ...admin, destinations: [{ uri: "outside.example.com" }] }, passkey]) },
