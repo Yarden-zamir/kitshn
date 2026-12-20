@@ -495,6 +495,11 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
     submitProof,
     attest,
     signedChallenge: (response: RequestResponse, providerId: string) => signed(response, providerId)?.c,
+    promptView(id: string) {
+      requireValid(kernel.enabled() === true);
+      const actor = authority.source().actor(identity.memberId);
+      return actor ? requests.read(id, actor, s.now()) : null;
+    },
     read: (id: string) => requests.read(id, context().actor, s.now()),
     cancel: (call: Call, id: string) =>
       requests.cancel(

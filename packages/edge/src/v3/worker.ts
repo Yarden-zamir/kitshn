@@ -868,7 +868,11 @@ export const JOIN_DEVICE_PAGE = "/join/join.html";
  * or `index.html` through the SPA fallback of `wrangler.v3.jsonc`. No other site may frame the map or these pages, so
  * a click on them cannot be hijacked.
  */
-export async function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> {
+export async function serveAssets(
+  request: Request,
+  assets: Fetcher | undefined,
+  identityUi?: () => Promise<boolean>,
+): Promise<Response> {
   if (assets === undefined) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
   const joinPage = url.pathname === DEVICE_JOIN_PATH && request.method === "GET";
@@ -885,6 +889,26 @@ export async function serveAssets(request: Request, assets: Fetcher | undefined)
     // The invite code is in the fragment, which no request carries; these keep the page out of caches and referrers.
     framed.headers.set("cache-control", "no-store");
     framed.headers.set("referrer-policy", "no-referrer");
+  }
+  if (
+    identityUi &&
+    request.method === "GET" &&
+    asset.status === 200 &&
+    !/^\/join(?:\/|$)/.test(url.pathname) &&
+    /^text\/html(?:;|$)/i.test(framed.headers.get("content-type") ?? "") &&
+    (await identityUi())
+  ) {
+    framed.headers.set("cache-control", "no-store");
+    framed.headers.delete("etag");
+    framed.headers.delete("last-modified");
+    framed.headers.delete("content-length");
+    return new HTMLRewriter()
+      .on("head", {
+        element(head) {
+          head.prepend('<meta name="kitshn-identity" content="1">', { html: true });
+        },
+      })
+      .transform(framed);
   }
   return framed;
 }
@@ -1221,6 +1245,6 @@ export default {
     if (join !== null) return join;
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
-    return serveAssets(request, env.ASSETS);
+    return serveAssets(request, env.ASSETS, () => stub.identityUiEnabled());
   },
 } satisfies ExportedHandler<V3Env>;

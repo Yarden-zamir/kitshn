@@ -140,7 +140,7 @@ export function runtimeRequests(
           identity: { memberId: member, plugin: null, preview: false },
           login: null,
         });
-        const view = api.read(parent);
+        const view = api.promptView(parent);
         return (
           view?.state === "pending" &&
           view.rows.some((r) => r.id === row_id && r.nonce === nonce && r.actions.length > 0)

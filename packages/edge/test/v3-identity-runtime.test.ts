@@ -1,10 +1,12 @@
+import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
+import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { getRoom, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
+import { putMeta, getRoom, putCard, putMember, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
@@ -68,7 +70,12 @@ async function fixture(state: DurableObjectState) {
       },
     },
   };
+  const pushes: { endpoint: string; message: object }[] = [];
   class Integrated extends ProductionKitshnV3 {
+    protected override sendPush(target: PushTarget, message: object) {
+      pushes.push({ endpoint: target.endpoint, message });
+      return Promise.resolve("delivered" as const);
+    }
     protected override identityActivation() {
       return {
         installation: "home",
@@ -152,7 +159,7 @@ async function fixture(state: DurableObjectState) {
     expect(await (await admin.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
     return { body, requestId: proposal.requestId };
   }
-  return { sql, map, admin, login, grant, snapshot, flags, room: () => getRoom(sql, "garden")!.name };
+  return { pushes, sql, map, admin, login, grant, snapshot, flags, room: () => getRoom(sql, "garden")!.name };
 }
 function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   it(name, () =>
@@ -271,7 +278,7 @@ scenario(
 
 scenario(
   "absent opt-in, unsupported paths, stale revisions and changed membership fail closed",
-  async ({ login, admin, flags, room, snapshot, sql }) => {
+  async ({ login, admin, room, snapshot, sql }) => {
     const sam = await login("sam");
     expect((await admin.post("/op/room.rename", input)).status).toBe(403);
     expect((await admin.legacy("/op/room.rename", input)).status).toBe(403);
@@ -402,5 +409,66 @@ scenario(
     expect(await methods()).toHaveLength(2);
     sql.exec("UPDATE verification_keys SET revoked=1");
     expect(await methods()).toHaveLength(1);
+  },
+);
+
+scenario(
+  "only eligible devices receive generic prompts, once per phase",
+  async ({ sql, pushes, grant, login, admin }) => {
+    const sam = await login("sam");
+    await grant([approval, verification]);
+    putMeta(sql, VAPID_META_KEY, await generateVapidJwk());
+    for (const id of ["sam", "owner", "jo"])
+      writeDevices(sql, id, [
+        {
+          id,
+          label: null,
+          endpoint: "https://push.example.com/" + id,
+          keys: { p256dh: "p", auth: "a" },
+          createdAt: 1,
+        },
+      ]);
+    const run = () => sam.op("room.rename", input);
+    const { askId } = await (await run()).json<{ askId: string }>();
+    await run();
+    const response = await admin.action(askId, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    await sam.inbox(askId);
+    await expect.poll(() => pushes.length).toBe(2);
+    expect(pushes.map((p) => p.endpoint)).toEqual([
+      "https://push.example.com/owner",
+      "https://push.example.com/sam",
+    ]);
+    for (const { message } of pushes) {
+      expect(message).toMatchObject({ path: "/ask/" + askId + "?request=1" });
+      expect(JSON.stringify(message)).not.toMatch(/Orchard|owner|sam|nonce|garden/);
+    }
+  },
+);
+
+scenario(
+  "only compatible map and approval documents advertise authenticated requests",
+  async ({ map, flags }) => {
+    const bindings = {
+      ...settings,
+      KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"],
+      ASSETS: {
+        fetch: async () =>
+          new Response("<html><head></head></html>", {
+            headers: { "content-type": "text/html; charset=utf-8", etag: "old" },
+          }),
+      } as unknown as Fetcher,
+    };
+    const page = (path: string) => worker.fetch(new Request(origin + path), bindings);
+    for (const path of ["/", "/ask/test"]) {
+      const response = await page(path);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("etag")).toBeNull();
+      expect(await response.text()).toContain('name="kitshn-identity"');
+    }
+    for (const path of ["/join/device", "/join/join.html"])
+      expect(await (await page(path)).text()).not.toContain("kitshn-identity");
+    flags.enabled = false;
+    expect(await (await page("/")).text()).not.toContain("kitshn-identity");
   },
 );

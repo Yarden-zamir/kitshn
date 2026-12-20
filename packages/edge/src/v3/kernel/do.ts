@@ -1,3 +1,5 @@
+import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
+import { CALLS_PER_RUN } from "../reconcile/engine.ts";
 import { operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
 import { uuid } from "../sharing/proposal.ts";
 import { supportsOperation } from "./operation-references.ts";
@@ -542,6 +544,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
     return null;
   }
+  async identityUiEnabled(): Promise<boolean> {
+    return !!this.identityRuntime()?.bindings.runtime;
+  }
+
   private identityRuntime() {
     const bindings = this.identityBindings();
     if (!bindings || !store.identityEnabled(this.ctx.storage.sql)) return null;
@@ -1947,6 +1953,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     options: PushOptions,
   ): Promise<PushResult> {
     return sendPush(target, message, key, subject, options);
+  }
+
+  private async pushRequests(runtime: ReturnType<typeof transport>) {
+    const requests = runtime.requests;
+    if (!requests?.deliveries || (nextPromptDue(this.ctx.storage.sql) ?? Infinity) > Date.now()) return;
+    await requests.prepare?.();
+    const groups = new Map<string, PushDeviceTarget[]>();
+    for (const { id, target } of requests.deliveries(CALLS_PER_RUN)) {
+      const group = groups.get(id) ?? [];
+      group.push(target);
+      groups.set(id, group);
+    }
+    await Promise.all(
+      [...groups].map(([id, targets]) => {
+        const message = requestMessage(id);
+        return this.deliverPush(targets, message, { urgency: "high", event: message.id });
+      }),
+    );
   }
 
   /**
@@ -3583,7 +3607,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           changed = true;
         });
       } finally {
-        if (changed) invalidate(this.ctx, runtime);
+        if (changed) {
+          invalidate(this.ctx, runtime);
+          this.pushLater("identity request", () => this.pushRequests(runtime));
+        }
         await this.scheduleAlarm(null);
       }
     }
@@ -3687,6 +3714,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "Could not confirm this operation.");
       } finally {
         invalidate(this.ctx, runtime);
+        this.pushLater("identity request", () => this.pushRequests(runtime));
         await this.scheduleAlarm(null);
       }
     }
@@ -4605,7 +4633,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const identity = this.identityRuntime();
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
     const requestDue = identity?.requests?.nextDue() ?? null;
+    const promptDue =
+      identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
+      promptDue === null ? null : Math.max(now + 1000, promptDue),
       sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
       requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
       nextReceiptSweep(sql, now),
@@ -4718,8 +4749,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         if (identity) {
           identity.sessions.sweep();
           const due = identity.requests?.nextDue();
-          if (due != null && due <= now) identity.requests?.sweep();
+          if (due != null && due <= now) {
+            await identity.requests?.prepare?.();
+            identity.requests?.sweep();
+          }
           invalidate(this.ctx, identity, due != null && due <= now);
+          // Spend a separate wake on overflow. Reserve the next wake for reconciliation
+          // even if more prompts arrive while the push service is responding.
+          if (
+            identity.requests?.deliveries &&
+            identity.bindings.runtime?.enabled() &&
+            (nextPromptDue(this.ctx.storage.sql) ?? Infinity) <= now
+          ) {
+            const storage = this.ctx.storage;
+            const resume = "identity:resume-maintenance";
+            if (await storage.get(resume)) await storage.delete(resume);
+            else {
+              await storage.put(resume, true);
+              await this.scheduleAlarm(now);
+              try {
+                await this.pushRequests(identity);
+              } catch {
+                console.error("v3 identity prompts unavailable");
+              }
+              return;
+            }
+          }
         }
       } catch {
         console.error("v3 identity expiry unavailable");
