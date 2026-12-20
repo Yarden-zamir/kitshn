@@ -21,7 +21,7 @@ Read [the pillars](docs/v3/pillars.md). Use [the index](docs/README.md) to find 
 
 ## Delivery
 
-For every implementation task, use a dedicated worktree and named branch. Push the first useful commit immediately and open or update a draft PR. Push each coherent checkpoint and keep the PR description, checks and screenshots current as you work. Never leave implementation only on a local checkout. Follow [the delivery workflow](docs/v3/WORKFLOW.md) for ownership, publication and recovery.
+Keep plans in the task. Never commit scratch work. For every implementation task, use a dedicated worktree and named branch. Push the first useful commit immediately and open or update a draft PR. Push each coherent checkpoint and keep the PR description, checks and screenshots current as you work. Never leave implementation only on a local checkout. Follow [the delivery workflow](docs/v3/WORKFLOW.md) for ownership, publication and recovery.
 
 Use pnpm and Bun. Run focused checks as you work. Run `pnpm run check` on the integration candidate. Verify changed UI states visually and build the UI separately.
 

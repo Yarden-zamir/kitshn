@@ -8,7 +8,7 @@ Use [kitshn-coordinate](../../.claude/skills/kitshn-coordinate/SKILL.md) for han
 
 ## Publish while you work
 
-A request to implement a change authorizes publishing the task branch and opening or updating its PR. Respect an explicit user restriction. Read-only research, planning and review do not start a branch or PR. Merge, deployment and live operations have separate authority.
+A request to implement a change authorizes publishing the task branch and opening or updating its PR. Respect an explicit user restriction. Read-only research, planning and review do not start a branch or PR. Publishing includes the normal repository checks and automatic site previews for changes that touch the site. Merge, direct deployment and live operations have separate authority.
 
 1. Before editing, verify the repository, remote, base and ownership. Use a dedicated worktree with a named task branch. Reuse the existing task worktree and PR when continuing. Never implement in a shared checkout, on the default branch or on a detached HEAD.
 2. Inspect the staged diff for secrets, private data and unrelated files. Commit and push the first useful change immediately with an upstream. Open a draft against the intended base or update the existing PR. Do this before long checks or further implementation.

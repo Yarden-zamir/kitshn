@@ -5,7 +5,7 @@ description: Check, publish and integrate an authorized kitshn v3 change.
 
 # Deliver kitshn
 
-Follow [the workflow](../../../docs/v3/WORKFLOW.md). The task defines permission to commit, publish and merge.
+Follow [the workflow](../../../docs/v3/WORKFLOW.md). Implementation includes publication unless the user restricts it. Merge requires separate authority.
 
 1. Follow [Publish while you work](../../../docs/v3/WORKFLOW.md#publish-while-you-work) from the first edit. Use conventional commits without tool credits.
 2. Push the first useful commit from the task worktree and open or update the draft immediately. Start its description with 🤖. Explain the outcome, remaining work and evidence. Include `### Decisions` with reasons for material choices.
