@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { releaseAsset } from "../packages/daemon/src/service.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
 setDefaultTimeout(30_000);
@@ -175,11 +176,18 @@ function workflow(name: string) {
     jobs: Record<
       string,
       {
+        if?: string;
+        needs?: string | string[];
+        "runs-on"?: string;
+        environment?: unknown;
+        strategy?: { matrix: { include: Record<string, string>[] } };
         concurrency?: { group: string; queue: string };
-        permissions?: { contents: string };
+        permissions?: Record<string, string>;
         outputs?: Record<string, string>;
         steps: {
           if?: string;
+          name?: string;
+          "continue-on-error"?: boolean;
           "working-directory"?: string;
           id?: string;
           uses?: string;
@@ -270,6 +278,10 @@ test("the combined revision gets the same offline checks and only publication ca
   expect(edge.permissions.contents).toBe("read");
   for (const [name, job] of Object.entries(edge.jobs)) {
     expect((job.permissions ?? edge.permissions).contents).toBe(name === "publish" ? "write" : "read");
+    // Only the Windows builder job may ask for an OIDC token, and no job gets any other permission.
+    const extra = Object.keys(job.permissions ?? {}).filter((key) => key !== "contents");
+    expect(extra).toEqual(name === "windows-kitshn" ? ["id-token"] : []);
+    if (name === "windows-kitshn") expect(job.permissions?.["id-token"]).toBe("write");
     for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
       expect(name).not.toBe("publish");
       expect(step.with?.["persist-credentials"]).toBe(false);
@@ -285,16 +297,17 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).devDependencies;
   expect(dependencies(".")["bun-types"]).toBe(version);
   expect(dependencies("packages/daemon")["@types/bun"]).toBe(version);
-  for (const job of ["check", "build-release"]) {
+  for (const job of ["check", "daemon", "windows-actions", "build-release"]) {
     const setup = edge.jobs[job]!.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
     expect(setup?.with?.["bun-version-file"]).toBe(".bun-version");
   }
 });
 
 test("check exercises the packed CLI, native daemon and offline examples before release", () => {
-  for (const [job, daemon] of [
-    ["check", "node scripts/build.ts --v3 linux-x64"],
-    ["build-release", "node scripts/build.ts --v3"],
+  for (const [job, daemon, cwd] of [
+    ["check", "node scripts/build.ts --host --aot", "packages/daemon"],
+    // The release checks the linux-x64 daemon that it publishes, not a rebuild.
+    ["build-release", 'gzip -dc "$out/kitshn-linux-x64.gz" > packages/daemon/dist/v3/kitshn-linux-x64', "."],
   ] as const) {
     const steps = edge.jobs[job]!.steps;
     const commands = steps
@@ -316,7 +329,7 @@ test("check exercises the packed CLI, native daemon and offline examples before 
     const verify = index("node scripts/check-app-skill-package.ts");
     expect(build).toBeLessThan(pack);
     expect(pack).toBeLessThan(verify);
-    expect(index(daemon, "packages/daemon")).toBeLessThan(verify);
+    expect(index(daemon, cwd)).toBeLessThan(verify);
     if (job === "check") {
       expect(index("pnpm --filter @kitshn/ui exec playwright install --with-deps chromium")).toBeLessThan(
         index("pnpm --filter @kitshn/ui overflow"),
@@ -328,6 +341,250 @@ test("check exercises the packed CLI, native daemon and offline examples before 
       index('node packages/kitshn/dist/kitshn.mjs check --dir "${recipe%/*}"');
     }
   }
+});
+
+// K-601: the file names that join, join.ps1 and the daemon update download, derived from the update's own mapping.
+const daemonFiles = [
+  ...(["linux", "darwin"] as const).flatMap((os) =>
+    (["x64", "arm64"] as const).map((cpu) => releaseAsset(os, cpu)),
+  ),
+  releaseAsset("win32", "x64"),
+].map((name) => name + ".gz");
+const platformOf = (file: string) => file.replace(/^kitshn-/, "").replace(/(\.exe)?\.gz$/, "");
+const buildCommand = 'sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$KITSHN_SHA"';
+const releaseCondition =
+  "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&\ngithub.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
+
+test("each daemon builds natively on its own platform, and Windows falls back to GitHub", () => {
+  const daemon = edge.jobs.daemon!;
+  const matrix = daemon.strategy!.matrix.include;
+  expect(daemon["runs-on"]).toBe("${{ matrix.runner }}");
+  expect(Object.fromEntries(matrix.map(({ platform, runner }) => [platform, runner]))).toEqual({
+    "linux-x64": "ubuntu-24.04",
+    "linux-arm64": "ubuntu-24.04-arm",
+    "darwin-arm64": "macos-15",
+    "darwin-x64": "macos-15-intel",
+  });
+  expect([...matrix.map((leg) => leg.platform!), "windows-x64"].sort()).toEqual(
+    daemonFiles.map(platformOf).sort(),
+  );
+  expect(daemon.steps.find((step) => step.run?.includes("build-release.sh"))?.run).toBe(buildCommand);
+  expect(edge.jobs["windows-actions"]!["runs-on"]).toBe("windows-latest");
+  for (const job of ["windows-kitshn", "windows-actions"])
+    expect(JSON.stringify(edge.jobs[job]!.steps)).toContain("build-release.sh windows-x64");
+  // Every build job uploads under a name that the release collects, and only for the default branch.
+  for (const name of ["daemon", "windows-kitshn", "windows-actions"]) {
+    const job = edge.jobs[name]!;
+    expect(job.if!.replace(/\s+/g, " ")).toContain(releaseCondition.replace(/\s+/g, " "));
+    const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"))!;
+    expect(String(upload.with?.name)).toStartWith("kitshn-daemon-");
+    expect(String(upload.with?.name)).toEndWith("-${{ github.run_attempt }}");
+    expect(upload.with?.path).toBe("packages/daemon/dist/release/");
+  }
+  // The fallback runs whenever the builder left no artifact: unset, offline, refused or failed.
+  expect(edge.jobs["windows-actions"]!.if).toContain("needs.windows-kitshn.outputs.daemon == ''");
+  expect(edge.jobs["windows-actions"]!.if).toStartWith("!cancelled() && needs.check.result == 'success'");
+  expect(edge.jobs["windows-kitshn"]!.outputs?.daemon).toBe("${{ steps.upload.outputs.artifact-id }}");
+  const release = edge.jobs["build-release"]!;
+  expect(release.needs).toEqual(["check", "daemon", "windows-kitshn", "windows-actions"]);
+  expect(release.if).toContain("needs.daemon.result == 'success'");
+  expect(release.if).toContain(
+    "(needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.result == 'success')",
+  );
+  // A skipped Windows job would skip later jobs whose condition has no status function (actions/runner#2205).
+  for (const [name, need] of [
+    ["publish", "build-release"],
+    ["deploy", "publish"],
+  ] as const)
+    expect(edge.jobs[name]!.if).toStartWith(
+      `!cancelled() && needs.check.result == 'success' && needs.${need}.result == 'success' &&`,
+    );
+});
+
+test("the Windows builder job runs no code of the commit and fails over on any error", () => {
+  const job = edge.jobs["windows-kitshn"]!;
+  expect(job.if).toStartWith("vars.KITSHN_WINDOWS_BUILDER != '' && !inputs.pr &&");
+  expect(job.environment).toBe("kitshn-windows-builder");
+  // No toolchain, no install and no script of the checkout runs here; the build runs on the builder.
+  for (const step of job.steps) {
+    expect(step.uses ?? "").not.toMatch(/setup-bun|setup-node|pnpm/);
+    expect(step.run ?? "").not.toMatch(/pnpm|bun |node scripts|npm /);
+  }
+  const cli = job.steps.find((step) => step.id === "cli")!;
+  expect(cli.run).toContain("grep ' kitshn.mjs$' SHA256SUMS | sha256sum -c -");
+  const build = job.steps.find((step) => step.id === "build")!;
+  for (const step of [cli, build]) expect(step["continue-on-error"]).toBe(true);
+  expect(build.if).toBe("steps.cli.outcome == 'success'");
+  expect(job.steps.find((step) => step.id === "upload")!.if).toBe("steps.build.outcome == 'success'");
+  const out = "packages/daemon/dist/release/kitshn-windows-x64.exe.gz";
+  sandbox("exit 1", (dir) => {
+    writeFileSync(
+      join(dir, "node"),
+      `#!/bin/bash
+printf '%s\\n' "$@" >> "$WORK/args"
+[[ "$FAKE" == offline && "$2" == connection ]] && exit 1
+[[ "$FAKE" == fail && "$2" == run ]] && exit 3
+[[ "$2" == run ]] || exit 0
+mkdir -p "$(dirname "${out}")"
+if [[ "$FAKE" == corrupt ]]; then echo bad > "${out}"; else echo daemon | gzip > "${out}"; fi
+`,
+      { mode: 0o755 },
+    );
+    const run = (env: Record<string, string>) => {
+      rmSync(join(dir, "packages"), { recursive: true, force: true });
+      rmSync(join(dir, "args"), { force: true });
+      return shell(dir, ["-c", build.run!], {
+        WORK: dir,
+        RUNNER_TEMP: "/runner",
+        SERVER: "https://kitshn.example.org",
+        BUILDER: "builder-1",
+        KITSHN_SHA: sha,
+        ...env,
+      });
+    };
+    const ok = run({});
+    expect(ok.status, ok.output).toBe(0);
+    expect(readFileSync(join(dir, "args"), "utf8").split("\n")).toEqual([
+      "/runner/kitshn.mjs",
+      "connection",
+      "builder-1",
+      "--server",
+      "https://kitshn.example.org",
+      "--json",
+      "/runner/kitshn.mjs",
+      "run",
+      "builder-1",
+      "--server",
+      "https://kitshn.example.org",
+      "--sync",
+      "--out",
+      out,
+      "--",
+      "sh",
+      "packages/daemon/scripts/build-release.sh",
+      "windows-x64",
+      sha,
+      "",
+    ]);
+    // An offline builder sends nothing. An Ask (exit 3), a corrupt result or an unsafe name also fails over.
+    const offline = run({ FAKE: "offline" });
+    expect(offline.status).not.toBe(0);
+    expect(readFileSync(join(dir, "args"), "utf8")).not.toContain("--sync");
+    for (const env of [{ FAKE: "fail" }, { FAKE: "corrupt" }, { BUILDER: "a b" }, { BUILDER: "--server=x" }])
+      expect(run(env).status, JSON.stringify(env)).not.toBe(0);
+  });
+});
+
+test("the release collects exactly one verified daemon per platform with the other release files", () => {
+  const collect = edge.jobs["build-release"]!.steps.find(
+    (step) => step.name === "Collect the release files",
+  )!;
+  const download = edge.jobs["build-release"]!.steps.find((step) => step.with?.pattern)!;
+  expect(download.with).toEqual({ pattern: "kitshn-daemon-*", path: "${{ runner.temp }}/daemons" });
+  sandbox("exit 1", (dir) => {
+    const temp = join(dir, "temp");
+    const make = (path: string, contents: string) => {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, contents);
+    };
+    const daemon = (platform: string, attempt: number, contents: string, gzip = true) => {
+      const name = daemonFiles.find((file) => platformOf(file) === platform)!;
+      const path = join(temp, "daemons", `kitshn-daemon-${platform}-${attempt}`, name);
+      make(path, "");
+      const packed = shell(dir, ["-c", gzip ? 'printf %s "$C" | gzip -n > "$P"' : 'printf %s "$C" > "$P"'], {
+        C: contents,
+        P: path,
+      });
+      expect(packed.status, packed.output).toBe(0);
+    };
+    const setup = () => {
+      rmSync(temp, { recursive: true, force: true });
+      rmSync(join(dir, "packages"), { recursive: true, force: true });
+      mkdirSync(join(temp, "worker"), { recursive: true });
+      bundle(join(temp, "edge"), "worker");
+      shell(
+        dir,
+        ["-c", `cp "${join(temp, "edge", worker)}" "${join(temp, "worker/kitshn-v3-edge.tar.gz")}"`],
+        {},
+      );
+      for (const file of [
+        "kitshn/dist/kitshn.mjs",
+        "kitshn/dist/kitshn.tgz",
+        "edge/public/install",
+        "edge/public/install.ps1",
+      ])
+        make(join(dir, "packages", file), file);
+      for (const file of daemonFiles) daemon(platformOf(file), 1, platformOf(file));
+    };
+    const run = (attempt = 1) =>
+      shell(dir, ["-c", collect.run!], {
+        RUNNER_TEMP: temp,
+        KITSHN_SHA: sha,
+        GITHUB_RUN_ATTEMPT: String(attempt),
+      });
+    setup();
+    const ok = run();
+    expect(ok.status, ok.output).toBe(0);
+    const release = join(temp, "release");
+    const sums = shell(release, ["-c", "sha256sum -c SHA256SUMS && ls"], {});
+    expect(sums.status, sums.output).toBe(0);
+    expect(
+      sums.output
+        .trim()
+        .split("\n")
+        .filter((line) => !line.endsWith(": OK"))
+        .sort(),
+    ).toEqual(
+      [
+        "SHA256SUMS",
+        worker,
+        "kitshn.mjs",
+        "kitshn.tgz",
+        "kitshn-install.sh",
+        "kitshn-install.ps1",
+        ...daemonFiles,
+      ].sort(),
+    );
+    expect(readFileSync(join(dir, "packages/daemon/dist/v3/kitshn-linux-x64"), "utf8")).toBe("linux-x64");
+    // A rerun of failed jobs takes the newest build of each platform and keeps the others.
+    setup();
+    daemon("windows-x64", 3, "windows rebuilt");
+    const rerun = run(3);
+    expect(rerun.status, rerun.output).toBe(0);
+    const unpack = (name: string) => shell(release, ["-c", `gzip -dc ${name}`], {}).output;
+    expect(unpack("kitshn-windows-x64.exe.gz")).toBe("windows rebuilt");
+    expect(unpack("kitshn-darwin-x64.gz")).toBe("darwin-x64");
+    // Missing, empty or corrupt daemons, a later attempt than the run, extra files or another revision fail.
+    const faults: [string, () => void, number?][] = [
+      ["missing", () => rmSync(join(temp, "daemons", "kitshn-daemon-darwin-x64-1"), { recursive: true })],
+      ["empty", () => daemon("linux-arm64", 1, "", false)],
+      ["corrupt", () => daemon("darwin-arm64", 1, "not gzip", false)],
+      [
+        "future attempt only",
+        () => {
+          rmSync(join(temp, "daemons", "kitshn-daemon-windows-x64-1"), { recursive: true });
+          daemon("windows-x64", 2, "later");
+        },
+      ],
+      ["empty CLI package", () => make(join(dir, "packages/kitshn/dist/kitshn.tgz"), "")],
+      [
+        "revision",
+        () => {
+          bundle(join(temp, "other"), "worker", other);
+          shell(
+            dir,
+            ["-c", `cp "${join(temp, "other", worker)}" "${join(temp, "worker/kitshn-v3-edge.tar.gz")}"`],
+            {},
+          );
+        },
+      ],
+    ];
+    for (const [fault, apply, attempt] of faults) {
+      setup();
+      apply();
+      expect(run(attempt).status, fault).not.toBe(0);
+    }
+  });
 });
 
 test("publication rejects other refs, a different revision and corrupt artifacts", () => {

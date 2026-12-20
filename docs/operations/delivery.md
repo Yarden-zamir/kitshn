@@ -15,7 +15,7 @@ bun test scripts/delivery.test.ts
 pnpm --filter @kitshn/ui exec playwright install chromium
 pnpm --filter @kitshn/ui overflow
 (cd packages/kitshn && pnpm run build && pnpm pack --out dist/kitshn.tgz)
-node packages/daemon/scripts/build.ts --v3 "$(node -p 'process.platform + "-" + process.arch')"
+(cd packages/daemon && node scripts/build.ts --host --aot)
 node scripts/check-app-skill-package.ts
 node --test examples/active-sites/*/*.test.mjs
 for recipe in examples/active-sites/*/kitshn.recipe.ts; do
@@ -25,7 +25,13 @@ pnpm exec tsc -p scripts/app-recipes
 node scripts/check-app-recipes.ts
 ```
 
-The [package check](../../scripts/check-app-skill-package.ts) runs the native daemon in a temporary home and Git repo. The command above selects the host on Linux and macOS. The release job builds every platform. The offline Active Sites checks cover the receiver, calculator and each recipe. The Docker persistence test and the React board browser test need separate setup.
+The [package check](../../scripts/check-app-skill-package.ts) runs the native daemon in a temporary home and Git repo. `--host --aot` builds for the host using the pinned Bun version. Host builds always compile ahead of time, even if you omit `--aot`. Cross builds use the JIT.
+
+The release builds each daemon on its own platform. The Windows daemon builds on an optional [Windows builder](windows-builder.md) or on `windows-latest`.
+
+Both Linux builds use Ubuntu 24.04 (glibc 2.39). Running the daemon there does not prove it works on Ubuntu 22.04 (glibc 2.35). To check older systems, run each published daemon with `--version` on the matching [GitHub runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) (`ubuntu-22.04` or `ubuntu-22.04-arm`) and compare the output with the first twelve characters of the revision.
+
+The offline Active Sites checks cover the receiver, calculator and each recipe. The Docker persistence test and the React board browser test need separate setup.
 
 The [consumer fixtures](../../scripts/app-recipes/) exercise the public declarations and the CLI offline. Keep each recipe and its local files together. Check an intentional contract change against the affected consumers before you update a fixture.
 
@@ -51,7 +57,7 @@ After each request, the helper reads GitHub again. A failed read gives no confir
 
 ## Verify publication
 
-Only a push or manual dispatch on the default branch can publish. A manual dispatch with a pull request number resolves its head once and publishes only a provider prerelease. The job with write access handles files and tags without a checkout.
+Only a push or manual dispatch on the default branch can publish. `build-release` collects the five daemons, the Worker bundle, the CLI, its package and both installers. It requires each file to be present, valid and non-empty before it writes `SHA256SUMS`. A manual dispatch with a pull request number resolves its head once and publishes only a provider prerelease. The job with write access handles files and tags without a checkout.
 
 Compare both `edge-<version>` and `edge` with the full checked revision. The rolling tag accepts only fast-forward updates.
 
