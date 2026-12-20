@@ -419,11 +419,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   useLayoutEffect(() => {
     onEventRef.current = (event: LiveEvent) => {
       if (event.type === "ask.created") void loadInbox(event.askId);
-      if (event.type === "ask.answered" || event.type === "graph.changed") void loadInbox(null);
+      if (event.type === "ask.answered" || event.type === "ask.used" || event.type === "graph.changed")
+        void loadInbox(null);
       // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
       const jobMoved = event.type === "job.updated" && activities.get(event.jobId)?.state !== event.state;
       const graphChanged = event.type === "graph.changed";
-      const askChanged = event.type === "ask.created" || event.type === "ask.answered";
+      const askChanged =
+        event.type === "ask.created" || event.type === "ask.answered" || event.type === "ask.used";
       if (graphChanged || askChanged || jobMoved) setLiveTick((tick) => tick + 1);
       if (graphChanged || askChanged || event.type === "place.status") setSystemTick((tick) => tick + 1);
       if (graphChanged || (jobMoved && event.cardId === route.cardId)) setJobsTick((tick) => tick + 1);

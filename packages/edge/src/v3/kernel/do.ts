@@ -4238,7 +4238,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A receipt for an unchanged graph operation is covered by the daily sweep.
     if (
       outcome.result.ok &&
-      (outcome.events.length ||
+      (outcome.events.some(({ event }) => event.type !== "ask.used") ||
         (tracks(name, { registry }) && !unchanged(outcome.result.data)) ||
         (name.startsWith("release.") && name !== "release.upload" && !registry.ops.get(name)?.op.read) ||
         (isEventOpName(name) && !eventOps[name].read))
@@ -4440,7 +4440,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private nextAlarm(sql: SqlStorage, now: number, due: number | null): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
-    // retry time, so it cannot spin the alarm. Every op sets the alarm, so a bad row here must not fail it.
+    // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
     let offline: number | null = null;
     try {
       offline = nextOfflineDue(sql);
@@ -4578,6 +4578,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => store.pruneHistory(this.ctx.storage.sql, now));
       } catch (error) {
         console.error("v3 History retention failed", error);
+        try {
+          store.deferRetention(this.ctx.storage.sql, now);
+        } catch (backoffError) {
+          console.error("v3 History retention retry could not be scheduled", backoffError);
+        }
       }
       try {
         const sql = this.ctx.storage.sql;

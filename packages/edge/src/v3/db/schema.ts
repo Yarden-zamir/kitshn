@@ -872,7 +872,7 @@ export const V3_SCHEMA_VERSION = MIGRATIONS.length;
 export const V3_VERSION_KEY = "v3_schema_version";
 
 // Separate from the minimum reader version. Advance this stamp with each compatible addition.
-const ADDITIONS = "sql-budget-1";
+const ADDITIONS = "sql-budget-2";
 export const RUNNING_SERVICE =
   "state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))";
 export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
@@ -882,6 +882,7 @@ function installBudgetIndexes(sql: SqlStorage) {
   for (const index of [
     `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
     "jobs_card_created ON jobs(card_id,created_at DESC)",
+    "jobs_backup ON jobs(card_id,created_at DESC,id) WHERE kind='backup' AND state='succeeded' AND card_id IS NOT NULL",
     `jobs_active ON jobs(created_at DESC,id DESC) WHERE state IN (${sqlList(ACTIVE_JOB_STATES)})`,
     `jobs_placement ON jobs(card_id,COALESCE(ended_at,created_at)) WHERE ${PLACEMENT_JOBS}`,
     "changes_answers ON changes(summary) WHERE summary GLOB 'ask.answer *'",

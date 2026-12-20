@@ -30,7 +30,9 @@ The daily model includes 3,000 wakes, 7,200 lease renewals, 200 full policies, 5
 
 ### Retention and upgrades
 
-The [alarm](../../packages/edge/src/v3/kernel/do.ts) checks History daily. It removes up to 250 finished Jobs older than 30 days and up to 250 changes older than 90 days or outside the newest 5,000 (K-1503). A full batch schedules another check six hours later. The deletes and next due time commit together, limiting cleanup to 1,000 rows per table per day across restarts. A backlog can temporarily exceed the retention limits. The [pruning tests](../../packages/edge/test/v3-db.test.ts) cover interruption, cascading Job causes and the evidence that keeps old deployments pinned to the correct machine. Cleanup preserves Jobs with pending Passes, active Jobs, the latest successful deployment or rollback, the latest service publish and the latest successful teardown per machine.
+The [alarm](../../packages/edge/src/v3/kernel/do.ts) checks History daily. It removes up to 250 Jobs that finished more than 30 days ago and up to 250 changes older than 90 days or outside the newest 5,000 (K-1503). A Job without an end time ages from creation. A full batch schedules another check six hours later. The deletes and next due time commit together, limiting cleanup to 1,000 rows per table per day across restarts. A failed batch rolls back and waits six hours before retrying. A backlog can temporarily exceed the retention limits.
+
+The [pruning tests](../../packages/edge/test/v3-db.test.ts) cover interruption, cascading Job causes and the evidence that keeps old deployments pinned to the correct machine. Cleanup preserves Jobs with pending Passes, active Jobs, the latest successful backup and deployment or rollback per Card, the latest service publish and the latest successful teardown per machine.
 
 The [migration](../../packages/edge/src/v3/db/schema.ts) records compatible additions separately from the minimum reader version. Budget for a one-time index build. Reader version 19 remains valid until the first per-workload LAN opt-in requires version 20. Advance the additions marker when adding compatible schema changes.
 
@@ -38,7 +40,9 @@ The [migration](../../packages/edge/src/v3/db/schema.ts) records compatible addi
 
 - **budget/policy-lease** An acknowledged snapshot can renew only while the graph, policy inputs, Worker configuration and socket revision still match. This prevents an unchanged heartbeat from extending revoked access after hibernation. See the [Worker regression test](../../packages/edge/test/v3-read-budget.test.ts) and [daemon expiry tests](../../packages/daemon/src/v3/policy.test.ts).
 
-The daemon advertises support on `policy-applied` and includes its applied revision in `policy-refresh`. The Worker checks two metadata rows and replies with `policy-lease` for an unchanged policy. The daemon moves the deadline without replacing tables or acknowledging again. Loss of contact still closes protected access within 120 seconds. A missing or stale revision, an older daemon, a pending capability or revocation, a gateway binding, a Wire or client deadline within the proposed lease, or time-limited Access evidence requires a full policy. A login requesting an Access check always uses the full path. Provider observations continue independently.
+The daemon advertises support on `policy-applied` and includes its applied revision in `policy-refresh`. The Worker checks two metadata rows and replies with `policy-lease` for an unchanged policy. The daemon moves the deadline and renews nftables port rules without replacing tables or acknowledging again. It accepts up to five seconds of clock skew and caps local authority at 120 seconds. A missing or stale revision, an older daemon, a pending capability or revocation, a gateway binding, or a Wire or client deadline within the proposed lease requires a full policy.
+
+A lease that relies on passkey or path evidence also needs a fresh provider observation covering the whole extension. A stored digest lets the Worker recognize unchanged rules after hibernation. Only a live observation can authorize access. A changed result triggers a full push. A login requesting an Access check always takes the full path.
 
 ### Measure a busy installation
 

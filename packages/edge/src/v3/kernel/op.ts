@@ -948,6 +948,9 @@ async function run(
   const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
   const events: Broadcast[] =
     changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
+  // Approval consumption changes the Inbox even when the requested configuration already holds.
+  if (changeId === NO_CHANGE && used)
+    events.push({ event: { type: "ask.used", askId: used.id as AskId }, to: askAudience(graph, used, now) });
   return { result: { ok: true, data }, events } satisfies OpOutcome;
 }
 

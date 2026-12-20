@@ -21,7 +21,7 @@ import {
   type CardId,
 } from "@kitshn/core/client";
 import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
-import { hasDailyBackupCards } from "../src/v3/kernel/backup.ts";
+import { hasDailyBackupCards, restorePoints } from "../src/v3/kernel/backup.ts";
 import { placements } from "../src/v3/kernel/workload-placement.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
@@ -728,6 +728,7 @@ describe("migrateV3", () => {
           .toSorted(),
       ).toEqual([
         "jobs_active",
+        "jobs_backup",
         "jobs_card_created",
         "jobs_created_at",
         "jobs_failed",
@@ -955,6 +956,7 @@ describe("migrateV3", () => {
           .toSorted(),
       ).toEqual([
         "jobs_active",
+        "jobs_backup",
         "jobs_card_created",
         "jobs_created_at",
         "jobs_failed",
@@ -1652,6 +1654,45 @@ describe("asks", () => {
 });
 
 describe("pruning", () => {
+  it("retains the last good backup per card and ages long Sessions from completion", () =>
+    withDb((sql) => {
+      const at = NOW - 50 * DAY;
+      for (const cardId of ["first", "second"]) {
+        putCard(sql, fixture(cardId));
+        for (const [i, state] of (["succeeded", "succeeded", "failed"] as const).entries()) {
+          const id = cardId + i;
+          putJob(sql, {
+            id,
+            cardId,
+            placeId: null,
+            kind: "backup",
+            caller: "ana",
+            state,
+            createdAt: at + i,
+            summary: null,
+            progress: { runId: id, kept: [id] },
+          });
+        }
+      }
+      putJob(sql, {
+        id: "long",
+        cardId: null,
+        placeId: null,
+        kind: "session",
+        caller: "ana",
+        state: "succeeded",
+        createdAt: at,
+        endedAt: NOW,
+        summary: null,
+        progress: null,
+      });
+      expect(pruneJobs(sql, NOW)).toBe(4);
+      for (const id of ["first", "second"])
+        expect(restorePoints(sql, id as CardId).map((p) => p.runId)).toEqual([id + "1"]);
+      expect(pruneJobs(sql, NOW + 30 * DAY)).toBe(0);
+      expect(pruneJobs(sql, NOW + 30 * DAY + 1)).toBe(1);
+      expect(getJob(sql, "long")).toBeNull();
+    }));
   it("bounds deletes and writes across interrupted alarms, restarts and a drained backlog", () =>
     withDb((sql, storage) => {
       const due = store.nextRetention(sql, NOW);

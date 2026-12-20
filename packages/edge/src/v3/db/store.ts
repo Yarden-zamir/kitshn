@@ -717,12 +717,18 @@ const BATCH = 250;
 const RETENTION = "history_retention_due";
 export const nextRetention = (sql: SqlStorage, now: number) => Number(getMeta(sql, RETENTION) ?? now + DAY);
 
+/** A failed transaction rolls back its deadline too. Back off outside that transaction. */
+export function deferRetention(sql: SqlStorage, now: number) {
+  putMeta(sql, RETENTION, String(now + DAY / 4));
+}
+
 /** Run inside the alarm transaction. At most four batches per rolling day, including across restarts. */
 export function pruneHistory(sql: SqlStorage, now: number) {
   if (Number(getMeta(sql, RETENTION)) > now) return;
   const jobs = pruneJobs(sql, now);
   const changes = pruneChanges(sql, now);
-  putMeta(sql, RETENTION, String(now + (jobs === BATCH || changes === BATCH ? DAY / 4 : DAY)));
+  if (jobs === BATCH || changes === BATCH) deferRetention(sql, now);
+  else putMeta(sql, RETENTION, String(now + DAY));
   return { jobs, changes };
 }
 
@@ -868,12 +874,19 @@ export const jobsOfCard = (
 
 /** Keep the last deployment and the last service publish separately (a driver can change).
  * Keep the last teardown per place too. A newer teardown on another machine must never
- * resurrect a removed release. Job causes cascade, and live Passes keep their parent. */
+ * resurrect a removed release. Job causes cascade, and live Passes keep their parent.
+ * Use the creation index to skip recent Jobs, then age completed Sessions from their end.
+ * Match restorePoints' ordering to retain the newest successful backup per Card. */
 export const pruneJobs = (sql: SqlStorage, now: number): number =>
   sql
     .exec(
       `DELETE FROM jobs WHERE rowid IN (
-         SELECT rowid FROM jobs WHERE created_at < ? AND state NOT IN (${sqlList(ACTIVE_JOB_STATES)})
+         SELECT rowid FROM jobs WHERE created_at < ?1 AND COALESCE(ended_at,created_at) < ?1
+         AND state NOT IN (${sqlList(ACTIVE_JOB_STATES)})
+         AND (kind!='backup' OR state!='succeeded' OR card_id IS NULL OR rowid != (
+           SELECT b.rowid FROM jobs b WHERE b.kind='backup' AND b.state='succeeded'
+             AND b.card_id=jobs.card_id ORDER BY b.created_at DESC,b.id LIMIT 1
+         ))
          AND NOT EXISTS (SELECT 1 FROM passes WHERE job_id=jobs.id)
          AND rowid NOT IN (
            SELECT evidence FROM (

@@ -3747,6 +3747,37 @@ describe("live WebSocket", () => {
     return { socket, events };
   }
 
+  it("refreshes only the Ask audience when one-use approval confirms an unchanged capability", async () => {
+    const object = await seed();
+    const input = { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } };
+    expect((await op(object, "ana", "card.set_capability", input)).body.ok).toBe(true);
+    const askId = (await op(object, "agent", "card.set_capability", input)).body.askId;
+    expect(askId).toBeTruthy();
+    expect(
+      (
+        await op(object, "ana", "ask.answer", {
+          askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).body.ok,
+    ).toBe(true);
+    const ana = await listen(object, "ana");
+    const bob = await listen(object, "bob");
+    try {
+      expect((await op(object, "agent", "card.set_capability", input)).body.data).toEqual({ changeId: "0" });
+      await until(() => ana.events.length > 0);
+      expect(ana.events).toEqual([{ type: "ask.used", askId }]);
+      expect(bob.events).toEqual([]);
+      expect(await inDb(object, (sql) => decodeSpec(getAsk(sql, askId!)!.spec).usedAt)).toBeGreaterThan(0);
+    } finally {
+      ana.socket.close();
+      bob.socket.close();
+    }
+  });
+
   it("pushes graph changes to every tab and Ask events only to the caller and approvers", async () => {
     const object = await seed();
     const ana = await listen(object, "ana");

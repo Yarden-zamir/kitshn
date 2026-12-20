@@ -17,6 +17,7 @@ export type LiveEvent =
   /** A `ui_layout` scope changed. It never changes access. */
   | { readonly type: "layout.changed"; readonly scope: string }
   | { readonly type: "ask.created"; readonly askId: AskId }
+  | { readonly type: "ask.used"; readonly askId: AskId }
   | { readonly type: "ask.answered"; readonly askId: AskId; readonly state: "approved" | "denied" }
   | {
       readonly type: "job.updated";

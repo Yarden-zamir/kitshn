@@ -516,6 +516,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     });
 
   const handle = useEffectEvent((event: LiveEvent) => {
+    if (event.type === "ask.used") waiting.current.delete(event.askId);
     if (event.type === "ask.answered") {
       const pending = waiting.current.get(event.askId);
       waiting.current.delete(event.askId);

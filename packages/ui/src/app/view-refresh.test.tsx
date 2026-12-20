@@ -122,6 +122,10 @@ it("keeps Inbox and access changes immediate while Health batches job events", a
   expect(history).toHaveBeenCalledTimes(2);
   await push({ type: "ask.created", askId: "ask-deploy" });
   expect(inbox).toHaveBeenCalledTimes(2);
+  load.mockClear();
+  await push({ type: "ask.used", askId: "ask-deploy" });
+  expect(inbox).toHaveBeenCalledTimes(3);
+  expect(load).not.toHaveBeenCalled();
   load.mockResolvedValue({ ...snapshot, admin: false });
   await push({ type: "graph.changed", changeId: null });
   expect(screen.getByText("Only owners can see all machines and system diagnostics.")).toBeTruthy();

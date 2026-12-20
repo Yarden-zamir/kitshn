@@ -13,7 +13,10 @@ import { trackSql } from "../src/v3/db/cost.ts";
 import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
+import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
+import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import { projectionImpact } from "../src/v3/kernel/projections.ts";
 import { CALLER_HEADER } from "../src/v3/kernel/router.ts";
 import { TestKitshnV3, type TestEnv } from "./v3-kernel-worker.ts";
@@ -169,6 +172,168 @@ function socketFixture() {
   } as unknown as WebSocket;
   return { socket, sent, revision: () => attachment.revision };
 }
+
+it.each([-4000, 4000])(
+  "renews unchanged Access evidence across hibernation with a daemon clock offset of %i ms",
+  async (skew) => {
+    await runInDurableObject(namespace.getByName(crypto.randomUUID()), async (_, state) => {
+      const sql = state.storage.sql;
+      let now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const domain = "local.example.com";
+      store.putMember(sql, {
+        id: "owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: owner.externalId,
+        body: {},
+      });
+      store.putCard(sql, card("m0", { capabilities: { place: { kind: "machine" } } }));
+      store.putCard(
+        sql,
+        card("local", { placeId: "m0", capabilities: { workload: { driver: "local-port" } } }),
+      );
+      store.putWire(
+        sql,
+        wire("passkey", { targetKind: "card", targetId: "local", needsPasskey: true, level: "use" }),
+      );
+      store.putCfObject(sql, {
+        kind: "access_app",
+        key: "local:" + domain,
+        desired: { domain, policyKeys: ["local:people-passkey"] },
+        applied: { id: "host", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } },
+        error: null,
+        retryAt: null,
+      });
+      const updated_at = new Date(now - 5000).toISOString();
+      const host = {
+        type: "self_hosted",
+        id: "host",
+        name: "kitshn " + domain,
+        domain,
+        aud: "aud",
+        updated_at,
+        policies: [
+          {
+            id: "policy",
+            name: "kitshn local people-passkey",
+            updated_at,
+            decision: "allow",
+            mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+          },
+        ],
+      };
+      const guest = {
+        type: "self_hosted",
+        id: "guest",
+        name: "guest",
+        domain: domain + "/guest",
+        aud: "guest-aud",
+        policies: [{ decision: "allow" }],
+      };
+      let apps: unknown[] = [host, guest];
+      const { socket, sent, revision } = socketFixture();
+      const tasks: Promise<unknown>[] = [];
+      const meter = trackSql(sql);
+      const ctx = {
+        storage: { sql: meter.sql },
+        getWebSockets: () => [socket],
+        waitUntil: (work: Promise<unknown>) => tasks.push(work),
+      } as unknown as DurableObjectState;
+      const wake = () =>
+        new ConnectBridge(
+          ctx,
+          {
+            hosts: ["kit.example.com"],
+            release: "test",
+            teamDomain: "example.com",
+            listAccessApps: async () => apps,
+          },
+          () => {},
+        );
+      let worker = wake();
+      const send = async (data: object) => {
+        sent.length = 0;
+        await worker.message(socket, JSON.stringify(data), () => loadGraph(meter.sql));
+        while (tasks.length) await Promise.all(tasks.splice(0));
+        return sent.map((item) => decodeWorkerMessage(item));
+      };
+      const refresh = () => send({ type: "policy-refresh", revision: revision() });
+      const grants = {
+        validUntil: 0,
+        authority: () => false,
+        policyTime: () => now,
+        replace: vi.fn(() => []),
+      };
+      const targets = {
+        grants,
+        reach: { authority: () => false, replace: vi.fn() },
+        access: { replace: vi.fn() },
+        close: vi.fn(),
+        sync: async () => {},
+        log: vi.fn(),
+      };
+      const start = now;
+      const policy = new MachinePolicy(
+        targets,
+        () => now + skew,
+        // Include a brief suspension. A lagging wall clock would otherwise be
+        // masked by the monotonic clock anchored to the first Worker snapshot.
+        () => Math.max(0, now - start - 4000),
+      );
+      try {
+        const [first] = await refresh();
+        if (first?.type !== "grants" || !first.policy || !first.places)
+          throw new Error("Missing initial policy");
+        expect(first.policy.cards[0]?.audiences[0]?.passkeyBefore).toBeDefined();
+        expect(first.policy.cards[0]?.paths).toHaveLength(1);
+        expect(
+          await policy.apply(first.policy, {
+            tables: first.tables,
+            places: first.places,
+            peers: first.policy.peers,
+            revoked: first.policy.revoked,
+          }),
+        ).toBe(true);
+        await send({ type: "policy-applied", revision: policy.appliedRevision(), supportsLeaseExtend: true });
+        const epoch = store.getMeta(sql, "policy_epoch");
+        const writes = meter.cost().rowsWritten;
+        for (const cold of [false, true, false]) {
+          const reads = meter.cost().rowsRead;
+          if (cold) worker = wake();
+          apps = [guest, host];
+          now += POLICY_REFRESH_MS;
+          const messages = await refresh();
+          expect(messages).toEqual([
+            { type: "policy-lease", revision: first.policy.revision, expiresAt: now + LEASE_MS },
+          ]);
+          const lease = messages[0]!;
+          if (lease.type !== "policy-lease") throw new Error("Missing renewal");
+          expect(policy.extend(lease.revision, lease.expiresAt)).toBe(true);
+          expect(grants.validUntil).toBe(Math.min(now, now + skew) + LEASE_MS);
+          expect(meter.cost().rowsRead - reads).toBeLessThanOrEqual(cold ? 6 : 4);
+          expect(store.getMeta(sql, "policy_epoch")).toBe(epoch);
+          expect(meter.cost().rowsWritten).toBe(writes);
+        }
+        expect(grants.replace).toHaveBeenCalledTimes(1);
+        // Losing either proof must publish the weaker policy immediately.
+        apps = skew < 0 ? [host] : [{ ...host, policies: [] }, guest];
+        now += POLICY_REFRESH_MS;
+        const [weaker] = await refresh();
+        if (weaker?.type !== "grants" || !weaker.policy) throw new Error("Expected a full revocation");
+        const card = weaker.policy.cards[0]!;
+        if (skew < 0) expect(card.paths).toBeUndefined();
+        else expect(card.audiences[0]?.passkeyBefore).toBeUndefined();
+        expect(store.getMeta(sql, "policy_epoch")).not.toBe(epoch);
+        now += LEASE_MS;
+        expect(policy.fresh()).toBe(false);
+      } finally {
+        policy.clear();
+        clock.mockRestore();
+      }
+    });
+  },
+);
 
 async function measure(state: DurableObjectState, n: number) {
   const original = state.storage;
@@ -368,6 +533,32 @@ async function measure(state: DurableObjectState, n: number) {
       Reflect.deleteProperty(state, key);
   }
 }
+
+it("rolls back failed retention and backs off across unrelated alarms", () =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), async (app, state) => {
+    app.offlineZones = true;
+    const sql = state.storage.sql;
+    sql.exec(
+      "INSERT INTO jobs(id,kind,caller,state,created_at) VALUES('finished','session','owner','succeeded',0)",
+    );
+    store.addChange(sql, { at: 0, member: "owner", summary: "audit", patch: [], undoes: null });
+    store.putMeta(sql, "history_retention_due", "0");
+    sql.exec(
+      "CREATE TRIGGER fail_retention BEFORE DELETE ON changes BEGIN SELECT RAISE(ABORT,'retry later'); END",
+    );
+    const now = Date.now();
+    await app.alarm();
+    sql.exec("DROP TRIGGER fail_retention");
+    const due = store.nextRetention(sql, now);
+    expect(due).toBeGreaterThanOrEqual(now + DAY / 4);
+    await app.alarm();
+    expect(store.getJob(sql, "finished")).not.toBeNull();
+    expect(store.nextRetention(sql, now)).toBe(due);
+    expect(state.storage.transactionSync(() => store.pruneHistory(sql, due))).toEqual({
+      jobs: 1,
+      changes: 1,
+    });
+  }));
 
 it("runs due retention in the alarm, preserves a live Pass and skips a second sweep", () =>
   runInDurableObject(namespace.getByName(crypto.randomUUID()), async (app, state) => {
