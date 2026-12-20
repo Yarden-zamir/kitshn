@@ -1,3 +1,5 @@
+import { digest } from "../identity/session.ts";
+import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
@@ -576,8 +578,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           (parentId !== undefined && !supportsOperation(name))
         )
           throw new Error("Invalid identity dispatch");
-        if (name === "ask.read" && !requiresPolicyReader(s.sql))
-          return this.op(caller, name, input, null, requestId);
+
         if (name === READ_MAP || name === "state.access") {
           const now = s.now();
           const map = policyMap(identitySnapshot(s.sql), caller.memberId, now);
@@ -604,8 +605,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               : policyAccess(s.sql, caller, now, input, map);
           return { result: { ok: true, data }, events: [] };
         }
-        if (name !== "command.status" && !supportsOperation(name))
-          throw new Error("Unsupported identity operation");
+        if (name !== "command.status" && !supportsOperation(name)) {
+          // The ordinary kernel still owns unrelated operations on a representable graph.
+          // Never translate a reviewed Wire edit into an unreviewed legacy write.
+          if (
+            requiresPolicyReader(s.sql) ||
+            name === "wire.set" ||
+            name === "wire.delete" ||
+            name === "identity.trust"
+          )
+            throw new Error("Unsupported identity operation");
+          return this.op(caller, name, input, null, requestId);
+        }
         return this.runOperation(caller, name, input, body, requestId, identity);
       },
     });
@@ -3671,6 +3682,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
         await this.scheduleAlarm(null);
       }
+    }
+    // A login handle is optional on legacy operations. A signed-out Access
+    // assertion stays signed out even when the client omits the handle.
+    if (forwarded.value.verifier === "person" && store.identityEnabled(sql)) {
+      const jwt = request.headers.get(ACCESS_JWT_HEADER);
+      if (jwt && sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length)
+        return error(401, "refused", "Sign in again.");
     }
     const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)

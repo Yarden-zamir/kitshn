@@ -194,6 +194,7 @@ async function fixture(state: DurableObjectState) {
   }
   return {
     bindings,
+    storage: state.storage,
     pushes,
     sql,
     map,
@@ -1107,5 +1108,48 @@ scenario(
     expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
     expect((await sam.op("room.rename", input, askId)).ok).toBe(true);
     expect(room()).toBe("Orchard");
+  },
+);
+
+scenario(
+  "a personal CLI can run ordinary operations until sign-out, never after a policy becomes unrepresentable",
+  async ({ admin, grant, login }) => {
+    const input = { name: "Kitchen", parentRoomId: "garden" };
+    expect(await (await admin.op("room.create", input)).json()).toMatchObject({ ok: true });
+    const jo = await login("jo", true);
+    expect((await jo.post("logout")).status).toBe(200);
+    expect((await jo.legacy("/op/room.create", input)).status).toBe(401);
+    await grant([approval, verification]);
+    expect((await admin.op("room.create", { ...input, name: "Yard" }, undefined, "next")).status).toBe(403);
+  },
+);
+
+scenario(
+  "an overflow wake hands back to maintenance even after the prompt queue empties",
+  async ({ login, grant, sql, storage, map, pushes }) => {
+    const sam = await login("sam");
+    await grant([approval]);
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    putMeta(sql, VAPID_META_KEY, await generateVapidJwk());
+    writeDevices(sql, "owner", [
+      {
+        id: "tablet",
+        endpoint: "https://push.example.com/tablet",
+        keys: { p256dh: "a", auth: "b" },
+        label: null,
+        createdAt: 1,
+      },
+    ]);
+    sql.exec(
+      "INSERT INTO request_prompts SELECT parent,id,'owner',nonce,?,0 FROM request_rows WHERE parent=?",
+      JSON.stringify(["tablet"]),
+      askId,
+    );
+    await map.alarm();
+    expect(pushes).toHaveLength(1);
+    expect(await storage.get("identity:resume-maintenance")).toBe(true);
+    await map.alarm();
+    expect(await storage.get("identity:resume-maintenance")).toBeUndefined();
+    expect(pushes).toHaveLength(1);
   },
 );
