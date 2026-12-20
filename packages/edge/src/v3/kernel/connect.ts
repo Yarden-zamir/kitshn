@@ -1748,13 +1748,16 @@ export class ConnectBridge {
         c.paths?.length ||
         c.audiences.some((a) => a.passkeyBefore !== undefined || this.machineAccess?.needsObservation(a.aud)),
     );
-    const accessEvidence = requiresObservation ? this.machineAccess?.evidence : null;
+    const access = this.machineAccess;
+    const accessEvidence = requiresObservation ? access?.evidence : null;
+    const awaitingEvidence = access?.pending && !access.current(now);
     if (
       graph !== loadGraph(sql) ||
       dispatch.length ||
       current.revoked === null ||
       current.revoked.length ||
       bindings.length ||
+      awaitingEvidence ||
       (requiresObservation && !accessEvidence) ||
       (!requiresObservation && expiresAt < now + LEASE_MS)
     )
@@ -1774,10 +1777,9 @@ export class ConnectBridge {
         ? extended
         : { ...base, policyEpoch: undefined, policyConfig: undefined },
     );
-    // A cold initial push can precede the provider response. If its digest was
+    // A cold or expired push can precede the provider response. If its digest was
     // unchanged there is no global broadcast, but this socket still needs its proof.
-    const access = this.machineAccess;
-    if (access?.pending && access.evidence === undefined)
+    if (access?.pending && awaitingEvidence)
       this.ctx.waitUntil(
         access.pending.then((changed) => {
           if (!changed && access.evidence && attachmentOf(socket)?.revision === revision)

@@ -377,7 +377,13 @@ export class MachineAccess {
   }
 
   get observing() {
-    return Number.isFinite(this.checkedAt);
+    return this.pending !== undefined || Number.isFinite(this.checkedAt);
+  }
+
+  /** Passkey timestamps use whole seconds. A snapshot built inside the final
+   * fifteen seconds omits evidence and needs a follow-up after the provider read. */
+  current(now: number) {
+    return this.observed !== undefined && Math.floor(this.observedAt / 1000) * 1000 + LEASE_MS > now + 15000;
   }
 
   /** Never populated from durable storage. Only a fresh listing can confirm a lease. */
@@ -414,7 +420,7 @@ export class MachineAccess {
     this.refresh(now);
     const proof = this.proofs.get(JSON.stringify([host.id, host.aud, host.domain]));
     const before = Math.floor(this.observedAt / 1000);
-    if (!proof || before * 1000 + LEASE_MS <= now + 15000) return null;
+    if (!proof || !this.current(now)) return null;
     const applied = appliedPolicies(host.policies);
     const keys = desiredKeys(host.keys);
     if (

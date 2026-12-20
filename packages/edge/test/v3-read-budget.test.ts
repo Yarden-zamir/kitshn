@@ -327,6 +327,21 @@ it.each([-4000, 4000])(
         expect(store.getMeta(sql, "policy_epoch")).not.toBe(epoch);
         now += LEASE_MS;
         expect(policy.fresh()).toBe(false);
+        // A reconnect outlives the previous positive observation. The immediate
+        // snapshot is conservative, then this socket receives fresh evidence even
+        // though the durable digest is unchanged.
+        const currentEpoch = store.getMeta(sql, "policy_epoch");
+        sent.length = 0;
+        await worker.pushGrants(loadGraph(meter.sql), now);
+        while (tasks.length) await Promise.all(tasks.splice(0));
+        const grantsAfterIdle = sent
+          .map((item) => decodeWorkerMessage(item))
+          .filter((item) => item.type === "grants");
+        expect(grantsAfterIdle).toHaveLength(2);
+        const confirmed = grantsAfterIdle[1]?.policy?.cards[0];
+        if (skew < 0) expect(confirmed?.audiences[0]?.passkeyBefore).toBeDefined();
+        else expect(confirmed?.paths).toHaveLength(1);
+        expect(store.getMeta(sql, "policy_epoch")).toBe(currentEpoch);
       } finally {
         policy.clear();
         clock.mockRestore();
