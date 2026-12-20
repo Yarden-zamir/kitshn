@@ -75,7 +75,21 @@ export type ContentAnswer =
   /** The cards of the address are broken (two claim it, or a body does not decode); the reason goes to the log. */
   | { readonly kind: "broken"; readonly reason: string };
 
-const NONE: ContentAnswer = { kind: "none" };
+const NONE = { kind: "none" } as const;
+
+type HostSource =
+  | { readonly key: string; readonly fileName: string }
+  | {
+      readonly prefix: string;
+      readonly revision?: string;
+      readonly fallbackKey?: string;
+      readonly headersFile?: string;
+      readonly redirectsFile?: string;
+    };
+
+type HostAnswer =
+  | Exclude<ContentAnswer, { kind: "objects" }>
+  | { readonly kind: "objects"; readonly source: HostSource; readonly public: boolean };
 
 /**
  * K-110: the `meta` key of the last "Sign out everywhere", in milliseconds. The v2 Worker wrote the same key, so a v2
@@ -180,12 +194,7 @@ function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly
   return match;
 }
 
-function hostContent(
-  sql: SqlStorage,
-  hostname: string,
-  pathname: string,
-  viewer: ContentViewer,
-): ContentAnswer {
+function hostContent(sql: SqlStorage, hostname: string, viewer: ContentViewer): HostAnswer {
   const card = cardOfHost(sql, hostname);
   if (card === null) return NONE;
   if ("broken" in card) return { kind: "broken", reason: card.broken };
@@ -212,20 +221,39 @@ function hostContent(
   const revision = head?.revision ?? null;
   if (revision === "") return NONE;
   const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
-  const objects = { contentType: null, public: access === "public" } as const;
-  // A site in single-file mode serves its one object at every path.
-  if (data.file === undefined)
-    return {
-      kind: "objects",
-      keys: siteKeys(prefix, pathname),
-      ...(revision ? { revision } : {}),
-      ...(head?.fallback && validFallback(head.fallback) ? { fallbackKey: prefix + head.fallback } : {}),
-      fileName: null,
-      ...(head?.headers ? { headersFile: head.headers } : {}),
-      ...(head?.redirects ? { redirectsFile: head.redirects } : {}),
-      ...objects,
-    };
-  return { kind: "objects", keys: [singleFileKey(sql, card.id, data.file)], fileName: data.file, ...objects };
+  const source =
+    data.file === undefined
+      ? {
+          prefix,
+          ...(revision ? { revision } : {}),
+          ...(head?.fallback && validFallback(head.fallback) ? { fallbackKey: prefix + head.fallback } : {}),
+          ...(head?.headers ? { headersFile: head.headers } : {}),
+          ...(head?.redirects ? { redirectsFile: head.redirects } : {}),
+        }
+      : { key: singleFileKey(sql, card.id, data.file), fileName: data.file };
+  return { kind: "objects", source, public: access === "public" };
+}
+
+/** Resolve authority once for the host. Only an anonymous, public answer can supply a reusable R2 location. */
+export function resolvePublicHost(sql: SqlStorage, hostname: string, now: number) {
+  const host = hostContent(sql, hostname, { login: null, now });
+  if (host.kind !== "objects") return host;
+  if (!host.public) return { kind: "private" } as const;
+  return "prefix" in host.source
+    ? { kind: "public-site" as const, ...host.source }
+    : { kind: "public-file" as const, ...host.source };
+}
+
+/** Both the Worker and the kernel use the same path exclusions, directory indexes and single-file routing. */
+export function hostObjects(
+  source: HostSource,
+  pathname: string,
+  isPublic: boolean,
+): Extract<ContentAnswer, { kind: "objects" }> {
+  const common = { kind: "objects", contentType: null, public: isPublic } as const;
+  if ("key" in source) return { ...common, keys: [source.key], fileName: source.fileName };
+  const { prefix, ...rules } = source;
+  return { ...rules, ...common, keys: siteKeys(prefix, pathname), fileName: null };
 }
 
 type LibraryRow = {
@@ -275,9 +303,9 @@ export function resolveContent(
   request: ContentRequest,
   viewer: ContentViewer,
 ): ContentAnswer {
-  return request.kind === "host"
-    ? hostContent(sql, request.hostname, request.pathname, viewer)
-    : libraryContent(sql, request.kind, request.segment, viewer);
+  if (request.kind !== "host") return libraryContent(sql, request.kind, request.segment, viewer);
+  const host = hostContent(sql, request.hostname, viewer);
+  return host.kind === "objects" ? hostObjects(host.source, request.pathname, host.public) : host;
 }
 
 /**
@@ -313,6 +341,7 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
     )
     .toArray()
     .filter((row) => appHost(row.kind, row.key) === host);
+  if (!rows.length) return { login: [], passkey: [] };
   const card = cardOfHost(sql, hostname);
   const site =
     card !== null &&
@@ -379,7 +408,8 @@ export function resolveActiveSite(
   const publicLevel = siteLevel(graph, cardId, null, false, lockdown, viewer.now);
   // Mirror `readable`: a Pause closes private sites (and Lockdown drops public Bypass too).
   const readClosed = pauseMode !== "off" && publicLevel === null;
-  const { login } = viewer;
+  // Sign-out can race the Worker's shared auth lookup and token verification. Recheck at use as in readable().
+  const login = viewer.login && viewer.login.issuedAt * 1000 < signedOutAt(sql) ? null : viewer.login;
   const leafId =
     login !== null
       ? findLeaf(graph, "person", login.email.toLowerCase())

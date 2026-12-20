@@ -28,7 +28,7 @@ import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
-import { siteLevel, type ContentAnswer } from "./kernel/content.ts";
+import { hostObjects, siteLevel, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
 import {
   createV3Verifier,
@@ -46,7 +46,6 @@ import {
   verifyServiceLogin,
   type CfAccessConfig,
   type ContentAudiences,
-  type ContentLogin,
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
@@ -58,6 +57,7 @@ import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
   ACTIVE_PREFIX,
+  SDK_PATH,
   releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
@@ -617,78 +617,135 @@ const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 /** One Access key set per team in this isolate, so its key cache lives as long as the isolate. */
 const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
-/**
- * The Access apps whose tokens prove a visitor of a content host (H1): only the apps of that very host, never the admin
- * app or another host's app, so a token that one app minted does not replay on another host. A v2 page or file: the
- * login apps of its host (K-1004). A card host: the apps in `cf_objects` whose domain is on the host; only the passkey
- * login app of that host's Active Site proves a passkey (`accessAudiences`, K-415).
- */
-async function contentAudiences(
+const HOST_TTL_MS = 5_000;
+const HOST_LIMIT = 256;
+
+/** Share plain RPC results, never a request's stub, credentials or response stream. Count the RPC time
+ * against the lifetime and bound pending lookups too. A late result cannot displace a newer lookup. */
+function hostLookup<T>(now: () => number, keep: (value: T) => boolean) {
+  const hosts = new Map<string, { expires: number; result: Promise<T> }>();
+  return (hostname: string, load: () => Promise<T>): Promise<T> => {
+    const time = now();
+    const hit = hosts.get(hostname);
+    if (hit && time < hit.expires) return hit.result;
+    hosts.delete(hostname);
+    if (hosts.size >= HOST_LIMIT) hosts.delete(hosts.keys().next().value!);
+    const result = Promise.resolve(load()).then(
+      (value) => {
+        if (!keep(value) && hosts.get(hostname)?.result === result) hosts.delete(hostname);
+        return value;
+      },
+      (error: unknown) => {
+        if (hosts.get(hostname)?.result === result) hosts.delete(hostname);
+        throw error;
+      },
+    );
+    hosts.set(hostname, { expires: time + HOST_TTL_MS, result });
+    return result;
+  };
+}
+
+export function createSiteCache(now = Date.now) {
+  return {
+    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(
+      now,
+      (host) => host.kind === "public-site" || host.kind === "public-file",
+    ),
+    active: hostLookup<ReturnType<ProductionKitshnV3["activeSite"]>>(
+      now,
+      (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
+    ),
+    // K-110: coalesce only while pending. Every later login checks the current sign-out cutoff.
+    auth: hostLookup<ReturnType<ProductionKitshnV3["contentAuth"]>>(now, () => false),
+  };
+}
+
+const isolateSites = createSiteCache();
+
+/** K-417: only apps on this host prove a visitor. The two v2 libraries have their own login bindings. */
+function contentAudiences(
   env: V3Env,
   library: "page" | "file" | null,
-  hostname: string,
-  stub: DurableObjectStub<ProductionKitshnV3>,
-): Promise<ContentAudiences> {
+  audiences: ContentAudiences | null,
+): ContentAudiences {
   if (library === "page")
-    return {
-      login: audTags(env.PAGES_LOGIN_AUD),
-      passkey: audTags(env.PAGES_PASSKEY_AUD),
-    };
+    return { login: audTags(env.PAGES_LOGIN_AUD), passkey: audTags(env.PAGES_PASSKEY_AUD) };
   if (library === "file")
-    return {
-      login: audTags(env.FILES_LOGIN_AUD),
-      passkey: audTags(env.FILES_PASSKEY_AUD),
-    };
-  return stub.contentAudiences(hostname);
+    return { login: audTags(env.FILES_LOGIN_AUD), passkey: audTags(env.FILES_PASSKEY_AUD) };
+  return audiences ?? { login: [], passkey: [] };
 }
 
-/** The person of a content read, from its Access tokens. Null without Access, without a token, or for a bad token. */
 async function contentViewer(
-  request: Request,
+  tokens: string[],
+  url: URL,
   env: V3Env,
   library: "page" | "file" | null,
   stub: DurableObjectStub<ProductionKitshnV3>,
-): Promise<ContentLogin | null> {
-  const tokens = contentTokens(request);
-  if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return null;
+  cache: ReturnType<typeof createSiteCache>,
+) {
+  if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return { viewer: null, service: null };
   let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
   if (keys === undefined)
     contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
-  return verifyContentLogin(tokens, {
-    teamDomain: env.ACCESS_TEAM_DOMAIN,
-    keys,
-    audiences: await contentAudiences(env, library, new URL(request.url).hostname, stub),
-    signedOutAt: await stub.signedOutAt(),
-  });
-}
-
-/**
- * The client id of an Access service token on a site host (a token leaf or a machine), for inbound webhooks only.
- * Known limit: on a site that `everyone` views, Access bypasses the host and adds no token, so a machine there uses an
- * inbound webhook with a secret store instead. Revisit if public sites get a service-auth path.
- */
-async function serviceViewer(
-  request: Request,
-  env: V3Env,
-  stub: DurableObjectStub<ProductionKitshnV3>,
-): Promise<string | null> {
-  const tokens = contentTokens(request);
-  if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return null;
-  let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
-  if (keys === undefined)
-    contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
-  const { login } = await contentAudiences(env, null, new URL(request.url).hostname, stub);
-  return verifyServiceLogin(tokens, { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences: login });
+  const auth = await cache.auth(url.hostname, () => stub.contentAuth(library === null ? url.hostname : null));
+  const audiences = contentAudiences(env, library, auth.audiences);
+  const config = { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
+  const viewer = await verifyContentLogin(tokens, config);
+  // Only inbound webhooks accept service tokens, using the same host audiences as the person check.
+  const service =
+    viewer === null && library === null && url.pathname.startsWith(`${ACTIVE_PREFIX}${INBOUND_ROUTE}`)
+      ? await verifyServiceLogin(tokens, { ...config, audiences: audiences.login })
+      : null;
+  return { viewer, service };
 }
 
 /** The `Content-Type` of an R2 object as kitshn serves it: the type of its upload. */
 const servedType = (object: R2Object) => object.httpMetadata?.contentType ?? "application/octet-stream";
+
+const CLIENT_CACHE_CONTROL = "x-kitshn-client-cache-control";
+const MAX_CACHE_BYTES = 10 * 1024 * 1024;
+
+async function cachedAsset(key: Request, head: boolean, tags: string[]) {
+  let hit: Response | undefined;
+  try {
+    hit = await caches.default.match(key);
+  } catch {
+    return null;
+  }
+  if (!hit) return null;
+  const headers = new Headers(hit.headers);
+  const control = headers.get(CLIENT_CACHE_CONTROL);
+  if (control === null || hit.status !== 200 || headers.has("set-cookie")) {
+    await hit.body?.cancel();
+    return null;
+  }
+  headers.delete(CLIENT_CACHE_CONTROL);
+  headers.delete("age");
+  headers.set("cache-control", control);
+  const unchanged = tags.includes("*") || tags.includes(headers.get("etag") ?? "");
+  if (unchanged || head) await hit.body?.cancel();
+  if (unchanged) headers.delete("content-length");
+  return new Response(unchanged || head ? null : hit.body, { status: unchanged ? 304 : 200, headers });
+}
+
+async function storeAsset(key: Request, response: Response) {
+  try {
+    const cache = caches.default;
+    const copy = response.clone();
+    copy.headers.set(CLIENT_CACHE_CONTROL, copy.headers.get("cache-control")!);
+    copy.headers.set("cache-control", "public, max-age=31536000, immutable");
+    await cache.put(key, copy);
+  } catch {
+    // Cache API availability and capacity must never block serving an R2 object.
+  }
+}
 
 async function fromBucket(
   request: Request,
   env: V3Env,
   answer: Extract<ContentAnswer, { kind: "objects" }>,
   v2: boolean,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
@@ -696,14 +753,29 @@ async function fromBucket(
       "config",
       text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503),
     );
-  const rules = staticRules(new URL(request.url).pathname, answer);
-  if (rules instanceof Response) return rules;
+  const url = new URL(request.url);
   const keys =
     answer.fallbackKey && siteNavigation(request) && !answer.keys.includes(answer.fallbackKey)
       ? [...answer.keys, answer.fallbackKey]
       : answer.keys;
   const condition = answer.revision && answer.public ? request.headers.get("if-none-match") : null;
   const tags = condition?.split(",").map((value) => value.trim().replace(/^W\//, "")) ?? [];
+  // The first key binds the card and release. Keep the raw path too: two spellings of one R2 key
+  // can have different _headers or _redirects. A navigation can select an extra fallback object.
+  let cacheKey: Request | undefined;
+  if (!v2 && answer.public && answer.revision && keys.length && !request.headers.has("range")) {
+    const variant = keys === answer.keys ? "asset" : "nav";
+    cacheKey = new Request(
+      `${url.origin}/_kitshn/cache/${variant}/${encodeURIComponent(answer.revision)}/${encodeURIComponent(keys[0]!)}/${encodeURIComponent(url.pathname)}`,
+    );
+    const hit = await cachedAsset(cacheKey, request.method === "HEAD", tags);
+    if (hit) return hit;
+  }
+  const rules = staticRules(url.pathname, answer);
+  if (rules instanceof Response) {
+    if (!answer.public || v2) rules.headers.set("cache-control", "private, no-store");
+    return rules;
+  }
   const single = tags.length === 1 && /^"[a-f0-9-]+"$/.test(tags[0]!) ? tags[0]!.slice(1, -1) : null;
   const revisionHeaders = (headers: Headers) => {
     if (answer.revision) releaseHeaders(headers, answer.revision);
@@ -744,7 +816,10 @@ async function fromBucket(
       headers.delete("content-length");
       return new Response(null, { status: 304, headers });
     }
-    return new Response(hasBody(object) ? object.body : null, { headers });
+    const response = new Response(hasBody(object) ? object.body : null, { headers });
+    if (cacheKey && request.method === "GET" && object.size <= MAX_CACHE_BYTES && !headers.has("set-cookie"))
+      ctx?.waitUntil(storeAsset(cacheKey, response));
+    return response;
   }
   const miss = text("Not found.", 404);
   revisionHeaders(miss.headers);
@@ -776,6 +851,7 @@ export async function serveHost(
   env: V3Env,
   stub: DurableObjectStub<ProductionKitshnV3>,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  cache = isolateSites,
 ): Promise<Response> {
   const url = new URL(request.url);
   const library = env.KITSHN_ZONE
@@ -786,14 +862,25 @@ export async function serveHost(
     url.protocol = "https:";
     return Response.redirect(url.toString(), 308);
   }
-  const viewer = await contentViewer(request, env, library, stub);
+  const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
+  const host =
+    library === null && !active ? await cache.host(url.hostname, () => stub.publicHost(url.hostname)) : null;
+  if (host?.kind === "public-site" || host?.kind === "public-file")
+    return fromBucket(request, env, hostObjects(host, url.pathname, true), false, ctx);
+
+  const tokens = contentTokens(request);
+  const { viewer, service } = await contentViewer(tokens, url, env, library, stub, cache);
   // Active Sites: only a site that turns on a runtime feature takes `/_kitshn/*`; any other host serves as before.
-  if (library === null && url.pathname.startsWith(ACTIVE_PREFIX)) {
-    const service =
-      viewer === null && url.pathname.startsWith(`${ACTIVE_PREFIX}${INBOUND_ROUTE}`)
-        ? await serviceViewer(request, env, stub)
-        : null;
-    const site = await stub.activeSite(url.hostname, viewer, service);
+  if (active) {
+    const anonymousRead =
+      (request.method === "GET" || request.method === "HEAD") &&
+      (url.pathname === ACTIVE_PREFIX + SDK_PATH || url.pathname.startsWith(ACTIVE_PREFIX + "data/")) &&
+      tokens.length === 0 &&
+      !request.headers.has("cookie") &&
+      !request.headers.has("authorization");
+    const site = anonymousRead
+      ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null))
+      : await stub.activeSite(url.hostname, viewer, service);
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
       return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
@@ -823,13 +910,16 @@ export async function serveHost(
       });
     }
   }
-  const answer = await stub.content(
-    library === null
-      ? { kind: "host", hostname: url.hostname, pathname: url.pathname }
-      : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
-    viewer,
-  );
-  if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
+  const answer =
+    host && (host.kind !== "private" || viewer === null)
+      ? host
+      : await stub.content(
+          library === null
+            ? { kind: "host", hostname: url.hostname, pathname: url.pathname }
+            : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
+          viewer,
+        );
+  if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null, ctx);
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
     if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
@@ -842,7 +932,9 @@ export async function serveHost(
         },
       });
     }
-    return text("This address is private. Sign in with an account that holds it.", 403);
+    const denied = text("This address is private. Sign in with an account that holds it.", 403);
+    denied.headers.set("cache-control", "private, no-store");
+    return denied;
   }
   if (answer.kind === "broken") {
     console.error(`v3 content of ${url.hostname} is broken: ${answer.reason}`);

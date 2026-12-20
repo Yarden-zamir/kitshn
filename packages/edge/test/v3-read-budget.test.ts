@@ -823,6 +823,17 @@ async function measure(state: DurableObjectState, n: number) {
     cold.mark("coldContent");
     expect(content().kind).toBe("objects");
     cold.mark("content");
+    expect(cold.app.publicHost("site0.example.com").kind).toBe("public-file");
+    cold.mark("publicFile");
+    expect(cold.app.publicHost("site1.example.com").kind).toBe("public-site");
+    cold.mark("publicSite");
+    cold.app.contentAudiences("site1.example.com");
+    cold.app.signedOutAt();
+    cold.mark("separateAuth");
+    cold.app.contentAuth("site1.example.com");
+    cold.mark("contentAuth");
+    cold.app.contentAuth(null);
+    cold.mark("libraryAuth");
     const request = async (path: string, input?: unknown, id?: string) => {
       const response = await cold.app.fetch(
         new Request("https://kit.example.com/" + path, {
@@ -1021,6 +1032,9 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     "coldLease",
     "coldContent",
     "content",
+    "publicFile",
+    "publicSite",
+    "contentAuth",
     "map",
     "history",
     "noop100",
@@ -1031,6 +1045,12 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(4);
     expect(costs[key]!.rowsWritten).toBe(0);
   }
+  expect(costs.publicFile).toEqual(costs.content);
+  expect(costs.publicSite!.rowsRead).toBeLessThanOrEqual(costs.content!.rowsRead + 4);
+  expect(costs.contentAuth).toEqual(costs.separateAuth);
+  expect(costs.libraryAuth!.rowsRead).toBeLessThanOrEqual(1);
+  for (const key of ["publicSite", "publicFile", "contentAuth", "libraryAuth"])
+    expect(costs[key]!.rowsWritten).toBe(0);
   expect(costs.wake!.rowsWritten).toBe(0);
   const refreshes = (machines * DAY) / POLICY_REFRESH_MS;
   const calls = {
@@ -1040,6 +1060,8 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     fullPolicy: 200,
     coldContent: 500,
     content: 10000,
+    publicSite: 10000,
+    contentAuth: 1000,
     map: 500,
     history: 100,
     stateRead: 100,
