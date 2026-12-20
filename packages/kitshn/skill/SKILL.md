@@ -307,7 +307,7 @@ If the result is unclear, choose **Check again** before repeating a change. If t
 
 ### Recover a single-file Site
 
-After the first verified upload to a new file Card, keep a Worker release that supports verified first uploads. The active file needs both its R2 object and the matching publication record in the Durable Object. The ordinary state export omits that record. Restoring the export alone can leave the download unavailable even when the bucket still contains the object.
+After the first verified upload to a new file Card, the active file needs both its R2 object and the matching publication record in the Durable Object. The ordinary state export includes that record, so restoring it serves the file at its original address while the bucket still holds the object. The export leaves out an upload that was still being verified. Upload that file again after the restore.
 
 Avoid rolling back past this feature. An older Worker cannot see these files. Deleting or replacing one through that Worker can leave the previous version visible when you upgrade again. If a rollback already happened, pause file changes, reconcile the intended version and its access on a compatible Worker, then check each affected address and compare its bytes with the original.
 
