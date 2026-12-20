@@ -57,7 +57,9 @@ function setup(sync = async () => {}, renewDoors = async () => {}) {
 describe("machine policy", () => {
   it("requires a new projection instead of extending a marked lease", async () => {
     const { policy, snapshot, initial, clock } = setup();
-    expect(await policy.apply({ ...snapshot, identityProjection: true, transitions: [] }, initial)).toBe(true);
+    expect(await policy.apply({ ...snapshot, identityProjection: true, transitions: [] }, initial)).toBe(
+      true,
+    );
     clock.elapsed += 60000;
     expect(policy.extend(1, snapshot.expiresAt + 60000)).toBe(false);
   });
