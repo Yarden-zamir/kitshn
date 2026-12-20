@@ -11,22 +11,21 @@ import {
 import { speaksIdentityProjection } from "../../../../daemon/src/v3/protocol.ts";
 import { PROJECTION_DRAIN_KEY as DRAIN } from "../db/identity-migration.ts";
 import { identitySnapshot, toPolicyWire } from "../db/identity-store.ts";
-import { getMeta, identityEnabled, putMetaIfAbsent } from "../db/store.ts";
+import {
+  expiredWires,
+  getMeta,
+  identityEnabled,
+  putMetaIfAbsent,
+  type Wire,
+  type StoredPolicyWire,
+} from "../db/store.ts";
 export { projectedSessionDuration } from "../reconcile/plan.ts";
-import { cardTitle, toCard, toMember, toRoom } from "./graph.ts";
+import { graphEntities, loadGraph } from "./graph.ts";
 
 /** Use the same snapshot for preview and compilation, including inside changeIdentity's review. */
 export function projectIdentity(snapshot: ReturnType<typeof identitySnapshot>) {
-  const { cards, rooms, members, edges, wires, trust } = snapshot;
-  const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
-  const input = {
-    cards: cards.map(toCard),
-    rooms: rooms.map(toRoom),
-    members: members.map((row) =>
-      toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
-    ),
-    wires: wires.map(toPolicyWire),
-  };
+  const { wires, trust } = snapshot;
+  const input = { ...graphEntities(snapshot), wires: wires.map(toPolicyWire) };
   const p = externalProjection(input, trust.defaultAgeMs);
   // Only source Wires without conditions can authorize offline operations. Keep
   // this index private to external compilation, separate from kernel decisions.
@@ -44,6 +43,7 @@ export function projectIdentity(snapshot: ReturnType<typeof identitySnapshot>) {
   return {
     ...p,
     revision: snapshot.revision,
+    expired: (now: number) => wires.filter((wire) => wire.endsAt !== null && wire.endsAt <= now),
     // The v2 library has separately configured login apps and no provider binding for new conditions.
     legacyLibraryAccess: (id: CardId, now: number) =>
       externalProjection(
@@ -84,6 +84,16 @@ export function currentProjection(sql: SqlStorage, draining = false) {
   const next = projectIdentity(identitySnapshot(sql));
   projections.set(sql, next);
   return next;
+}
+
+/** Only for external compilation. Kernel authorization needs the original policy. */
+export function externalFacts(sql: SqlStorage) {
+  return currentProjection(sql)?.facts ?? loadGraph(sql);
+}
+
+export type TimedWire = Wire | StoredPolicyWire;
+export function expiredForReconcile(sql: SqlStorage, now: number): readonly TimedWire[] {
+  return currentProjection(sql)?.expired(now) ?? expiredWires(sql, now);
 }
 
 // MachinePolicy accepts an issuer clock up to five seconds ahead. A delayed frame

@@ -2,6 +2,12 @@ import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { CALLS_PER_RUN } from "../reconcile/engine.ts";
 import { operations, operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
+import {
+  currentProjection,
+  expiredForReconcile,
+  externalFacts,
+  type TimedWire,
+} from "./external-projection.ts";
 import { uuid } from "../sharing/proposal.ts";
 import { supportsOperation } from "./operation-references.ts";
 import type { OperationRequest } from "./operation-requests.ts";
@@ -163,6 +169,7 @@ import { callerProdEnv, type StoreApps, type StoresConfig } from "../plugins/sto
 import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
+  needsAccessRevocation,
   reconcileCloudflare,
   RELAY_TOKEN_NAME,
   relayServiceToken,
@@ -3730,6 +3737,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.scheduleAlarm(null);
       }
     }
+    if (url.pathname === CONNECT_PATH) {
+      const bridge = this.bridge();
+      if (bridge === null) return error(404, "not-found", "This kitshn takes no daemon connections.");
+      // K-604: only the Access service token of a machine connects.
+      if (forwardedCaller.verifier !== "token")
+        return error(403, "refused", "Only a machine's service token can connect.");
+      return bridge.open(request, externalFacts(sql), forwardedCaller.externalId);
+    }
     if (
       (requiresPolicyReader(sql) && !automated?.bindings.runtime) ||
       (forwardedCaller.verifier === "person" &&
@@ -3781,14 +3796,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         url.searchParams.get("zone"),
       );
-    }
-    if (url.pathname === CONNECT_PATH) {
-      const bridge = this.bridge();
-      if (bridge === null) return error(404, "not-found", "This kitshn takes no daemon connections.");
-      // K-604: only the Access service token of a machine connects.
-      if (forwardedCaller.verifier !== "token")
-        return error(403, "refused", "Only a machine's service token can connect.");
-      return bridge.open(request, graph, forwardedCaller.externalId);
     }
     // `everyone` calls only on `/public/op`, and nobody else does: the Worker sets the caller of each path so.
     if (publicOp !== (forwardedCaller.verifier === "everyone"))
@@ -4562,7 +4569,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (bridge === null) return;
     const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
-      bridge.pushGrants(snapshot ?? loadGraph(sql), Date.now()).catch((pushError: unknown) => {
+      bridge.pushGrants(snapshot ?? externalFacts(sql), Date.now()).catch((pushError: unknown) => {
         console.error("v3 grant push failed", pushError);
       }),
     );
@@ -4712,10 +4719,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */
-  private async reconcile(now: number, expired: readonly store.Wire[]): Promise<number | null> {
+  private async reconcile(now: number, expired: readonly TimedWire[]): Promise<number | null> {
     const config = this.cloudflare();
-    if (config === null) return null;
     const sql = this.ctx.storage.sql;
+    if (config === null) {
+      if (expired.length && needsAccessRevocation(sql, expired))
+        throw new Error("K-409: Cloudflare is unavailable for session revocation");
+      return null;
+    }
     if (this.retryWorkerRoutes.size > 0) {
       const pending = [...this.retryWorkerRoutes];
       this.retryWorkerRoutes.clear();
@@ -4724,11 +4735,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const relay = config.zoneId ? await this.ensureRelayToken() : null;
     const publishing = Boolean(config.zoneId || config.extraZones?.length);
     const dispatched = publishing ? captureCapabilitySync(sql, "cloudflare") : [];
-    const graph = loadGraph(sql);
+    const projection = currentProjection(sql);
+    const graph = projection?.facts ?? loadGraph(sql);
     const pending = pendingSiteRoutes(sql);
-    const hookTokenIds = publishing ? await this.ensureHookTokens(graph, now) : new Map<CardId, string>();
+    const hooks = (index: Graph) => this.ensureHookTokens(index, now);
+    const hookTokenIds = publishing
+      ? await (projection ? projection.compileOffline(hooks) : hooks(graph))
+      : new Map<CardId, string>();
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
+      if (currentProjection(sql) !== projection) throw new Error("Projection changed during hook setup");
       result = await reconcileCloudflare({
         pending,
         onSiteConfirmed: () =>
@@ -4763,21 +4779,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * K-409: ends the Access sessions that expired Wires gave, through `revokeSessionsForExpiredWires`, before the
    * Wires go. A throw keeps the Wires, so the alarm retries.
    */
-  private async revokeSessions(expired: readonly store.Wire[], now: number): Promise<number | null> {
+  private async revokeSessions(expired: readonly TimedWire[], now: number): Promise<number | null> {
     return this.reconcile(now, expired);
   }
 
   /** Revokes, then deletes the Wires that are still expired. Returns the next retry time of the reconciler. */
-  private async expire(expired: readonly store.Wire[], now: number): Promise<number | null> {
-    const retryAt = await this.revokeSessions(expired, now);
+  private async expire(expired: readonly TimedWire[], now: number): Promise<number | null> {
     const sql = this.ctx.storage.sql;
+    const revision = store.getMeta(sql, "graph_revision");
+    const retryAt = await this.revokeSessions(expired, now);
+    // Even a replacement with the same deadline needs its own revocation.
+    // Only timed rows can retire here, so permanent K-105 paths stay intact.
+    if (store.getMeta(sql, "graph_revision") !== revision) return now;
     this.ctx.storage.transactionSync(() => {
-      for (const wire of expired) {
-        // A Wire that `wire.set` gave a later end while sessions were revoked stays.
-        const current = store.getWire(sql, wire.id);
-        if (current !== null && current.endsAt !== null && current.endsAt <= now)
-          store.deleteWire(sql, wire.id);
-      }
+      for (const wire of expired)
+        sql.exec("DELETE FROM wires WHERE id=? AND ends_at=? AND ends_at<=?", wire.id, wire.endsAt, now);
     });
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     return retryAt;
@@ -4842,7 +4858,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (passError) {
         console.error("v3 expired Passes not pruned", passError);
       }
-      const expired = store.expiredWires(this.ctx.storage.sql, now);
+      const expired = expiredForReconcile(this.ctx.storage.sql, now);
       this.reconcileAgain = false;
       let due: number | null;
       try {
@@ -4912,7 +4928,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!this.isDaemon(socket)) return;
     const bridge = this.bridge();
     if (bridge === null) return socket.close(1011, "This kitshn takes no daemon connections.");
-    await bridge.message(socket, data, () => loadGraph(this.ctx.storage.sql));
+    await bridge.message(socket, data, () => unattendedGraph(this.ctx.storage.sql));
   }
 
   override async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {

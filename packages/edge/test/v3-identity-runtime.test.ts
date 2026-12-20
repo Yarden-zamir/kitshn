@@ -160,7 +160,18 @@ async function fixture(state: DurableObjectState) {
     expect(await (await admin.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
     return { body, requestId: proposal.requestId };
   }
-  return { pushes, sql, map, admin, login, grant, snapshot, flags, room: () => getRoom(sql, "garden")!.name };
+  return {
+    bindings,
+    pushes,
+    sql,
+    map,
+    admin,
+    login,
+    grant,
+    snapshot,
+    flags,
+    room: () => getRoom(sql, "garden")!.name,
+  };
 }
 function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
   it(name, () =>
@@ -515,5 +526,34 @@ scenario(
     expect(room()).toBe("Garden");
     expect(await (await run("build", askId)).json()).toMatchObject({ ok: true });
     expect(room()).toBe("Orchard");
+  },
+);
+
+scenario(
+  "extended graphs still admit only a registered machine to the connection challenge",
+  async ({ sql, grant, bindings }) => {
+    putCard(
+      sql,
+      card("machine", {
+        capabilities: {
+          place: {
+            kind: "machine",
+            ingress: "tunnel",
+            machine: { clientId: "machine.access", key: { kind: "waiting" } },
+          },
+        },
+      }),
+    );
+    await grant([approval, verification]);
+    const probe = async (claims: { common_name: string } | { email: string }) =>
+      worker.fetch(
+        new Request(origin + "/connect", {
+          headers: { "cf-access-jwt-assertion": await accessToken("admin", claims) },
+        }),
+        bindings,
+      );
+    expect((await probe({ email: "owner@example.com" })).status).toBe(403);
+    expect((await probe({ common_name: "unknown.access" })).status).toBe(403);
+    expect((await probe({ common_name: "machine.access" })).status).toBe(426);
   },
 );

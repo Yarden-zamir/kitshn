@@ -1,6 +1,6 @@
 import { AccessPolicy } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
-import { projectionReady } from "./kernel/external-projection.ts";
+import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
@@ -463,7 +463,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       )
         return null;
     }
-    const machines = () => placeMachines(loadGraph(this.ctx.storage.sql));
+    const machines = () => placeMachines(externalFacts(this.ctx.storage.sql));
     return {
       client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
       zoneId: env.CLOUDFLARE_ZONE_ID,

@@ -1,3 +1,7 @@
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { currentProjection, expiredForReconcile } from "../src/v3/kernel/external-projection.ts";
+import { freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
+import { markCapabilityDesired, pendingCapabilitySync } from "../src/v3/db/store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import { gatewayRoutes, readRoutes } from "../src/v3/kernel/gateway-routes.ts";
 import {
@@ -3511,6 +3515,78 @@ describe("/api/auth/start (the plain login popup)", () => {
 describe("alarm", () => {
   const setTimed = async (object: string, endsAt: number) =>
     String((await op(object, "ana", "wire.set", timedWire(endsAt))).body.data?.wireId);
+
+  it("retires extended Wires only after revocation of that revision and preserves the owner", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (instance, { storage }) => {
+      const { sql } = storage;
+      const now = Date.now();
+      migrateV3(storage, "activate-identity");
+      const owner = {
+        id: "w-owner",
+        targetKind: "room",
+        targetId: KITSHN_ROOM_ID,
+        who: "ana",
+        level: "control",
+        ops: null,
+        endsAt: null,
+        requirements: [],
+      } as const;
+      const timed = { ...owner, id: "temporary", targetId: "team", who: "bob", endsAt: now };
+      const write = (wires: NonNullable<Parameters<typeof changeIdentity>[1]["wires"]>) =>
+        changeIdentity(
+          storage,
+          { revision: identitySnapshot(sql).revision, wires },
+          { extendedWrites: true, supported: () => true, authorize: () => true },
+        );
+      write([owner, timed]);
+      const projection = currentProjection(sql)!;
+      expect(JSON.stringify(freshPasskeyPolicy(projection.facts, now, projection))).toContain(
+        people.ana.externalId,
+      );
+      const run = (at: number) => {
+        const expired = expiredForReconcile(sql, at);
+        return expired.length ? instance["expire"](expired, at) : instance["reconcile"](at, []);
+      };
+      // A pending local route must be checked against the audience at observation time.
+      const evidence = routeEvidence(projection.facts, "app" as CardId, now - 1, projection);
+      expect(evidence).toContain(people.bob.externalId);
+      sql.exec(
+        "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan,activated,data_ready) VALUES ('r','app','ana','q','m','routing',1,?,?,1)",
+        JSON.stringify({ hostnames: [], placeId: null, managesData: false, retire: null, tunnelId: null }),
+        evidence,
+      );
+      await run(now - 1);
+      expect(sql.exec("SELECT routed_at FROM site_releases").one().routed_at).toBeNull();
+      instance.cf.take();
+      const config = instance["cloudflareOnce"];
+      instance["cloudflareOnce"] = null;
+      await expect(run(now)).rejects.toThrow("Cloudflare is unavailable");
+      expect(expiredForReconcile(sql, now)).toEqual([timed]);
+      instance["cloudflareOnce"] = config;
+      markCapabilityDesired(sql, "app", "expose", 1);
+      instance.cf.fail((call) => call.op === "revoke", 500);
+      await expect(run(now)).rejects.toThrow("K-409");
+      expect(expiredForReconcile(sql, now)).toEqual([timed]);
+      expect(pendingCapabilitySync(sql)).toContainEqual(
+        expect.objectContaining({ cardId: "app", error: "Cloudflare reconciliation failed." }),
+      );
+      instance.cf.heal();
+      const replacement = { ...timed, targetId: "lab" };
+      instance.cf.fail((call) => {
+        if (call.op === "revoke") write([replacement]);
+        return false;
+      }, 500);
+      await expect(run(now + 120000)).rejects.toThrow("Projection changed");
+      expect(expiredForReconcile(sql, now)).toEqual([replacement]);
+      instance.cf.heal();
+      await run(now + 240000);
+      expect(expiredForReconcile(sql, now)).toEqual([]);
+      expect(identitySnapshot(sql).wires).toContainEqual(owner);
+      expect(sql.exec("SELECT wire_id FROM wire_requirements").toArray()).toEqual([{ wire_id: owner.id }]);
+      expect(pendingCapabilitySync(sql)).toEqual([]);
+    });
+  });
 
   // Miniflare runs a due alarm by itself, so these tests wait for its effects instead of calling it.
   it("keeps the earliest due time and ends Access sessions before a timed Wire goes (K-409)", async () => {

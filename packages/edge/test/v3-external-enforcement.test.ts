@@ -8,7 +8,14 @@ import { WorkerMessage } from "../../daemon/src/v3/protocol.ts";
 import type { V3Env } from "../src/v3/worker.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
-import { putCard, putMember, putMeta, putCfObject } from "../src/v3/db/store.ts";
+import {
+  markCapabilityDesired,
+  pendingCapabilitySync,
+  putCard,
+  putMember,
+  putMeta,
+  putCfObject,
+} from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
@@ -74,11 +81,27 @@ it("interrupts split sends at the fence and rechecks resumed and refresh sockets
     await bridge().pushGrants(graph, now);
     expect(sent.map((f) => f.type)).toEqual(["grants", "access", "reach"]);
     sent.length = 0;
+    markCapabilityDesired(sql, place, "place", 1);
+    const pendingPlace = () => pendingCapabilitySync(sql).filter((row) => row.cardId === place);
+    attachment = { ...attachment, protocol: "4.8.0" };
+    const beforeDrain = bridge();
+    await beforeDrain.pushGrants(graph, now);
+    const old = sent[0]!;
+    if (old.type !== "grants") throw Error("missing legacy lease");
+    const oldAttachment = attachment;
+    sent.length = 0;
     attachment = { phase: "v3", placeId: place, protocol: "4.3.0", plugins: [], version: "dev" };
     const pending = bridge().pushGrants(graph, now);
     beginProjectionDrain(sql, now - LEASE_MS - 5001, true);
     await pending;
     expect(sent).toEqual([]);
+    attachment = oldAttachment;
+    await beforeDrain.message(
+      socket,
+      JSON.stringify({ type: "policy-applied", revision: old.policy!.revision }),
+      () => graph,
+    );
+    expect(pendingPlace()).toHaveLength(1);
     migrateV3(storage, "activate-identity");
     changeIdentity(
       storage,
@@ -91,7 +114,7 @@ it("interrupts split sends at the fence and rechecks resumed and refresh sockets
       },
       policy,
     );
-    for (const protocol of ["", "4.3.0", "4.6.0", "5.0.0"]) {
+    for (const protocol of ["", "4.3.0", "4.6.0", "4.7.99", "5.0.0"]) {
       attachment = { ...attachment, protocol };
       const resumed = bridge();
       await resumed.pushGrants(graph, now);
@@ -100,7 +123,9 @@ it("interrupts split sends at the fence and rechecks resumed and refresh sockets
       expect(sent).toEqual([]);
     }
     attachment = { ...attachment, protocol: "4.8.0" };
-    await bridge().message(socket, JSON.stringify({ type: "policy-refresh" }), () => graph);
+    const active = bridge();
+    const message = (body: object) => active.message(socket, JSON.stringify(body), () => loadGraph(sql));
+    await message({ type: "policy-refresh" });
     expect(sent).toHaveLength(1);
     const first = sent[0]!;
     if (first.type !== "grants") throw Error("missing lease");
@@ -110,6 +135,30 @@ it("interrupts split sends at the fence and rechecks resumed and refresh sockets
       rows: [{ level: "view", needsPasskey: false }],
     });
     expect(first.policy?.transitions[0]?.value.tables.find((t) => t.cardId === "app")?.rows).toEqual([]);
+    const ack = (revision: number) => message({ type: "policy-applied", revision });
+    markCapabilityDesired(sql, place, "place", 1);
+    await ack(first.policy!.revision);
+    expect(pendingPlace()).toHaveLength(1);
+    await message({ type: "policy-refresh" });
+    const next = sent.at(-1)!;
+    if (next.type !== "grants") throw Error("missing renewed lease");
+    await ack(first.policy!.revision);
+    expect(pendingPlace()).toHaveLength(1);
+    changeIdentity(
+      storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        trust: { defaultAgeMs: CONTENT_MFA_MS, providers: [] },
+      },
+      policy,
+    );
+    await ack(next.policy!.revision);
+    expect(pendingPlace()).toHaveLength(1);
+    await message({ type: "policy-refresh" });
+    const latest = sent.at(-1)!;
+    if (latest.type !== "grants") throw Error("missing current lease");
+    await ack(latest.policy!.revision);
+    expect(pendingPlace()).toEqual([]);
   });
 });
 it("keeps kernel discovery separate from Access and rechecks actual and hypothetical site levels", async () => {

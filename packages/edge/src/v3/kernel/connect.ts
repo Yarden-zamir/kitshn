@@ -1,4 +1,9 @@
-import { currentProjection, machineProjectionMode, type Projection } from "./external-projection.ts";
+import {
+  currentProjection,
+  externalFacts,
+  machineProjectionMode,
+  type Projection,
+} from "./external-projection.ts";
 // `/connect`: the Worker side of the one WebSocket of each daemon (docs/v3/architecture.md sections 1.2, 3 and 7).
 // 1. The Durable Object sends `challenge`; the daemon signs `connectText` with its machine key (K-1704).
 // 2. A daemon of this major protocol (`V3_PROTOCOL`) gets `accepted`, then `grants`, `access` and `reach` on accept
@@ -606,7 +611,12 @@ export class ConnectBridge {
   // If the DO hibernates before an acknowledgement, the next refresh captures pending work again.
   private readonly pending = new WeakMap<
     WebSocket,
-    { revision: number; dispatch: CapabilityDispatch; revoked: readonly JobId[] }
+    {
+      revision: number;
+      projectionRevision: string | undefined;
+      dispatch: CapabilityDispatch;
+      revoked: readonly JobId[];
+    }
   >();
   private readonly calls = new Map<string, PendingCall>();
   readonly machineAccess: MachineAccess | undefined;
@@ -648,7 +658,7 @@ export class ConnectBridge {
         this.ctx.waitUntil(
           read.then((changed) => {
             if (changed && this.ctx.getWebSockets(DAEMON_TAG).length)
-              return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
+              return this.pushGrants(externalFacts(this.ctx.storage.sql), Date.now());
           }),
         );
       });
@@ -807,7 +817,12 @@ export class ConnectBridge {
         const answer = decodeAnswer(json);
         // K-1704: until the check passes, kitshn reads nothing else from the socket.
         if (Option.isNone(answer)) return refuse(socket, "The daemon sent a message before its answer.");
-        return this.answer(socket, attachment, answer.value, graph);
+        return this.answer(
+          socket,
+          attachment,
+          answer.value,
+          () => currentProjection(this.ctx.storage.sql)?.facts ?? graph(),
+        );
       }
       case "keyless":
       case "legacy":
@@ -1104,16 +1119,17 @@ export class ConnectBridge {
       case "policy-refresh": {
         if (!speaksPolicy(attachment.protocol ?? "")) return;
         const now = Date.now();
+        const facts = () => currentProjection(this.ctx.storage.sql)?.facts ?? graph();
         // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
         if (this.machineAccess && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
           if (message.checkAccess) this.machineAccess.recheck(now);
-          this.policyCards(graph(), attachment.placeId, now, currentProjection(this.ctx.storage.sql));
+          this.policyCards(facts(), attachment.placeId, now, currentProjection(this.ctx.storage.sql));
           if (this.machineAccess.pending) {
             if (await this.machineAccess.pending) return; // The observation publishes grants to all machines.
-            return this.pushTo(socket, loadGraph(this.ctx.storage.sql), Date.now());
+            return this.pushTo(socket, externalFacts(this.ctx.storage.sql), Date.now());
           }
         }
-        return this.pushTo(socket, graph(), now);
+        return this.pushTo(socket, facts(), now);
       }
       case "policy-applied": {
         const pending = this.pending.get(socket);
@@ -1124,9 +1140,19 @@ export class ConnectBridge {
         )
           return;
         if (pending?.revision === message.revision) {
-          settleCapabilitySync(this.ctx.storage.sql, pending.dispatch);
-          if (pending.revoked.length > 0)
-            dropRevokedGates(this.ctx.storage.sql, graph(), Date.now(), pending.revoked);
+          const sql = this.ctx.storage.sql;
+          // A trust or graph change can alter the lease without changing a capability version.
+          const projection =
+            machineProjectionMode(sql, attachment.protocol ?? "", Date.now()) === "identity"
+              ? currentProjection(sql, true)
+              : undefined;
+          if (pending.projectionRevision !== projection?.revision) return;
+          settleCapabilitySync(sql, pending.dispatch);
+          if (pending.revoked.length > 0) {
+            const drop = (index: Graph) => dropRevokedGates(sql, index, Date.now(), pending.revoked);
+            if (projection) projection.compileOffline(drop);
+            else drop(graph());
+          }
           this.pending.delete(socket);
         }
         socket.serializeAttachment({ ...attachment, applied: message.revision });
@@ -1167,7 +1193,7 @@ export class ConnectBridge {
     if (result.ok && speaksPolicy(attachmentOf(socket)?.protocol ?? "")) {
       // Include the new gate before the daemon starts the Session. A timed Wire can end while offline.
       const current = attachmentOf(socket)!;
-      this.sendPolicy(socket, current, loadGraph(this.ctx.storage.sql), Date.now());
+      this.sendPolicy(socket, current, externalFacts(this.ctx.storage.sql), Date.now());
     }
     send(
       socket,
@@ -1465,7 +1491,12 @@ export class ConnectBridge {
   closeSessions(graph: Graph, now: number, placeId?: CardId): void {
     const sql = this.ctx.storage.sql;
     const lockdown = pauseModeOf(sql) === "lockdown";
-    const revoked = lockdown ? new Map<CardId, JobId[]>() : revokedJobs(sql, graph, now);
+    const projection = currentProjection(sql);
+    const revoked = lockdown
+      ? new Map<CardId, JobId[]>()
+      : projection
+        ? projection.compileOffline((index) => revokedJobs(sql, index, now))
+        : revokedJobs(sql, graph, now);
     for (const socket of this.ctx.getWebSockets(placeId === undefined ? DAEMON_TAG : placeTag(placeId))) {
       const attachment = attachmentOf(socket);
       if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) continue;
@@ -1564,7 +1595,10 @@ export class ConnectBridge {
     const delivery = machineProjectionMode(sql, attachment.protocol ?? "", now);
     if (delivery === "withhold") return;
     const projection = delivery === "identity" ? currentProjection(sql, true) : undefined;
-    const sessionGraph = graph;
+    const revokedAt = (at: number) =>
+      projection
+        ? projection.compileOffline((index) => revokedJobs(sql, index, at))
+        : revokedJobs(sql, graph, at);
     if (projection) graph = projection.facts;
     const block = 1_000_000;
     let revision = (attachment.revision ?? 0) + 1;
@@ -1664,19 +1698,20 @@ export class ConnectBridge {
         tables,
         places: placeClients(graph, tables),
         peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules, projection) : [],
-        revoked: mode === "lockdown" ? null : (revokedJobs(sql, sessionGraph, at).get(placeId) ?? []),
+        revoked: mode === "lockdown" ? null : (revokedAt(at).get(placeId) ?? []),
         ...mesh,
       };
     };
     const { current, transitions, expiresAt } = projection
       ? projection.schedule(now, deadline, view)
       : machinePolicy(graph, now, deadline, view);
-    // A refresh with no pending capabilities only needs the projection snapshot.
-    const dispatch =
-      projection && !store.pendingCapabilitySync(sql).length
-        ? []
-        : captureCapabilitySync(sql, "daemon", placeId);
-    this.pending.set(socket, { revision, dispatch, revoked: current.revoked ?? [] });
+    const dispatch = captureCapabilitySync(sql, "daemon", placeId);
+    this.pending.set(socket, {
+      revision,
+      projectionRevision: projection?.revision,
+      dispatch,
+      revoked: current.revoked ?? [],
+    });
     socket.serializeAttachment({ ...attachment, revision, expiresAt });
     const { tables, places, peers, revoked } = current;
     send(socket, {
