@@ -13,7 +13,7 @@ import { sweepSignedChecks } from "../plugins/signed-check.ts";
 import { requestAdapter, requestMaintenance, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { sharingKernel, sharingRoute, sweepSharing } from "../sharing/adapter.ts";
 import type { SharingHooks } from "../sharing/policy.ts";
-import { requireValid, type Session, type Sessions } from "./session.ts";
+import { IdentityUnavailable, requireValid, type Session, type Sessions } from "./session.ts";
 import type { RequestTransport } from "./transport.ts";
 import { browserVerifier } from "./webauthn.ts";
 
@@ -130,6 +130,13 @@ export function runtimeRequests(
   const actions = (actor: Session) => requestAdapter(s, kernel, authenticated(s, actor));
   return {
     async prepare() {
+      // Emergency revocation must remain available during an Access outage.
+      // Operations consulting an inconclusive policy still fail at confirmed().
+      try {
+        await s.auth.preparePolicy?.();
+      } catch (error) {
+        if (!(error instanceof IdentityUnavailable)) throw error;
+      }
       askKey = await key();
     },
     actions,

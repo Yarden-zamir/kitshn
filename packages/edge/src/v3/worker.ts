@@ -1,3 +1,6 @@
+import { AccessPolicy } from "./identity/access-policy.ts";
+import type { RuntimePolicy } from "./identity/runtime.ts";
+import { projectionReady } from "./kernel/external-projection.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
@@ -249,9 +252,42 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
 
 type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
-  // Keep disabled until schema, membership generations, policy and dispatch are integrated.
-  protected identityActivation(): Activation | null {
+  // The compatible reader release has no production write switch.
+  protected installationPolicy(): RuntimePolicy | null {
     return null;
+  }
+  private observedPasskey?: AccessPolicy;
+  protected identityActivation(): Activation | null {
+    const runtime = this.installationPolicy();
+    const sql = this.ctx.storage.sql;
+    if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
+    const audiences = audTags(this.env.ACCESS_PASSKEY_AUD);
+    if (audiences.length !== 1) return null;
+    if (!this.observedPasskey) {
+      const config = this.createCloudflare();
+      if (!config) return null;
+      this.observedPasskey = new AccessPolicy(config.client, this.env.KITSHN_HOST, audiences[0]!);
+    }
+    const policy = this.observedPasskey;
+    return {
+      installation: this.ctx.id.toString(),
+      runtime,
+      preparePolicy: () => policy.prepare(),
+      passkeyPolicyConfirmed: () => policy.confirmed(),
+      authorizeKey: (actor, action, id) => {
+        // Enrollment has already checked possession and an independent Access
+        // proof. Sessions.revokeKey checks same-person ownership transactionally.
+        if (action === "revoke") return true;
+        return (
+          pauseModeOf(sql) === "off" &&
+          runtime.enabled() &&
+          policy.confirmed() &&
+          /^[A-Za-z0-9_-]{43}$/.test(id) &&
+          sql.exec("SELECT 1 FROM members WHERE id=? AND verifier='person'", actor.member).toArray()
+            .length === 1
+        );
+      },
+    };
   }
   private identityKeys?: ReturnType<typeof accessKeys>;
   protected override identityBindings(): IdentityBindings | null {

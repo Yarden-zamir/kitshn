@@ -1961,7 +1961,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!requests?.deliveries || (nextPromptDue(this.ctx.storage.sql) ?? Infinity) > Date.now()) return;
     await requests.prepare?.();
     const groups = new Map<string, PushDeviceTarget[]>();
-    for (const { id, target } of requests.deliveries(CALLS_PER_RUN)) {
+    for (const { id, target } of requests.deliveries(
+      CALLS_PER_RUN - (runtime.bindings.preparePolicy ? 2 : 0),
+    )) {
       const group = groups.get(id) ?? [];
       group.push(target);
       groups.set(id, group);
@@ -3690,6 +3692,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
       try {
         const actor = await operationSession(request, runtime, member);
+        await runtime.bindings.preparePolicy?.();
         const caller: Caller = {
           memberId: member as MemberId,
           preview: false,

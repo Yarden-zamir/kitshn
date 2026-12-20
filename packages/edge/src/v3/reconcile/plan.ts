@@ -328,7 +328,7 @@ const PASSKEY_MFA = {
 } as const;
 
 /** K-1723: the session of the passkey application on `/op/passkey`, so a passkey op asks for the passkey again. */
-const FRESH_PASSKEY_MFA = {
+export const FRESH_PASSKEY_MFA = {
   allowed_authenticators: ["biometrics", "security_key"],
   session_duration: "10m",
 } as const;

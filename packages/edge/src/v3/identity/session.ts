@@ -20,6 +20,7 @@ export interface Authority {
   person(email: string, issued: number): { member: string; generation: string } | null;
   // Version must change on trust revocation or replacement, including restoration after drift.
   trustVersion(): string;
+  preparePolicy?(): Promise<void>;
   passkeyPolicyConfirmed(): boolean;
 }
 export type IdentityStore = Pick<DurableObjectStorage, "sql" | "transactionSync">;
@@ -128,6 +129,7 @@ export class Sessions {
   }
   async passkey(token: string, session: string) {
     const evidence = await this.verify(token, true);
+    await this.auth.preparePolicy?.();
     this.checkPasskey(evidence, session);
     return evidence;
   }
