@@ -37,6 +37,8 @@ export interface RequestActions {
   attest(response: RequestResponse, providerId: string, jwt: string): Promise<boolean>;
 }
 export interface RequestTransport {
+  prepare?(): Promise<void>;
+  sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   list(actor: Session, opened?: string): readonly RequestView[];
   actions(actor: Session): RequestActions;
   rotate?(oldId: string, next: Session): undefined;
@@ -45,6 +47,7 @@ export interface RequestTransport {
 }
 
 export interface IdentityBindings extends Omit<Authority, "person" | "trustVersion"> {
+  runtime?: import("./runtime.ts").RuntimePolicy;
   // Persistent incarnation, replaced even when the very same member ID and email return.
   generation(member: string): string | null;
   requests?(sessions: Sessions): RequestTransport;
@@ -57,6 +60,7 @@ export interface IdentityBindings extends Omit<Authority, "person" | "trustVersi
     input: unknown,
     body: ReadableStream<Uint8Array> | null,
     requestId: string | undefined,
+    parentId?: string,
   ): Promise<OpOutcome>;
 }
 

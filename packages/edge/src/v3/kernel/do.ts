@@ -1,4 +1,13 @@
-import { identityHttp, operationSession } from "../identity/http.ts";
+import {
+  operationRequest,
+  pendingReply,
+  requiresPolicyReader,
+  runtimeRequests,
+} from "../identity/runtime.ts";
+import { uuid } from "../sharing/proposal.ts";
+import { supportsOperation } from "./operation-references.ts";
+import type { OperationRequest } from "./operation-requests.ts";
+import { hasLoginCookie, identityHttp, operationSession } from "../identity/http.ts";
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
@@ -271,7 +280,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
+import { cardTitle, daemonCaller, findLeaf, loadGraph, nameOf, threadName, toMember } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
@@ -540,9 +549,56 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
   private identityRuntime() {
     const bindings = this.identityBindings();
-    return bindings && store.identityEnabled(this.ctx.storage.sql)
-      ? transport(this.ctx.storage, bindings)
-      : null;
+    if (!bindings || !store.identityEnabled(this.ctx.storage.sql)) return null;
+    const policy = bindings.runtime;
+    if (!policy) return transport(this.ctx.storage, bindings);
+    return transport(this.ctx.storage, {
+      ...bindings,
+      requests: (s) => runtimeRequests(s, policy, () => this.askKey()),
+      dispatch: async (s, actor, caller, name, input, body, requestId, parentId) => {
+        const identity = operationRequest(s, policy, actor, parentId);
+        if (
+          !identity.enabled() ||
+          actor.member !== caller.memberId ||
+          body ||
+          (parentId !== undefined && !supportsOperation(name))
+        )
+          throw new Error("Invalid identity dispatch");
+        if (name === "ask.read" && !requiresPolicyReader(s.sql))
+          return this.op(caller, name, input, null, requestId);
+        if (name === READ_MAP) {
+          // The CLI pins its login with state.read. Never send extended Wires to a legacy reader.
+          if (requiresPolicyReader(s.sql)) {
+            const member = store.getMember(s.sql, caller.memberId);
+            if (
+              !member ||
+              !isJsonObject(input) ||
+              Object.keys(input).some((k) => k !== "_passive" || input[k] !== true)
+            )
+              throw new Error("Invalid login check");
+            return {
+              result: {
+                ok: true,
+                data: {
+                  viewer: { memberId: caller.memberId, name: toMember(member, []).name },
+                  pauseMode: pauseModeOf(s.sql),
+                  partial: true,
+                },
+              },
+              events: [],
+            };
+          }
+          return this.op(caller, name, input, null, requestId);
+        }
+        if (name !== "command.status" && !supportsOperation(name))
+          throw new Error("Unsupported identity operation");
+        return pendingReply(
+          s,
+          actor,
+          await this.runOperation(caller, name, input, body, requestId, identity),
+        );
+      },
+    });
   }
   private registryOnce: Registry | undefined;
   private offOnce: readonly PluginOff[] = [];
@@ -3569,7 +3625,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
+    const parentId = request.headers.get("x-kitshn-request-parent") ?? undefined;
+    const identityDispatch =
+      request.headers.has("Kitshn-Identity") ||
+      parentId !== undefined ||
+      request.headers.has("Kitshn-Login") ||
+      (postOp && hasLoginCookie(request.headers) && !!this.identityBindings()?.runtime);
+    if (identityDispatch && forwarded.value.verifier !== "person")
+      return error(403, "refused", "Verified dispatch requires a person.");
     const keepIdentity =
+      identityDispatch ||
       infrastructureRead ||
       infrastructureWrite ||
       passive ||
@@ -3582,6 +3647,65 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const admission = this.admit(sql, forwarded.value, keepIdentity);
     if (!admission.ok) return error(admission.status, "refused", admission.message);
     const forwardedCaller = admission.caller;
+    if (identityDispatch) {
+      const runtime = this.identityRuntime();
+      const member = store.leafIdOf(sql, "person", forwardedCaller.externalId);
+      if (
+        request.headers.get("Kitshn-Identity") !== "1" ||
+        !runtime?.bindings.dispatch ||
+        !postOp ||
+        url.pathname !== "/op/" + opName ||
+        machineRoute ||
+        infrastructureRead ||
+        infrastructureWrite ||
+        forwardedCaller.verifier !== "person" ||
+        forwardedCaller.preview ||
+        forwardedCaller.passkey ||
+        !member ||
+        [ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h)) ||
+        (parentId !== undefined && !uuid(parentId))
+      )
+        return error(403, "refused", "Verified dispatch unavailable.");
+      const hint = askHint(request);
+      if (typeof hint === "string") return error(400, "invalid", hint);
+      if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      try {
+        const actor = await operationSession(request, runtime, member);
+        const caller: Caller = {
+          memberId: member as MemberId,
+          preview: false,
+          passkey: false,
+          plugin: null,
+          ask: hint,
+        };
+        const outcome = await runtime.bindings.dispatch(
+          runtime.sessions,
+          actor,
+          caller,
+          opName,
+          input.value,
+          bytes ? request.body : null,
+          request.headers.get(REQUEST_HEADER) ?? undefined,
+          parentId,
+        );
+        runtime.sessions.current(actor.id);
+        const response = answer(outcome);
+        response.headers.set("cache-control", "no-store");
+        return response;
+      } catch {
+        return error(403, "refused", "Could not confirm this operation.");
+      } finally {
+        invalidate(this.ctx, runtime);
+        await this.scheduleAlarm(null);
+      }
+    }
+    if (
+      requiresPolicyReader(sql) ||
+      (forwardedCaller.verifier === "person" &&
+        supportsOperation(tool?.name ?? opName) &&
+        this.identityRuntime()?.bindings.runtime)
+    )
+      return error(403, "refused", "Sign in with a compatible Kitshn client.");
     const graph = loadGraph(sql);
     if (infrastructureRead || infrastructureWrite) {
       if (
@@ -3716,36 +3840,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
       }
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
-      if (request.headers.has("Kitshn-Identity")) {
-        const runtime = this.identityRuntime();
-        if (
-          request.headers.get("Kitshn-Identity") !== "1" ||
-          !runtime?.bindings.dispatch ||
-          forwardedCaller.verifier !== "person" ||
-          forwardedCaller.passkey ||
-          plugin !== null
-        )
-          return error(403, "refused", "Verified dispatch unavailable.");
-        try {
-          const actor = await operationSession(request, runtime, memberId);
-          return answer(
-            await runtime.bindings.dispatch(
-              runtime.sessions,
-              actor,
-              caller,
-              opName,
-              input.value,
-              bytes ? request.body : null,
-              request.headers.get(REQUEST_HEADER) ?? undefined,
-            ),
-          );
-        } catch {
-          return error(403, "refused", "Could not confirm this operation.");
-        } finally {
-          invalidate(this.ctx, runtime);
-          await this.scheduleAlarm(null);
-        }
-      }
       const outcome = await this.op(
         caller,
         opName,
@@ -4232,7 +4326,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     body: ReadableStream<Uint8Array> | null = null,
     requestId?: string,
   ): Promise<OpOutcome> {
-    if (requestsPassive(input, name))
+    return this.runOperation(caller, name, input, body, requestId);
+  }
+
+  private async runOperation(
+    caller: Caller,
+    name: string,
+    input: unknown,
+    body: ReadableStream<Uint8Array> | null,
+    requestId?: string,
+    identityRequest?: OperationRequest,
+  ): Promise<OpOutcome> {
+    if (!identityRequest && requestsPassive(input, name))
       return runOp(this.ctx.storage, caller, name, input, Date.now(), {
         passive: true,
         registry: this.registry(),
@@ -4244,6 +4349,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       requestId,
+      ...(identityRequest ? { identityRequest } : {}),
       registry: this.registryFor(name, input),
       off: this.offOnce,
       body,
@@ -4306,7 +4412,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const sql = this.ctx.storage.sql;
       const impact = changes.length === 1 ? projectionImpact(sql, changes[0] ?? null) : null;
       if (!impact) this.eventsOnce?.invalidate();
-      if (!impact || impact.grants || impact.schedules) {
+      // Legacy projections cannot represent extended conditions. The activation
+      // handoff owns their replacement. Do not fail a committed metadata response.
+      if ((!impact || impact.grants || impact.schedules) && !requiresPolicyReader(sql)) {
         const snapshot = loadGraph(sql);
         if (!impact || impact.grants) this.pushGrants(snapshot);
         if (!impact || impact.sites.size)

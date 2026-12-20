@@ -26,14 +26,20 @@ async function payload(request: Request): Promise<Body> {
   requireValid(body && typeof body === "object" && !Array.isArray(body));
   return body as Body;
 }
+function loginCookies(h: Headers) {
+  return (h.get("cookie") ?? "")
+    .split(";")
+    .map((x) => x.trim())
+    .filter((x) => x.startsWith(cookie + "="));
+}
+export function hasLoginCookie(h: Headers) {
+  return loginCookies(h).length !== 0;
+}
 function credentials(request: Request, s: Sessions) {
   const h = request.headers;
   const origin = h.get("origin");
   const native = origin === null;
-  const cookies = (h.get("cookie") ?? "")
-    .split(";")
-    .map((x) => x.trim())
-    .filter((x) => x.startsWith(cookie + "="));
+  const cookies = loginCookies(h);
   requireValid(new URL(request.url).origin === s.auth.origin && !h.has("authorization"));
   if (native) requireValid(!h.has("cookie") && !h.has("sec-fetch-site"));
   else
@@ -297,6 +303,14 @@ export async function identityHttp(
       return new Response(null, { status: 101, webSocket: clientSocket });
     }
     if (!passkey && path === "refresh") return json({ person: person(s, actor), expiresAt: actor.expires });
+    await requests?.prepare?.();
+    actor = s.current(actor.id);
+    if (!passkey && path.startsWith("sharing/")) {
+      requireValid(requests?.sharing);
+      const result = await requests.sharing(actor, path, body);
+      if (path === "sharing/commit") changed();
+      return json(result);
+    }
     if (!passkey && path === "inbox") return inbox(runtime, actor, body);
     if (!passkey && path === "challenge" && body.response === null) {
       const purpose = string(body.purpose);

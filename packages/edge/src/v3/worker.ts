@@ -256,7 +256,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   private identityKeys?: ReturnType<typeof accessKeys>;
   protected override identityBindings(): IdentityBindings | null {
     const activation = this.identityActivation();
-    if (!activation) return null;
+    if (
+      !activation ||
+      adminHosts(this.env).length !== 1 ||
+      (activation.runtime && !activation.runtime.enabled())
+    )
+      return null;
     const { ACCESS_TEAM_DOMAIN: team, KITSHN_HOST: host } = this.env;
     const admin = audTags(this.env.ACCESS_ADMIN_AUD),
       proof = audTags(this.env.ACCESS_PASSKEY_AUD);
