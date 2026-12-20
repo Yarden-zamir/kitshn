@@ -158,7 +158,6 @@ describe("the command of a daemon v3 start", () => {
       ["run", "--nope"],
       ["run", "--server", "ftp://x"],
       ["job-shim"],
-      ["event-run"],
     ])
       expect(parseCommand(argv, {}, "linux", "/h").kind).toBe("usage");
     expect(parseCommand(["run"], {}, "freebsd", "/h").kind).toBe("usage");
@@ -183,10 +182,6 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["job-shim", "/d/jobs/ab"], {}, "linux", "/h")).toEqual({
       kind: "job-shim",
       folder: "/d/jobs/ab",
-    });
-    expect(parseCommand(["event-run", "/d/event-runs/r-1"], {}, "linux", "/h")).toEqual({
-      kind: "event-run",
-      folder: "/d/event-runs/r-1",
     });
   });
 

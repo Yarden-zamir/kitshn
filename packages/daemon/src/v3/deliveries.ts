@@ -45,6 +45,8 @@ export interface DeliveryWorkerOptions {
   readonly leaseMs?: number;
   readonly completeRetryMs?: readonly number[];
   readonly claimRetryMs?: readonly number[];
+  /** Whether this machine can run recipe-function deliveries (defaults to true). */
+  readonly canRunRecipes?: () => boolean;
   readonly now?: () => number;
 }
 
@@ -117,7 +119,8 @@ export class DeliveryWorker {
           const sentAt = this.#now;
           let lease: Lease | null;
           try {
-            lease = (await this.options.ops("deliveries.claim", { pinnedRecipes: true })).delivery;
+            const pinnedRecipes = this.options.canRunRecipes?.() ?? true;
+            lease = (await this.options.ops("deliveries.claim", { pinnedRecipes })).delivery;
           } catch (error) {
             this.#claimFailed(error);
             return;

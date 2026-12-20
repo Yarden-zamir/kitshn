@@ -5,25 +5,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pathsFor, type Platform } from "../service.ts";
-import { DAEMON_COMPILE_FLAGS } from "../../scripts/compile-flags.ts";
+import { compileDaemon, releaseDefines } from "../../scripts/compile.ts";
 import { buildCli, invoke, isolatedEnv } from "./binary-fixture.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "k3-"));
 const binary = join(folder, "kitshn");
 const cli = join(folder, "kitshn.mjs");
+// The binary of a release: the same compile and defines as scripts/build.ts.
 beforeAll(() => {
-  const build = spawnSync(
-    "bun",
-    ["build", "src/v3/main.ts", ...DAEMON_COMPILE_FLAGS, `--outfile=${binary}`],
-    {
-      cwd: new URL("../..", import.meta.url).pathname,
-      encoding: "utf8",
-      env: isolatedEnv(folder),
-      timeout: 45_000,
-    },
-  );
-  expect(build.status, build.stderr).toBe(0);
-}, 60_000);
+  compileDaemon(null, binary, releaseDefines("dev"), { env: isolatedEnv(folder), stdio: "pipe" });
+}, 120_000);
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe("the compiled daemon", () => {

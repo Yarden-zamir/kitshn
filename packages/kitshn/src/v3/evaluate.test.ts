@@ -11,7 +11,6 @@ import {
   recipeChildEnv,
   runtimeModule,
 } from "./evaluate.ts";
-import { indexSource } from "./recipe-runtime.macro.ts";
 
 // A spy that still runs the child, so a test can read how evaluateRecipe spawns it.
 vi.mock("node:child_process", async (original) => {
@@ -65,6 +64,7 @@ export default defineApp(site({ output: seen || "none" }));
       AWS_SECRET_ACCESS_KEY: "aws",
       AWS_SESSION_TOKEN: "session",
       GH_TOKEN: "x",
+      GitHub_Token: "also stripped on Windows",
       GITHUB_TOKEN: "y",
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: "z",
       KITSHN_PARAMS_JSON: "/tmp/p",
@@ -149,13 +149,9 @@ describe("the output secret scan", () => {
 describe("the kitshn module of a recipe in a compiled Bun binary", () => {
   const BUNFS = "file:///$bunfs/root/kitshn";
 
-  it("takes the source that the binary carries and reads no file next to the virtual /$bunfs/ path", () => {
-    expect(runtimeModule(null, "export const x = 1;", BUNFS)).toEqual({
+  it("takes the bundle that the build defines and reads no file next to the virtual /$bunfs/ path", () => {
+    expect(runtimeModule("export const x = 1;", BUNFS)).toEqual({
       source: "export const x = 1;",
-      format: "module-typescript",
-    });
-    expect(runtimeModule("bundled", "export const x = 1;", BUNFS)).toEqual({
-      source: "bundled",
       format: "module",
     });
   });
@@ -163,14 +159,13 @@ describe("the kitshn module of a recipe in a compiled Bun binary", () => {
   it("fails with a clear message, not ENOENT, when a binary carries no source", () => {
     for (const url of [BUNFS, "file:///B:/~BUN/root/kitshn.exe"]) {
       expect(isBunVirtual(url)).toBe(true);
-      expect(() => runtimeModule(null, null, url)).toThrow("carries no kitshn module for recipes");
+      expect(() => runtimeModule(null, url)).toThrow("carries no kitshn module for recipes");
     }
   });
 
-  it("reads src/index.ts from the disk outside a binary, the file that the Bun macro builds in", () => {
-    const fromDisk = runtimeModule(null, null);
+  it("reads src/index.ts from the disk outside a binary", () => {
+    const fromDisk = runtimeModule(null);
     expect(fromDisk.format).toBe("module-typescript");
     expect(fromDisk.source).toContain("export const defineApp");
-    expect(indexSource()).toBe(fromDisk.source);
   });
 });

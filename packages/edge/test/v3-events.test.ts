@@ -6,6 +6,7 @@ import {
   KITSHN_ROOM_ID,
   type EventOpName,
   MAX_SNOOZES,
+  NO_RECIPE_RUNTIME,
   PLACE_EDGE_ID,
   type CardId,
   type EventEnvelope,
@@ -1454,6 +1455,92 @@ describe("subscription versions and executions", () => {
       expect(first.execution).toMatchObject({ revision, authority: ANA, owner: MAC, attempt: 1 });
       expect(world.engine.complete(MAC, leaseOf(first), { _tag: "retry", delay: 1000 }, NOW)).toBe("ok");
       expect(claim(world, MAC, NOW + 1000)?.target).toEqual(first.target);
+    }));
+
+  it("fails over recipe deliveries past an online runtime-less machine, waits for offline peers, and dead-letters when no machine can run them", () =>
+    withWorld(async (world) => {
+      const call = operations(world);
+      store.putCard(
+        world.sql,
+        fixture("repo", { roomId: "team", capabilities: { repo: { repo: "org/app", repoId: "1" } } }),
+      );
+      const handler = { kind: "recipe", repo: "repo", export: "test", revision: "a".repeat(40) };
+      const { subscriptionId } = (await call("subscriptions.create", {
+        ...desired("test", "failover"),
+        runOn: [MAC, PI],
+        handler,
+      })) as { subscriptionId: string };
+      // Both MAC and PI are online, MAC lacks a recipe runtime while PI has one: MAC skips and PI takes it.
+      const piOnlyRecipes = (place: CardId) => world.isOnline(place) && place !== MAC;
+      world.publish({ id: "e-failover" });
+      expect(
+        world.engine.claim(loadGraph(world.sql), MAC, NOW, world.isOnline, "missing", piOnlyRecipes),
+      ).toBeNull();
+      const leased = world.engine.claim(loadGraph(world.sql), PI, NOW, world.isOnline, true, piOnlyRecipes);
+      expect(leased?.row.event_id).toBe("e-failover");
+      expect(world.engine.complete(PI, leaseOf(leased!), { _tag: "ack" }, NOW)).toBe("ok");
+
+      // A command subscription still gives priority to MAC even though MAC lacks a recipe runtime.
+      world.subscribe({ runOn: [MAC, PI], handler: { kind: "command", run: "echo hi" } }, "s-cmd");
+      world.publish({ id: "e-cmd" });
+      // PI claims the recipe delivery for e-cmd (failing over past MAC) and must not claim s-cmd.
+      const cmdRecipe = world.engine.claim(
+        loadGraph(world.sql),
+        PI,
+        NOW,
+        world.isOnline,
+        true,
+        piOnlyRecipes,
+      );
+      expect(cmdRecipe?.sub.id).toBe(subscriptionId);
+      expect(world.engine.complete(PI, leaseOf(cmdRecipe!), { _tag: "ack" }, NOW)).toBe("ok");
+      expect(
+        world.engine.claim(loadGraph(world.sql), PI, NOW, world.isOnline, true, piOnlyRecipes),
+      ).toBeNull();
+      const cmdLeased = world.engine.claim(
+        loadGraph(world.sql),
+        MAC,
+        NOW,
+        world.isOnline,
+        "missing",
+        piOnlyRecipes,
+      );
+      expect(cmdLeased?.sub.id).toBe("s-cmd");
+      expect(world.engine.complete(MAC, leaseOf(cmdLeased!), { _tag: "ack" }, NOW)).toBe("ok");
+      world.engine.deleteSubscription("s-cmd", NOW);
+
+      // When PI is offline, MAC skips claiming and leaves the recipe delivery pending for PI.
+      world.online.delete(PI);
+      world.publish({ id: "e-wait" });
+      expect(
+        world.engine.claim(loadGraph(world.sql), MAC, NOW, world.isOnline, "missing", piOnlyRecipes),
+      ).toBeNull();
+      const waiting = world.engine.deliveries([subscriptionId], { state: "pending", limit: 10 });
+      expect(waiting.map((each) => each.event.id)).toEqual(["e-wait"]);
+
+      // When PI comes back online and ALSO lacks a recipe runtime, no machine in runOn can run it: end dead.
+      world.online.add(PI);
+      const neither = () => false;
+      expect(
+        world.engine.claim(loadGraph(world.sql), PI, NOW, world.isOnline, "missing", neither),
+      ).toBeNull();
+      const dead = world.engine.deliveries([subscriptionId], { state: "dead", limit: 10 });
+      expect(dead).toHaveLength(1);
+      expect(dead[0]).toMatchObject({ event: { id: "e-wait" }, error: NO_RECIPE_RUNTIME });
+
+      // Single-machine runOn with no runtime ends dead with NO_RECIPE_RUNTIME instead of stranding pending.
+      const { subscriptionId: soloId } = (await call("subscriptions.create", {
+        ...desired("test", "solo"),
+        runOn: MAC,
+        handler,
+      })) as { subscriptionId: string };
+      world.publish({ id: "e-solo" });
+      expect(
+        world.engine.claim(loadGraph(world.sql), MAC, NOW, world.isOnline, "missing", piOnlyRecipes),
+      ).toBeNull();
+      const soloDead = world.engine.deliveries([soloId], { state: "dead", limit: 10 });
+      expect(soloDead).toHaveLength(1);
+      expect(soloDead[0]).toMatchObject({ event: { id: "e-solo" }, error: NO_RECIPE_RUNTIME });
     }));
 
   it("binds a child to the parent attempt at publish, even after a replay", () =>

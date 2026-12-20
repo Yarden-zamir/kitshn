@@ -25,16 +25,6 @@
     "./react": "./src/react.ts",
     "./tanstack": "./src/tanstack.ts"
   },
-  "imports": {
-    "#recipe-runtime": {
-      "bun": "./src/v3/recipe-runtime.bun.ts",
-      "default": "./src/v3/recipe-runtime.ts"
-    },
-    "#recipe-dts": {
-      "bun": "./src/v3/recipe-dts.bun.ts",
-      "default": "./src/v3/recipe-dts.ts"
-    }
-  },
   "publishConfig": {
     "exports": {
       ".": {
@@ -73,7 +63,7 @@
   "scripts": {
     "typecheck": "bun check --no-script -p tsconfig.json",
     "test": "vitest run",
-    "build": "rm -rf dist && node scripts/build.ts"
+    "build": "node scripts/build.ts"
   },
   "devDependencies": {
     "@kitshn/core": "workspace:*",

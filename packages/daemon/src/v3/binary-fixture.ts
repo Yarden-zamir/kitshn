@@ -1,18 +1,20 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ask, fakeKitshn, run } from "../../../kitshn/src/v3/testkit.ts";
 import { tempFolder } from "./testkit.ts";
 
-// `bun --bun vitest` puts a symlink to Bun first on PATH. Both CLIs need Node for recipes.
-const node = Bun.which("node");
-const shim = node && realpathSync(node) === realpathSync(process.execPath) ? dirname(node) : null;
+// Nested `bun --bun` runs can leave multiple node shims, including links to other Bun installs.
+const runtimePath = process.env["PATH"]
+  ?.split(delimiter)
+  .filter((dir) => {
+    const node = join(dir, process.platform === "win32" ? "node.exe" : "node");
+    return !existsSync(node) || !/^bun(\.exe)?$/i.test(basename(realpathSync(node)));
+  })
+  .join(delimiter);
 export const isolatedEnv = (home: string) => ({
-  PATH: process.env["PATH"]
-    ?.split(delimiter)
-    .filter((dir) => dir !== shim)
-    .join(delimiter),
+  PATH: runtimePath,
   HOME: home,
   USERPROFILE: home,
   LOCALAPPDATA: home,
@@ -27,6 +29,8 @@ export function buildCli(folder: string, cli: string) {
   mkdirSync(join(cwd, "scripts"), { recursive: true });
   for (const file of [
     "scripts/build.ts",
+    "scripts/build.bun.ts",
+    "scripts/recipe-defines.ts",
     "package.json",
     "tsconfig.json",
     "tsconfig.build.json",

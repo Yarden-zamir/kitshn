@@ -62,14 +62,15 @@ import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
-import { commandHandler } from "./event-command.ts";
+import { commandHandler, daemonEnv } from "./event-command.ts";
+import { recipeRuntime } from "kitshn/recipe-callback";
 import { LocalEvents } from "./events.ts";
 import { AppEvents } from "./app-events.ts";
 import { FACTS_INTERVAL_MS, type Facts, probeFacts } from "./facts.ts";
 import { machineOps } from "./machine-ops.ts";
 import { Outbox } from "./outbox.ts";
 import { PlaceWatch, osProbes } from "./place-events.ts";
-import { recipeHandler } from "./recipe-handler.ts";
+import { recipeHandler, spawnEventRun } from "./recipe-handler.ts";
 import { Triggers } from "./triggers.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
@@ -968,12 +969,20 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     log,
   });
   void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
+  const resolveRecipeRuntime = () => recipeRuntime(daemonEnv());
   const deliveries = new DeliveryWorker({
     ops,
     handlers: {
       command: commandHandler(log),
-      recipe: recipeHandler({ data, runner, zone: () => machine.get().zone, log }),
+      recipe: recipeHandler({
+        data,
+        runner,
+        zone: () => machine.get().zone,
+        child: spawnEventRun(undefined, resolveRecipeRuntime),
+        log,
+      }),
     },
+    canRunRecipes: () => resolveRecipeRuntime() !== null,
     log,
   });
 
