@@ -64,8 +64,13 @@ export async function recoverCommand(
       REQUEST_ID.test(receipt.askId)
     )
       return { ok: false as const, askId: receipt.askId as AskId };
-    if (receipt.outcome === "confirmed" && "result" in receipt && receipt.result !== null)
+    if (receipt.outcome === "confirmed" && "result" in receipt) {
+      if (receipt.result === null)
+        return {
+          confirmedWithoutResult: `${name} was confirmed. The result cannot be recovered. Do not repeat the command. Request ID ${requestId}.`,
+        };
       return { ok: true as const, data: receipt.result };
+    }
   }
   return `No reply for ${name}. Check command.status with requestId ${requestId} and verify the target before retrying.`;
 }

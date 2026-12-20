@@ -60,6 +60,13 @@ describe("callOp", () => {
     });
   });
 
+  it("reports confirmation without inventing a result or resending", async () => {
+    const fetch = mockFetch({ ok: true, data: { op: "pause.set", outcome: "confirmed", result: null } });
+    fetch.mockRejectedValueOnce(new TypeError("connection lost"));
+    await expect(callOp("pause.set", { paused: true })).rejects.toThrow("pause.set was confirmed");
+    expect(fetch.mock.calls.map((c) => c[0])).toEqual(["/op/pause.set", "/op/command.status"]);
+  });
+
   it("recovers the original Ask without submitting a second change", async () => {
     const fetch = mockFetch({ ok: true, data: { op: "pause.set", outcome: "ask", askId: "ask-1" } });
     fetch.mockRejectedValueOnce(new TypeError("connection lost"));

@@ -514,7 +514,10 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
     const recovered = await recoverCommand(name, requestId, () =>
       callOp("command.status", { requestId }, opts.signal ? { signal: opts.signal } : {}),
     );
-    if (typeof recovered !== "string") return recovered;
+    if (typeof recovered !== "string") {
+      if ("confirmedWithoutResult" in recovered) throw new Error(recovered.confirmedWithoutResult);
+      return recovered;
+    }
     throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
   }
 }

@@ -247,6 +247,7 @@ export function opClient(
           call("command.status", { requestId }, options.signal ? { signal: options.signal } : {}),
         );
         if (typeof recovered !== "string") {
+          if ("confirmedWithoutResult" in recovered) return fail(recovered.confirmedWithoutResult);
           if (personal && "askId" in recovered)
             return fail("Lost reply. Check kitshn requests before acting again.");
           return recovered;
