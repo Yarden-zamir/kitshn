@@ -144,13 +144,12 @@ function save(
   changeIdentity(s.store, edit.trust ? { ...edit, trust: after.snapshot.trust } : edit, {
     extendedWrites: true,
     supported: (w, row) =>
-      after.source.input.wires
+      after.input.wires
         .find((v) => v.id === w.id)
         ?.requirements?.some((r) => canonicalJson(r) === canonicalJson(row)) === true,
     authorize: (previous, actual) => {
       const result = current(s, h, actual);
-      const sort = (state: typeof result) =>
-        [...state.source.input.wires].sort((a, b) => (a.id < b.id ? -1 : 1));
+      const sort = (state: typeof result) => [...state.input.wires].sort((a, b) => (a.id < b.id ? -1 : 1));
       return (
         previous.revision === before.snapshot.revision &&
         writable(s, h, s.now()) &&
@@ -263,7 +262,7 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     authenticate();
     const now = s.now();
     const state = current(s, h, identitySnapshot(s.sql));
-    const map = policyMap(state.snapshot, member, now);
+    const map = policyMap(state.snapshot, member, now, state.input);
     const manageTrust = viewer(state, member, now);
     const { revision: _, ...trust } = state.snapshot.trust;
     return {
