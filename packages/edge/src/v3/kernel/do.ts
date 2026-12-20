@@ -1,3 +1,4 @@
+import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { CALLS_PER_RUN } from "../reconcile/engine.ts";
@@ -3611,12 +3612,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const proof = url.pathname.startsWith(PROOF_PREFIX);
       if (forwarded.value.verifier !== "person" || forwarded.value.passkey !== proof)
         return error(403, "refused", "Sign in first.");
+      const revision = store.getMeta(sql, "graph_revision");
       let changed = false;
       try {
         return await identityHttp(this.ctx, runtime, request, proof, () => {
           changed = true;
         });
       } finally {
+        if (
+          revision !== store.getMeta(sql, "graph_revision") &&
+          store.getMeta(sql, SHARING_SYNC_KEY) !== null
+        ) {
+          this.reconcileAgain = true;
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+        }
         if (changed) {
           invalidate(this.ctx, runtime);
           this.pushLater("identity request", () => this.pushRequests(runtime));
@@ -4494,11 +4503,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const sql = this.ctx.storage.sql;
       const impact = changes.length === 1 ? projectionImpact(sql, changes[0] ?? null) : null;
       if (!impact) this.eventsOnce?.invalidate();
-      // Legacy projections cannot represent extended conditions. The activation
-      // handoff owns their replacement. Do not fail a committed metadata response.
-      if ((!impact || impact.grants || impact.schedules) && !requiresPolicyReader(sql)) {
-        const snapshot = loadGraph(sql);
-        if (!impact || impact.grants) this.pushGrants(snapshot);
+      if (!impact || impact.grants || impact.schedules) {
+        const snapshot = unattendedGraph(sql);
+        if (!impact || impact.grants) this.pushGrants(externalFacts(sql));
         if (!impact || impact.sites.size)
           this.disconnectActiveSites(snapshot, impact?.sites, impact?.previouslyLive);
         if (!impact || impact.schedules) this.syncActionSchedules(snapshot);
@@ -4522,7 +4529,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ? this.ctx.getWebSockets(TAB_TAG)
           : "card" in to
             ? this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
-                graph ??= loadGraph(this.ctx.storage.sql);
+                graph ??= unattendedGraph(this.ctx.storage.sql);
                 const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
                   MemberId | undefined;
                 if (
@@ -4695,10 +4702,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const delivery = this.events().nextDue(now);
     const identity = this.identityRuntime();
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
+    const syncPending = identity && store.getMeta(sql, SHARING_SYNC_KEY) !== null;
     const requestDue = identity?.requests?.nextDue() ?? null;
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
+      syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
       promptDue === null ? null : Math.max(now + 1000, promptDue),
       sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
       requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
@@ -4859,11 +4868,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         console.error("v3 expired Passes not pruned", passError);
       }
       const expired = expiredForReconcile(this.ctx.storage.sql, now);
+      const sharingSync = store.identityEnabled(this.ctx.storage.sql)
+        ? store.getMeta(this.ctx.storage.sql, SHARING_SYNC_KEY)
+        : null;
       this.reconcileAgain = false;
       let due: number | null;
       try {
         // The K-409 run reconciles the whole map too, so one run serves both.
         due = expired.length > 0 ? await this.expire(expired, now) : await this.reconcile(now, []);
+        if (sharingSync !== null && due === null)
+          this.ctx.storage.sql.exec(
+            "DELETE FROM meta WHERE key=? AND value=?",
+            SHARING_SYNC_KEY,
+            sharingSync,
+          );
       } catch (stepError) {
         console.error("v3 alarm step failed; it runs again", stepError);
         due = now + ALARM_RETRY_MS;

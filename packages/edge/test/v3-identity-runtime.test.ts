@@ -281,6 +281,9 @@ scenario(
     expect(await commit()).toEqual({ state: "committed" });
     expect(await commit()).toEqual({ state: "committed" });
     expect(await (await jo.post("sharing/status", { requestId })).json()).toEqual({ state: "committed" });
+    expect(
+      sql.exec("SELECT member,summary,patch FROM changes WHERE summary='Updated sharing'").toArray(),
+    ).toEqual([{ member: "jo", summary: "Updated sharing", patch: "[]" }]);
     expect(await (await (await login("jo")).post("sharing/status", { requestId })).json()).toEqual({
       state: "stale",
     });

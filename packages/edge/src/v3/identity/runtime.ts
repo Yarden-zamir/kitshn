@@ -1,6 +1,7 @@
+import { SHARING_SYNC_KEY } from "../db/identity-migration.ts";
 import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
 import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
-import { identityEnabled } from "../db/store.ts";
+import { identityEnabled, putMeta, addChange } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
 import { supportsOperation } from "../kernel/operation-references.ts";
 import {
@@ -102,9 +103,20 @@ export function runtimeRequests(
     allowed: (pin, check) => policy.allowed?.(pin, check) === true,
     providers: (row, locator) => operationSource(hooks).providers(row, locator),
     extendedWrites: () => policy.sharing?.extendedWrites() === true,
-    changed: (...args) => {
-      requireValid(policy.sharing);
-      return policy.sharing.changed(...args);
+    changed: (before, after, member) => {
+      requireValid(policy.sharing && policy.sharing.changed(before, after, member) === undefined);
+      // Keep public keys, request details and evidence out of ordinary history.
+      const trust = before.trust.revision !== after.trust.revision;
+      const id = addChange(s.sql, {
+        at: s.now(),
+        member,
+        summary: trust ? "Updated verification settings" : "Updated sharing",
+        patch: [],
+        undoes: null,
+        undoBlocked: "Review the current access before changing it again.",
+      });
+      putMeta(s.sql, SHARING_SYNC_KEY, String(id));
+      return undefined;
     },
   };
   const edits = sharingKernel(s, sharing);

@@ -3,6 +3,7 @@ import { signedCheckSchema } from "../plugins/signed-check.ts";
 import { identitySchema } from "./identity-schema.ts";
 import { REQUEST_SCHEMA } from "./request-schema.ts";
 
+export const SHARING_SYNC_KEY = "identity-sharing-sync";
 export const PROJECTION_DRAIN_KEY = "identity-projection-drain";
 
 export const PRIVATE_IDENTITY_TABLES = [

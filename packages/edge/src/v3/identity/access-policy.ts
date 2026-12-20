@@ -61,7 +61,7 @@ export class AccessPolicy {
   ) {}
   confirmed() {
     if (!this.observation || this.observation.until <= this.now())
-      throw new IdentityUnavailable("Check the Access passkey policy again.");
+      throw new Error("Check the Access passkey policy again.");
     return this.observation.confirmed;
   }
   async prepare() {
