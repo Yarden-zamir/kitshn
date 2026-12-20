@@ -42,6 +42,7 @@ import {
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
 import { useNow } from "../ask/AskApp.tsx";
+import type { AskNav } from "../ask/AskParts.tsx";
 import type { AskView } from "../ask/model.ts";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
 import {
@@ -969,6 +970,15 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     },
     onInspectMember: inspectMember,
   };
+  /** The caller and target of an Ask in the Inbox. Each one leaves the Inbox for the map. */
+  const askNav: AskNav = {
+    onOpenMember: inspectMember,
+    onOpenCard: (cardId) => entityNav.onOpenCard?.(cardId),
+    onOpenRoom(roomId) {
+      toMap();
+      map.current?.focusRoom(roomId);
+    },
+  };
 
   const shell = (
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
@@ -1329,6 +1339,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 complete={snapshot.admin}
                 graphInput={snapshot.graph}
                 onClose={toMap}
+                nav={askNav}
               />
             )}
             {iconCard && gates && (

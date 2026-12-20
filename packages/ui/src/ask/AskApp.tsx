@@ -63,9 +63,11 @@ export interface AskAppProps {
   readonly embedded?: readonly AskView[];
   /** The parts of a first deploy, which the page loads on their own. */
   readonly deployOf?: ApprovalCardProps["deployOf"];
+  /** Where the Inbox can take the approver from the caller or target. */
+  readonly nav?: ApprovalCardProps["nav"];
 }
 
-export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
+export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) {
   const [queue, dispatch] = useReducer(queueReducer, EMPTY_QUEUE);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [notice, setNotice] = useState<Notice>(null);
@@ -291,6 +293,7 @@ export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
         onAnswer={(input) => onAnswer(input, ask)}
         onRevoke={() => onRevoke(ask)}
         onGo={(index) => dispatch({ type: "go", index })}
+        nav={nav}
         {...(deployOf === undefined ? {} : { deployOf })}
       />
     );

@@ -1015,6 +1015,47 @@ describe("Asks", () => {
     expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
   });
 
+  it("says in plain words what a member.set creates or renames, also for a new empty group", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+    });
+    const view = async (input: object) => {
+      const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+      expect(askId).toBeTruthy();
+      return (await (await request(object, "ana", `/api/asks/${askId}`)).json()) as {
+        text: string;
+        effects: string[];
+      };
+    };
+    const empty = await view({
+      memberId: null,
+      kind: "set",
+      name: "family and friends (public)",
+      memberIds: [],
+    });
+    expect(empty.text).toBe('create a group named "family and friends (public)"');
+    expect(empty.effects).toEqual(['Create empty group "family and friends (public)"']);
+    const filled = await view({ memberId: null, kind: "set", name: "Team", memberIds: ["bob"] });
+    expect(filled.text).toBe("create a group named Team");
+    expect(filled.effects.slice(0, 2)).toEqual(["Create group Team", "Add bob to Team"]);
+    const renamed = await view({ memberId: "crew", kind: "set", name: "Crew mates", memberIds: [] });
+    expect(renamed.text).toBe('update the group crew named "Crew mates"');
+    expect(renamed.effects).toEqual(['Rename crew → "Crew mates"']);
+    // Only a null memberId creates: an unknown id says update, and no effect claims a creation.
+    const ghost = await view({ memberId: "ghost", kind: "set", name: "Ghosts", memberIds: [] });
+    expect(ghost.text).toBe("update the group ghost named Ghosts");
+    expect(ghost.effects.filter((line) => line.startsWith("Create"))).toEqual([]);
+    for (const each of [empty, filled, renamed, ghost]) {
+      expect(each.text).not.toContain("(none)");
+      expect(each.text).not.toMatch(/set the set/);
+    }
+  });
+
   it("reviews move access on the server and renews consent after audience changes", async () => {
     const { object, input, askId } = await prepareMove();
     const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;

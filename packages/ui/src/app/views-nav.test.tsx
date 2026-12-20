@@ -188,3 +188,35 @@ describe("view nav", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
   });
 });
+
+describe("Inbox links", () => {
+  const openInbox = async () => {
+    await userEvent.click(await within(nav()).findByRole("button", { name: /^Inbox, / }));
+    return screen.findByRole("dialog", { name: "Inbox" });
+  };
+
+  it("leaves the Inbox for Who on the caller, and for the card panel on the target", async () => {
+    renderApp();
+    await ready();
+    const inbox = await openInbox();
+    const route = within(inbox.querySelector(".ask-route") as HTMLElement);
+    await userEvent.click(route.getByRole("button", { name: "claude-laptop" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
+    const who = await screen.findByRole("dialog", { name: /^Who/ });
+    expect(
+      within(within(who).getByRole("listbox", { name: "Members" })).getByRole("option", {
+        name: /^claude-laptop/,
+        selected: true,
+      }),
+    ).toBeTruthy();
+    expect(window.location.hash).toBe("");
+
+    const again = await openInbox();
+    await userEvent.click(
+      within(again.querySelector(".ask-route") as HTMLElement).getByRole("button", { name: "riffle" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
+    expect(await screen.findByRole("dialog", { name: "riffle" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: /^Who/ })).toBeNull();
+  });
+});

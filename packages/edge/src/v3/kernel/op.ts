@@ -64,6 +64,7 @@ import {
   leavesOf,
   childrenOf,
   kernelOps,
+  kernelAskContext,
   kernelRequirements,
   roomTarget,
   targetKey,
@@ -671,7 +672,7 @@ async function run(
       ? renderText(
           kernelOps[call.op].ask ?? { text: call.op },
           call.input,
-          call.op === "card.set_data" && call.input.icon === null ? { icon: "Automatic" } : {},
+          kernelAskContext(call.op, call.input),
         )
       : organizeText(planned);
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves

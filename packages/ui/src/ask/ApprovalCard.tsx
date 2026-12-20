@@ -4,7 +4,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
 import { Tag, type TagTone } from "../primitives/Tag.tsx";
-import { AskDoes, AskSays, AskWho } from "./AskParts.tsx";
+import { AskDoes, AskSays, AskWho, type AskNav } from "./AskParts.tsx";
 import {
   DURATION_ORDER,
   DURATIONS,
@@ -139,6 +139,8 @@ export interface ApprovalCardProps {
    * (`DeployAsk.tsx`), so the route-own code of a plain Ask stays small (bundle-guard.ts).
    */
   readonly deployOf?: (props: DeployRender) => ReactNode;
+  /** Where the Inbox can take the approver from the caller or target; the standalone page has none. */
+  readonly nav?: AskNav | undefined;
 }
 
 /**
@@ -174,6 +176,7 @@ export function ApprovalCard({
   onRevoke,
   onGo,
   deployOf,
+  nav,
 }: ApprovalCardProps) {
   const [picked, setChoice] = useState(() => initialChoice(ask));
   // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
@@ -312,7 +315,7 @@ export function ApprovalCard({
   const intro = (
     <>
       <AskDoes ask={ask} />
-      <AskWho ask={ask} />
+      <AskWho ask={ask} nav={nav} />
       <AskSays ask={ask} />
     </>
   );

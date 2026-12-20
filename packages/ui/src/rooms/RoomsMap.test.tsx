@@ -9,7 +9,11 @@ import { CELL_H, CELL_W, GAP } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
 
 beforeEach(() => localStorage.clear());
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  // A test that opens a view (`#inbox`) must not open it for the next one.
+  window.history.replaceState(null, "", "/");
+});
 
 function renderApp(source: RoomsSource = demoRoomsSource({ latencyMs: 0, live: false })) {
   const call = vi.spyOn(source, "call");
@@ -445,7 +449,8 @@ describe("Access Matrix", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
     await openWho();
     await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
+    // The Inbox names riffle too, as a link to its panel.
+    fireEvent.keyDown(mapTile(/^riffle/), { key: "Enter" });
     expect(screen.getByRole("dialog", { name: "Access for Home lab" })).toBeTruthy();
   });
 

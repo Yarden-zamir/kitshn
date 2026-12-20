@@ -8,7 +8,11 @@ import { callOp, SESSION_EXPIRED } from "../lib/op.ts";
 import { App } from "./App.tsx";
 
 beforeEach(() => localStorage.clear());
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  // A test that opens a view (`#inbox`) must not open it for the next one.
+  window.history.replaceState(null, "", "/");
+});
 
 /** The demo source with no timed events, and a hook to push live events into the app. */
 function renderApp() {
