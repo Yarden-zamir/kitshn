@@ -1046,7 +1046,11 @@ describe("Asks", () => {
     const renamed = await view({ memberId: "crew", kind: "set", name: "Crew mates", memberIds: [] });
     expect(renamed.text).toBe('update the group crew named "Crew mates"');
     expect(renamed.effects).toEqual(['Rename crew → "Crew mates"']);
-    for (const each of [empty, filled, renamed]) {
+    // Only a null memberId creates: an unknown id says update, and no effect claims a creation.
+    const ghost = await view({ memberId: "ghost", kind: "set", name: "Ghosts", memberIds: [] });
+    expect(ghost.text).toBe("update the group ghost named Ghosts");
+    expect(ghost.effects.filter((line) => line.startsWith("Create"))).toEqual([]);
+    for (const each of [empty, filled, renamed, ghost]) {
       expect(each.text).not.toContain("(none)");
       expect(each.text).not.toMatch(/set the set/);
     }

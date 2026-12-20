@@ -341,7 +341,8 @@ ul.ask-effects {
 .ask-preview {
   overflow-wrap: anywhere;
 }
-/* A caller or target name in the Inbox that opens it in Who or on the map. Wraps inside the route on a phone. */
+/* A caller or target name in the Inbox that opens it in Who or on the map. Wraps inside the route on a phone.
+   Focus keeps the global ink ring of tokens.css. */
 .ask-entity-link {
   display: inline-block;
   min-width: 0;
@@ -371,10 +372,6 @@ ul.ask-effects {
 .ask-entity-link:active {
   transform: translate(2px, 2px);
   box-shadow: none;
-}
-.ask-entity-link:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
   .ask-entity-link {

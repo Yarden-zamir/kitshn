@@ -59,16 +59,27 @@ export function CallerDetails({ ask }: { readonly ask: AskView }) {
 
 /**
  * Where the Inbox can take the approver from an Ask. The standalone `/ask/<askId>` page has no map and passes none, so
- * this type stays here instead of importing `EntityNav` of the map.
+ * this type stays here instead of importing `EntityNav` of the map. A name links only when its `has` check says the
+ * viewer's map holds it: the Worker names the caller and target from the whole graph, which a viewer may not see.
  */
 export interface AskNav {
   /** Opens the Who panel on the Member. */
   readonly onOpenMember?: (memberId: MemberId) => void;
+  readonly hasMember?: (memberId: MemberId) => boolean;
   /** Focuses the card's Room and opens its panel. */
   readonly onOpenCard?: (cardId: CardId) => void;
+  readonly hasCard?: (cardId: CardId) => boolean;
   /** Glides the map to the Room. */
   readonly onOpenRoom?: (roomId: RoomId) => void;
+  readonly hasRoom?: (roomId: RoomId) => boolean;
 }
+
+/** The click that opens `id`, or null when nav cannot open it or the viewer's map does not hold it. */
+const opener = <Id,>(
+  id: Id,
+  open: ((id: Id) => void) | undefined,
+  has: ((id: Id) => boolean) | undefined,
+): (() => void) | null => (open && has?.(id) ? () => open(id) : null);
 
 /** A name that opens its entity, or plain bold text when there is nowhere to go. */
 function EntityName({ name, open }: { readonly name: string; readonly open: (() => void) | null }) {
@@ -82,19 +93,14 @@ function EntityName({ name, open }: { readonly name: string; readonly open: (() 
 
 /** Who asks, on what, in which Room, and who answers. */
 export function AskWho({ ask, nav }: { readonly ask: AskView; readonly nav?: AskNav | undefined }) {
-  const { onOpenMember, onOpenCard, onOpenRoom } = nav ?? {};
   const { card, room } = ask;
-  // `verifier` is null when this viewer does not see the caller Member, so Who has nothing to show.
-  const openCaller =
-    onOpenMember && ask.caller.id && ask.caller.verifier !== null ? () => onOpenMember(ask.caller.id) : null;
+  const openCaller = opener(ask.caller.id, nav?.onOpenMember, nav?.hasMember);
   // The top Room `kitshn` is never drawn on the map, so there is nothing to focus.
   const openTarget =
     card !== null
-      ? onOpenCard
-        ? () => onOpenCard(card.id)
-        : null
-      : room !== null && room.id !== KITSHN_ROOM_ID && onOpenRoom
-        ? () => onOpenRoom(room.id)
+      ? opener(card.id, nav?.onOpenCard, nav?.hasCard)
+      : room !== null && room.id !== KITSHN_ROOM_ID
+        ? opener(room.id, nav?.onOpenRoom, nav?.hasRoom)
         : null;
   return (
     <section className="ask-part ask-who" aria-label="Who and where">

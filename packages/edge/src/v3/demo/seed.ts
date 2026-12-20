@@ -12,6 +12,7 @@ import {
   PLACE_EDGE_ID,
   askBinding,
   kernelOps,
+  kernelAskContext,
 } from "@kitshn/core";
 import type { JsonObject } from "@kitshn/core";
 import * as store from "../db/store.ts";
@@ -167,7 +168,11 @@ export async function seedDemoV3(
   const calls = ASKS.map(({ id, op, input, intent, requestedDuration }) => {
     // Decoding brands the ids, as `/op` does, so the hash matches the agent's real re-send (K-1714).
     const call = { op, input: decodeOpInput(op, input) } as KernelCall;
-    const text = renderText(kernelOps[op].ask ?? { text: op }, call.input, {});
+    const text = renderText(
+      kernelOps[op].ask ?? { text: op },
+      call.input,
+      kernelAskContext(call.op, call.input),
+    );
     return { id, call, text, intent, requestedDuration };
   });
   const hashes = await Promise.all(calls.map(({ call, text }) => askBinding(askKey, text, call.input)));

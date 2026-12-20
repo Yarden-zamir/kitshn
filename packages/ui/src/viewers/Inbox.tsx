@@ -25,7 +25,14 @@ export interface InboxPanelProps {
   readonly nav?: AskNav;
 }
 
-export function InboxPanel({ asks, source, onClose, nav }: InboxPanelProps) {
+export function InboxPanel({ asks, source, graph, onClose, nav }: InboxPanelProps) {
+  // Link only what this viewer's map holds; the Worker names callers and targets from the whole graph.
+  const links: AskNav | undefined = nav && {
+    ...nav,
+    hasMember: (id) => graph.members.has(id),
+    hasCard: (id) => graph.cards.has(id),
+    hasRoom: (id) => graph.rooms.has(id),
+  };
   const [initial] = useState(asks[0]?.id);
   const first = initial ?? asks[0]?.id;
 
@@ -37,7 +44,7 @@ export function InboxPanel({ asks, source, onClose, nav }: InboxPanelProps) {
             askId={first}
             source={source}
             embedded={asks}
-            nav={nav}
+            nav={links}
             // The same Room, Wires, access diff and env review as `/ask/<askId>`.
             deployOf={(props) => <DeployAsk {...props} />}
           />

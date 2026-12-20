@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { demoDeployAsks } from "../ask/demo-deploy.ts";
 import { fakeSource, makeAsk } from "../ask/fixture.ts";
 import { demoGraph } from "../rooms/demo.ts";
-import { buildGraph, type AskId } from "@kitshn/core/client";
+import { buildGraph, type AskId, type GraphInput } from "@kitshn/core/client";
 import type { StreamEnd, StreamHandlers, StreamLine, StreamSource } from "../lib/stream.ts";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
 import { InboxPanel } from "./Inbox.tsx";
@@ -272,6 +272,40 @@ describe("Inbox", () => {
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
     expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
+  });
+
+  it("links the caller and target only when the viewer's map holds them", async () => {
+    const nav = { onOpenMember: vi.fn(), onOpenCard: vi.fn(), onOpenRoom: vi.fn() };
+    const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId, card: null })];
+    const links = async (input: GraphInput) => {
+      const { source } = fakeSource(asks);
+      const view = render(
+        <InboxPanel
+          asks={asks}
+          source={source}
+          graph={buildGraph(input)}
+          complete
+          graphInput={input}
+          onClose={() => {}}
+          nav={nav}
+        />,
+      );
+      await screen.findByText("ASK 1 OF 2");
+      const names = () =>
+        [...document.querySelectorAll(".ask-route .ask-entity-link")].map((each) => each.textContent);
+      const first = names();
+      await userEvent.click(screen.getByRole("button", { name: "Next ask" }));
+      await screen.findByText("ASK 2 OF 2");
+      const second = names();
+      view.unmount();
+      return [first, second];
+    };
+    expect(await links(demoGraph(Date.now()))).toEqual([
+      ["claude-laptop", "riffle"],
+      ["claude-laptop", "Room Home lab"],
+    ]);
+    // A caller, card or Room missing from the viewer's map stays plain text, so a click never opens the wrong thing.
+    expect(await links(EMPTY_INPUT)).toEqual([[], []]);
   });
 
   it("says when no Ask waits", () => {

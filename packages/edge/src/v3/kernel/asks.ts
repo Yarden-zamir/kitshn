@@ -767,8 +767,9 @@ export function memberReview(
   );
   const subjects = [...new Set([...(input.memberId ? [id] : []), ...previous, ...children, ...auto])];
   const name = (key: MemberId) => showValue(nameOf(graph, key));
-  // Say what the Member becomes first, so a new empty group still shows a change.
-  if (next !== null && before === undefined)
+  // Say what the Member becomes first, so a new empty group still shows a change. Only a null memberId creates one,
+  // as the Ask text says (`kernelAskContext`).
+  if (next !== null && input.memberId === null)
     effects.push(
       next.kind === "set"
         ? (children.length ? "Create group " : "Create empty group ") + showValue(next.name)
