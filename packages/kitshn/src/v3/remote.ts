@@ -1095,7 +1095,8 @@ async function copyRegular(remote: Remote, source: CpEnd, sink: CpEnd, route: Se
   } catch (error) {
     stop(error);
     await Promise.allSettled([read, write]);
-    throw error;
+    if (error instanceof CliError) throw error;
+    throw new CliError(`The file copy stopped. ${errorText(error)}`);
   } finally {
     for (const session of sessions) session.close();
   }

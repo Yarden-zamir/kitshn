@@ -4,7 +4,7 @@ import {
   STREAM_WINDOW_EXTRA,
   type SessionGrant,
 } from "@kitshn/core/client";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect as netConnect, createServer, type AddressInfo, type Socket } from "node:net";
@@ -702,6 +702,64 @@ function folderMachine(job: (input: Record<string, unknown>) => FakeJob) {
 }
 
 describe("kitshn cp", () => {
+  it("resumes a 1006 cut with a fresh Pass and leaves the prior destination intact while access is revoked", async () => {
+    const source = randomBytes(98_005);
+    const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const path = join(dir, "result.bin");
+    writeFileSync(path, "old");
+    let cut = true;
+    let revoked = false;
+    const offsets: number[] = [];
+    const machine = fakeMachine(() => ({
+      ready(session) {
+        session.send({
+          channel: "stdout",
+          stream: 0,
+          bytes: Buffer.from(JSON.stringify({ size: source.length, mode: 0o600, sha256: hash(source) })),
+        });
+      },
+      frame(session, frame) {
+        if (frame.channel !== "stdin") return;
+        const { offset, prefix } = JSON.parse(Buffer.from(frame.bytes).toString());
+        offsets.push(offset);
+        expect(prefix).toBe(hash(source.subarray(0, offset)));
+        session.send({ channel: "stdout", stream: 0, bytes: Buffer.from(JSON.stringify({ start: offset })) });
+        const end = cut ? 43_007 : source.length;
+        session.send({ channel: "stdout", stream: 0, bytes: source.subarray(offset, end) });
+        if (cut) session.close(1006);
+        else session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+    }));
+    server = await fakeKitshn((call) =>
+      call.path === "/op/state.read"
+        ? run(STATE)
+        : revoked
+          ? refuse("no longer allowed")
+          : machine.grant(call),
+    );
+    const copy = () =>
+      runCli(["cp", "box:/result.bin", "."], {
+        env: { KITSHN_SERVER: server!.url, KITSHN_TOKEN: "id:secret" },
+        cwd: dir,
+        out: () => {},
+        err: (line) => lines.push(line),
+        write: () => {},
+        openSocket: machine.open,
+      });
+    expect(await copy()).not.toBe(0);
+    expect(lines.join(" ")).toContain("1006");
+    expect(readFileSync(path, "utf8")).toBe("old");
+    revoked = true;
+    expect(await copy()).not.toBe(0);
+    expect(machine.sessions).toHaveLength(1);
+    expect(readFileSync(path, "utf8")).toBe("old");
+    cut = revoked = false;
+    expect(await copy()).toBe(0);
+    expect(offsets).toEqual([0, 43_007]);
+    expect(machine.sessions).toHaveLength(2);
+    expect(readFileSync(path).equals(source)).toBe(true);
+  });
+
   it("reads machine and local ends", () => {
     expect(cpEnd("box:/srv/data", "/home")).toEqual({ kind: "remote", target: "box", path: "/srv/data" });
     expect(cpEnd("box:", "/home")).toEqual({ kind: "remote", target: "box", path: "." });
