@@ -28,6 +28,7 @@ export interface AccessFlags {
   "require-passkey"?: boolean;
   "no-require-passkey"?: boolean;
   preview?: boolean;
+  confirm?: string;
 }
 
 type Conditions = {
@@ -71,6 +72,11 @@ export function parseAccess(
 ): AccessCommand {
   const [kind, target, member] = args;
   const preview = flags.preview === true;
+  if (
+    flags.confirm !== undefined &&
+    (preview || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.[0-9a-f]{64}$/.test(flags.confirm))
+  )
+    return usage("Replace --preview with --confirm and the exact review value.");
   if (!kind || args.some((arg) => !arg.trim())) return usage("Name a card or an access command.");
   const { level, until, permanent, op, unrestricted, approver } = flags;
   const clear = flags["no-approver"];
@@ -186,7 +192,7 @@ export function grantInput<C extends string, M extends string>(
   };
 }
 
-function resolve(
+export function resolveAccess(
   command: Exclude<AccessCommand, { kind: "lookup" }>,
   state: VisibleState & { wires: readonly Wire[] },
 ): AccessMutation {
@@ -249,7 +255,7 @@ export async function executeAccess<View, Impact>(
     const cardId = exact(state, "card", command.target) as CardId;
     return { ...identity, kind: "lookup" as const, cardId, view: await lookup(cardId) };
   }
-  const mutation = resolve(command, state);
+  const mutation = resolveAccess(command, state);
   const requestId = requestIdOf(mutation.op, mutation.input, suppliedId);
   if (!REQUEST_ID.test(requestId)) return usage("Invalid request ID.");
   const review = await reviewChange(mutation);

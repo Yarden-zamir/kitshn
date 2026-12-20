@@ -508,6 +508,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     flags: [
       JSON_FLAG,
+      {
+        name: "confirm",
+        value: "review",
+        only: ACCESS_CHANGES,
+        about: "submit the exact personal sharing review",
+      },
       { name: "preview", only: ACCESS_CHANGES, about: "review a change without submitting it" },
       ...WIRE_FLAGS.map((flag) => ({ ...flag, only: ACCESS_CONDITIONS })),
       { ...SERVER_FLAGS.find((flag) => flag.name === "intent")!, only: ACCESS_CHANGES },
@@ -519,6 +525,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "kitshn access revoke wire-1 --preview",
     ],
     notes: [
+      "With personal sharing, preview the effects and replace --preview with --confirm <review>. Use requests sharing-status <id> after interruption.",
       "Use a direct card Wire ID for edits and revocations. Inherited Room Wires are read-only here. Edits keep conditions you omit.",
       "Use action.<name> for an Action and secrets.read.<key> or values.read.<key> for one key.",
       "Other Wires may still grant access. Run kitshn access <card> again to check.",
@@ -981,10 +988,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: [
       "requests [inbox] [--json]",
       "requests read <id> [--json]",
+      "requests sharing-status <id> [--json]",
       "requests answer <id> <row> <approve|deny> [--json]",
     ],
     subcommands: [
       { name: "inbox", arity: 0, about: "list your requests" },
+      { name: "sharing-status", arity: 1, about: "check a sharing receipt under the original login" },
       { name: "read", arity: 1, about: "review one request and its effects" },
       { name: "answer", arity: 3, about: "approve or deny one eligible row" },
     ],

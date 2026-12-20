@@ -1166,7 +1166,13 @@ async function deployApp(
       // A new upload changes the deploy JWT. Only repeat the individual call that the user approved.
       const workerCall = async (name: string, input: object) => {
         const answer = await client.call(name, input);
-        if (answer.ok || !("askId" in answer) || io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env))
+        if (
+          answer.ok ||
+          !("askId" in answer) ||
+          answer.identityRequest ||
+          io.env["GITHUB_ACTIONS"] === "true" ||
+          hasOidc(io.env)
+        )
           return dataOf(client, name, answer);
 
         const { askId } = answer;
@@ -1771,6 +1777,7 @@ async function share(
     approvalMs !== null &&
     !answer.ok &&
     "askId" in answer &&
+    !answer.identityRequest &&
     io.env["GITHUB_ACTIONS"] !== "true" &&
     !hasOidc(io.env)
   ) {
@@ -1878,6 +1885,7 @@ export const OPTIONS = {
   "require-passkey": { type: "boolean" },
   "no-require-passkey": { type: "boolean" },
   preview: { type: "boolean" },
+  confirm: { type: "string" },
   dir: { type: "string" },
   server: { type: "string" },
   app: { type: "string" },
@@ -2177,7 +2185,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     };
     switch (command) {
       case "access":
-        return await access(client, mcp, io, rest, values);
+        return await access(client, mcp, io, rest, values, identity);
       case "ready":
         return await ready(client, mcp, io, rest, values);
       case "ls":

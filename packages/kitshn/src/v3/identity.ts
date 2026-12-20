@@ -146,6 +146,56 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     return { person, view };
   }
 
+  async function sharing(route: "snapshot" | "review" | "commit" | "status", body: unknown) {
+    const session = (await current()) ?? invalid();
+    const data = await post(fetcher, origin, session.headers, "sharing/" + route, body);
+    if (!data || ("installation" in data && data["installation"] !== session.login.person.installation))
+      return invalid();
+    return data;
+  }
+  async function status(requestId: string) {
+    const data = await sharing("status", { requestId });
+    const state = data["state"],
+      parent = data["parent"];
+    if (state === "pending" && typeof parent === "string" && REQUEST_ID.test(parent))
+      return { state, parent } as const;
+    if (state === "committed" || state === "stale") return { state } as const;
+    return fail("Unknown sharing receipt. Check access before acting again.");
+  }
+
+  async function commitSharing(
+    op: "wire.set" | "wire.delete",
+    requestId: string,
+    review: Record<string, unknown>,
+  ) {
+    const commit = async () => {
+      try {
+        const result = await sharing("commit", review);
+        if (result.state === "committed" || result.state === "stale") return { state: result.state } as const;
+        if (result.state === "pending" && typeof result.parent === "string" && REQUEST_ID.test(result.parent))
+          return { state: "pending", parent: result.parent, code: result.code } as const;
+      } catch {
+        /* Read the original receipt before any retry. */
+      }
+      const receipt = await status(requestId);
+      if (receipt.state !== "committed")
+        return fail("Sharing outcome unconfirmed. Check the receipt and current access before acting again.");
+      return receipt;
+    };
+    let result = await commit();
+    if (result.state === "pending") {
+      await wait(op, result.parent, result.code, AbortSignal.timeout(15 * 60_000));
+      const receipt = await status(requestId);
+      if (receipt.state === "pending" && receipt.parent === result.parent) result = await commit();
+      else if (receipt.state === "committed") result = receipt;
+      else return fail("Sharing request changed. Check the receipt before acting again.");
+    }
+    if (result.state !== "committed")
+      return fail(
+        "Sharing change " + result.state + ". Check the receipt and current access before acting again.",
+      );
+  }
+
   async function command(args: readonly string[], json: boolean) {
     const [verb, id, rowId, action] = args;
     if (!verb || verb === "inbox") {
@@ -154,6 +204,19 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       return;
     }
     if (!id || !REQUEST_ID.test(id)) return usage("Use a request ID from kitshn requests.");
+    if (verb === "sharing-status") {
+      const result = await status(id);
+      io.out(
+        json
+          ? JSON.stringify({ requestId: id, ...result })
+          : result.state === "pending"
+            ? "Pending · " + requestLink(origin, result.parent)
+            : result.state === "committed"
+              ? "Committed. Check the current access with kitshn access <card>."
+              : "No active receipt for this login. Check the current access before acting again.",
+      );
+      return;
+    }
     const { person, view } = await read(id);
     if (verb === "read") {
       show(person, [view], json);
@@ -242,5 +305,12 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       await (io.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(2000);
     }
   }
-  return { credentials, command, wait };
+  return {
+    credentials,
+    command,
+    wait,
+    sharing,
+    commitSharing,
+    person: async () => (await current())?.login.person,
+  };
 }

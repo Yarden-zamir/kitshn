@@ -151,7 +151,13 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
     let answer = await client.call(op, input, {
       requestWait: { signal: stop.signal, timeoutMs: share.approvalMs },
     });
-    if (!answer.ok && "askId" in answer && share.approvalMs !== undefined && !signalled) {
+    if (
+      !answer.ok &&
+      "askId" in answer &&
+      !answer.identityRequest &&
+      share.approvalMs !== undefined &&
+      !signalled
+    ) {
       const { askId } = answer;
       io.err(`kitshn: ${op} needs approval. Choose Once at ${askLink(client.server, askId)}`);
       if (answer.requestRecovery === "unavailable") io.err(ASK_RECOVERY_LIMIT);
