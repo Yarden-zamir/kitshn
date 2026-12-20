@@ -620,33 +620,55 @@ const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 const HOST_TTL_MS = 5_000;
 const HOST_LIMIT = 256;
 
-/** Share plain RPC results, never a request's stub, credentials or response stream. Count the RPC time
- * against the lifetime and bound pending lookups too. A late result cannot displace a newer lookup. */
+type SiteContext = Pick<ExecutionContext, "waitUntil">;
+
+/** Keep only plain data after the RPC. A pending lookup belongs to its initiating request, so
+ * share it only while waitUntil protects it and recover locally if that request dies anyway. */
 function hostLookup<T>(now: () => number, keep: (value: T) => boolean) {
-  const hosts = new Map<string, { expires: number; result: Promise<T> }>();
-  return (hostname: string, load: () => Promise<T>): Promise<T> => {
-    const time = now();
+  type Entry = { expires: number } & ({ value: T } | { pending: Promise<T> | null });
+  const hosts = new Map<string, Entry>();
+  return async (hostname: string, load: () => Promise<T>, ctx?: SiteContext): Promise<T> => {
     const hit = hosts.get(hostname);
-    if (hit && time < hit.expires) return hit.result;
+    if (hit && now() < hit.expires) {
+      if ("value" in hit) return hit.value;
+      if (hit.pending) {
+        try {
+          return await hit.pending;
+        } catch {
+          // The owner may never run cleanup. Do not evict a newer lookup or join another failed attempt.
+          const current = hosts.get(hostname);
+          if (current && current !== hit) return load();
+        }
+      }
+    }
     hosts.delete(hostname);
     if (hosts.size >= HOST_LIMIT) hosts.delete(hosts.keys().next().value!);
-    const result = Promise.resolve(load()).then(
-      (value) => {
-        if (!keep(value) && hosts.get(hostname)?.result === result) hosts.delete(hostname);
+    const expires = now() + HOST_TTL_MS;
+    // Without a context the marker only protects newer results from a late completion.
+    const entry: Entry = { expires, pending: null };
+    hosts.set(hostname, entry);
+    const resolve = async () => {
+      try {
+        const value = await load();
+        if (hosts.get(hostname) === entry && keep(value) && now() < expires)
+          hosts.set(hostname, { expires, value });
         return value;
-      },
-      (error: unknown) => {
-        if (hosts.get(hostname)?.result === result) hosts.delete(hostname);
-        throw error;
-      },
-    );
-    hosts.set(hostname, { expires: time + HOST_TTL_MS, result });
-    return result;
+      } finally {
+        if (hosts.get(hostname) === entry) hosts.delete(hostname);
+      }
+    };
+    const pending = resolve();
+    if (ctx) {
+      ctx.waitUntil(pending.catch(() => {}));
+      entry.pending = pending;
+    }
+    return pending;
   };
 }
 
-export function createSiteCache(now = Date.now) {
+export function createSiteCache(now = Date.now, openAssets = () => caches.open("kitshn-site-v1")) {
   return {
+    openAssets,
     host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(
       now,
       (host) => host.kind === "public-site" || host.kind === "public-file",
@@ -682,12 +704,17 @@ async function contentViewer(
   library: "page" | "file" | null,
   stub: DurableObjectStub<ProductionKitshnV3>,
   cache: ReturnType<typeof createSiteCache>,
+  ctx?: SiteContext,
 ) {
   if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return { viewer: null, service: null };
   let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
   if (keys === undefined)
     contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
-  const auth = await cache.auth(url.hostname, () => stub.contentAuth(library === null ? url.hostname : null));
+  const auth = await cache.auth(
+    url.hostname,
+    () => stub.contentAuth(library === null ? url.hostname : null),
+    ctx,
+  );
   const audiences = contentAudiences(env, library, auth.audiences);
   const config = { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences, signedOutAt: auth.signedOutAt };
   const viewer = await verifyContentLogin(tokens, config);
@@ -705,13 +732,10 @@ const servedType = (object: R2Object) => object.httpMetadata?.contentType ?? "ap
 const CLIENT_CACHE_CONTROL = "x-kitshn-client-cache-control";
 const MAX_CACHE_BYTES = 10 * 1024 * 1024;
 
-async function cachedAsset(key: Request, head: boolean, tags: string[]) {
-  let hit: Response | undefined;
-  try {
-    hit = await caches.default.match(key);
-  } catch {
-    return null;
-  }
+type AssetEntry = { cache: Cache; key: Request };
+
+async function cachedAsset({ cache, key }: AssetEntry, head: boolean, tags: string[]) {
+  const hit = await cache.match(key);
   if (!hit) return null;
   const headers = new Headers(hit.headers);
   const control = headers.get(CLIENT_CACHE_CONTROL);
@@ -728,12 +752,11 @@ async function cachedAsset(key: Request, head: boolean, tags: string[]) {
   return new Response(unchanged || head ? null : hit.body, { status: unchanged ? 304 : 200, headers });
 }
 
-async function storeAsset(key: Request, response: Response) {
+async function storeAsset({ cache, key }: AssetEntry, response: Response) {
   try {
-    const cache = caches.default;
     const copy = response.clone();
     copy.headers.set(CLIENT_CACHE_CONTROL, copy.headers.get("cache-control")!);
-    copy.headers.set("cache-control", "public, max-age=31536000, immutable");
+    copy.headers.set("cache-control", "public, max-age=86400, immutable");
     await cache.put(key, copy);
   } catch {
     // Cache API availability and capacity must never block serving an R2 object.
@@ -745,7 +768,8 @@ async function fromBucket(
   env: V3Env,
   answer: Extract<ContentAnswer, { kind: "objects" }>,
   v2: boolean,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
+  openAssets: () => Promise<Cache>,
+  ctx?: SiteContext,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
@@ -762,14 +786,20 @@ async function fromBucket(
   const tags = condition?.split(",").map((value) => value.trim().replace(/^W\//, "")) ?? [];
   // The first key binds the card and release. Keep the raw path too: two spellings of one R2 key
   // can have different _headers or _redirects. A navigation can select an extra fallback object.
-  let cacheKey: Request | undefined;
+  let entry: AssetEntry | undefined;
   if (!v2 && answer.public && answer.revision && keys.length && !request.headers.has("range")) {
     const variant = keys === answer.keys ? "asset" : "nav";
-    cacheKey = new Request(
+    const key = new Request(
       `${url.origin}/_kitshn/cache/${variant}/${encodeURIComponent(answer.revision)}/${encodeURIComponent(keys[0]!)}/${encodeURIComponent(url.pathname)}`,
     );
-    const hit = await cachedAsset(cacheKey, request.method === "HEAD", tags);
-    if (hit) return hit;
+    // The default namespace is also used by fetch() if this hostname moves to a live origin.
+    try {
+      entry = { key, cache: await openAssets() };
+      const hit = await cachedAsset(entry, request.method === "HEAD", tags);
+      if (hit) return hit;
+    } catch {
+      // Cache storage may be unavailable. Serve directly from R2.
+    }
   }
   const rules = staticRules(url.pathname, answer);
   if (rules instanceof Response) {
@@ -817,8 +847,8 @@ async function fromBucket(
       return new Response(null, { status: 304, headers });
     }
     const response = new Response(hasBody(object) ? object.body : null, { headers });
-    if (cacheKey && request.method === "GET" && object.size <= MAX_CACHE_BYTES && !headers.has("set-cookie"))
-      ctx?.waitUntil(storeAsset(cacheKey, response));
+    if (entry && request.method === "GET" && object.size <= MAX_CACHE_BYTES && !headers.has("set-cookie"))
+      ctx?.waitUntil(storeAsset(entry, response));
     return response;
   }
   const miss = text("Not found.", 404);
@@ -850,7 +880,7 @@ export async function serveHost(
   request: Request,
   env: V3Env,
   stub: DurableObjectStub<ProductionKitshnV3>,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
+  ctx?: SiteContext,
   cache = isolateSites,
 ): Promise<Response> {
   const url = new URL(request.url);
@@ -864,12 +894,14 @@ export async function serveHost(
   }
   const active = library === null && url.pathname.startsWith(ACTIVE_PREFIX);
   const host =
-    library === null && !active ? await cache.host(url.hostname, () => stub.publicHost(url.hostname)) : null;
+    library === null && !active
+      ? await cache.host(url.hostname, () => stub.publicHost(url.hostname), ctx)
+      : null;
   if (host?.kind === "public-site" || host?.kind === "public-file")
-    return fromBucket(request, env, hostObjects(host, url.pathname, true), false, ctx);
+    return fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx);
 
   const tokens = contentTokens(request);
-  const { viewer, service } = await contentViewer(tokens, url, env, library, stub, cache);
+  const { viewer, service } = await contentViewer(tokens, url, env, library, stub, cache, ctx);
   // Active Sites: only a site that turns on a runtime feature takes `/_kitshn/*`; any other host serves as before.
   if (active) {
     const anonymousRead =
@@ -879,7 +911,7 @@ export async function serveHost(
       !request.headers.has("cookie") &&
       !request.headers.has("authorization");
     const site = anonymousRead
-      ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null))
+      ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null), ctx)
       : await stub.activeSite(url.hostname, viewer, service);
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
@@ -919,7 +951,8 @@ export async function serveHost(
             : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
           viewer,
         );
-  if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null, ctx);
+  if (answer.kind === "objects")
+    return fromBucket(request, env, answer, library !== null, cache.openAssets, ctx);
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
     if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {

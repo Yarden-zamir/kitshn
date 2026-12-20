@@ -26,7 +26,7 @@ const share = (sql: SqlStorage, who = "everyone") =>
 
 afterEach(() => vi.restoreAllMocks());
 
-async function fixture() {
+async function fixture(openAssets?: () => Promise<Cache>) {
   stubAccessCerts();
   const hostname = `${crypto.randomUUID()}.example.com`;
   const object = bindings.KITSHN.getByName(hostname);
@@ -88,7 +88,7 @@ async function fixture() {
     SITE_DO: { getByName: site } as unknown as NonNullable<V3Env["SITE_DO"]>,
   };
   const rpc = {
-    publicHost: vi.fn((host: string) => object.publicHost(host)),
+    publicHost: vi.fn(async (host: string) => object.publicHost(host)),
     contentAuth: vi.fn((host: string | null) => object.contentAuth(host)),
     activeSite: vi.fn((host: string, login: ContentLogin | null, service: string | null) =>
       object.activeSite(host, login, service),
@@ -98,9 +98,9 @@ async function fixture() {
   const match = vi.spyOn(Cache.prototype, "match");
   const store = vi.spyOn(Cache.prototype, "put");
   const pending: Promise<unknown>[] = [];
-  const ctx = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) };
+  const ctx = { waitUntil: vi.fn((promise: Promise<unknown>) => pending.push(promise)) };
   let now = 0;
-  const cache = createSiteCache(() => now);
+  const cache = createSiteCache(() => now, openAssets);
   const request = (path: string, init: RequestInit = {}) =>
     serveHost(
       new Request(`https://${hostname}${path}`, init),
@@ -118,8 +118,76 @@ async function fixture() {
   const headers = {
     cookie: "CF_Authorization=" + (await accessToken("site-aud", { email: "partner@example.com" })),
   };
-  return { hostname, request, headers, change, put, get, head, site, rpc, match, store, flush, advance };
+  return { hostname, request, headers, change, put, get, head, site, rpc, match, store, flush, advance, ctx };
 }
+
+it("keeps a shared RPC alive and retries a failed initiator in the joining request", async () => {
+  const { request, rpc, ctx, flush } = await fixture();
+  const failed = Promise.withResolvers<never>();
+  rpc.publicHost.mockReturnValueOnce(failed.promise);
+  const owner = request("/");
+  const joined = request("/");
+  expect(rpc.publicHost).toHaveBeenCalledTimes(1);
+  expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+  const rejection = expect(owner).rejects.toThrow("request ended");
+  failed.reject(new Error("request ended"));
+  await rejection;
+  const recovered = await joined;
+  expect(recovered.status).toBe(200);
+  expect(await recovered.text()).toBe("home");
+  await flush();
+  expect(await (await request("/")).text()).toBe("home");
+  expect(rpc.publicHost).toHaveBeenCalledTimes(2);
+});
+
+it("shares only settled values without a request lifetime", async () => {
+  const { host } = createSiteCache(() => 0);
+  const slow = Promise.withResolvers<{ kind: "public-site"; prefix: string }>();
+  const first = host("site", () => slow.promise);
+  const load = vi.fn(async () => ({ kind: "public-site" as const, prefix: "new/" }));
+  const second = host("site", load);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(await second).toMatchObject({ prefix: "new/" });
+  slow.resolve({ kind: "public-site", prefix: "old/" });
+  await first;
+  expect(await host("site", load)).toMatchObject({ prefix: "new/" });
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+it("isolates one-day asset copies from the origin fetch cache in both directions", async () => {
+  const { request, store, flush, get, advance } = await fixture();
+  expect(await (await request("/")).text()).toBe("home");
+  await flush();
+  const [key] = store.mock.calls[0]!;
+  expect(await caches.default.match(key)).toBeUndefined();
+  const assets = await caches.open("kitshn-site-v1");
+  const copy = await assets.match(key);
+  expect(copy?.headers.get("cache-control")).toBe("public, max-age=86400, immutable");
+  expect(copy?.headers.get("x-kitshn-client-cache-control")).toBe("no-cache");
+  expect(await copy?.text()).toBe("home");
+  await assets.delete(key);
+  await caches.default.put(
+    key,
+    new Response("origin content", {
+      headers: { "cache-control": "public, max-age=60", "x-kitshn-client-cache-control": "no-cache" },
+    }),
+  );
+  advance(5_000);
+  expect(await (await request("/")).text()).toBe("home");
+  await flush();
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(await (await caches.default.match(key))?.text()).toBe("origin content");
+});
+
+it("uses R2 when the named cache cannot open", async () => {
+  const { request, match, store, flush } = await fixture(async () => {
+    throw new Error("unavailable");
+  });
+  expect(await (await request("/")).text()).toBe("home");
+  await flush();
+  expect(match).not.toHaveBeenCalled();
+  expect(store).not.toHaveBeenCalled();
+});
 
 it("coalesces a signed-in public burst and serves GET, conditional requests and HEAD from the edge", async () => {
   const { request, headers, rpc, get, head, store, flush, put, advance } = await fixture();
@@ -354,9 +422,10 @@ it("reuses anonymous Active Site routing while fetching each page from SiteDO", 
 it("bounds in-flight and settled hosts, expires from lookup start and retries failures", async () => {
   let now = 0;
   const { host } = createSiteCache(() => now);
+  const ctx = { waitUntil: () => {} };
   const load = vi.fn(async () => ({ kind: "public-site" as const, prefix: "current/" }));
   const slow = Promise.withResolvers<Awaited<ReturnType<typeof load>>>();
-  const first = host("first", () => slow.promise);
+  const first = host("first", () => slow.promise, ctx);
   now = 5_000;
   await host("first", load);
   slow.resolve({ kind: "public-site", prefix: "old/" });
@@ -364,7 +433,7 @@ it("bounds in-flight and settled hosts, expires from lookup start and retries fa
   expect(await host("first", load)).toMatchObject({ prefix: "current/" });
   expect(load).toHaveBeenCalledTimes(1);
   const wait = Promise.withResolvers<Awaited<ReturnType<typeof load>>>();
-  const pending = Array.from({ length: 256 }, (_, i) => host(String(i), () => wait.promise));
+  const pending = Array.from({ length: 256 }, (_, i) => host(String(i), () => wait.promise, ctx));
   await host("first", load);
   expect(load).toHaveBeenCalledTimes(2);
   wait.resolve({ kind: "public-site", prefix: "done/" });
