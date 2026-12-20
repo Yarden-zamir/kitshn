@@ -44,7 +44,7 @@ export interface Kernel {
   /** Reconstruct current verifier and workflow constraints independently of the responding device. */
   identity(locator: Locator): Identity | null;
   /** Null for observed drift, Pause, failed owner simulation or restrictions. Throw on transient failure. */
-  operation(locator: Locator): Operation | null;
+  operation(locator: Locator & { scope: ReturnType<typeof index>["scope"] }): Operation | null;
   /** Persist redacted operation references needed by the two lookups above. */
   reserve(locator: Locator): undefined;
   commit(
@@ -86,15 +86,18 @@ const locate = ({ id, op, origin }: Review): Locator => ({ id, op, origin });
 
 class Authority implements RequestAuthority {
   // A review object never survives a transition. Rebuild after any asynchronous verification.
+  private sources = new WeakMap<Review["origin"], ReturnType<typeof index>>();
   private plans = new WeakMap<Review["origin"], Plan>();
   constructor(
     readonly s: Sessions,
     readonly kernel: Kernel,
   ) {}
-  source() {
+  source(review?: Review) {
+    const cached = review && this.sources.get(review.origin);
+    if (cached) return cached;
     const source = this.kernel.source();
     const settings = source.settings;
-    return index(
+    const result = index(
       {
         input: source.input,
         providers: (row, locator) => source.providers(row, locator),
@@ -110,11 +113,13 @@ class Authority implements RequestAuthority {
       },
       this.s.auth.trustVersion(),
     );
+    if (review) this.sources.set(review.origin, result);
+    return result;
   }
   origin(review: Review) {
     const identity = this.kernel.identity(locate(review));
     if (!identity || identity.memberId !== review.origin.caller) return false;
-    const source = this.source();
+    const source = this.source(review);
     if (!source.actor(identity.memberId)) return false;
     const { argsHash, reference } = review.origin;
     return (
@@ -129,9 +134,10 @@ class Authority implements RequestAuthority {
   }
   current(review: Review) {
     const locator = locate(review);
-    const operation = this.kernel.operation(locator);
+    const source = this.source(review);
+    const operation = this.kernel.operation({ ...locator, scope: source.scope });
     if (!operation) return false;
-    const plan = this.source().plan(locator, operation, review.now, review.paths);
+    const plan = source.plan(locator, operation, review.now, review.paths);
     if (
       !plan?.decision ||
       plan.ask.scopeDigest !== review.scopeDigest ||
@@ -281,27 +287,9 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       visit(review, row, authority.plan(review), actor),
     );
   }
-  // A caller waiting for approvals needs its matching code before verification becomes actionable.
-  function pendingCode(id: string) {
-    if (!login) return;
-    const row = s.sql
-      .exec<{ attempt: string; scope: string }>(
-        `SELECT json_extract(attempt,'$.attemptId') AS attempt,json_extract(frozen,'$.scopeDigest') AS scope
-    FROM request_parents WHERE id=? AND caller=? AND json_extract(attempt,'$.sessionRef')=? AND closed IS NULL AND expires_at>?`,
-        id,
-        identity.memberId,
-        login.sessionRef,
-        s.now(),
-      )
-      .toArray()[0];
-    if (row) return codeFor(row.attempt, id, row.scope);
-  }
-  function codeFor(attempt: string, id: string, scope: string) {
-    return fingerprint(attempt, [id, scope]).slice(0, 8);
-  }
   function matchingCode(review: Review) {
     requireValid(review.attempt);
-    return codeFor(review.attempt.attemptId, review.id, review.scopeDigest);
+    return fingerprint(review.attempt.attemptId, [review.id, review.scopeDigest]).slice(0, 8);
   }
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
@@ -337,7 +325,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         requireValid(call.continuation === undefined);
         id = crypto.randomUUID();
         const locator = { id, op: call.op, origin };
-        const operation = kernel.operation(locator);
+        const operation = kernel.operation({ ...locator, scope: source.scope });
         requireValid(operation);
         const plan = source.plan(locator, operation, now);
         requireValid(plan);
@@ -355,39 +343,35 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         requireValid(kernel.reserve(locator) === undefined);
         requests.create({ ...plan.ask, expiresAt: now + ASK_TTL_MS }, plan.requirements, login, now);
       }
-      let result = requests.retry(id, origin, login, now);
       let code: string | undefined;
-      if (result.state === "pending" && login) {
-        const view = requests.read(id, actor, now);
-        for (const row of view?.rows ?? []) {
-          if (!row.nonce || !row.actions.includes("verify")) continue;
-          const response = { requestId: id, rowId: row.id, nonce: row.nonce, action: "verify" } as const;
-          requests.challenge(response, actor, now, (review, current, attempt) => {
-            if (attempt.sessionRef !== login.sessionRef) return;
-            const plan = authority.plan(review);
-            const rule = plan.rows.get(row.id);
-            requireValid(rule?.kind === "verification");
-            const proof = reusableProof(
-              s,
-              verification(plan, review, current, rule, actor.leaf, login.sessionRef),
-            );
-            if (!proof) {
-              code = matchingCode(review);
-              return;
-            }
-            requireValid(
-              requests.answer(response, actor, { evidenceRef: proof.id, validUntil: proof.expires }, now),
-            );
-          });
+      let answered = false;
+      let result = requests.retry(id, origin, login, now, (review, rows) => {
+        code = matchingCode(review);
+        const plan = authority.plan(review);
+        for (const row of rows) {
+          const rule = plan.rows.get(row.id);
+          requireValid(rule?.kind === "verification" && review.attempt);
+          const proof = reusableProof(
+            s,
+            verification(plan, review, row, rule, actor.leaf, review.attempt.sessionRef),
+          );
+          if (!proof) continue;
+          requireValid(
+            requests.answer(
+              { requestId: review.id, rowId: row.id, nonce: row.nonce, action: "verify" },
+              actor,
+              { evidenceRef: proof.id, validUntil: proof.expires },
+              now,
+            ),
+          );
+          answered = true;
         }
-        if (!code && view?.rows.some((r) => r.actions.includes("verify")))
-          result = requests.retry(id, origin, login, now);
-      }
-      if (result.state === "pending" && login && !code) code = pendingCode(id);
+      });
+      if (answered) result = requests.retry(id, origin, login, now);
       return {
         id,
         ...result,
-        ...(code ? { code } : {}),
+        ...(code && result.state === "pending" ? { code } : {}),
         ...(continuation && result.state === "pending" ? { continuation } : {}),
       };
     });
@@ -530,11 +514,18 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
               maxAgeMs: rule.maxAgeMs ?? args[2].settings.defaultAgeMs,
             }));
       }),
-    answer: (response: RequestResponse) =>
-      inspect(response, (review, row, plan, actor) => {
-        const { proofs, ready } = approval(response.action, review, row, plan, actor);
-        return ready && requests.answer(response, actor, proofs.evidence(), review.now);
-      }) === true,
+    answer(response: RequestResponse) {
+      const { actor } = context();
+      return requests.answer(
+        response,
+        actor,
+        (review, row) => {
+          const { proofs, ready } = approval(response.action, review, row, authority.plan(review), actor);
+          return ready ? proofs.evidence() : null;
+        },
+        s.now(),
+      );
+    },
   };
 }
 

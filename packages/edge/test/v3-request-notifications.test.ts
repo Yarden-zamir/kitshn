@@ -36,6 +36,9 @@ it("shares the push budget, deduplicates reevaluations and stops after resolutio
       prompt: ["row"],
       prompts: [{ rowId: "row", nonce: "secret-nonce", leaves: ["bob"] }],
     };
+    sql.exec("INSERT INTO request_rows VALUES ('id','second','{}','other-nonce')");
+    change.prompts.push({ rowId: "second", nonce: "other-nonce", leaves: ["bob"] });
+    change.prompt.push("second");
     stagePrompts(sql, change, 2);
     expect(nextPromptDue(sql)).toBe(2);
     expect(claimPrompts(storage, 2, 0, () => true)).toEqual([]);
@@ -49,7 +52,7 @@ it("shares the push budget, deduplicates reevaluations and stops after resolutio
     expect(claimPrompts(storage, 3, 40, () => true).map((d) => d.target.device.id)).toEqual(["desktop"]);
     stagePrompts(sql, change, 4);
     expect(nextPromptDue(sql)).toBeNull();
-    const dismiss = { requestId: "id", dismiss: ["row"], prompt: [], prompts: [] };
+    const dismiss = { requestId: "id", dismiss: change.prompt, prompt: [], prompts: [] };
     stagePrompts(sql, dismiss, 5);
     stagePrompts(sql, change, 6);
     expect(claimPrompts(storage, 6, 40, () => false)).toEqual([]);

@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { RECEIPT_TTL } from "@kitshn/core/client";
 import { expect, it, onTestFinished } from "vitest";
 import { REQUEST_SCHEMA } from "../db/request-schema.ts";
-import type { Actor, Change, FrozenAsk, Origin, RequestAuthority, Requirement } from "./authority.ts";
+import type { Actor, Change, FrozenAsk, Origin, RequestAuthority, Requirement, Review } from "./authority.ts";
 import type { RequestAction, RequestResponse } from "@kitshn/core/client";
 import { Requests } from "./lifecycle.ts";
 
@@ -169,10 +169,10 @@ it("finishes checks before verification, rotates the nonce once, retains approva
   expect(f.requests.answer(f.response("s", "attest"), actor("ci"), proof, 1)).toBe(true);
   expect(f.events().at(-1)?.prompt).toEqual(["v"]);
   const verify = f.response("v", "verify", caller);
-  const issue = (_: unknown, __: unknown, a: { attemptId: string }) => a.attemptId;
-  const old = f.requests.challenge(verify, caller, 2, issue);
+  const issue = (review: Review) => review.attempt?.attemptId;
+  const old = f.requests.inspect(verify, caller, 2, issue);
   expect(old).toBeTruthy();
-  expect(f.requests.challenge(verify, actor("alias", "person"), 2, issue)).toBeNull();
+  expect(f.requests.inspect(verify, actor("alias", "person"), 2, issue)).toBeNull();
   expect(f.requests.answer(verify, caller, proof, 2)).toBe(true);
   expect(f.requests.retry("ask", origin, replacement, 3)).toEqual({ state: "pending" });
   expect(f.count("effects")).toBe(0);
@@ -184,7 +184,7 @@ it("finishes checks before verification, rotates the nonce once, retains approva
   expect(f.count("invalidations")).toBe(1);
   const next = f.response("v", "verify", caller);
   expect(next.nonce).not.toEqual(verify.nonce);
-  expect(f.requests.challenge(next, caller, 5, issue)).not.toBe(old);
+  expect(f.requests.inspect(next, caller, 5, issue)).not.toBe(old);
   expect(f.requests.answer(verify, caller, proof, 5)).toBe(false);
   expect(f.view(caller, 5)).toMatchObject({ expiresAt: 100, originDevice: "CLI", state: "pending" });
   expect(f.count("request_answers")).toBe(2);
