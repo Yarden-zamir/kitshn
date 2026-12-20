@@ -122,6 +122,9 @@ import {
   gridWidth,
   mobileSnapView,
   roomHeight,
+  snapGridStep,
+  snapRoomCoord,
+  snapRoomPosition,
   snapSpan,
   spanPx,
   toSpan,
@@ -130,6 +133,7 @@ import {
   type Edge,
   type GridRect,
   type Layout,
+  type SnapObstacle,
   type Span,
   type TileKind,
   type View,
@@ -839,6 +843,7 @@ export function RoomsMap(props: RoomsMapProps) {
   /** Select: a left drag on empty canvas draws a marquee. Hand: it pans, for a mouse with one button. */
   const [mode, setMode] = useState<Mode>(() => readUiPrefs().defaultPanMode);
   const uiPrefs = useUiPrefs();
+  const snapRoomsRef = useRef(uiPrefs.snapRoomsToGrid);
   const lodPrefsRef = useRef({
     overviewBelow: uiPrefs.overviewBelow,
     livePreviewsAbove: uiPrefs.livePreviewsAbove,
@@ -1227,8 +1232,21 @@ export function RoomsMap(props: RoomsMapProps) {
         zoomRef.current.textContent = `${pct}%`;
       }
       const nextLod = resolveMapLod(next.s, lodPrefsRef.current, lodRef.current);
-      if (viewport.current && viewport.current.dataset.lod !== nextLod.lod) {
-        viewport.current.dataset.lod = nextLod.lod;
+      if (viewport.current) {
+        if (viewport.current.dataset.lod !== nextLod.lod) {
+          viewport.current.dataset.lod = nextLod.lod;
+        }
+        if (snapRoomsRef.current) {
+          const step = snapGridStep(next.s);
+          const pos = (origin: number) => (((Math.round(origin) - step / 2) % step) + step) % step;
+          // Write non-inherited background properties directly so pan/zoom never invalidates `.world` subtree styles.
+          // Glides snap the grid immediately to the destination view to avoid per-frame background-size repaints.
+          viewport.current.style.backgroundSize = `${step}px ${step}px`;
+          viewport.current.style.backgroundPosition = `${pos(next.x)}px ${pos(next.y)}px`;
+        } else if (viewport.current.style.backgroundSize !== "") {
+          viewport.current.style.backgroundSize = "";
+          viewport.current.style.backgroundPosition = "";
+        }
       }
       if (nextLod.liveZoom !== lodRef.current.liveZoom) {
         setLiveZoom(nextLod.liveZoom);
@@ -1325,6 +1343,7 @@ export function RoomsMap(props: RoomsMapProps) {
     boxesRef.current = boxes;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
+    snapRoomsRef.current = uiPrefs.snapRoomsToGrid;
     // Phones snap one Room to viewport width, which can dip below the overview threshold on wide Rooms; keep Full/Compact controls accessible.
     lodPrefsRef.current = {
       overviewBelow: phone ? 0 : uiPrefs.overviewBelow,
@@ -1350,6 +1369,7 @@ export function RoomsMap(props: RoomsMapProps) {
     matrixKey,
     uiPrefs.overviewBelow,
     uiPrefs.livePreviewsAbove,
+    uiPrefs.snapRoomsToGrid,
     applyView,
     syncViewDom,
     measureViewport,
@@ -1780,7 +1800,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const cancelDrag = useCallback(() => {
     cancelLongPress();
     detachDragListeners();
-    viewport.current?.classList.remove("pan-active", "drag-active");
+    viewport.current?.classList.remove("pan-active", "drag-active", "room-dragging");
     clearRoomTilts(dragRef.current);
     commitDragState(null);
     undoDragLayout.current?.();
@@ -1975,7 +1995,7 @@ export function RoomsMap(props: RoomsMapProps) {
     stopMotion();
     undoDragLayout.current = null;
     clearRoomTilts(dragRef.current);
-    viewport.current?.classList.remove("drag-active");
+    viewport.current?.classList.remove("drag-active", "room-dragging");
     commitDragState(null);
     syncDragDom(null);
     const mid = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
@@ -2192,7 +2212,11 @@ export function RoomsMap(props: RoomsMapProps) {
     // The first move of a room freezes every room in place, so the automatic flow cannot reshuffle them.
     if (firstMove && (current.kind === "room" || current.kind === "room-size"))
       onLayout((currentLayout) => freezeRooms(currentLayout, boxes));
-    if (firstMove && current.kind !== "pan") viewport.current?.classList.add("drag-active");
+    if (firstMove && current.kind !== "pan") {
+      viewport.current?.classList.add("drag-active");
+      if (current.kind === "room" || current.kind === "window")
+        viewport.current?.classList.add("room-dragging");
+    }
     switch (current.kind) {
       case "pan": {
         const dt = event.timeStamp - velocity.current.at;
@@ -2233,18 +2257,41 @@ export function RoomsMap(props: RoomsMapProps) {
         else roomTiltRef.current?.aim(aim);
         if (firstMove || current.nest !== nest || current.over !== over) commitDragState(next);
         const all = [{ roomId: current.roomId, origin: current.origin }, ...current.group];
-        onLayout((currentLayout) => ({
-          ...currentLayout,
-          rooms: {
-            ...currentLayout.rooms,
-            ...Object.fromEntries(
-              all.map(({ roomId, origin }) => [
-                roomId,
-                { cols: currentLayout.rooms[roomId]?.cols ?? MIN_COLS, x: origin.x + dx, y: origin.y + dy },
-              ]),
-            ),
-          },
-        }));
+        const positions = new Map<RoomId, Point>();
+        if (uiPrefs.snapRoomsToGrid) {
+          const movingIds = new Set(all.map((each) => each.roomId));
+          const boxById = new Map(boxes.map((box) => [box.room.id, box]));
+          const obstacles: SnapObstacle[] = boxes
+            .filter((box) => !movingIds.has(box.room.id))
+            .map(({ x, y, width, height }) => ({ snapped: { x, y, width, height } }));
+          const ordered = [...all].sort((a, b) => a.origin.y - b.origin.y || a.origin.x - b.origin.x);
+          for (const { roomId, origin } of ordered) {
+            const raw = { x: origin.x + dx, y: origin.y + dy };
+            const box = boxById.get(roomId);
+            const pos = box
+              ? snapRoomPosition(raw, box, obstacles)
+              : { x: snapRoomCoord(raw.x), y: snapRoomCoord(raw.y) };
+            positions.set(roomId, pos);
+            if (box)
+              obstacles.push({
+                snapped: { x: pos.x, y: pos.y, width: box.width, height: box.height },
+                raw: { x: raw.x, y: raw.y, width: box.width, height: box.height },
+              });
+          }
+        } else {
+          for (const { roomId, origin } of all) positions.set(roomId, { x: origin.x + dx, y: origin.y + dy });
+        }
+        onLayout((currentLayout) => {
+          let changed = false;
+          const rooms = { ...currentLayout.rooms };
+          for (const [roomId, pos] of positions) {
+            const prev = rooms[roomId];
+            if (prev !== undefined && prev.x === pos.x && prev.y === pos.y) continue;
+            rooms[roomId] = { cols: prev?.cols ?? MIN_COLS, x: pos.x, y: pos.y };
+            changed = true;
+          }
+          return changed ? { ...currentLayout, rooms } : currentLayout;
+        });
         return;
       }
       case "room-size": {
@@ -2267,7 +2314,11 @@ export function RoomsMap(props: RoomsMapProps) {
         const { origin } = current;
         const nextPlace =
           current.kind === "window"
-            ? { ...origin, x: origin.x + dx, y: origin.y + dy }
+            ? {
+                ...origin,
+                x: uiPrefs.snapRoomsToGrid ? snapRoomCoord(origin.x + dx) : origin.x + dx,
+                y: uiPrefs.snapRoomsToGrid ? snapRoomCoord(origin.y + dy) : origin.y + dy,
+              }
             : {
                 ...origin,
                 cols: clampInt(origin.cols + dx / STEP_X, 1, MAX_WINDOW),
@@ -2365,7 +2416,7 @@ export function RoomsMap(props: RoomsMapProps) {
     undoDragLayout.current = null;
     cancelLongPress();
     detachDragListeners();
-    viewport.current?.classList.remove("pan-active", "drag-active");
+    viewport.current?.classList.remove("pan-active", "drag-active", "room-dragging");
     const current = dragRef.current;
     clearRoomTilts(current);
     commitDragState(null);
@@ -3294,6 +3345,7 @@ export function RoomsMap(props: RoomsMapProps) {
         ref={viewport}
         className={cx(
           "map dots",
+          uiPrefs.snapRoomsToGrid && "snap-grid",
           mode === "hand" && !phone && "hand",
           space && "space",
           // A Member dragged out of the Who panel: who-panel.css lets the drop through a Split view panel.

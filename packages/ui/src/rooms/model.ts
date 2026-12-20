@@ -43,6 +43,7 @@ import {
   packGrid,
   roomHeight,
   roomWidth,
+  roomsCollide,
   toSpan,
   type Box,
   type GridRect,
@@ -379,20 +380,14 @@ export function layoutRooms(graph: Graph, layout: Layout): RoomBox[] {
   return layoutRoomsFrom(graph, layout.rooms, layout.slots);
 }
 
-const collide = (a: Box, b: Box) =>
-  a.x < b.x + b.width + ROOM_GAP &&
-  b.x < a.x + a.width + ROOM_GAP &&
-  a.y < b.y + b.height + ROOM_GAP &&
-  b.y < a.y + a.height + ROOM_GAP;
-
 /** A room that grew pushes the rooms below it down, so rooms never overlap. The shown place is not saved. */
 function settle(boxes: readonly RoomBox[]): RoomBox[] {
   const done: RoomBox[] = [];
   for (const box of [...boxes].sort((a, b) => a.y - b.y || a.x - b.x)) {
     let y = box.y;
-    for (let hit = done.find((other) => collide({ ...box, y }, other)); hit;) {
+    for (let hit = done.find((other) => roomsCollide({ ...box, y }, other)); hit;) {
       y = hit.y + hit.height + ROOM_GAP;
-      hit = done.find((other) => collide({ ...box, y }, other));
+      hit = done.find((other) => roomsCollide({ ...box, y }, other));
     }
     done.push(y === box.y ? box : { ...box, y });
   }

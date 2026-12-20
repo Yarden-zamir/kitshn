@@ -190,6 +190,11 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
         checked={prefs.tooltips}
         onChange={(event) => change({ tooltips: event.target.checked })}
       />
+      <Switch
+        label="Snap rooms to grid"
+        checked={prefs.snapRoomsToGrid}
+        onChange={(event) => change({ snapRoomsToGrid: event.target.checked })}
+      />
       <div className="settings-row">
         <span>Overview mode below</span>
         <Segmented

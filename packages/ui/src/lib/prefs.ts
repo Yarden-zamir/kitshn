@@ -17,6 +17,8 @@ export interface UiPrefs {
   /** Large card tiles show a live frame of their site. */
   readonly livePreviews: boolean;
   readonly tooltips: boolean;
+  /** Room and Folder window drags snap to the canvas grid. */
+  readonly snapRoomsToGrid: boolean;
   /** What a left drag on empty canvas does when the map opens. */
   readonly defaultPanMode: PanMode;
   /** Switch tiles and room headers into Overview mode below this zoom factor (`0` = Off). */
@@ -34,6 +36,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   favicons: true,
   livePreviews: true,
   tooltips: true,
+  snapRoomsToGrid: false,
   defaultPanMode: "select",
   overviewBelow: 0.65,
   livePreviewsAbove: 0.65,
@@ -69,6 +72,7 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
     favicons: flag(value.favicons, DEFAULT_UI_PREFS.favicons),
     livePreviews: flag(value.livePreviews, DEFAULT_UI_PREFS.livePreviews),
     tooltips: flag(value.tooltips, DEFAULT_UI_PREFS.tooltips),
+    snapRoomsToGrid: flag(value.snapRoomsToGrid, DEFAULT_UI_PREFS.snapRoomsToGrid),
     defaultPanMode:
       PAN_MODES.find((mode) => mode === value.defaultPanMode) ?? DEFAULT_UI_PREFS.defaultPanMode,
     overviewBelow:
