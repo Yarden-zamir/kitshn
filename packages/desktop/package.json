@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test tests",
     "tauri": "tauri",
+    "prepare:sidecar": "node scripts/sidecar.mjs",
     "test:native": "pnpm build && cargo test -j 3 --manifest-path src-tauri/Cargo.toml --features identity",
     "capture": "pnpm build && node tests/capture.mjs"
   },
