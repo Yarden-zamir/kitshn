@@ -10,7 +10,7 @@ import {
   type CardId,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { loadGraph } from "./graph.ts";
+import { externalFacts } from "./external-projection.ts";
 
 /** The reconciler that applies the effects of a capability outside the Durable Object. */
 export type Applier = "schedules" | "cloudflare" | "daemon";
@@ -27,8 +27,10 @@ export function applierOf(card: Card, key: CapabilityKey): Applier | null {
 
 /** Capture before dispatch. A capability can return to version 1 after removal, so the version alone cannot fence a reply. */
 export function captureCapabilitySync(sql: SqlStorage, applier: Applier, placeId?: CardId) {
-  const graph = loadGraph(sql);
-  return store.pendingCapabilitySync(sql).flatMap((row) => {
+  const pending = store.pendingCapabilitySync(sql);
+  if (!pending.length) return [];
+  const graph = externalFacts(sql);
+  return pending.flatMap((row) => {
     const card = graph.cards.get(row.cardId as CardId);
     if (!card) return [];
     const target = machinePlace(card);
@@ -48,7 +50,7 @@ function observe(
   failure?: { error: string; retryAt: number | null },
 ) {
   if (!dispatched.length) return 0;
-  const graph = loadGraph(sql);
+  const graph = externalFacts(sql);
   let settled = 0;
   for (const row of dispatched) {
     const card = graph.cards.get(row.cardId as CardId);

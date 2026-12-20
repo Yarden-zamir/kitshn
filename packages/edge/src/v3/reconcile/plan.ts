@@ -500,8 +500,10 @@ export function freshPasskeyPolicy(
       if (leaf.verifier === "person") emails.push(leaf.externalId.toLowerCase());
     }
   }
+  // The facts graph has no Wires. Plain owners still need the independent passkey route.
+  const owners = (index: Graph) => effectiveAudience(index, roomTarget(KITSHN_ROOM_ID), now).grants;
   if (graph.rooms.has(KITSHN_ROOM_ID))
-    for (const grant of effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants)
+    for (const grant of projection ? projection.compileOffline(owners) : owners(graph))
       if (grant.verifier === "person" && hasFullControl(grant) && grant.asks === null)
         emails.push(grant.externalId.toLowerCase());
   if (emails.length === 0) return null;
