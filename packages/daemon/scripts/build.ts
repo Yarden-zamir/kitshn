@@ -26,6 +26,7 @@ for (const [target, name] of targets) {
       "build",
       entry,
       "--compile",
+      "--trim",
       `--target=${target}`,
       `--define=KITSHN_VERSION="${version}"`,
       `--define=KITSHN_SKILL=${JSON.stringify(skill)}`,

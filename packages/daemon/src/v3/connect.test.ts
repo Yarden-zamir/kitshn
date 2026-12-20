@@ -236,6 +236,16 @@ describe("/connect handshake (K-1704)", () => {
     expect(keyless.worker.seen.closed).toBeNull();
   });
 
+  it("logs only the system error code when the WebSocket cannot connect", async () => {
+    const { deps } = await setup();
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const identity = { ...deps.identity, server: server.url.href };
+    await server.stop(true);
+    const logs: string[] = [];
+    expect(await connect({ ...deps, identity, log: (line) => logs.push(line) })).toBe(1006);
+    expect(logs).toEqual(["The kitshn WebSocket failed (ECONNREFUSED)."]);
+  });
+
   it("sends nothing on a socket that is not open yet, instead of throwing", async () => {
     const worker = fakeWorker();
     const ws = new WebSocket(worker.server.replace("http", "ws"));

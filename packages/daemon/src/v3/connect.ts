@@ -985,6 +985,12 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
       const data: unknown = event.data;
       void connection.receive(typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer));
     });
+    ws.addEventListener("error", (event) => {
+      // A transport failure closes with 1006. Log only the system code, since the message can include the URL.
+      const code: unknown = event.error?.code;
+      if (typeof code === "string" && /^E[A-Z0-9_]{1,63}$/.test(code))
+        deps.log(`The kitshn WebSocket failed (${code}).`);
+    });
     ws.addEventListener("close", (event) => {
       // A WebSocket hides the status of a refused upgrade, so one plain request asks for it.
       const { refused } = deps;

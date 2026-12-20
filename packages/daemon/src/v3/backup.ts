@@ -598,13 +598,15 @@ export function startProxy(machine: MachineToken, repository: string, folder: st
   const base = new URL(`/connect/backups/${encodeURIComponent(repository)}`, machine.server);
   const server = Bun.serve({
     unix: socket,
-    async fetch(request) {
+    async fetch(request, server) {
       const url = new URL(request.url);
       if (!url.pathname.startsWith(`/${secret}/`)) return new Response("Wrong path.", { status: 403 });
+      // The local socket goes idle while a whole pack crosses the network. Allow Bun's longest finite wait.
+      server.timeout(request, 255);
       const headers = new Headers({
         "CF-Access-Client-Id": machine.clientId,
         "CF-Access-Client-Secret": machine.clientSecret,
-        // Bun asks for gzip by default and unpacks it, but keeps the old Content-Encoding.
+        // A range and its length refer to the stored bytes.
         "accept-encoding": "identity",
       });
       for (const name of ["content-type", "range", "accept"]) {
@@ -618,6 +620,7 @@ export function startProxy(machine: MachineToken, repository: string, folder: st
         redirect: "manual",
       });
       if (request.method === "HEAD") return answer;
+      // Bun can decode a compressed reply even when we requested identity. Restic needs the buffered length.
       const out = new Headers(answer.headers);
       out.delete("content-length");
       out.delete("content-encoding");
