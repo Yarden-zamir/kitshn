@@ -32,6 +32,7 @@ import {
 } from "@kitshn/core/history";
 import {
   PENDING_ASKS_PER_CALLER,
+  nextRetention,
   addMemberEdge,
   cfObjectsOfKind,
   getBlob,
@@ -395,8 +396,12 @@ const cfCalls = (object: string) =>
 
 /** Waits until the alarm ran every reconciler run that the writes asked for. */
 const receiptAlarm = (object: string) => inDb(object, (sql) => nextReceiptSweep(sql, Date.now()));
+const maintenanceAlarm = (object: string) =>
+  inDb(object, (sql) =>
+    Math.min(nextRetention(sql, Date.now()), nextReceiptSweep(sql, Date.now()) ?? Infinity),
+  );
 const settled = (object: string) =>
-  until(async () => (await alarmAt(object)) === (await receiptAlarm(object)));
+  until(async () => (await alarmAt(object)) === (await maintenanceAlarm(object)));
 
 describe("recovering a command", () => {
   const send = async (object: string, who: Who, name: string, input: unknown, id = "one") =>
@@ -658,7 +663,7 @@ describe("recovering a command", () => {
       askId: expect.any(String),
     });
     expect(await receiptAlarm(object)).toBeGreaterThan(Date.now());
-    expect(await alarmAt(object)).toBe(await receiptAlarm(object));
+    expect(await alarmAt(object)).toBe(await maintenanceAlarm(object));
   });
 });
 
@@ -3380,6 +3385,40 @@ describe("ordinary file first publication", () => {
     expect(await stored(object, "site-files/app/pending")).toBeUndefined();
   });
 
+  it("restores a verified file from the state export at its address, without an unfinished upload", async () => {
+    const object = await publicFile();
+    const { replacement } = await replacementFor(object, "ana", "report");
+    expect(await publish(object, "ana", "report", { replacement })).toMatchObject({ ok: true });
+    const active = await activeKey(object);
+    await inDb(object, (sql) =>
+      sql.exec("UPDATE site_file_publications SET staging='site-files/app/unverified' WHERE card_id='app'"),
+    );
+    const exported = await inDb(object, (sql) => store.stateRows(sql));
+    expect(exported.site_file_publications).toEqual([
+      { card_id: "app", revision: 1, staging: null, active, logical_key: "files/app/app.txt" },
+    ]);
+    expect(JSON.stringify(exported)).not.toContain("unverified");
+    // The restore replaces the Durable Object rows. The bucket keeps the active object.
+    await inDb(object, (sql) => {
+      sql.exec("DELETE FROM site_file_publications");
+      for (const row of exported.site_file_publications)
+        sql.exec(
+          "INSERT INTO site_file_publications(card_id,revision,staging,active,logical_key) VALUES (?,?,?,?,?)",
+          row["card_id"],
+          row["revision"],
+          row["staging"],
+          row["active"],
+          row["logical_key"],
+        );
+    });
+    expect(await served(object)).toMatchObject({ kind: "objects", keys: [active] });
+    expect(await stored(object, active)).toBe("report");
+    // The restored revision still refuses the spent first-version review.
+    expect((await destination(object, "agent")).data?.kind).toBe("unsupported");
+    expect(await publish(object, "ana", "report", { replacement })).toMatchObject({ ok: false });
+    expect(await stored(object, active)).toBe("report");
+  });
+
   it("tells Ask users that only a first version can be approved", async () => {
     const object = await publicFile();
     expect(await publish(object, "ana", "direct", { path: null })).toMatchObject({ ok: true });
@@ -3792,6 +3831,37 @@ describe("live WebSocket", () => {
     socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
     return { socket, events };
   }
+
+  it("refreshes only the Ask audience when one-use approval confirms an unchanged capability", async () => {
+    const object = await seed();
+    const input = { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } };
+    expect((await op(object, "ana", "card.set_capability", input)).body.ok).toBe(true);
+    const askId = (await op(object, "agent", "card.set_capability", input)).body.askId;
+    expect(askId).toBeTruthy();
+    expect(
+      (
+        await op(object, "ana", "ask.answer", {
+          askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).body.ok,
+    ).toBe(true);
+    const ana = await listen(object, "ana");
+    const bob = await listen(object, "bob");
+    try {
+      expect((await op(object, "agent", "card.set_capability", input)).body.data).toEqual({ changeId: "0" });
+      await until(() => ana.events.length > 0);
+      expect(ana.events).toEqual([{ type: "ask.used", askId }]);
+      expect(bob.events).toEqual([]);
+      expect(await inDb(object, (sql) => decodeSpec(getAsk(sql, askId!)!.spec).usedAt)).toBeGreaterThan(0);
+    } finally {
+      ana.socket.close();
+      bob.socket.close();
+    }
+  });
 
   it("pushes graph changes to every tab and Ask events only to the caller and approvers", async () => {
     const object = await seed();
@@ -4731,7 +4801,7 @@ describe("Cloudflare reconciler", () => {
       body: JSON.stringify({ scope: "map", body: { team: { x: 1, y: 2 } } }),
     });
     expect(layout.status).toBe(200);
-    expect(await alarmAt(object)).toBe(await receiptAlarm(object));
+    expect(await alarmAt(object)).toBe(await maintenanceAlarm(object));
     expect(await cfTake(object)).toEqual([]);
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
     expect(state.uiLayout).toEqual({ map: { team: { x: 1, y: 2 } } });
@@ -7756,6 +7826,7 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const object = await seedRoutes();
     await runInDurableObject(stub(object), (_, state) => {
       const { sql } = state.storage;
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
       sql.exec("DROP TRIGGER gateway_review_delete");
       sql.exec("DROP TRIGGER routes_place_config");
       sql.exec("DROP TRIGGER routes_workload_config");

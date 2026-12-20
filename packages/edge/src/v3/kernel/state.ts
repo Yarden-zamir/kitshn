@@ -1,5 +1,5 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
-import { placements } from "./workload-placement.ts";
+import { placements, releaseRows } from "./workload-placement.ts";
 import {
   KITSHN_ROOM_ID,
   type CardHealth,
@@ -10,6 +10,7 @@ import {
   cardTarget,
   covers,
   effectiveAudience,
+  evaluateRule,
   fillKeyRefs,
   hasFullControl,
   isJsonObject,
@@ -71,7 +72,7 @@ export interface V3State {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata for cards in `cards`, keyed by card id. Cold cards still load through `/meta`. */
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
-  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  /** Cards with a stored recipe, including previews. Limited to visible cards that permit passive checks. */
   readonly recipeCards?: readonly CardId[];
   /** The recipe `needs` between cards in `cards` (app card → the cards that it needs), for the Links lens. */
   readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
@@ -288,21 +289,12 @@ export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: numbe
 export function visibleReleases(
   sql: SqlStorage,
   cards: readonly Pick<Card, "id">[],
+  releases = releaseRows(sql),
 ): V3State["siteReleases"] {
-  const visible = new Set(cards.map((card) => card.id));
   const summaries = new Map<string, V3State["siteReleases"][string]>();
-  for (const row of sql.exec<{
-    card_id: CardId;
-    revision: string;
-    state: SiteReleaseState;
-    active: string | null;
-  }>(`
-    SELECT r.card_id,r.revision,r.state,NULLIF(h.revision,'') AS active
-    FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
-    WHERE r.current=1 OR (r.state IN ('staging','activating') AND (NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL))
-    ORDER BY r.card_id,(r.current=1 AND r.state='routing') DESC,r.revision DESC`)) {
-    if (!visible.has(row.card_id) || summaries.has(row.card_id)) continue;
-    summaries.set(row.card_id, { revision: row.revision, state: row.state, active: row.active });
+  for (const { id } of cards) {
+    const row = releases.get(id)?.[0];
+    if (row) summaries.set(id, { revision: row.revision, state: row.state, active: row.active });
   }
   return Object.fromEntries(summaries);
 }
@@ -346,6 +338,11 @@ export function readState(
       if (live !== null) liveMachines[card.id] = live;
     }
   }
+  const releases = releaseRows(sql);
+  const recipes = recipeMap(sql, cards, true);
+  const unrestricted = grants.some(
+    (grant) => hasFullControl(grant) && !grant.needsPasskey && grant.asks === null,
+  );
   const reserved = new Set(
     sql
       .exec<{ card_id: CardId }>("SELECT card_id FROM site_heads WHERE revision=''")
@@ -370,9 +367,9 @@ export function readState(
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
     reservedSites: shownCards.filter((card) => reserved.has(card.id)).map((card) => card.id),
-    siteReleases: visibleReleases(sql, shownCards),
+    siteReleases: visibleReleases(sql, shownCards, releases),
     placements: Object.fromEntries(
-      [...placements(sql, shownCards, undefined, graph)].map(([id, placement]) => [
+      [...placements(sql, shownCards, undefined, graph, releases)].map(([id, placement]) => [
         id,
         placement.lastDeploy &&
         placement.lastDeploy !== graph.cards.get(id as CardId)?.placeId &&
@@ -381,10 +378,19 @@ export function readState(
           : placement,
       ]),
     ),
-    ...recipeMap(
-      sql,
-      cards,
-      grants.some((grant) => hasFullControl(grant) && !grant.needsPasskey),
+    recipeNeeds: recipes.recipeNeeds,
+    recipeCards: (recipes.recipeCards ?? []).filter(
+      (id) =>
+        unrestricted ||
+        evaluateRule(
+          graph,
+          {
+            caller: viewer,
+            passkey: false,
+            requirements: [{ ...cardTarget(id), level: "view", op: "stores.check" }],
+          },
+          now,
+        ).verdict === "run",
     ),
     cardHealth: cardHealthOf(sql, graph, cards),
     cardIssues: cardIssuesOf(sql, graph, cards),

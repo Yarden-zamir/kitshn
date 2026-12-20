@@ -30,6 +30,8 @@ import {
   sessionHostname,
 } from "@kitshn/core/client";
 import { secretValuesOf } from "@kitshn/core";
+import { SessionDiagnostics, StreamWaiters } from "../../../kitshn/src/v3/session.ts";
+import { COPY_COMMAND, copyEndpoint } from "../../../kitshn/src/v3/send.ts";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
 import { type Socket, connect as connectTcp } from "node:net";
@@ -160,7 +162,9 @@ interface SessionData {
   readonly passId: string;
 }
 
-class Session {
+export class Session {
+  readonly diagnostics: SessionDiagnostics | undefined;
+  #backpressured = false;
   #phase: "proof" | "redeeming" | "open" | "closed" = "proof";
   readonly nonce = newNonce();
   /** The Job of the Pass, once the redeem answered. */
@@ -177,7 +181,7 @@ class Session {
   readonly #recvLeft = new Map<number, number>();
   /** Streams that ended: their output goes nowhere, and a write that waits for their credit ends. */
   readonly #dropped = new Set<number>();
-  readonly #waiters = new Set<() => void>();
+  readonly #waiters = new StreamWaiters();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #keepalive: ReturnType<typeof setInterval> | undefined;
 
@@ -186,6 +190,8 @@ class Session {
     private readonly deps: SessionDeps,
     private readonly onClose: (session: Session) => void,
   ) {
+    if ((deps.env ?? process.env)["KITSHN_SESSION_DIAGNOSTICS"] === "1")
+      this.diagnostics = new SessionDiagnostics("daemon", deps.log);
     ws.sendText(JSON.stringify({ type: "nonce", nonce: this.nonce }));
     this.#timer = setTimeout(() => this.close(SESSION_CLOSE.pass, "no proof came in time"), HANDSHAKE_MS);
   }
@@ -218,11 +224,12 @@ class Session {
     } catch (error) {
       return this.close(SESSION_CLOSE.protocol, errorText(error));
     }
+    this.diagnostics?.frame(frame, false);
     if (frame.channel === "keepalive") return;
     if (this.passthrough) return this.#kind?.frame(frame, data);
     if (frame.channel === "credit") {
       this.#sendCredit.set(frame.stream, this.#credit(frame.stream) + frame.bytes);
-      return this.#wake();
+      return this.#waiters.wake(frame.stream);
     }
     if (frame.channel === "stdin" && !this.#take(frame.stream, frame.bytes.byteLength))
       return this.close(
@@ -271,6 +278,32 @@ class Session {
     switch (spec.kind) {
       case "run":
       case "action": {
+        if (
+          spec.kind === "run" &&
+          spec.argv[0] === COPY_COMMAND &&
+          spec.stdin &&
+          spec.cwd === null &&
+          !Object.keys(spec.env).length
+        ) {
+          deps.jobs.openSession(jobId);
+          this.ownStatus = { code: null, signal: null };
+          return builtinSession(this, async (input) => {
+            await copyEndpoint(
+              spec.argv,
+              deps.home,
+              input,
+              (bytes) => this.write(0, "stdout", bytes),
+              () => {
+                this.signal.throwIfAborted();
+                if (deps.authorized?.(jobId) === false) {
+                  this.close(SESSION_CLOSE.lease, "Machine policy expired.");
+                  throw new Error("Machine policy expired.");
+                }
+              },
+            );
+            return { code: 0, signal: null };
+          });
+        }
         const process = processOf(spec, deps.home, deps.env, deps.projectOf, deps.serviceContext);
         return processSession(
           this,
@@ -312,7 +345,7 @@ class Session {
   }
 
   send(frame: SessionFrame) {
-    this.sendRaw(encodeFrame(frame));
+    if (this.sendRaw(encodeFrame(frame))) this.diagnostics?.frame(frame, true, this.ws.getBufferedAmount());
   }
 
   /** Recheck on output too. After suspend, queued output can reach the socket before the lease timer runs. */
@@ -320,26 +353,40 @@ class Session {
     if (this.#phase !== "open") return;
     if (this.deps.authorized?.(this.jobId) === false)
       return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
-    this.ws.sendBinary(frame);
+    // Bun queues -1 exactly once. Zero means dropped (every encoded frame has a header).
+    const status = this.ws.sendBinary(frame);
+    if (status === 0) {
+      if (this.diagnostics) this.diagnostics.dropped++;
+      this.close(1011, "Session transport dropped a frame");
+      return false;
+    }
+    if (status === -1) {
+      if (this.diagnostics) this.diagnostics.backpressure++;
+      this.#backpressured = true;
+    }
+    return true;
+  }
+
+  drain() {
+    this.#backpressured = false;
+    this.#waiters.wakeAll();
   }
 
   #credit(stream: number) {
     return this.#sendCredit.get(stream) ?? INITIAL_CREDIT_BYTES;
   }
 
-  #wake() {
-    const waiters = [...this.#waiters];
-    this.#waiters.clear();
-    for (const wake of waiters) wake();
-  }
-
   /** Sends output on a stream within the credit of the client. Resolves when all of it went out, or on close. */
   async write(stream: number, channel: "stdout" | "stderr", bytes: Uint8Array): Promise<void> {
     let offset = 0;
-    while (offset < bytes.byteLength && this.#phase !== "closed" && !this.#dropped.has(stream)) {
+    while (
+      (offset < bytes.byteLength || this.#backpressured) &&
+      this.#phase !== "closed" &&
+      !this.#dropped.has(stream)
+    ) {
       const credit = this.#credit(stream);
-      if (credit <= 0) {
-        await new Promise<void>((resolve) => this.#waiters.add(resolve));
+      if (credit <= 0 || this.#backpressured) {
+        await this.#waiters.wait(stream, credit <= 0 ? this.diagnostics : undefined);
         continue;
       }
       const size = Math.min(credit, CHUNK_BYTES, bytes.byteLength - offset);
@@ -369,7 +416,7 @@ class Session {
     this.#dropped.add(stream);
     this.#sendCredit.delete(stream);
     this.#recvLeft.delete(stream);
-    this.#wake();
+    this.#waiters.wake(stream);
   }
 
   /** Gives the client `size` more bytes on a stream, once its input went on. */
@@ -382,18 +429,19 @@ class Session {
   /** Closes the Session from the daemon's side. */
   close(code: number, reason: string) {
     if (this.#phase === "closed") return;
+    this.closed(code, true);
     this.ws.close(code, closeReason(reason));
-    this.closed();
   }
 
   /** The WebSocket closed: everything of the Session stops. */
-  closed() {
+  closed(code: number, local = false) {
     if (this.#phase === "closed") return;
     this.#phase = "closed";
     clearTimeout(this.#timer);
     clearInterval(this.#keepalive);
     this.#abort.abort();
-    this.#wake();
+    this.#waiters.wakeAll();
+    this.diagnostics?.close(code, local);
     this.#kind?.closed();
     if (this.jobId !== null && this.ownStatus !== null)
       this.deps.jobs.closeSession(this.jobId, this.ownStatus);
@@ -627,7 +675,7 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
  * the client, so the queue holds one credit window at most; a chunk's credit goes back once the reader takes the next.
  */
 function sessionInput(session: Session) {
-  const chunks: Uint8Array[] = [];
+  const chunks: { bytes: Uint8Array; done: (() => void) | undefined }[] = [];
   let ended = false;
   let wake: (() => void) | null = null;
   const wakeReader = () => {
@@ -640,7 +688,7 @@ function sessionInput(session: Session) {
       if (ended) return session.close(SESSION_CLOSE.protocol, "stdin after the close of stream 0");
       // 0-byte frames consume no credit, so dropping them prevents unbounded queue growth on unread stdin.
       if (bytes.byteLength === 0) return;
-      chunks.push(bytes);
+      chunks.push({ bytes, done: session.diagnostics?.queued(bytes.length) });
       wakeReader();
     },
     end() {
@@ -652,8 +700,12 @@ function sessionInput(session: Session) {
       for (;;) {
         const chunk = chunks.shift();
         if (chunk !== undefined) {
-          yield chunk;
-          session.grant(0, chunk.byteLength);
+          try {
+            yield chunk.bytes;
+          } finally {
+            chunk.done?.();
+          }
+          session.grant(0, chunk.bytes.byteLength);
           continue;
         }
         if (ended) return;
@@ -661,6 +713,37 @@ function sessionInput(session: Session) {
         await new Promise<void>((resolve) => (wake = resolve));
       }
     },
+  };
+}
+
+function builtinSession(
+  session: Session,
+  run: (input: AsyncIterable<Uint8Array>) => Promise<ExitStatus>,
+): SessionKind {
+  const input = sessionInput(session);
+  // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
+  session.grant(0, STREAM_WINDOW_EXTRA);
+  run(input)
+    .then(
+      (status) => {
+        session.ownStatus = status;
+        session.send({ channel: "exit", stream: 0, ...status });
+      },
+      (error: unknown) => {
+        session.ownStatus = { code: null, signal: null };
+        session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
+      },
+    )
+    .finally(() => session.close(SESSION_CLOSE.ended, "the op ended"));
+  return {
+    frame(frame) {
+      if (frame.stream !== 0)
+        return session.close(SESSION_CLOSE.protocol, "the Session of a built-in op has stream 0 only");
+      if (frame.channel === "stdin") input.push(frame.bytes);
+      else if (frame.channel === "close") input.end();
+      // A signal or a resize means nothing to a built-in op.
+    },
+    closed: () => input.wake(),
   };
 }
 
@@ -673,38 +756,14 @@ function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { 
     input: spec.input,
     signal: session.signal,
   };
-  if (route.kind === "builtIn") {
-    const input = sessionInput(session);
-    // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
-    session.grant(0, STREAM_WINDOW_EXTRA);
-    route
-      .open(context, {
+  if (route.kind === "builtIn")
+    return builtinSession(session, (input) =>
+      route.open(context, {
         write: (bytes, output) => session.write(0, output, bytes),
         stdin: input,
         signal: session.signal,
-      })
-      .then(
-        (status) => {
-          session.ownStatus = status;
-          session.send({ channel: "exit", stream: 0, ...status });
-        },
-        (error: unknown) => {
-          session.ownStatus = { code: null, signal: null };
-          session.send({ channel: "exit", stream: 0, code: null, signal: null, error: errorText(error) });
-        },
-      )
-      .finally(() => session.close(SESSION_CLOSE.ended, "the op ended"));
-    return {
-      frame(frame) {
-        if (frame.stream !== 0)
-          return session.close(SESSION_CLOSE.protocol, "the Session of a built-in op has stream 0 only");
-        if (frame.channel === "stdin") input.push(frame.bytes);
-        else if (frame.channel === "close") input.end();
-        // A signal or a resize means nothing to a built-in op.
-      },
-      closed: () => input.wake(),
-    };
-  }
+      }),
+    );
   session.passthrough = true;
   const plugin = route.open(context, {
     send(frame) {
@@ -732,6 +791,42 @@ export type SessionListen = { readonly unix: string } | { readonly port: number 
 
 export class SessionServer {
   readonly #sessions = new Set<Session>();
+  #updating = false;
+  #stopped = false;
+  readonly #idle = new Set<() => void>();
+
+  /** Test and close admission in one turn. Already upgraded sockets also check this in open. */
+  reserveUpdate() {
+    if (this.#stopped || this.#updating || this.size !== 0) return false;
+    this.#updating = true;
+    return true;
+  }
+
+  releaseUpdate() {
+    this.#updating = false;
+  }
+
+  /** Wait without denying new work. Shutdown cancels the wait before it closes any Sessions. */
+  waitForIdle(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    if (this.#stopped || signal?.aborted) return Promise.resolve(false);
+    if (this.size === 0) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.#idle.delete(finish);
+        signal?.removeEventListener("abort", finish);
+        resolve(!this.#stopped && !signal?.aborted && this.size === 0);
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.#idle.add(finish);
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+  }
+
+  #wakeIdle() {
+    for (const finish of this.#idle) finish();
+  }
+
   #server: ReturnType<typeof Bun.serve<SessionData>> | null = null;
   #service: Service | null = null;
 
@@ -746,13 +841,18 @@ export class SessionServer {
   listen(where: SessionListen) {
     const websocket = {
       open: (ws: ServerWebSocket<SessionData>) => {
-        const session = new Session(ws, this.deps, (gone) => this.#sessions.delete(gone));
+        if (this.#updating || this.#stopped) return ws.close(1012, "daemon restarting, retry the Session");
+        const session = new Session(ws, this.deps, (gone) => {
+          this.#sessions.delete(gone);
+          if (this.size === 0) this.#wakeIdle();
+        });
         this.#sessions.add(session);
         sessionOf.set(ws, session);
       },
       message: (ws: ServerWebSocket<SessionData>, data: string | Buffer) =>
         sessionOf.get(ws)?.message(typeof data === "string" ? data : new Uint8Array(data)),
-      close: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.closed(),
+      drain: (ws: ServerWebSocket<SessionData>) => sessionOf.get(ws)?.drain(),
+      close: (ws: ServerWebSocket<SessionData>, code: number) => sessionOf.get(ws)?.closed(code),
     };
     const sessionOf = new WeakMap<ServerWebSocket<SessionData>, Session>();
     const fetch = (request: Request, server: Bun.Server<SessionData>) => {
@@ -780,6 +880,11 @@ export class SessionServer {
       // only the tunnel and local processes reach it (of this user only, except on the loopback port of Windows), and
       // each Session still needs its Pass and key proof.
       if (!PASS_ID.test(passId)) return new Response("a Session needs a Pass", { status: 401 });
+      if (this.#updating || this.#stopped)
+        return new Response("daemon restarting, retry the Session", {
+          status: 503,
+          headers: { "retry-after": "5" },
+        });
       if (server.upgrade(request, { data: { passId } })) return undefined;
       return new Response("a Session is a WebSocket", { status: 426 });
     };
@@ -828,6 +933,8 @@ export class SessionServer {
   }
 
   stop() {
+    this.#stopped = true;
+    this.#wakeIdle();
     this.close(null, SESSION_CLOSE.ended, "the daemon stops");
     void this.#server?.stop(true);
   }

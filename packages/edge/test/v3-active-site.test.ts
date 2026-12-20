@@ -7,7 +7,7 @@ import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { SiteAction } from "../src/v3/kernel/site-actions.ts";
+import { CLAIM_STALE_MS, SiteAction } from "../src/v3/kernel/site-actions.ts";
 import { getCard, putCard, putMeta, putJob } from "../src/v3/db/store.ts";
 import { claimSitePurge } from "../src/v3/kernel/site-retention.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
@@ -2760,15 +2760,99 @@ describe("an Active Site op button", () => {
     expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 2 });
   });
 
+  it("shows checking only while the kernel runs the claim, and never runs a press twice", async () => {
+    const target = await opTarget("op-claim");
+    const { host, emails, identity } = await board("op-claim-board", {
+      ops: {
+        status: {
+          cardId: target,
+          op: "site.kv_set",
+          fixedInput: { key: "status" },
+          allowInputKeys: ["value"],
+        },
+      },
+    } as never);
+    await wire(target, identity, "use");
+    const prepare = async () =>
+      (await (
+        await write(host, "/_kitshn/recovery/prepare", emails.ana, "POST", { action: "op", name: "status" })
+      ).json()) as { id: string };
+    const submit = (handle: { id: string }) =>
+      write(
+        host,
+        "/_kitshn/recovery/op/status",
+        emails.ana,
+        "POST",
+        { value: "green" },
+        { "x-kitshn-request-id": handle.id },
+      );
+    const check = async (handle: { id: string }) =>
+      (await write(host, "/_kitshn/recovery/check", emails.ana, "POST", handle)).json();
+    // Replaces the next kernel op call only. A held call waits inside the kernel until `resume`.
+    type Held = { op: (...args: unknown[]) => Promise<unknown>; entered?: boolean; resume?: () => void };
+    const nextOp = (hold: boolean) =>
+      runInDurableObject(kernel(), (instance) => {
+        const kernelOp = instance as unknown as Held;
+        const original = kernelOp.op.bind(instance);
+        const held = new Promise<void>((resolve) => (kernelOp.resume = resolve));
+        kernelOp.op = async (...args) => {
+          delete (kernelOp as Partial<Held>).op;
+          if (!hold) throw new Error("crash");
+          kernelOp.entered = true;
+          await held;
+          return original(...args);
+        };
+      });
+    const inKernel = <T>(read: (held: Held) => T) =>
+      runInDurableObject(kernel(), (instance) => read(instance as unknown as Held));
+
+    let handle = await prepare();
+    await nextOp(true);
+    const first = submit(handle);
+    for (let i = 0; i < 200 && !(await inKernel((held) => held.entered)); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await check(handle)).toEqual({ status: "checking" });
+    expect(await (await submit(handle)).json()).toEqual({ status: "checking" });
+    await inKernel((held) => held.resume!());
+    expect(await (await first).json()).toEqual({ status: "completed" });
+    expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 1 });
+
+    // An unhandled failure releases the claim. The press reads unknown and never runs again.
+    handle = await prepare();
+    await nextOp(false);
+    await expect(submit(handle)).rejects.toThrow("crash");
+    expect(await check(handle)).toEqual({ status: "unknown" });
+    expect(await (await submit(handle)).json()).toEqual({ status: "unknown" });
+    expect((await op("site.kv_get", { cardId: target, key: "status" })).data).toMatchObject({ version: 1 });
+  });
+
   it("reopens an interrupted button claim and follows its Job without dispatching twice", async () => {
     await dev("/");
     await runInDurableObject(kernel(), (_, state) => {
       const sql = state.storage.sql;
-      const open = () =>
-        new SiteAction(sql, "attempt", "owner" as import("@kitshn/core").MemberId, "board", "restart", null);
+      const live = new Set<string>();
+      const open = (inFlight = live) =>
+        new SiteAction(
+          sql,
+          inFlight,
+          "attempt",
+          "owner" as import("@kitshn/core").MemberId,
+          "board",
+          "restart",
+          null,
+        );
       expect(open().claim()).toBeNull();
       expect(open().claim()).toBe(false);
       expect(open().progress()).toEqual({ status: "checking" });
+      // A restarted kernel holds none of the claims of the previous one.
+      expect(open(new Set()).progress()).toEqual({ status: "unknown" });
+      // A claim that outlives its policy decision lost its press.
+      sql.exec(
+        "UPDATE command_receipts SET result=json_set(result,'$.claimedAt',?) WHERE op='site.button'",
+        Date.now() - CLAIM_STALE_MS - 1,
+      );
+      expect(open().progress()).toEqual({ status: "unknown" });
+      expect(open().claim()).toBe(false);
       open().started();
       const job = {
         id: "job",

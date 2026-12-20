@@ -63,10 +63,10 @@ case "$action" in
     # gh pr merge --auto can merge immediately when the branch has no required checks.
     gh api graphql -f id="$id" -f head="$expected" -f query='
       mutation($id: ID!, $head: GitObjectID!) {
-        enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head}) { clientMutationId }
+        enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, mergeMethod: SQUASH}) { clientMutationId }
       }' >/dev/null || echo "Could not confirm auto-merge request." >&2 ;;
   merge)
-    gh pr merge "$number" --auto --merge --match-head-commit "$expected" >/dev/null ||
+    gh pr merge "$number" --squash --match-head-commit "$expected" >/dev/null ||
       echo "Could not confirm merge request." >&2 ;;
   *) exit 1 ;;
 esac

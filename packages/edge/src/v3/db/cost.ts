@@ -1,31 +1,37 @@
 // SQLite counts rows as a cursor is consumed. Inspect it at the end of the synchronous operation.
-// Keep a bounded sample even for a long History scan. Never retain statements or bindings.
+// Sampling wrappers share the underlying storage's identity for all per-object caches.
+const sources = new WeakMap<SqlStorage, SqlStorage>();
+export const storageKey = (sql: SqlStorage) => sources.get(sql) ?? sql;
+
 export function trackSql(sql: SqlStorage) {
   const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
-  let statements = 0;
   const tracked = new Proxy(sql, {
     get(target, key) {
       if (key !== "exec") return Reflect.get(target, key, target);
       return (statement: string, ...args: SqlStorageValue[]) => {
         const cursor = target.exec(statement, ...args);
-        statements++;
-        if (cursors.length < 512) cursors.push(cursor);
+        cursors.push(cursor);
         return cursor;
       };
     },
   });
+  sources.set(tracked, storageKey(sql));
   return {
     sql: tracked,
     cost: () => ({
-      statements,
+      statements: cursors.length,
       rowsRead: cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0),
       rowsWritten: cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0),
-      truncated: statements > cursors.length,
+      truncated: false,
     }),
   };
 }
 
 type Operation =
+  | "wake"
+  | "graph.load"
+  | "policy.push"
+  | "content"
   | "map"
   | "state.read"
   | "diagnostics.system"

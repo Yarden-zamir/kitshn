@@ -87,7 +87,7 @@ import {
   type SlotIntent,
 } from "./drop.ts";
 import { useNameClick } from "./quick-rename.ts";
-import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
+import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
 import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
 import {
@@ -1046,34 +1046,37 @@ export function RoomsMap(props: RoomsMapProps) {
   const wantChecks =
     envCheck !== undefined &&
     needsEnvChecks(lens, overlays, focusCard === null ? undefined : graph.cards.get(focusCard));
-  /** The map that the last started checks are for. A started fetch finishes even when the lens stops wanting it (the
-   * pointer left the card), so a quick hover never fetches again; only a newer map or unmount drops its answer. */
-  const checkedFor = useRef<{ readonly graph: Graph; readonly key: string } | null>(null);
+  // A hover can end while checks are in flight. Only a new graph, permission change or
+  // unmount retires the round. Debounce bursts of snapshots before starting network work.
+  const round = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
-      checkedFor.current = null;
+      round.current?.abort();
+      round.current = null;
     },
     [graph, checkable],
   );
   useEffect(() => {
-    if (!wantChecks || envCheck === undefined) return;
-    if (checkedFor.current?.graph === graph && checkedFor.current.key === checkable) return;
-    const mine = { graph, key: checkable };
-    checkedFor.current = mine;
+    if (!wantChecks || !envCheck || round.current) return;
     if (checkable === "") {
       setChecks(NO_CHECKS);
       return;
     }
-    void Promise.all(
-      (checkable.split("\0") as CardId[]).map((cardId) =>
-        envCheck({ cardId }).then(
-          (answer) => [cardId, answer] as const,
-          () => null,
+    const timer = setTimeout(() => {
+      const controller = new AbortController();
+      round.current = controller;
+      void Promise.all(
+        (checkable.split("\0") as CardId[]).map((cardId) =>
+          envCheck({ cardId }, controller.signal).then(
+            (answer) => [cardId, answer] as const,
+            () => null,
+          ),
         ),
-      ),
-    ).then((answers) => {
-      if (checkedFor.current === mine) setChecks(new Map(answers.filter((answer) => answer !== null)));
-    });
+      ).then((answers) => {
+        if (!controller.signal.aborted) setChecks(new Map(answers.filter((answer) => answer !== null)));
+      });
+    }, 100);
+    return () => clearTimeout(timer);
   }, [graph, envCheck, checkable, wantChecks]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
@@ -1906,7 +1909,7 @@ export function RoomsMap(props: RoomsMapProps) {
         ? [
             {
               x: windowPlace.x + PAD,
-              y: windowPlace.y + WIN_HEAD + PAD,
+              y: windowPlace.y + winHeadHeight(windowPlace.cols) + PAD,
               items: folderPack.items,
               roomId: folderParent.room.id,
               onTop: true,
@@ -1919,7 +1922,10 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The open Folder window on the canvas, in world units. `rows`: the rows that a drop preview grows it to. */
   const folderWindowRect = (rows = 0): WorldRect | null => {
     if (!folder || !windowPlace || !folderPack) return null;
-    const height = WIN_HEAD + PAD * 2 + gridHeight(Math.max(folderPack.rows, windowPlace.rows, rows));
+    const height =
+      winHeadHeight(windowPlace.cols) +
+      PAD * 2 +
+      gridHeight(Math.max(folderPack.rows, windowPlace.rows, rows));
     return {
       left: windowPlace.x,
       top: windowPlace.y,
@@ -2079,7 +2085,7 @@ export function RoomsMap(props: RoomsMapProps) {
         return {
           roomId: folder.id,
           lx: world.x - (win.left + PAD),
-          ly: world.y - (win.top + WIN_HEAD + PAD),
+          ly: world.y - (win.top + winHeadHeight(windowPlace!.cols) + PAD),
         };
       }
       for (const box of boxes) {
@@ -3672,6 +3678,13 @@ export function RoomsMap(props: RoomsMapProps) {
                 setOpenFolder(null);
                 void store.run("room.turn_into_room", { roomId: folder.id });
               }}
+              onOpenMenu={(anchor) =>
+                setMapMenu({
+                  label: `Folder ${folder.name} actions`,
+                  items: folderItems(folder, anchor),
+                  anchor,
+                })
+              }
               onClose={() => setOpenFolder(null)}
             >
               {folderPack.items.map((item) => renderItem(item, folder.id, folderPreview))}

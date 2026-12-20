@@ -8,14 +8,21 @@ type RecordState = {
   status: "checking" | "ask" | "started" | "completed" | "failed" | "unknown";
   askId?: string;
   jobId?: string;
+  claimedAt?: number;
 };
+
+/** A claim reaches its policy decision without waiting on a machine. A longer `checking` lost its press. */
+export const CLAIM_STALE_MS = 60_000;
 
 // The Site verifies the signed request ID and binds its input. Only the kernel can atomically
 // associate it with an Ask and distinguish approval from dispatch. Use the command expiry sweep.
+// `checking` is live only while this isolate runs the claim. The kernel object owns `inFlight`, so a
+// restart forgets every claim. Call `release()` in a `finally` after the last progress write.
 export class SiteAction {
   private readonly scope: string;
   constructor(
     private readonly sql: SqlStorage,
+    private readonly inFlight: Set<string>,
     id: string,
     private readonly caller: MemberId,
     site: string,
@@ -74,29 +81,41 @@ export class SiteAction {
               : "started",
       };
     }
+    if (
+      record.status === "checking" &&
+      (!this.inFlight.has(this.scope) || Date.now() - (record.claimedAt ?? 0) > CLAIM_STALE_MS)
+    )
+      return { ...approval, status: "unknown" };
     return { ...approval, status: record.status === "ask" ? "unknown" : record.status };
   }
 
   // No await between reading the previous decision and claiming it. A second press sees checking.
   claim(): string | null | false {
     const previous = this.progress();
+    const claimedAt = Date.now();
     if (previous.status === "saved") {
       this.sql.exec(
         "INSERT INTO command_receipts(scope,id,op,binding,accepted_at,outcome,result) VALUES(?,?,'site.button','',?,'unknown',?)",
         this.scope,
         crypto.randomUUID(),
-        Date.now(),
-        JSON.stringify({ status: "checking" }),
+        claimedAt,
+        JSON.stringify({ status: "checking", claimedAt }),
       );
+      this.inFlight.add(this.scope);
       return null;
     }
     if (previous.status !== "approved" || !previous.askId) return false;
-    this.write({ status: "checking", askId: previous.askId });
+    this.write({ status: "checking", askId: previous.askId, claimedAt });
+    this.inFlight.add(this.scope);
     return previous.askId;
   }
+  release() {
+    this.inFlight.delete(this.scope);
+  }
 
+  // Reads the stored claim, so a slow decision still records its Ask after progress() reports unknown.
   asked(askId: string) {
-    this.write({ status: "ask", askId });
+    if (this.read()?.status === "checking") this.write({ status: "ask", askId });
   }
   started(askId?: string) {
     this.write({ status: "started", ...(askId ? { askId } : {}) });

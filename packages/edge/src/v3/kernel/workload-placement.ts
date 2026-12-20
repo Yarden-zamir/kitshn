@@ -7,6 +7,8 @@ import {
   type CardId,
   type Placement,
 } from "@kitshn/core/client";
+import { PLACEMENT_JOBS, RUNNING_SERVICE } from "../db/schema.ts";
+import type { Graph, SiteReleaseState } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { loadGraph } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
@@ -38,11 +40,7 @@ export function holdServicePlace(sql: SqlStorage, id: string, place: string) {
 // These synchronous RPCs belong to the previous object instance. No pending response can reach this one.
 // Sessions have their own durable completion reporting and must remain live across object restarts.
 export function recoverServiceCalls(sql: SqlStorage, now: number) {
-  for (const { id } of sql
-    .exec<{ id: string }>(
-      "SELECT id FROM jobs WHERE state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))",
-    )
-    .toArray()) {
+  for (const { id } of sql.exec<{ id: string }>(`SELECT id FROM jobs WHERE ${RUNNING_SERVICE}`).toArray()) {
     const job = store.getJob(sql, id);
     if (!job) continue;
     if (job.cardId && job.placeId && job.kind === "deploy") holdServicePlace(sql, job.cardId, job.placeId);
@@ -153,12 +151,33 @@ export function recordDeployment(sql: SqlStorage, job: store.Job) {
 
 type WorkloadCard = Pick<store.Card, "id" | "capabilities" | "placeId">;
 
+/** Share the site_visible scan between placement and progress. Never expose the release plan. */
+export function releaseRows(sql: SqlStorage) {
+  return Map.groupBy(
+    sql.exec<{
+      card_id: CardId;
+      revision: string;
+      state: SiteReleaseState;
+      active: string | null;
+      current: number;
+      place: string | null;
+    }>(`SELECT r.card_id,r.revision,r.state,r.current,NULLIF(h.revision,'') AS active,
+      CASE WHEN json_valid(r.plan) THEN json_extract(r.plan,'$.placeId') END AS place
+      FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
+      WHERE (r.current=1 OR r.state IN ('staging','activating'))
+        AND (r.current=1 OR NOT json_valid(r.plan) OR json_extract(r.plan,'$.cancelled') IS NULL)
+      ORDER BY r.card_id,(r.current=1 AND r.state='routing') DESC,r.revision DESC`),
+    (row) => row.card_id,
+  );
+}
+
 /** Read recent jobs once per snapshot, including deploys from before durable placement records. */
 export function placements(
   sql: SqlStorage,
   cards: readonly WorkloadCard[],
   excludeJob?: string,
-  graph = loadGraph(sql),
+  graph: Graph = loadGraph(sql),
+  releases?: ReturnType<typeof releaseRows>,
 ): Map<string, Placement> {
   const results = new Map<string, Placement>();
   const busy = new Set<string>();
@@ -173,10 +192,10 @@ export function placements(
       kind: string;
       state: string;
     }>(
-      `SELECT id,card_id,place_id,kind,state FROM jobs WHERE (kind IN ('deploy','rollback','teardown')
-       OR (kind='session' AND summary=?)) AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL
-       AND state IN ('running','queued','succeeded') ORDER BY COALESCE(ended_at,created_at) ASC,rowid ASC`,
-      SERVICE_PUBLISH_OP,
+      `SELECT id,card_id,place_id,kind,state FROM jobs WHERE ${PLACEMENT_JOBS}
+       AND card_id IN (SELECT value FROM json_each(?))
+       ORDER BY card_id,COALESCE(ended_at,created_at),rowid`,
+      JSON.stringify(cards.filter((card) => recordKind(card) !== null).map((card) => card.id)),
     )) {
       if (job.id === excludeJob || (job.kind === "session" && !services.has(job.card_id))) continue;
       if (job.state !== "succeeded") busy.add(job.card_id);
@@ -207,14 +226,9 @@ export function placements(
           ...(unconfirmed ? { unconfirmed: true } : {}),
         });
     } else if (driver === "site") {
-      const rows = sql
-        .exec<{ current: number; state: string; place: string | null }>(
-          `SELECT current,state,CASE WHEN json_valid(plan) THEN json_extract(plan,'$.placeId') END AS place
-        FROM site_releases WHERE card_id=? AND (current=1 OR state='activating')
-        AND (current=1 OR NOT json_valid(plan) OR json_extract(plan,'$.cancelled') IS NULL)`,
-          id,
-        )
-        .toArray();
+      const rows = ((releases ??= releaseRows(sql)).get(id as CardId) ?? []).filter(
+        (row) => row.current || row.state === "activating",
+      );
       const current = rows.find((row) => row.current);
       const deployed = !!current || siteFile(card) !== null;
       if (rows.length || deployed)

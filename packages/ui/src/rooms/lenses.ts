@@ -36,7 +36,7 @@ import { cardFace } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
 import { placementWarning, type PlacementRecords } from "./placement.ts";
 import { effectiveStatus, healthOf } from "./health.ts";
-import { WIN_HEAD } from "./FolderWindow.tsx";
+import { winHeadHeight } from "./FolderWindow.tsx";
 import {
   PRIVATE_ROOM_ID,
   audienceLeaves,
@@ -728,11 +728,12 @@ export function edgeAnchors(
   const anchors = new Map<EdgeEnd, Anchor>();
   const windowCells = new Map<CardId, Box>();
   if (open !== null) {
+    const head = winHeadHeight(open.place.cols);
     for (const item of open.items)
       if (item.kind === "card")
         windowCells.set(
           item.card.id,
-          rectBox({ x: open.place.x + PAD, y: open.place.y + WIN_HEAD + PAD }, item.rect),
+          rectBox({ x: open.place.x + PAD, y: open.place.y + head + PAD }, item.rect),
         );
     // The window grows to its packed rows, as FolderWindow draws it.
     const rows = Math.max(open.place.rows, ...open.items.map((item) => item.rect.row + item.rect.h));
@@ -742,7 +743,7 @@ export function edgeAnchors(
         x: open.place.x,
         y: open.place.y,
         width: PAD * 2 + spanPx(open.place.cols, CELL_W),
-        height: WIN_HEAD + PAD * 2 + spanPx(rows, CELL_H),
+        height: head + PAD * 2 + spanPx(rows, CELL_H),
       },
     });
   }

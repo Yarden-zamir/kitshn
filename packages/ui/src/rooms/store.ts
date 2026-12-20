@@ -80,7 +80,9 @@ const mergeLive =
   };
 
 const changeIdOf = (data: unknown): ChangeId | null =>
-  isRecord(data) && typeof data.changeId === "string" ? (data.changeId as ChangeId) : null;
+  isRecord(data) && typeof data.changeId === "string" && data.changeId !== "0"
+    ? (data.changeId as ChangeId)
+    : null;
 
 /**
  * The id that the optimistic view gives to a room or Wire that a call creates. Pure, so React may replay it. The batch
@@ -514,13 +516,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     });
 
   const handle = useEffectEvent((event: LiveEvent) => {
+    if (event.type === "ask.used") waiting.current.delete(event.askId);
     if (event.type === "ask.answered") {
       const pending = waiting.current.get(event.askId);
       waiting.current.delete(event.askId);
       if (pending && event.state === "approved")
         void runBatch([pending.call], { ...pending.options, click: false });
     }
-    // A badge changes no access and no layout, so it patches the snapshot with no reload.
+    // Badge helpers preserve snapshot.graph by reference. A new graph starts another stores.check round.
     if (event.type === "card.health") {
       setSnapshot((current) =>
         current === null ? null : withCardHealth(current, event.cardId, event.health),

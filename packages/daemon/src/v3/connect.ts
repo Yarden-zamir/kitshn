@@ -632,6 +632,15 @@ export class Connection {
       case "result-ack":
         this.#jobHub.acknowledge(message.id);
         return;
+      case "policy-lease":
+        if (!this.#leased || !deps.policy) return;
+        if (deps.policy.extend(message.revision, message.expiresAt))
+          this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, message.expiresAt - KEEPALIVE_MS);
+        else {
+          const current = deps.policy.appliedRevision();
+          if (current === undefined || current === message.revision) this.#send({ type: "policy-refresh" });
+        }
+        return;
       case "grants":
         if (
           message.policy?.identityProjection &&
@@ -646,7 +655,8 @@ export class Connection {
           void deps.policy
             .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
             .then((applied) => {
-              if (applied) this.#send({ type: "policy-applied", revision: policy.revision });
+              if (applied)
+                this.#send({ type: "policy-applied", revision: policy.revision, supportsLeaseExtend: true });
             })
             .catch(() => this.#refuse("Machine policy did not apply."));
           return;
@@ -755,7 +765,8 @@ export class Connection {
     if (this.#awaitingPong) return false;
     if (this.#leased && this.deps.policy && Date.now() >= this.#refreshAt) {
       this.#refreshAt = Date.now() + POLICY_REFRESH_MS;
-      this.#send({ type: "policy-refresh" });
+      const revision = this.deps.policy.appliedRevision();
+      this.#send({ type: "policy-refresh", ...(revision === undefined ? {} : { revision }) });
     }
     if (this.#leased && Date.now() >= this.#retryReportsAt) {
       this.#retryReportsAt = Date.now() + POLICY_REFRESH_MS;

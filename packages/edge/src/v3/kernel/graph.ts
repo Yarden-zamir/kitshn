@@ -14,6 +14,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
+import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
 
@@ -164,11 +165,11 @@ export function graphEntities({
 const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
 export function loadGraph(sql: SqlStorage): Graph {
   const revision = store.getMeta(sql, "graph_revision");
-  const previous = snapshots.get(sql);
+  const previous = snapshots.get(storageKey(sql));
   if (previous && previous.revision === revision) return previous.graph;
-  const rows = store.graphRows(sql);
+  const rows = sampleSql(sql, "graph.load", store.graphRows);
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
-  if (revision !== null) snapshots.set(sql, { revision, graph });
+  if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
 }
 

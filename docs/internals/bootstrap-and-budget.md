@@ -22,15 +22,33 @@ The [bootstrap](../../packages/edge/public/install) sets up the Cloudflare accou
 
 The [free plan](https://developers.cloudflare.com/durable-objects/platform/pricing/) applies to the account. Compare total daily reads and writes across the control plane and Site databases. Include index writes, command receipts, retries, alarm changes and retention sweeps. Check R2 and Worker usage separately.
 
-The [event engine](events.md) reserves only part of the write budget for deliveries. Its [tests](../../packages/edge/test/v3-events.test.ts) measure fan-out and check the UTC reset. The [graph tests](../../packages/edge/test/v3-db.test.ts) check read costs and cache invalidation. Neither test measures a whole installation.
+### Daily regression test
+
+The [installation test](../../packages/edge/test/v3-read-budget.test.ts) measures SQLite cursors in workerd. It runs the control plane with five machines, more than 100 Cards, Members and Wires, and 12 Sites. It doubles 5,000 historical Jobs and changes to 10,000. Waking, serving a file, renewing policy, reading the map and opening History must stay within the original read counts. A hundred identical capability writes keep their command receipts and produce no History, policy pushes, socket closures or alarm requests. The string change ID `"0"` means the requested graph state already held. It never enters Undo.
+
+The daily model includes 3,000 wakes, 7,200 lease renewals, 200 full policies, 500 cold and 10,000 warm file requests, 500 map loads, 100 History pages, 100 state reads, 1,000 unchanged writes, 100 edits and four retention batches. The guards allow fewer than 1.5 million reads and reserve ten times measured writes plus one alarm write per wake within 100,000 writes. The multiplier is headroom. Cloudflare billing can count index maintenance separately. Check actual traffic, Access observations, migration costs and other databases against account totals. The [event engine tests](../../packages/edge/test/v3-events.test.ts) cover delivery fan-out and the UTC reset separately.
+
+### Retention and upgrades
+
+The [alarm](../../packages/edge/src/v3/kernel/do.ts) checks History daily. It removes up to 250 Jobs that finished more than 30 days ago and up to 250 changes older than 90 days or outside the newest 5,000 (K-1503). A Job without an end time ages from creation. A full batch schedules another check six hours later. The deletes and next due time commit together, limiting cleanup to 1,000 rows per table per day across restarts. A failed batch rolls back and waits six hours before retrying. A backlog can temporarily exceed the retention limits.
+
+The [pruning tests](../../packages/edge/test/v3-db.test.ts) cover interruption, cascading Job causes and the evidence that keeps old deployments pinned to the correct machine. Cleanup preserves Jobs with pending Passes, active Jobs, the latest successful backup and deployment or rollback per Card, the latest service publish and the latest successful teardown per machine.
+
+The [migration](../../packages/edge/src/v3/db/schema.ts) records compatible additions separately from the minimum reader version. Budget for a one-time index build. Reader version 19 remains valid until the first per-workload LAN opt-in requires version 20. Advance the additions marker when adding compatible schema changes.
+
+### Machine policy renewal
+
+- **budget/policy-lease** An acknowledged snapshot can renew only while the graph, policy inputs, Worker configuration and socket revision still match. This prevents an unchanged heartbeat from extending revoked access after hibernation. See the [Worker regression test](../../packages/edge/test/v3-read-budget.test.ts) and [daemon expiry tests](../../packages/daemon/src/v3/policy.test.ts).
+
+The daemon advertises support on `policy-applied` and includes its applied revision in `policy-refresh`. The Worker checks two metadata rows and replies with `policy-lease` for an unchanged policy. The daemon moves the deadline and renews nftables port rules without replacing tables or acknowledging again. It accepts up to five seconds of clock skew and caps local authority at 120 seconds. A missing or stale revision, an older daemon, a pending capability or revocation, a gateway binding, or a Wire or client deadline within the proposed lease requires a full policy.
+
+A lease that relies on passkey or path evidence also needs a fresh provider observation covering the lease. Concurrent renewals within five seconds share one observation and cap the lease to its expiry; staggered machines refresh the observation without rebuilding policy SQL. If an earlier observation clips a full push below the keepalive margin, the Worker tops up the observation and follows up with a fresh lease. A stored digest lets the Worker recognize unchanged rules after hibernation. Only a live observation can authorize access. A changed result triggers a full push. A login requesting an Access check always takes the full path.
 
 ### Measure a busy installation
 
-In Workers Logs, filter for `event = "kitshn-sql"` and group by `operation`. Compare sample frequencies and rows per call. The [sampler](../../packages/edge/src/v3/db/cost.ts) selects one in 16 calls on average. It records statement counts, rows read and written, and uncompressed JSON bytes for the map and History. It logs no SQL, bindings, payloads or identifiers and writes no database rows.
+In Workers Logs, filter for `event = "kitshn-sql"` and group by `operation`. The [sampler](../../packages/edge/src/v3/db/cost.ts) selects one in 16 calls on average. It records statement counts, all cursor rows read and written, and uncompressed JSON bytes for the map and History. It logs no SQL, bindings, payloads or identifiers and writes no database rows.
 
-Samples cover direct SQL during map, History, state and diagnostic reads and during alarm scheduling, expiry and delivery maintenance. They omit graph loading, nested work using other storage handles, alarm settings and network calls. When `truncated` is true, row totals cover only the first 512 statements. Compare with namespace totals before attributing a spike.
-
-[Schema 17](../../packages/edge/src/v3/db/schema.ts) builds partial indexes for Undo links, failed or lost Jobs and terminal delivery retention. Budget for a one-time scan and index writes on upgrade. Earlier Workers reject the newer schema. For a rollback, ship the previous behavior with a Worker that understands schema 17.
+Samples cover synchronous startup (`wake`), graph cache misses (`graph.load`), `content`, full policy builds (`policy.push`), map, History, state and diagnostic reads, alarm scheduling and maintenance. Nested samples can overlap. Separate storage handles, alarm settings and network calls fall outside the measured operation. Compare with namespace totals before attributing a spike.
 
 ## kitshn 2 rules that v3 still cites
 

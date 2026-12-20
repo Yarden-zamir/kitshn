@@ -167,15 +167,24 @@ export function claimedHostnames(
   exceptPlace: CardId | null = null,
   exceptPlugin?: string,
 ): Map<string, CardId> {
+  return claimsOf(
+    graph,
+    rawDaemonTunnels(sql, graph).filter(
+      (tunnel) =>
+        exceptPlace === null ||
+        tunnel.placeId !== exceptPlace ||
+        (exceptPlugin !== undefined && tunnel.plugin !== exceptPlugin),
+    ),
+  );
+}
+
+/** Use the same exposure snapshot as reach when no plugin is being replaced. */
+export function claimsOf(graph: Graph, tunnels: readonly DaemonTunnel[]) {
   const claimed = new Map<string, CardId>();
   for (const card of graph.cards.values())
     for (const hostname of cardHostnames(card)) if (!claimed.has(hostname)) claimed.set(hostname, card.id);
-  for (const tunnel of rawDaemonTunnels(sql, graph)) {
-    const excluded =
-      exceptPlace !== null &&
-      tunnel.placeId === exceptPlace &&
-      (exceptPlugin === undefined || tunnel.plugin === exceptPlugin);
-    if (!excluded && !claimed.has(tunnel.hostname)) claimed.set(tunnel.hostname, tunnel.cardId);
+  for (const tunnel of tunnels) {
+    if (!claimed.has(tunnel.hostname)) claimed.set(tunnel.hostname, tunnel.cardId);
   }
   return claimed;
 }

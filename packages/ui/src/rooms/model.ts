@@ -229,7 +229,8 @@ export function packRoomSlots(
 
   const cards = cardsIn(graph, room.id).sort(byTitle);
   const folders = room.parentRoomId === null ? foldersOf(graph, room.id).sort(byName) : [];
-  const width = Math.max(MIN_COLS, Math.min(MAX_COLS, cols ?? defaultCols(cards.length + folders.length)));
+  const minCols = room.parentRoomId === null ? MIN_COLS : 1;
+  const width = Math.max(minCols, Math.min(MAX_COLS, cols ?? defaultCols(cards.length + folders.length)));
   const packed = packGrid(
     [
       ...folders.map((folder) => {

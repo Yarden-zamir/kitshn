@@ -637,19 +637,47 @@ const text = (body: string, status: number) =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 
 /**
- * K-1108: the offline page of a site whose origin does not answer. Known limit: it names no reason and no last seen
- * time, as v3 keeps no offline routes yet. Revisit when the reconciler writes offline fallbacks.
+ * Why a host answers 503. `origin-offline` is expected: a machine sleeps or goes offline. The others are kitshn
+ * incidents. The log names no host, path or card, so it can stay on for every request.
  */
-async function offlinePage(hostname: string, env: V3Env): Promise<Response> {
-  const page = await env.ASSETS?.fetch(new Request(new URL("/offline.html", `https://${env.KITSHN_HOST}`)));
-  if (page === undefined || !page.ok) return text(`${hostname} does not answer.`, 503);
-  const html = (await page.text())
+type Unavailable = "origin-offline" | "broken" | "config";
+function unavailable(reason: Unavailable, response: Response, originStatus?: number): Response {
+  console.log({
+    event: "kitshn-unavailable",
+    reason,
+    ...(originStatus === undefined ? {} : { originStatus }),
+  });
+  response.headers.set("x-kitshn-unavailable", reason);
+  return response;
+}
+
+/**
+ * K-1108: the offline page of a site whose origin does not answer, for a browser that asks for HTML. A probe or a
+ * preflight gets plain text without an assets fetch. Known limit: it names no reason and no last seen time, as v3
+ * keeps no offline routes yet. Revisit when the reconciler writes offline fallbacks.
+ */
+async function offlinePage(request: Request, hostname: string, env: V3Env): Promise<Response> {
+  const headers = { "retry-after": "60", "cache-control": "no-store" };
+  const html =
+    (request.method === "GET" || request.method === "HEAD") &&
+    (request.headers.get("accept") ?? "").includes("text/html");
+  const page = html
+    ? await env.ASSETS?.fetch(new Request(new URL("/offline.html", `https://${env.KITSHN_HOST}`)))
+    : undefined;
+  if (page === undefined || !page.ok) {
+    await page?.body?.cancel();
+    return new Response(`${hostname} does not answer.`, {
+      status: 503,
+      headers: { ...headers, "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+  const body = (await page.text())
     .replaceAll("{{site}}", escapeHtml(hostname))
     .replaceAll("{{reason}}", "The machine of this site does not answer.")
     .replaceAll("{{seen}}", "at an unknown time");
-  return new Response(html, {
+  return new Response(body, {
     status: 503,
-    headers: { "content-type": "text/html; charset=utf-8", "retry-after": "60", "cache-control": "no-store" },
+    headers: { ...headers, "content-type": "text/html; charset=utf-8" },
   });
 }
 
@@ -733,7 +761,10 @@ async function fromBucket(
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
-    return text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503);
+    return unavailable(
+      "config",
+      text("Open Settings → Infrastructure to check Site storage and the R2 binding.", 503),
+    );
   const rules = staticRules(new URL(request.url).pathname, answer);
   if (rules instanceof Response) return rules;
   const keys =
@@ -834,7 +865,7 @@ export async function serveHost(
     const site = await stub.activeSite(url.hostname, viewer, service);
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
-      return text(`kitshn cannot serve ${url.hostname} now.`, 503);
+      return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
     }
     if (site.kind === "site") {
       const sites = env.SITE_DO;
@@ -885,13 +916,13 @@ export async function serveHost(
   if (answer.kind === "broken") {
     console.error(`v3 content of ${url.hostname} is broken: ${answer.reason}`);
     // The reason names cards, so only the log gets it.
-    return text(`kitshn cannot serve ${url.hostname} now.`, 503);
+    return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
   }
   if (library !== null) return text(`kitshn has no ${library} here.`, 404);
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
   await origin?.body?.cancel();
-  return offlinePage(url.hostname, env);
+  return unavailable("origin-offline", await offlinePage(request, url.hostname, env), origin?.status);
 }
 
 /** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */

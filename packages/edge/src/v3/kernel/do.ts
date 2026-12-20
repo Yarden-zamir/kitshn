@@ -36,6 +36,7 @@ import {
   everyoneViews,
   isOpName,
   isEventOpName,
+  eventOps,
   principalOf,
   proxySetupProblem,
   type AccountsConfig,
@@ -234,7 +235,7 @@ import {
 } from "../plugins/proxy.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { capabilityRulesFrom } from "./plugin-capabilities.ts";
-import { nextReceiptSweep, sweepReceipts } from "./commands.ts";
+import { nextReceiptSweep, sweepReceipts, tracks } from "./commands.ts";
 import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { accountsCardProblem, accountsPlugin } from "../plugins/accounts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
@@ -296,6 +297,7 @@ import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
+  unchanged,
   commit,
   pauseModeOf,
   retainedSiteHosts,
@@ -638,6 +640,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
   private readonly clipboard = new ClipboardStore();
+  /** Site button claims this isolate still runs (`SiteAction`). A restart drops them, so their `checking` reads unknown. */
+  private readonly siteActions = new Set<string>();
   /** Events, subscriptions and deliveries (pubsub.ts), with the subscriptions cached in RAM. */
   private eventsOnce: EventEngine | undefined;
   /** The run of due `op` handler deliveries, one at a time (`drainOpDeliveries`), and whether it looks once more. */
@@ -647,10 +651,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
-    migrateV3(ctx.storage);
-    recoverServiceCalls(ctx.storage.sql, Date.now());
-    // Reconcile installed and locally attached publishing domains after a restart.
-    syncZoneCards(ctx.storage.sql, this.effectiveZones());
+    sampleSql(ctx.storage.sql, "wake", (sql) => {
+      migrateV3({ sql, transactionSync: (fn) => ctx.storage.transactionSync(fn) });
+      recoverServiceCalls(sql, Date.now());
+      syncZoneCards(sql, this.effectiveZones());
+    });
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
     // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
@@ -2596,7 +2601,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * that the Worker verified from an Access token, or null.
    */
   content(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
-    return resolveContent(this.ctx.storage.sql, request, { login, now: Date.now() });
+    return sampleSql(this.ctx.storage.sql, "content", (sql) =>
+      resolveContent(sql, request, { login, now: Date.now() }),
+    );
   }
 
   /**
@@ -2621,6 +2628,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   siteOpProgress(siteId: string, button: string, leaf: MemberId, id: string) {
     return new SiteAction(
       this.ctx.storage.sql,
+      this.siteActions,
       id,
       leaf,
       siteId,
@@ -2666,6 +2674,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const action = recovery
       ? new SiteAction(
           this.ctx.storage.sql,
+          this.siteActions,
           recovery.id,
           caller.leafId,
           siteId,
@@ -2692,7 +2701,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       config.op,
       opButtonInput(config, given),
-    );
+    ).finally(() => action?.release()); // Every later write below leaves `checking`.
     const { result } = outcome;
     if (action) {
       if (result.ok) {
@@ -2702,9 +2711,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             ? data["jobId"]
             : undefined;
         action.finish("completed", job);
-      } else if ("askId" in result) {
-        if (action.progress().status === "checking") action.asked(result.askId);
-      } else action.finish(result.error.unconfirmed ? "unknown" : "failed");
+      } else if ("askId" in result) action.asked(result.askId);
+      else action.finish(result.error.unconfirmed ? "unknown" : "failed");
       return { status: "progress", progress: action.progress() };
     }
     if (result.ok) return { status: "ok", data: result.data };
@@ -4521,11 +4529,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
+    const registry = this.registryFor(name, input);
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       requestId,
       ...(identityRequest ? { identityRequest } : {}),
-      registry: this.registryFor(name, input),
+      registry,
       off: this.offOnce,
       body,
       publish: (events) => this.publish(events),
@@ -4555,17 +4564,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const { token } = outcome.result.data as { readonly token: string };
       await prewarmJoin(this.ctx.storage, this.accountApi(), token, Date.now());
     }
-    this.publish(outcome.events);
+    // Subscriptions have audit records, not graph patches. Only their event projection changed.
+    if (
+      name.startsWith("subscriptions.") &&
+      outcome.events.some(({ event }) => event.type === "graph.changed") &&
+      bridge
+    )
+      this.ctx.waitUntil(bridge.pushSubscriptions(loadGraph(this.ctx.storage.sql), Date.now()));
+    const impact = this.impactOf(outcome.events);
+    this.publish(outcome.events, impact);
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
     if (outcome.storedAskReference || (caller.siteAction && !outcome.result.ok))
       await this.scheduleAlarm(null);
-    // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
-    if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
+    // A receipt for an unchanged graph operation is covered by the daily sweep.
+    if (
+      outcome.result.ok &&
+      (outcome.events.some(({ event }) => event.type !== "ask.used") ||
+        (tracks(name, { registry }) && !unchanged(outcome.result.data)) ||
+        (name.startsWith("release.") && name !== "release.upload" && !registry.ops.get(name)?.op.read) ||
+        (isEventOpName(name) && !eventOps[name].read))
+    ) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
-      const reconcile =
-        this.cloudflare() !== null && outcome.events.some(({ event }) => event.type === "graph.changed");
+      const reconcile = (impact === null || !!impact?.cloudflare) && this.cloudflare() !== null;
       if (reconcile) this.reconcileAgain = true;
       // The reconciler runs only in the alarm, so two runs never interleave their Cloudflare calls.
       await this.scheduleAlarm(reconcile ? Date.now() : null);
@@ -4573,19 +4595,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return outcome;
   }
 
+  /** Undefined means no graph event. Null means its scope is unknown. */
+  private impactOf(broadcasts: readonly Broadcast[]) {
+    const changes = broadcasts.flatMap(({ event }) =>
+      event.type === "graph.changed" ? [event.changeId] : [],
+    );
+    if (!changes.length) return undefined;
+    return changes.length === 1 ? projectionImpact(this.ctx.storage.sql, changes[0] ?? null) : null;
+  }
+
   /**
    * Sends events to open tabs, and the new grant tables to daemons after a graph change. Public, so plugins (for
    * example `job.updated`) push through the same sockets. Every job state passes here, so a job that failed also
    * goes to the push devices of the people who see it.
    */
-  publish(broadcasts: readonly Broadcast[]): void {
-    const changes = broadcasts.flatMap(({ event }) =>
-      event.type === "graph.changed" ? [event.changeId] : [],
-    );
-    if (changes.length) {
+  publish(broadcasts: readonly Broadcast[], impact = this.impactOf(broadcasts)): void {
+    if (impact !== undefined) {
       invalidate(this.ctx, this.identityRuntime());
       const sql = this.ctx.storage.sql;
-      const impact = changes.length === 1 ? projectionImpact(sql, changes[0] ?? null) : null;
       if (!impact) this.eventsOnce?.invalidate();
       if (!impact || impact.grants || impact.schedules) {
         const snapshot = unattendedGraph(sql);
@@ -4757,7 +4784,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private nextAlarm(sql: SqlStorage, now: number, due: number | null): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
-    // retry time, so it cannot spin the alarm. Every op sets the alarm, so a bad row here must not fail it.
+    // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
     let offline: number | null = null;
     try {
       offline = nextOfflineDue(sql);
@@ -4796,6 +4823,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
       requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
       nextReceiptSweep(sql, now),
+      Math.max(now + ALARM_RETRY_MS, store.nextRetention(sql, now)),
       delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
       keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
@@ -4943,6 +4971,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
       } catch {
         console.error("v3 identity expiry unavailable");
+      }
+      try {
+        this.ctx.storage.transactionSync(() => store.pruneHistory(this.ctx.storage.sql, now));
+      } catch (error) {
+        console.error("v3 History retention failed", error);
+        try {
+          store.deferRetention(this.ctx.storage.sql, now);
+        } catch (backoffError) {
+          console.error("v3 History retention retry could not be scheduled", backoffError);
+        }
       }
       try {
         const sql = this.ctx.storage.sql;

@@ -27,6 +27,7 @@ import {
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
+  PLACEMENT_JOBS,
   ASK_STATES,
   type AskState,
   JOB_KINDS,
@@ -790,12 +791,33 @@ export const recentChanges = (sql: SqlStorage, limit: number): ReadonlyArray<Cha
     .toArray()
     .map(change);
 
+const BATCH = 250;
+const RETENTION = "history_retention_due";
+export const nextRetention = (sql: SqlStorage, now: number) => Number(getMeta(sql, RETENTION) ?? now + DAY);
+
+/** A failed transaction rolls back its deadline too. Back off outside that transaction. */
+export function deferRetention(sql: SqlStorage, now: number) {
+  putMeta(sql, RETENTION, String(now + DAY / 4));
+}
+
+/** Run inside the alarm transaction. At most four batches per rolling day, including across restarts. */
+export function pruneHistory(sql: SqlStorage, now: number) {
+  if (Number(getMeta(sql, RETENTION)) > now) return;
+  const jobs = pruneJobs(sql, now);
+  const changes = pruneChanges(sql, now);
+  if (jobs === BATCH || changes === BATCH) deferRetention(sql, now);
+  else putMeta(sql, RETENTION, String(now + DAY));
+  return { jobs, changes };
+}
+
 /** K-1503: deletes changes older than 90 days and beyond the newest 5,000; returns how many went. */
 export const pruneChanges = (sql: SqlStorage, now: number): number =>
   sql
     .exec(
-      `DELETE FROM changes WHERE at < ?
-         OR id <= (SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?) RETURNING id`,
+      `DELETE FROM changes WHERE id IN (
+         SELECT id FROM changes WHERE at < ?
+         OR id <= (SELECT id FROM changes ORDER BY id DESC LIMIT 1 OFFSET ?)
+         ORDER BY id LIMIT ${BATCH}) RETURNING id`,
       now - CHANGES_KEPT_DAYS * DAY,
       CHANGES_KEPT_COUNT,
     )
@@ -820,7 +842,7 @@ export interface Job {
   /** Push the caller when the Job ends (`exec.run` with `notify`). */
   readonly notify?: boolean;
 }
-type JobRow = {
+export type JobRow = {
   id: string;
   place_id: string | null;
   card_id: string | null;
@@ -835,7 +857,7 @@ type JobRow = {
   ended_at: number | null;
   notify: number;
 };
-const job = (row: JobRow): Job => ({
+export const job = (row: JobRow): Job => ({
   id: row.id,
   placeId: row.place_id,
   cardId: row.card_id,
@@ -928,11 +950,31 @@ export const jobsOfCard = (
     .toArray()
     .map(job);
 
-/** Rolling 30 days: deletes finished jobs older than that; a job that still runs stays. */
+/** Keep the last deployment and the last service publish separately (a driver can change).
+ * Keep the last teardown per place too. A newer teardown on another machine must never
+ * resurrect a removed release. Job causes cascade, and live Passes keep their parent.
+ * Use the creation index to skip recent Jobs, then age completed Sessions from their end.
+ * Match restorePoints' ordering to retain the newest successful backup per Card. */
 export const pruneJobs = (sql: SqlStorage, now: number): number =>
   sql
     .exec(
-      `DELETE FROM jobs WHERE created_at < ? AND state NOT IN (${sqlList(ACTIVE_JOB_STATES)}) RETURNING id`,
+      `DELETE FROM jobs WHERE rowid IN (
+         SELECT rowid FROM jobs WHERE created_at < ?1 AND COALESCE(ended_at,created_at) < ?1
+         AND state NOT IN (${sqlList(ACTIVE_JOB_STATES)})
+         AND (kind!='backup' OR state!='succeeded' OR card_id IS NULL OR rowid != (
+           SELECT b.rowid FROM jobs b WHERE b.kind='backup' AND b.state='succeeded'
+             AND b.card_id=jobs.card_id ORDER BY b.created_at DESC,b.id LIMIT 1
+         ))
+         AND NOT EXISTS (SELECT 1 FROM passes WHERE job_id=jobs.id)
+         AND rowid NOT IN (
+           SELECT evidence FROM (
+             SELECT rowid AS evidence, row_number() OVER (
+               PARTITION BY card_id,kind='session',kind='teardown',CASE WHEN kind='teardown' THEN place_id END
+               ORDER BY COALESCE(ended_at,created_at) DESC,rowid DESC
+             ) AS rank FROM jobs WHERE ${PLACEMENT_JOBS} AND state='succeeded'
+           ) WHERE rank=1
+         ) ORDER BY created_at LIMIT ${BATCH}
+       ) RETURNING id`,
       now - JOBS_KEPT_DAYS * DAY,
     )
     .toArray().length;
@@ -951,7 +993,7 @@ export interface Ask {
   readonly createdAt: number;
   readonly expiresAt: number;
 }
-type AskRow = {
+export type AskRow = {
   id: string;
   caller: string;
   shape: string;
@@ -963,7 +1005,7 @@ type AskRow = {
   created_at: number;
   expires_at: number;
 };
-const ask = (row: AskRow): Ask => ({
+export const ask = (row: AskRow): Ask => ({
   id: row.id,
   caller: row.caller,
   shape: row.shape,
@@ -1358,7 +1400,6 @@ export const EXPORT_EXCLUDED = [
   "site_drops",
   "site_releases",
   "site_heads",
-  "site_file_publications",
 ] as const satisfies ReadonlyArray<TableName | (typeof PRIVATE_IDENTITY_TABLES)[number]>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 type ExportRows = ReadonlyArray<Record<string, SqlStorageValue>>;
@@ -1378,12 +1419,21 @@ const exportFilter: Partial<Record<ExportedTable, string>> = {
   asks: "WHERE id NOT IN (SELECT ask_id FROM oauth_auth_requests WHERE ask_id IS NOT NULL)",
 };
 
+// A restore serves a verified first upload from its pointer, and keeps the revision so an earlier approval cannot
+// match again. A staged key names unverified bytes, so it never leaves.
+const exportColumns: Partial<Record<ExportedTable, string>> = {
+  site_file_publications: "card_id, revision, NULL AS staging, active, logical_key",
+};
+
 export function stateRows(sql: SqlStorage): StateRows {
   const names = (Object.keys(TABLES) as Array<TableName>).filter(
     (name): name is ExportedTable => !excluded.has(name),
   );
   const rows = Object.fromEntries(
-    names.map((name) => [name, sql.exec(`SELECT * FROM "${name}" ${exportFilter[name] ?? ""}`).toArray()]),
+    names.map((name) => [
+      name,
+      sql.exec(`SELECT ${exportColumns[name] ?? "*"} FROM "${name}" ${exportFilter[name] ?? ""}`).toArray(),
+    ]),
   ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
   if (!identityEnabled(sql)) return rows;
   const requirements = sql.exec("SELECT * FROM wire_requirements").toArray();

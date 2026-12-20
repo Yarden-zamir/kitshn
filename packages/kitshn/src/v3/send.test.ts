@@ -1,5 +1,18 @@
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, ftruncateSync } from "node:fs";
+import { copyEndpoint, COPY_COMMAND } from "./send.ts";
+import {
+  statSync,
+  utimesSync,
+  readdirSync,
+  readFileSync,
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+  ftruncateSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -247,5 +260,144 @@ describe("kitshn send --offline", () => {
       server = undefined;
     }
     expect(op("files.drop_offline")).toBeUndefined();
+  });
+});
+
+describe("regular-file copy checkpoints", () => {
+  const bytes = Buffer.alloc(150_007, 71);
+  const hash = (value: Buffer) => createHash("sha256").update(value).digest("hex");
+  const message = (value: unknown) => Buffer.from(JSON.stringify(value));
+  const meta = (source: Buffer) => message({ sha256: hash(source), size: source.length, mode: 0o644 });
+  const binding = "b".repeat(64);
+  const destination = () => join(dir, "out", "file");
+  const stage = () => join(dir, "out", ".kitshn-cp-v1");
+  const part = () => join(stage(), readdirSync(stage())[0]!);
+  beforeEach(() => {
+    mkdirSync(join(dir, "out"));
+    writeFileSync(destination(), "old");
+    writeFileSync(join(dir, "file"), bytes);
+  });
+
+  async function attempt(
+    cut: number | null,
+    options: { source?: Buffer; binding?: string; corrupt?: boolean; change?: () => void } = {},
+  ) {
+    const source = options.source ?? bytes;
+    let offset = -1;
+    let description = true;
+    let start = -1;
+    let sent = 0;
+    const frames: Uint8Array[] = [];
+    async function* input() {
+      yield meta(source);
+      yield* frames;
+      options.change?.();
+      if (cut !== null) throw new Error("interrupted");
+    }
+    await copyEndpoint(
+      [COPY_COMMAND, "write", "out", "file", options.binding ?? binding],
+      dir,
+      input(),
+      async (request) => {
+        offset = JSON.parse(Buffer.from(request).toString()).offset;
+        async function* prefix() {
+          yield request;
+        }
+        await copyEndpoint(
+          [COPY_COMMAND, "read", "file"],
+          dir,
+          prefix(),
+          async (chunk) => {
+            if (description) {
+              description = false;
+              return;
+            }
+            if (start === -1) {
+              start = JSON.parse(Buffer.from(chunk).toString()).start;
+              frames.push(chunk);
+            } else {
+              const data = chunk.slice(0, cut === null ? chunk.length : Math.max(0, cut - start - sent));
+              if (data.length) frames.push(options.corrupt ? Buffer.alloc(data.length, 0) : data);
+              sent += data.length;
+            }
+          },
+          () => {},
+        );
+      },
+      () => {},
+    );
+    return { offset, start, sent };
+  }
+  it.each([0, 13_011, bytes.length])(
+    "keeps the old destination across a cut at %i and transmits only the suffix",
+    async (cut) => {
+      await expect(attempt(cut)).rejects.toThrow("interrupted");
+      expect(readFileSync(destination(), "utf8")).toBe("old");
+      expect(readFileSync(part()).equals(bytes.subarray(0, cut))).toBe(true);
+      expect(await attempt(null)).toEqual({ offset: cut, start: cut, sent: bytes.length - cut });
+      expect(hash(readFileSync(destination()))).toBe(hash(bytes));
+      expect(readdirSync(stage())).toEqual([]);
+      const inode = statSync(destination()).ino;
+      expect((await attempt(null)).sent).toBe(0);
+      expect(statSync(destination()).ino).toBe(inode);
+    },
+  );
+  it("rechecks every repeated partial and starts at zero on damaged or oversized data", async () => {
+    for (const cut of [5, 8193, 81002]) {
+      await expect(attempt(cut)).rejects.toThrow("interrupted");
+      expect(statSync(part()).size).toBe(cut);
+    }
+    writeFileSync(part(), "corrupt");
+    await expect(attempt(45)).rejects.toThrow("interrupted");
+    expect(readFileSync(part())).toEqual(bytes.subarray(0, 45));
+    writeFileSync(part(), Buffer.alloc(bytes.length + 1));
+    expect(await attempt(null)).toEqual({ offset: 0, start: 0, sent: bytes.length });
+  });
+  it("isolates different source identities, changed source and changed destination", async () => {
+    await expect(attempt(85)).rejects.toThrow("interrupted");
+    await expect(attempt(99, { binding: "c".repeat(64) })).rejects.toThrow("interrupted");
+    expect(readdirSync(stage())).toHaveLength(2);
+    const source = Buffer.from(bytes);
+    source[bytes.length - 1] = 0;
+    writeFileSync(join(dir, "file"), source);
+    await expect(attempt(101, { source })).rejects.toThrow("interrupted");
+    expect(readdirSync(stage())).toHaveLength(3);
+    writeFileSync(destination(), "other");
+    expect(await attempt(null, { source })).toMatchObject({ offset: 0, sent: source.length });
+    expect(hash(readFileSync(destination()))).toBe(hash(source));
+  });
+  it("never replaces a destination changed in flight or publishes failed verification", async () => {
+    await expect(attempt(null, { corrupt: true })).rejects.toThrow("SHA-256");
+    expect(readFileSync(destination(), "utf8")).toBe("old");
+    await expect(attempt(null, { change: () => writeFileSync(destination(), "new") })).rejects.toThrow(
+      "destination changed",
+    );
+    expect(readFileSync(destination(), "utf8")).toBe("new");
+  });
+  it("expires idle work on the next copy and leaves unrelated files alone", async () => {
+    await expect(attempt(73)).rejects.toThrow("interrupted");
+    utimesSync(part(), 1, 1);
+    writeFileSync(join(stage(), "notes"), "mine");
+    expect((await attempt(null)).offset).toBe(0);
+    expect(readdirSync(stage())).toEqual(["notes"]);
+  });
+  it("stops a changed source before sending any suffix", async () => {
+    const frames: Uint8Array[] = [];
+    async function* reply() {
+      writeFileSync(join(dir, "file"), "changed");
+      yield message({ offset: 0, prefix: hash(Buffer.alloc(0)) });
+    }
+    await expect(
+      copyEndpoint(
+        [COPY_COMMAND, "read", "file"],
+        dir,
+        reply(),
+        async (data) => {
+          frames.push(data);
+        },
+        () => {},
+      ),
+    ).rejects.toThrow("source changed");
+    expect(frames).toHaveLength(1);
   });
 });

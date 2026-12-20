@@ -4,7 +4,7 @@ import {
   STREAM_WINDOW_EXTRA,
   type SessionGrant,
 } from "@kitshn/core/client";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect as netConnect, createServer, type AddressInfo, type Socket } from "node:net";
@@ -36,6 +36,7 @@ import {
   run,
   type FakeKitshn,
   type FakeMachine,
+  type FakeJob,
   type Recorded,
   type Reply,
 } from "./testkit.ts";
@@ -687,7 +688,78 @@ describe("kitshn forward and connect", () => {
   });
 });
 
+function folderMachine(job: (input: Record<string, unknown>) => FakeJob) {
+  return fakeMachine((input) =>
+    (input["argv"] as string[])[0] === "kitshn-cp-v1"
+      ? {
+          ready(session) {
+            session.send({ channel: "stdout", stream: 0, bytes: Buffer.from("null") });
+            session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+          },
+        }
+      : job(input),
+  );
+}
+
 describe("kitshn cp", () => {
+  it("resumes a 1006 cut with a fresh Pass and leaves the prior destination intact while access is revoked", async () => {
+    const source = randomBytes(98_005);
+    const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    const path = join(dir, "result.bin");
+    writeFileSync(path, "old");
+    let cut = true;
+    let revoked = false;
+    const offsets: number[] = [];
+    const machine = fakeMachine(() => ({
+      ready(session) {
+        session.send({
+          channel: "stdout",
+          stream: 0,
+          bytes: Buffer.from(JSON.stringify({ size: source.length, mode: 0o600, sha256: hash(source) })),
+        });
+      },
+      frame(session, frame) {
+        if (frame.channel !== "stdin") return;
+        const { offset, prefix } = JSON.parse(Buffer.from(frame.bytes).toString());
+        offsets.push(offset);
+        expect(prefix).toBe(hash(source.subarray(0, offset)));
+        session.send({ channel: "stdout", stream: 0, bytes: Buffer.from(JSON.stringify({ start: offset })) });
+        const end = cut ? 43_007 : source.length;
+        session.send({ channel: "stdout", stream: 0, bytes: source.subarray(offset, end) });
+        if (cut) session.close(1006);
+        else session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+    }));
+    server = await fakeKitshn((call) =>
+      call.path === "/op/state.read"
+        ? run(STATE)
+        : revoked
+          ? refuse("no longer allowed")
+          : machine.grant(call),
+    );
+    const copy = () =>
+      runCli(["cp", "box:/result.bin", "."], {
+        env: { KITSHN_SERVER: server!.url, KITSHN_TOKEN: "id:secret" },
+        cwd: dir,
+        out: () => {},
+        err: (line) => lines.push(line),
+        write: () => {},
+        openSocket: machine.open,
+      });
+    expect(await copy()).not.toBe(0);
+    expect(lines.join(" ")).toContain("1006");
+    expect(readFileSync(path, "utf8")).toBe("old");
+    revoked = true;
+    expect(await copy()).not.toBe(0);
+    expect(machine.sessions).toHaveLength(1);
+    expect(readFileSync(path, "utf8")).toBe("old");
+    cut = revoked = false;
+    expect(await copy()).toBe(0);
+    expect(offsets).toEqual([0, 43_007]);
+    expect(machine.sessions).toHaveLength(2);
+    expect(readFileSync(path).equals(source)).toBe(true);
+  });
+
   it("reads machine and local ends", () => {
     expect(cpEnd("box:/srv/data", "/home")).toEqual({ kind: "remote", target: "box", path: "/srv/data" });
     expect(cpEnd("box:", "/home")).toEqual({ kind: "remote", target: "box", path: "." });
@@ -738,7 +810,7 @@ describe("kitshn cp", () => {
 
   it("unpacks on a Windows machine with cmd, by the os that its daemon reports, and packs by Windows rules", async () => {
     state = { ...STATE, places: [STATE.places[0], { placeId: "place-2", name: "win", os: "win32 x64" }] };
-    const machine = fakeMachine((input) => ({
+    const machine = folderMachine((input) => ({
       ready: (session) => {
         if ((input["argv"] as string[])[0] !== "tar") return;
         session.send({ channel: "stdout", stream: 0, bytes: new Uint8Array(10) });
@@ -753,19 +825,21 @@ describe("kitshn cp", () => {
     const key = expect.any(String);
     expect(await copy("box:/srv/a", "win:incoming")).toBe(EXIT.ok);
     expect(runs()).toEqual([
+      { cardId: "place-1", argv: ["kitshn-cp-v1", "read", "/srv/a"], stdin: true, key },
       { cardId: "place-1", argv: tarCreate("/srv/a"), stdin: false, key },
       { cardId: "place-2", ...tarExtract("incoming", true), stdin: true, key },
     ]);
     await server?.close();
     expect(await copy("win:saves\\slot 1", "box:/srv")).toBe(EXIT.ok);
     expect(runs()).toEqual([
+      { cardId: "place-2", argv: ["kitshn-cp-v1", "read", "saves\\slot 1"], stdin: true, key },
       { cardId: "place-2", argv: tarCreate("saves\\slot 1", true), stdin: false, key },
       { cardId: "place-1", ...tarExtract("/srv"), stdin: true, key },
     ]);
   });
 
   it("says why a machine side failed, rather than exiting with no word", async () => {
-    const machine = fakeMachine(() => ({
+    const machine = folderMachine(() => ({
       ready: (session) =>
         session.send({ channel: "exit", stream: 0, code: null, signal: null, error: "spawn sh ENOENT" }),
     }));
@@ -776,7 +850,7 @@ describe("kitshn cp", () => {
   it("copies from one machine to another through this client, with credit on both Sessions", async () => {
     const payload = randomBytes(200_000);
     const received: Buffer[] = [];
-    const machine = fakeMachine((input) => {
+    const machine = folderMachine((input) => {
       const reads = (input["argv"] as string[])[0] === "tar";
       return {
         ready: (session) => {
@@ -801,6 +875,7 @@ describe("kitshn cp", () => {
     expect(Buffer.concat(received).equals(payload)).toBe(true);
     const calls = server!.calls.filter((call) => call.path === "/op/exec.run").map((call) => call.input);
     expect(calls).toMatchObject([
+      { cardId: "place-1", argv: ["kitshn-cp-v1", "read", "/srv/data"], stdin: true },
       { cardId: "place-1", argv: tarCreate("/srv/data"), stdin: false },
       { cardId: "place-2", ...tarExtract("/backup"), stdin: true },
     ]);
@@ -813,7 +888,7 @@ describe("kitshn cp from this machine", () => {
     writeFileSync(join(dir, "site/index.html"), "<h1>hi</h1>");
     writeFileSync(join(dir, "site/css/a.css"), "h1{}");
     const received: Buffer[] = [];
-    const machine = fakeMachine(() => ({
+    const machine = folderMachine(() => ({
       frame: (session, frame) => {
         if (frame.channel === "stdin") {
           received.push(Buffer.from(frame.bytes));
@@ -838,7 +913,7 @@ describe("kitshn cp from this machine", () => {
 describe("kitshn cp when one side ends first", () => {
   /** A machine side that sends `size` bytes as stdout (a tar -c), or that exits 2 at its first stdin (a tar -x). */
   const sides = (size: number, bytes: Buffer = randomBytes(size)) =>
-    fakeMachine((input) =>
+    folderMachine((input) =>
       (input["argv"] as string[])[0] === "tar"
         ? {
             ready: (session) => {
@@ -866,7 +941,7 @@ describe("kitshn cp when one side ends first", () => {
   it("stops the reading machine when the writing machine exits early", async () => {
     const machine = sides(2_000_000);
     expect(await cli(["cp", "box:/srv/a", "Pi:/srv"], (call) => machine.grant(call), machine)).toBe(2);
-    expect(machine.sessions).toHaveLength(2);
+    expect(machine.sessions).toHaveLength(3);
   });
 
   it("exits with the code of a local tar that refuses the stream, with no crash on the broken pipe", async () => {
@@ -1352,12 +1427,73 @@ describe("kitshn login", () => {
 });
 
 describe("Session", () => {
-  async function openOn(machine: FakeMachine) {
+  async function openOn(machine: FakeMachine, log?: (line: string) => void) {
     const key = await sessionKey();
     const reply = machine.grant({ input: { cardId: "place-1", key: key.thumbprint } } as unknown as Recorded);
     const grant = (reply.json as { data: SessionGrant }).data;
-    return Session.open(grant, key, { kind: "direct", headers: {} }, machine.open);
+    return Session.open(grant, key, { kind: "direct", headers: {} }, machine.open, undefined, log);
   }
+
+  it("drains accepted output before reporting a missing exit and stops a failed sink", async () => {
+    const machine = fakeMachine(() => ({
+      ready(socket) {
+        for (let i = 0; i < 3; i++) socket.send({ channel: "stdout", stream: 0, bytes: Buffer.from([i]) });
+        socket.close(1006, "sensitive close text");
+      },
+    }));
+    const logs: string[] = [];
+    const session = await openOn(machine, (line) => logs.push(line));
+    const release = Promise.withResolvers<void>();
+    const writes: number[] = [];
+    let returned = false;
+    const done = pumpJob(session, {
+      stdin: null,
+      stderr: () => {},
+      stdout: async (bytes) => {
+        await release.promise;
+        writes.push(bytes[0]!);
+        if (bytes[0] === 1) throw new Error("disk full");
+      },
+    }).catch((error) => {
+      returned = true;
+      return String(error);
+    });
+    await session.ended;
+    await new Promise((resolve) => setImmediate(resolve));
+    const early = returned;
+    release.resolve();
+    const reason = await done;
+    expect(early).toBe(false);
+    expect(writes).toEqual([0, 1]);
+    expect(reason).toContain("disk full");
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).not.toContain("sensitive close text");
+    expect(JSON.parse(logs[0]!)).toMatchObject({
+      side: "client",
+      closeCode: 1006,
+      reason: "missing-handshake",
+      receivedBytes: 3,
+      maxQueuedBytes: 3,
+      exitCode: null,
+    });
+  });
+
+  it("does not wake a credit waiter for a grant on another stream", async () => {
+    const machine = fakeMachine(() => ({}));
+    const logs: string[] = [];
+    const session = await openOn(machine, (line) => logs.push(line));
+    const [peer] = machine.sessions;
+    session.on(1, () => {});
+    session.on(2, () => {});
+    const write = session.write(1, new Uint8Array(INITIAL_CREDIT_BYTES + 1));
+    peer!.send({ channel: "credit", stream: 2, bytes: 1 });
+    await new Promise((resolve) => setImmediate(resolve));
+    peer!.send({ channel: "credit", stream: 1, bytes: 1 });
+    await write;
+    session.close();
+    await session.ended;
+    expect(JSON.parse(logs[0]!).creditWaits).toBe(1);
+  });
 
   it("widens stream 0 and each dial stream to STREAM_WINDOW_BYTES with one credit, after the dial", async () => {
     const machine = fakeMachine(() => ({

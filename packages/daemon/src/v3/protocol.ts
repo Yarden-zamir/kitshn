@@ -710,6 +710,7 @@ const Policy = Schema.Struct({
 export type Policy = typeof Policy.Type;
 
 export const WorkerMessage = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("policy-lease"), revision: Schema.Int, expiresAt: Schema.Int }),
   Schema.Struct({ type: Schema.Literal("job-ack"), jobId: JobId }),
   Schema.Struct({ type: Schema.Literal("result-ack"), id: Schema.Int }),
   /** K-1704: the first message. The legacy subset keeps its shape. */
@@ -1145,8 +1146,16 @@ export const DaemonV3Message = Schema.Union([
       Schema.Struct({ kind: Schema.Literal("lost") }),
     ]),
   }),
-  Schema.Struct({ type: Schema.Literal("policy-refresh"), checkAccess: Schema.optionalKey(Schema.Boolean) }),
-  Schema.Struct({ type: Schema.Literal("policy-applied"), revision: Schema.Int }),
+  Schema.Struct({
+    type: Schema.Literal("policy-refresh"),
+    revision: Schema.optionalKey(Schema.Int),
+    checkAccess: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("policy-applied"),
+    revision: Schema.Int,
+    supportsLeaseExtend: Schema.optionalKey(Schema.Boolean),
+  }),
   Schema.Struct({ type: Schema.Literal("ping") }),
 ]);
 export type DaemonV3Message = typeof DaemonV3Message.Type;
