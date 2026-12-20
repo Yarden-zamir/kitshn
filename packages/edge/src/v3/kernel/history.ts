@@ -414,13 +414,13 @@ function jobItems(
   const reach = JSON.stringify(context.reach);
   const reachSet = new Set<string>(context.reach);
   const sees = (cardId: string) => readsMap || reachSet.has(cardId);
-  return scan<{ id: string; at: number }>(
+  return scan(
     (bound) => {
       const [where, args] = boundSql("created_at", "id", bound);
       return sql
-        .exec<{ id: string; at: number }>(
+        .exec<store.JobRow & { at: number }>(
           // The rule of `GET /api/jobs`: jobs on cards and places that the viewer reaches, and the viewer's own.
-          `SELECT id, created_at AS at FROM jobs
+          `SELECT *, created_at AS at FROM jobs
            WHERE (? = 1 OR card_id IN (SELECT value FROM json_each(?))
                   OR place_id IN (SELECT value FROM json_each(?)) OR caller = ?)
              ${states}
@@ -437,8 +437,7 @@ function jobItems(
         .toArray();
     },
     (row): HistoryJobItem | null => {
-      const job = store.getJob(sql, row.id);
-      if (job === null) return null;
+      const job = store.job(row);
       const callerName = nameOf(graph, job.caller);
       const exit =
         job.exitCode != null ? `exit ${job.exitCode}` : job.signal != null ? `signal ${job.signal}` : "";
@@ -494,7 +493,7 @@ function jobItems(
 const answeredByChange = (sql: SqlStorage): ReadonlySet<string> =>
   new Set(
     sql
-      .exec<{ summary: string }>("SELECT summary FROM changes WHERE summary LIKE 'ask.answer %'")
+      .exec<{ summary: string }>("SELECT summary FROM changes WHERE summary GLOB 'ask.answer *'")
       .toArray()
       .flatMap((row) => row.summary.split(" ")[1] ?? []),
   );
@@ -514,12 +513,12 @@ function askItems(
       : filter.status === "running"
         ? ["pending"]
         : null;
-  return scan<{ id: string; at: number }>(
+  return scan(
     (bound) => {
       const [where, args] = boundSql("created_at", "id", bound);
       return sql
-        .exec<{ id: string; at: number }>(
-          `SELECT id, created_at AS at FROM asks WHERE ${where}
+        .exec<store.AskRow & { at: number }>(
+          `SELECT *, created_at AS at FROM asks WHERE ${where}
            ${states === null ? "" : `AND state IN (${sqlList(states)})`}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
           ...args,
@@ -528,8 +527,8 @@ function askItems(
         .toArray();
     },
     (row): HistoryAskItem | null => {
-      const ask = store.getAsk(sql, row.id);
-      if (ask === null || (ask.state === "approved" && scope.shownAsChange(row.id))) return null;
+      const ask = store.ask(row);
+      if (ask.state === "approved" && scope.shownAsChange(row.id)) return null;
       // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
       const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
       const readable = own || answersAsk(graph, ask, viewer, now);

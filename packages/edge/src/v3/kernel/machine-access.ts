@@ -315,7 +315,8 @@ export class MachineAccess {
       this.checkedAt = -Infinity;
   }
 
-  private refresh(now: number) {
+  /** A lease renewal still polls for newly scoped audiences, without rebuilding policy. */
+  refresh(now: number) {
     const age = now - this.checkedAt;
     if (!this.pending && (age < 0 || age >= LEASE_MS / 2)) {
       this.checkedAt = now;
@@ -351,6 +352,10 @@ export class MachineAccess {
       this.proofs.clear();
       this.paths.clear();
     }
+  }
+
+  get observing() {
+    return Number.isFinite(this.checkedAt);
   }
 
   get expiresAt() {

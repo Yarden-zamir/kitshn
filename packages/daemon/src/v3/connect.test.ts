@@ -945,7 +945,14 @@ it("reports application only once the whole lease lands, and ignores stale or sp
   access.requestCheck?.();
   expect(await worker.next("policy-refresh")).toEqual({ type: "policy-refresh", checkAccess: true });
   wait.resolve();
-  expect(await worker.next("policy-applied")).toEqual({ type: "policy-applied", revision: 7 });
+  expect(await worker.next("policy-applied")).toEqual({
+    type: "policy-applied",
+    revision: 7,
+    supportsLeaseExtend: true,
+  });
+  const expiresAt = Date.now() + 120000;
+  worker.send({ type: "policy-lease", revision: 7, expiresAt });
+  await until(() => grants.validUntil === expiresAt, "lease extended");
   worker.send({ ...snapshot, tables: [], policy: { ...snapshot.policy, revision: 6 } });
   worker.send({ type: "reach", peers: [], hash: "stale" });
   worker.send({ type: "access", teamDomain: "stale", cards: [], hash: "stale" });
@@ -962,7 +969,11 @@ it("reports application only once the whole lease lands, and ignores stale or sp
   await until(() => grants.hash === "8", "the failed application");
   failed = false;
   worker.send({ ...snapshot, policy: { ...snapshot.policy, revision: 9 } });
-  expect(await worker.next("policy-applied", from)).toEqual({ type: "policy-applied", revision: 9 });
+  expect(await worker.next("policy-applied", from)).toEqual({
+    type: "policy-applied",
+    revision: 9,
+    supportsLeaseExtend: true,
+  });
 });
 it("isolates policy revisions and results across joins and recovers the original identity", async () => {
   const data = tempFolder();

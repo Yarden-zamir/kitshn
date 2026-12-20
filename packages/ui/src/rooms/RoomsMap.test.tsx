@@ -1099,6 +1099,30 @@ describe("canvas lenses", () => {
     fireEvent.pointerUp(window, { clientX: 300, clientY: 300 });
   });
 
+  it("keeps the same check round across machine and health badges and aborts it on a map change", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "check");
+    const subscribe = vi.spyOn(source, "subscribe");
+    renderApp(source);
+    await room("Games");
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    const signal = check.mock.calls[0]![1]!;
+    const notify = subscribe.mock.calls.at(-1)![0];
+    check.mockClear();
+    act(() => {
+      notify({ type: "place.status", placeId: "home", status: null });
+      notify({ type: "card.health", cardId: "notes", health: null });
+      notify({ type: "card.issue", cardId: "notes", issues: [] });
+    });
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    expect(signal.aborted).toBe(false);
+    expect(check).not.toHaveBeenCalled();
+    await source.call("room.create", { name: "New room", parentRoomId: null });
+    act(() => notify({ type: "graph.changed", changeId: null }));
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+  });
+
   it("runs stores.check once per map, not again each time a lens that needs it comes back", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const check = vi.spyOn(source.stores, "check");

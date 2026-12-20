@@ -871,6 +871,51 @@ const WORKLOAD_LAN_VERSION = 20;
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;
 export const V3_VERSION_KEY = "v3_schema_version";
 
+// Separate from the minimum reader version. Advance this stamp with each compatible addition.
+const ADDITIONS = "sql-budget-1";
+export const RUNNING_SERVICE =
+  "state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))";
+export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
+    AND summary IS NOT 'site.deploy_bundle' AND card_id IS NOT NULL AND state IN ('running','queued','succeeded')`;
+
+function installBudgetIndexes(sql: SqlStorage) {
+  for (const index of [
+    `jobs_running_service ON jobs(id) WHERE ${RUNNING_SERVICE}`,
+    "jobs_card_created ON jobs(card_id,created_at DESC)",
+    `jobs_active ON jobs(created_at DESC,id DESC) WHERE state IN (${sqlList(ACTIVE_JOB_STATES)})`,
+    `jobs_placement ON jobs(card_id,COALESCE(ended_at,created_at)) WHERE ${PLACEMENT_JOBS}`,
+    "changes_answers ON changes(summary) WHERE summary GLOB 'ask.answer *'",
+    "passes_job ON passes(job_id)",
+  ])
+    sql.exec("CREATE INDEX IF NOT EXISTS " + index);
+}
+
+// A random epoch, like graph_revision, cannot be reused after a rollback. Watch both sides of
+// updates so moving a row out of a protected scope invalidates the old projection too.
+function installPolicyEpoch(sql: SqlStorage) {
+  sql.exec("INSERT OR REPLACE INTO meta(key,value) VALUES ('policy_epoch',hex(randomblob(16)))");
+  const filters = {
+    cf_objects: "",
+    gateway_routes: "",
+    client_connections: "",
+    event_subscriptions: "",
+    capability_sync: "",
+    plugin_kv: "row.plugin_kind='daemon-exposures'",
+    jobs: "row.state IN ('queued','running') AND row.place_id IS NOT NULL AND json_type(row.progress,'$.sessions')='array'",
+    meta: "row.key IN ('pause_mode','signed_out_at','machine-path-audiences','publishing_zones') OR row.key GLOB 'site-hook-client:*'",
+  };
+  for (const [table, filter] of Object.entries(filters)) {
+    for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+      const sides = action === "UPDATE" ? ["OLD", "NEW"] : [action === "INSERT" ? "NEW" : "OLD"];
+      const when = filter
+        ? "WHEN " + sides.map((side) => "(" + filter.replaceAll("row.", side + ".") + ")").join(" OR ")
+        : "";
+      sql.exec(`CREATE TRIGGER IF NOT EXISTS policy_${table}_${action} AFTER ${action} ON ${table}
+        ${when} BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='policy_epoch'; END`);
+    }
+  }
+}
+
 /**
  * Installs the schema through `target` and returns the minimum compatible reader version. The version stays at 19 until
  * this database uses per-workload LAN ingress. It takes
@@ -891,6 +936,13 @@ export function migrateV3(
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
   if (!Number.isInteger(target) || target < from || target > V3_SCHEMA_VERSION)
     throw new Error(`v3 schema version ${target} is no step forward from ${from}`);
+  if (
+    target === V3_SCHEMA_VERSION &&
+    from >= V3_BASE_SCHEMA_VERSION &&
+    sql.exec<{ value: string }>("SELECT value FROM meta WHERE key='v3_additions'").toArray()[0]?.value ===
+      ADDITIONS
+  )
+    return from;
   let installed = target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(from, target))
@@ -1027,12 +1079,20 @@ export function migrateV3(
       sql.exec(`CREATE TRIGGER IF NOT EXISTS workload_lan_move_edge BEFORE UPDATE OF place_id ON cards
           WHEN NEW.place_id IS '${PLACE_EDGE_ID}' AND ${ownLan("NEW.id")}
           BEGIN ${fail("a LAN workload runs only on a machine")}; END`);
+      sql.exec(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES ('history_retention_due',?)",
+        String(Date.now() + 86_400_000),
+      );
+      installBudgetIndexes(sql);
+      installPolicyEpoch(sql);
+      sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS);
     }
-    sql.exec(
-      "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      V3_VERSION_KEY,
-      String(installed),
-    );
+    if (installed !== from)
+      sql.exec(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        V3_VERSION_KEY,
+        String(installed),
+      );
   });
   return installed;
 }

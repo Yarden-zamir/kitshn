@@ -55,6 +55,46 @@ function setup(sync = async () => {}) {
   return { grants, access, reach, policy, initial, snapshot, closed, clock };
 }
 describe("machine policy", () => {
+  it("extends only applied live policies, without replacing tables, and expires on monotonic time", async () => {
+    const sync = vi.fn(async () => {});
+    const { policy, snapshot, initial, clock, grants, closed } = setup(sync);
+    const replace = vi.spyOn(grants, "replace");
+    expect(await policy.apply({ ...snapshot, transitions: [] }, initial)).toBe(true);
+    clock.elapsed += 60000;
+    const end = snapshot.expiresAt + 60000;
+    expect(policy.extend(2, end)).toBe(false);
+    expect(policy.extend(1, end + 1)).toBe(false);
+    expect(policy.extend(1, end)).toBe(true);
+    expect(policy.extend(1, end)).toBe(false);
+    expect(grants.validUntil).toBe(end);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledTimes(1);
+    clock.elapsed += LEASE_MS - 1;
+    expect(policy.fresh()).toBe(true);
+    clock.elapsed++;
+    expect(policy.extend(1, end + 1)).toBe(false);
+    expect(policy.appliedRevision()).toBeUndefined();
+    expect(closed).toEqual([null]);
+  });
+  it("keeps the two-minute bound when the elapsed clock pauses and wall time steps back", async () => {
+    const { policy, snapshot, initial, clock } = setup();
+    expect(await policy.apply({ ...snapshot, transitions: [] }, initial)).toBe(true);
+    clock.now += 60000;
+    expect(policy.extend(1, clock.now + LEASE_MS)).toBe(true);
+    clock.now -= 60000;
+    clock.elapsed += LEASE_MS;
+    expect(policy.fresh()).toBe(false);
+  });
+  it("does not renew an incomplete application or cross a transition", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { policy, snapshot, initial, clock } = setup(() => gate.promise);
+    const applying = policy.apply(snapshot, initial);
+    clock.elapsed++;
+    expect(policy.extend(1, snapshot.expiresAt + 1)).toBe(false);
+    gate.resolve();
+    expect(await applying).toBe(true);
+    expect(policy.extend(1, snapshot.expiresAt + 1)).toBe(false);
+  });
   it("follows the loopback mesh mode of the lease and of its transitions, and names none without a lease (K-701)", async () => {
     const { policy, initial, snapshot, clock } = setup();
     expect(policy.mesh()).toBeNull();

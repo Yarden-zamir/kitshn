@@ -564,7 +564,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       cards.map((card) => [card.id, card.roomId, card.placeId]),
     ]);
   }, [snapshot, now]);
-  const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
+  const inputGraph = snapshot?.graph;
+  const graph = useMemo(() => (inputGraph ? graphOf(inputGraph) : null), [inputGraph]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const selectView = (view: ViewId) => {
     if (view === "inbox") {

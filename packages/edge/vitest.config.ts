@@ -5,6 +5,7 @@ import { defineConfig } from "vitest/config";
 // Only the tests that need a stand-in Worker opt out.
 const dbTests = ["test/v3-db.test.ts", "test/v3-events.test.ts"];
 const kernelTests = [
+  "test/v3-read-budget.test.ts",
   "test/v3-kernel.test.ts",
   "test/v3-devices.test.ts",
   "test/v3-recipe.test.ts",

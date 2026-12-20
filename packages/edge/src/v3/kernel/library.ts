@@ -1,3 +1,4 @@
+import { storageKey } from "../db/cost.ts";
 import { publishedKey } from "./site-file.ts";
 /** A page or a file in R2 (sections 10 and 11). The card on the map is the resource with the same id. */
 export interface LibraryItem {
@@ -15,12 +16,17 @@ export interface LibraryItem {
   readonly slot: 0 | 1;
 }
 
+const libraries = new WeakMap<SqlStorage, boolean>();
 export function hasLibrary(sql: SqlStorage) {
-  return (
+  const key = storageKey(sql);
+  const known = libraries.get(key);
+  if (known !== undefined) return known;
+  const present =
     sql
       .exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('library','library_addresses')")
-      .toArray().length === 2
-  );
+      .toArray().length === 2;
+  libraries.set(key, present);
+  return present;
 }
 
 /** Only imported files have a library row. A new installation has no library tables. */
@@ -56,6 +62,11 @@ export function libraryAliases(sql: SqlStorage, id: string) {
 
 /** K-1117. Reserve the inactive slot in the caller until the stream finishes, then switch in one write. */
 export function libraryUpload(sql: SqlStorage, id: string, host: string | null) {
+  // An import can add the optional tables after a preview. Revalidate absence on a
+  // write path without repeating the catalog scan for every content request.
+  const key = storageKey(sql);
+  if (libraries.get(key) === false && sql.exec("PRAGMA table_info(library)").toArray().length)
+    libraries.delete(key);
   const item = libraryFile(sql, id);
   if (!item) return null;
   // Legacy files start at revision zero. A preview must not change the optional imported schema.

@@ -1046,34 +1046,37 @@ export function RoomsMap(props: RoomsMapProps) {
   const wantChecks =
     envCheck !== undefined &&
     needsEnvChecks(lens, overlays, focusCard === null ? undefined : graph.cards.get(focusCard));
-  /** The map that the last started checks are for. A started fetch finishes even when the lens stops wanting it (the
-   * pointer left the card), so a quick hover never fetches again; only a newer map or unmount drops its answer. */
-  const checkedFor = useRef<{ readonly graph: Graph; readonly key: string } | null>(null);
+  // A hover can end while checks are in flight. Only a new graph, permission change or
+  // unmount retires the round. Debounce bursts of snapshots before starting network work.
+  const round = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
-      checkedFor.current = null;
+      round.current?.abort();
+      round.current = null;
     },
     [graph, checkable],
   );
   useEffect(() => {
-    if (!wantChecks || envCheck === undefined) return;
-    if (checkedFor.current?.graph === graph && checkedFor.current.key === checkable) return;
-    const mine = { graph, key: checkable };
-    checkedFor.current = mine;
+    if (!wantChecks || !envCheck || round.current) return;
     if (checkable === "") {
       setChecks(NO_CHECKS);
       return;
     }
-    void Promise.all(
-      (checkable.split("\0") as CardId[]).map((cardId) =>
-        envCheck({ cardId }).then(
-          (answer) => [cardId, answer] as const,
-          () => null,
+    const timer = setTimeout(() => {
+      const controller = new AbortController();
+      round.current = controller;
+      void Promise.all(
+        (checkable.split("\0") as CardId[]).map((cardId) =>
+          envCheck({ cardId }, controller.signal).then(
+            (answer) => [cardId, answer] as const,
+            () => null,
+          ),
         ),
-      ),
-    ).then((answers) => {
-      if (checkedFor.current === mine) setChecks(new Map(answers.filter((answer) => answer !== null)));
-    });
+      ).then((answers) => {
+        if (!controller.signal.aborted) setChecks(new Map(answers.filter((answer) => answer !== null)));
+      });
+    }, 100);
+    return () => clearTimeout(timer);
   }, [graph, envCheck, checkable, wantChecks]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;

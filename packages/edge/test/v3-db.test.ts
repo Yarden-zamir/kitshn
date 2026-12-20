@@ -22,6 +22,7 @@ import {
 } from "@kitshn/core/client";
 import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
 import { hasDailyBackupCards } from "../src/v3/kernel/backup.ts";
+import { placements } from "../src/v3/kernel/workload-placement.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
@@ -170,6 +171,15 @@ const wire = (id: string, overrides: Partial<Wire> = {}): Wire => ({
   endsAt: null,
   ...overrides,
 });
+
+it("counts late cursors without losing the cached graph", () =>
+  withDb((sql) => {
+    const graph = loadGraph(sql);
+    const sample = trackSql(sql);
+    for (let i = 0; i < 600; i++) sample.sql.exec("SELECT id FROM rooms LIMIT 1").toArray();
+    expect(loadGraph(sample.sql)).toBe(graph);
+    expect(sample.cost()).toMatchObject({ statements: 601, rowsRead: 601, truncated: false });
+  }));
 
 it("samples consumed rows and UTF-8 response size without logging request or response data", () =>
   withDb(async (sql) => {
@@ -349,6 +359,7 @@ describe("private OAuth storage", () => {
 
   it("adds strict private tables to a current store without changing the version or losing data on restart", () =>
     withDb((sql, storage) => {
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
       for (const name of ["oauth_tokens", "oauth_auth_requests", "oauth_connections", "oauth_clients"])
         sql.exec(`DROP TABLE ${name}`);
       putMember(sql, leaf("legacy"));
@@ -459,6 +470,7 @@ describe("private OAuth storage", () => {
 describe("migrateV3", () => {
   it("guards OAuth membership on an existing store without rewriting legacy leaves or raising the version", () =>
     withDb((sql, storage) => {
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
       sql.exec("DROP TRIGGER member_edges_no_oauth");
       sql.exec("DROP TRIGGER members_no_oauth_conversion");
       const version = getMeta(sql, "v3_schema_version");
@@ -714,7 +726,16 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_failed", "jobs_place_state", "live_session_jobs"]);
+      ).toEqual([
+        "jobs_active",
+        "jobs_card_created",
+        "jobs_created_at",
+        "jobs_failed",
+        "jobs_place_state",
+        "jobs_placement",
+        "jobs_running_service",
+        "live_session_jobs",
+      ]);
       // A second start does nothing.
       expect(migrateV3(storage)).toBe(V3_BASE_SCHEMA_VERSION);
       expect(getJob(sql, "j2")?.state).toBe("lost");
@@ -932,7 +953,16 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_failed", "jobs_place_state", "live_session_jobs"]);
+      ).toEqual([
+        "jobs_active",
+        "jobs_card_created",
+        "jobs_created_at",
+        "jobs_failed",
+        "jobs_place_state",
+        "jobs_placement",
+        "jobs_running_service",
+        "live_session_jobs",
+      ]);
     }));
 
   it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>
@@ -1622,6 +1652,91 @@ describe("asks", () => {
 });
 
 describe("pruning", () => {
+  it("bounds deletes and writes across interrupted alarms, restarts and a drained backlog", () =>
+    withDb((sql, storage) => {
+      const due = store.nextRetention(sql, NOW);
+      const series = "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1001) ";
+      sql.exec(
+        series +
+          "INSERT INTO jobs(id,kind,caller,state,created_at) SELECT 'j'||n,'exec.run','ana','failed',n FROM seq",
+      );
+      sql.exec(series + "INSERT INTO changes(at,member,summary,patch) SELECT n,'ana','test','[]' FROM seq");
+      store.putJobCause(sql, "j1", { deliveryId: "delivery", depth: 1 });
+      expect(() =>
+        storage.transactionSync(() => {
+          expect(store.pruneHistory(sql, due)).toEqual({ jobs: 250, changes: 250 });
+          throw new Error("interrupted");
+        }),
+      ).toThrow("interrupted");
+      expect(store.getJobCause(sql, "j1")).not.toBeNull();
+      const meter = trackSql(sql);
+      for (let i = 0; i < 4; i++) {
+        const at = due + (i * DAY) / 4;
+        expect(store.pruneHistory(meter.sql, at - 1)).toBeUndefined();
+        expect(storage.transactionSync(() => store.pruneHistory(meter.sql, at))).toEqual({
+          jobs: 250,
+          changes: 250,
+        });
+        migrateV3(storage);
+        expect(store.pruneHistory(meter.sql, at)).toBeUndefined();
+      }
+      expect(meter.cost().rowsWritten).toBeLessThan(10000);
+      expect(store.getJobCause(sql, "j1")).toBeNull();
+      expect(store.pruneHistory(sql, due + DAY - 1)).toBeUndefined();
+      expect(store.pruneHistory(sql, due + DAY)).toEqual({ jobs: 1, changes: 1 });
+      expect(store.nextRetention(sql, due + DAY)).toBe(due + 2 * DAY);
+      expect(store.pruneHistory(sql, due + 2 * DAY - 1)).toBeUndefined();
+      expect(store.pruneHistory(sql, due + 2 * DAY)).toEqual({ jobs: 0, changes: 0 });
+    }));
+
+  it("keeps legacy placement and matching teardown evidence, including service publish Sessions", () =>
+    withDb((sql) => {
+      for (const id of ["a", "b"])
+        putCard(sql, fixture(id, { capabilities: { place: { kind: "machine" } } }));
+      for (const driver of ["compose", "service"])
+        putCard(sql, fixture(driver, { placeId: "a", capabilities: { workload: { driver } } }));
+      const put = (
+        id: string,
+        cardId: string,
+        placeId: string,
+        kind: store.Job["kind"],
+        at: number,
+        state: store.Job["state"] = "succeeded",
+      ) =>
+        putJob(sql, {
+          id,
+          cardId,
+          placeId,
+          kind,
+          createdAt: at,
+          caller: "ana",
+          state,
+          progress: null,
+          summary: kind === "session" ? "service.publish" : null,
+        });
+      put("old", "compose", "a", "deploy", 1);
+      put("latest", "compose", "b", "rollback", 2);
+      put("other", "compose", "a", "teardown", 3);
+      put("live", "compose", "a", "exec.run", 4, "queued");
+      put("running", "compose", "a", "exec.run", 5, "running");
+      put("publish", "service", "a", "session", 6);
+      const evidence = () =>
+        placements(
+          sql,
+          ["compose", "service"].map((id) => getCard(sql, id)!),
+        );
+      expect(pruneJobs(sql, NOW)).toBe(1);
+      expect(getJob(sql, "old")).toBeNull();
+      expect(getJob(sql, "live")).not.toBeNull();
+      expect(getJob(sql, "running")).not.toBeNull();
+      expect(evidence().get("compose")?.lastDeploy).toBe("b");
+      expect(evidence().get("service")?.lastDeploy).toBe("a");
+      put("correct", "compose", "b", "teardown", 7);
+      put("unrelated", "compose", "a", "teardown", 8);
+      pruneJobs(sql, NOW);
+      expect(evidence().has("compose")).toBe(false);
+    }));
+
   it("keeps changes of the last 90 days and the newest 5,000 (K-1503)", () =>
     withDb((sql) => {
       const add = (at: number) =>

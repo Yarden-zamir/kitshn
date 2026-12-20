@@ -943,8 +943,11 @@ async function run(
     plugins.command?.confirm(result, used?.id);
     return result;
   });
-  const changeId = "changeId" in data ? data.changeId : null;
-  const events: Broadcast[] = [{ event: { type: "graph.changed", changeId }, to: "all" }];
+  // Gateway consent is audited with an empty patch. Routes live outside the graph,
+  // so publish unknown impact to push the new bindings.
+  const changeId = "changeId" in data && call.op !== "routes.configure" ? data.changeId : null;
+  const events: Broadcast[] =
+    changeId === NO_CHANGE ? [] : [{ event: { type: "graph.changed", changeId }, to: "all" }];
   return { result: { ok: true, data }, events } satisfies OpOutcome;
 }
 
@@ -3148,6 +3151,10 @@ function creatorWire(
   return { needsPasskey: best.needsPasskey, endsAt: best.endsAt };
 }
 
+// The Changed contract requires a string. SQLite change ids start at one, and Undo rejects zero.
+const NO_CHANGE = "0" as ChangeId;
+export const unchanged = (data: unknown) => isRecord(data) && data["changeId"] === NO_CHANGE;
+
 function execute(
   sql: SqlStorage,
   graph: Graph,
@@ -3161,6 +3168,7 @@ function execute(
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
   const done = (summary: string) => {
+    if (!writer.patch.length) return NO_CHANGE;
     if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
     return commit(sql, writer, caller, summary, now, null);
   };

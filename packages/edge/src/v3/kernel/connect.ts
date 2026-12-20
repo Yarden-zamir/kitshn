@@ -17,6 +17,7 @@ import {
 import {
   LEASE_MS,
   machinePolicy,
+  permissionChanges,
   compileAccess,
   cardTarget,
   daemonGrants,
@@ -85,6 +86,7 @@ import {
 } from "../../../../daemon/src/v3/protocol.ts";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
 import { captureCapabilitySync, settleCapabilitySync, type CapabilityDispatch } from "./capability-sync.ts";
+import { sampleSql } from "../db/cost.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import {
   SESSION_HOST_PREFIX,
@@ -144,6 +146,7 @@ import { cardTitle, findLeaf, loadGraph, daemonCaller } from "./graph.ts";
 import {
   DAEMON_EXPOSURES_KIND,
   claimedHostnames,
+  claimsOf,
   daemonTunnels,
   exposureScopeKey,
   type DaemonTunnel,
@@ -451,6 +454,11 @@ interface Attachment {
   readonly revision?: number;
   readonly expiresAt?: number;
   readonly applied?: number;
+  readonly supportsLeaseExtend?: boolean;
+  readonly policyEpoch?: string;
+  readonly policyConfig?: string;
+  readonly nextTransitionAt?: number | null;
+  readonly observeAccess?: boolean;
   /**
    * The hashes of the last `access`, `reach` and `events` pushes. Missing on a socket that hibernated before they came.
    */
@@ -597,6 +605,17 @@ const IN_DAEMON_JOB_KINDS: readonly JobKind[] = ["exec.ssh", "exec.forward", "po
 /** The `meta` key of the `bootId` that the daemon of a place sent last. */
 const bootKey = (placeId: CardId) => `daemon-boot:${placeId}`;
 
+/** A single statement fences graph writes and all other policy inputs, even after hibernation. */
+function policyEpoch(sql: SqlStorage) {
+  return sql
+    .exec<{ epoch: string | null }>(
+      `SELECT
+    (SELECT value FROM meta WHERE key='graph_revision') || ':' ||
+    (SELECT value FROM meta WHERE key='policy_epoch') AS epoch`,
+    )
+    .one().epoch;
+}
+
 /**
  * The daemon sockets of one Durable Object. Socket state lives in attachments, so it survives hibernation. Waiting
  * calls live in memory: a request that waits on them keeps the object awake.
@@ -646,7 +665,11 @@ export class ConnectBridge {
       this.machineAccess = new MachineAccess(this.ctx.storage.sql, config.listAccessApps, (read) => {
         this.ctx.waitUntil(
           read.then((changed) => {
-            if (changed) return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
+            if (changed) {
+              // Provider proof changes need not involve a cf_objects write.
+              store.putMeta(this.ctx.storage.sql, "policy_epoch", crypto.randomUUID());
+              return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
+            }
           }),
         );
       });
@@ -1091,6 +1114,7 @@ export class ConnectBridge {
       case "policy-refresh": {
         if (!speaksPolicy(attachment.protocol ?? "")) return;
         const now = Date.now();
+        if (!message.checkAccess && this.extend(socket, attachment, message.revision, now)) return;
         // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
         if (this.machineAccess && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
           if (message.checkAccess) this.machineAccess.recheck(now);
@@ -1116,7 +1140,11 @@ export class ConnectBridge {
             dropRevokedGates(this.ctx.storage.sql, graph(), Date.now(), pending.revoked);
           this.pending.delete(socket);
         }
-        socket.serializeAttachment({ ...attachment, applied: message.revision });
+        socket.serializeAttachment({
+          ...attachment,
+          applied: message.revision,
+          supportsLeaseExtend: message.supportsLeaseExtend === true,
+        });
         return;
       }
       case "ping":
@@ -1524,13 +1552,13 @@ export class ConnectBridge {
     return this.pushEvents(socket, graph, now, attachment);
   }
 
-  private policyCards(graph: Graph, placeId: CardId, now: number) {
+  private policyCards(graph: Graph, placeId: CardId, now: number, sql = this.ctx.storage.sql) {
     if (!this.config.teamDomain) return [];
     if (this.accessGraph !== graph) {
       this.machineAccess?.graphChanged();
       this.accessGraph = graph;
     }
-    const cards = cardAccess(this.ctx.storage.sql, graph, placeId, now, this.machineAccess);
+    const cards = cardAccess(sql, graph, placeId, now, this.machineAccess);
     const clients = this.config.hookClientIds?.(graph, now);
     if (clients === undefined || clients.size === 0) return cards;
     return cards.map((card) => {
@@ -1539,9 +1567,54 @@ export class ConnectBridge {
     });
   }
 
-  /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
+  private policyConfig() {
+    const { release, hosts, zone, extraZones, reservedHosts, teamDomain, listAccessApps, hookClientIds } =
+      this.config;
+    return JSON.stringify([
+      release,
+      hosts,
+      zone,
+      extraZones,
+      reservedHosts,
+      teamDomain,
+      !!listAccessApps,
+      !!hookClientIds,
+    ]);
+  }
+
+  private extend(socket: WebSocket, a: Attachment, revision: number | undefined, now: number) {
+    const expiresAt = now + LEASE_MS;
+    if (
+      !a.supportsLeaseExtend ||
+      revision === undefined ||
+      a.applied !== revision ||
+      a.revision !== revision ||
+      !a.expiresAt ||
+      a.expiresAt <= now ||
+      expiresAt <= a.expiresAt ||
+      a.nextTransitionAt === undefined ||
+      (a.nextTransitionAt !== null && a.nextTransitionAt <= expiresAt) ||
+      !a.policyEpoch ||
+      this.pending.has(socket) ||
+      this.socketOf(a.placeId)?.socket !== socket ||
+      a.policyConfig !== this.policyConfig() ||
+      policyEpoch(this.ctx.storage.sql) !== a.policyEpoch
+    )
+      return false;
+    if (a.observeAccess) this.machineAccess?.refresh(now);
+    socket.serializeAttachment({ ...a, expiresAt });
+    send(socket, { type: "policy-lease", revision, expiresAt });
+    return true;
+  }
+
   private sendPolicy(socket: WebSocket, attachment: Attachment, graph: Graph, now: number) {
-    const sql = this.ctx.storage.sql;
+    sampleSql(this.ctx.storage.sql, "policy.push", (sql) =>
+      this.buildPolicy(sql, socket, attachment, graph, now),
+    );
+  }
+
+  /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
+  private buildPolicy(sql: SqlStorage, socket: WebSocket, attachment: Attachment, graph: Graph, now: number) {
     const { placeId } = attachment;
     const block = 1_000_000;
     let revision = (attachment.revision ?? 0) + 1;
@@ -1554,15 +1627,16 @@ export class ConnectBridge {
     const mode = pauseModeOf(sql);
     const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
     const teamDomain = this.config.teamDomain || null;
-    const cards = this.policyCards(graph, placeId, now).map((card) =>
+    const cards = this.policyCards(graph, placeId, now, sql).map((card) =>
       mode === "lockdown" ? { cardId: card.cardId, audiences: card.audiences } : card,
     );
-    const tunnels = new Map(daemonTunnels(sql, graph).map((t) => [t.cardId, t.hostname]));
+    const exposures = daemonTunnels(sql, graph);
+    const tunnels = new Map(exposures.map((t) => [t.cardId, t.hostname]));
     const rules = {
       zone: this.config.zone?.toLowerCase() || null,
       extraZones: this.config.extraZones ?? [],
       reserved: this.reservedHosts(),
-      claimed: claimedHostnames(sql, graph),
+      claimed: claimsOf(graph, exposures),
       adminHost,
     };
     const hosts = new Map<CardId, string[]>();
@@ -1640,7 +1714,43 @@ export class ConnectBridge {
     });
     const dispatch = captureCapabilitySync(sql, "daemon", placeId);
     this.pending.set(socket, { revision, dispatch, revoked: current.revoked ?? [] });
-    socket.serializeAttachment({ ...attachment, revision, expiresAt });
+    // Retain the first boundary even if it lies beyond this lease. Pending dispatch and
+    // revocation work cannot be acknowledged from RAM after hibernation. Gateway routes
+    // have their own kernel deadlines and require a full application on every renewal.
+    let next = permissionChanges(graph, now, Infinity)[0] ?? Infinity;
+    for (const table of current.tables)
+      for (const grant of table.clientGrants?.grants ?? [])
+        if (grant.endsAt !== null) next = Math.min(next, grant.endsAt);
+    if (
+      graph !== loadGraph(sql) ||
+      dispatch.length ||
+      current.revoked === null ||
+      current.revoked.length ||
+      bindings.length ||
+      expiresAt < now + LEASE_MS ||
+      cards.some(
+        (c) =>
+          c.paths?.length ||
+          c.audiences.some(
+            (a) => a.passkeyBefore !== undefined || this.machineAccess?.needsObservation(a.aud),
+          ),
+      )
+    )
+      next = Math.min(next, expiresAt);
+    const base = { ...attachment, revision, expiresAt };
+    const extended = {
+      ...base,
+      policyEpoch: policyEpoch(sql),
+      policyConfig: this.policyConfig(),
+      observeAccess: !!this.machineAccess?.observing && !!teamDomain,
+      nextTransitionAt: Number.isFinite(next) ? next : null,
+    };
+    // Reserve space for future status and acknowledgement fields. Never reuse old evidence on overflow.
+    socket.serializeAttachment(
+      extended.policyConfig.length <= 512 && JSON.stringify(extended).length * 2 <= 15 * 1024
+        ? extended
+        : { ...base, policyEpoch: undefined, policyConfig: undefined },
+    );
     const { tables, places, peers, revoked } = current;
     send(socket, {
       type: "grants",
@@ -1649,6 +1759,16 @@ export class ConnectBridge {
       hash: String(revision),
       policy: { revision, issuedAt: now, expiresAt, teamDomain, cards, peers, revoked, ...mesh, transitions },
     });
+  }
+
+  async pushSubscriptions(graph: Graph, now: number) {
+    await Promise.all(
+      this.ctx.getWebSockets(DAEMON_TAG).map(async (socket) => {
+        const attachment = attachmentOf(socket);
+        if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
+        await this.pushEvents(socket, graph, now, attachment);
+      }),
+    );
   }
 
   private async pushEvents(socket: WebSocket, graph: Graph, now: number, attachment: Attachment) {

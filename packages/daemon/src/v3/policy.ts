@@ -18,6 +18,7 @@ interface Targets {
 /** A single lease spans reconnects. Only an authenticated snapshot can open a protected path. */
 export class MachinePolicy {
   #revision = 0;
+  #applied: number | undefined;
   #next = 0;
   #clockOffset = 0;
   #revoked: readonly JobId[] | null = null;
@@ -70,10 +71,48 @@ export class MachinePolicy {
     return this.fresh() && this.#revoked !== null && (id === null || !this.#revoked.includes(id));
   }
 
+  appliedRevision() {
+    return this.fresh() ? this.#applied : undefined;
+  }
+
+  /** A renewal proves the existing projection is still current. Never revive an expired
+   * lease or extend a local gateway deadline or a pending client/Wire transition. */
+  extend(revision: number, expiresAt: number) {
+    const now = this.#now();
+    if (
+      !this.fresh() ||
+      !this.#policy ||
+      this.#applied !== revision ||
+      this.#policy.revision !== revision ||
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt <= this.#policy.expiresAt ||
+      expiresAt > now + LEASE_MS ||
+      this.#policy.transitions.length ||
+      this.#next !== this.#policy.expiresAt ||
+      this.#view?.tables.some(
+        (t) =>
+          t.gatewayRoutes?.length ||
+          t.clientGrants?.grants.some((g) => g.endsAt !== null && g.endsAt <= expiresAt),
+      )
+    )
+      return false;
+    // Elapsed time can pause during sleep. Anchor it again so a later wall-clock
+    // adjustment cannot buy back time that passed before this renewal.
+    this.#clockOffset = Math.max(this.#clockOffset, now - this.elapsed());
+    this.#policy = { ...this.#policy, expiresAt };
+    this.#next = expiresAt;
+    this.targets.grants.validUntil = expiresAt;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => this.#advance(), Math.ceil(expiresAt - now));
+    this.#timer.unref?.();
+    return true;
+  }
+
   async apply(policy: Policy, view: PolicyView): Promise<boolean> {
     const { revision, issuedAt, expiresAt, transitions } = policy;
     if (revision <= this.#revision) return false;
     this.#revision = revision;
+    this.#applied = undefined;
     try {
       this.targets.cursor?.write(revision);
     } catch {
@@ -106,7 +145,10 @@ export class MachinePolicy {
         // The next refresh will retry the local changes. Keep /connect available for repair and update.
         return false;
       }
-      if (this.fresh() && this.#policy === policy && application === this.#application) return true;
+      if (this.fresh() && this.#policy === policy && application === this.#application) {
+        this.#applied = revision;
+        return true;
+      }
     }
     return false;
   }
@@ -173,6 +215,7 @@ export class MachinePolicy {
   #clear(expired: boolean) {
     clearTimeout(this.#timer);
     this.#policy = null;
+    this.#applied = undefined;
     this.#view = null;
     this.#mesh = null;
     const { grants, access, reach, close } = this.targets;
