@@ -2,7 +2,6 @@
 // primitives that a backend implements, and the pure checks that every backend shares. No Cloudflare type appears
 // here, so a machine backend (`bun:sqlite`, local disk, native WebSocket) can implement the same contract.
 import {
-  EVENT_OP_NAMESPACES,
   EVERYONE_MEMBER_ID,
   atLeast,
   cardTarget,
@@ -10,14 +9,15 @@ import {
   effectiveAudience,
   evaluateRule,
   isFullGrant,
-  kernelOps,
   type AccessPolicy,
   type CardId,
   type Graph,
   type Level,
   type MemberId,
   type PauseMode,
-} from "./index.ts";
+} from "./client.ts";
+import { EVENT_OP_NAMESPACES } from "./event-ops.ts";
+import { kernelOps } from "./ops.ts";
 import { Schema } from "effect";
 import { validFallback } from "./paths.ts";
 import { capabilityConfig, secretReadOp, workloadDriver, type CardCapabilities } from "./card.ts";
