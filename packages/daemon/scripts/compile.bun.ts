@@ -18,5 +18,5 @@ const result = await Bun.build({
     ...(target === null ? { aot: true } : { target }),
   },
 });
-for (const log of result.logs) console.error(String(log));
+for (const log of result.logs) console.error(log);
 if (!result.success) process.exit(1);

@@ -88,7 +88,7 @@ const nodeVersionCache = new Map<
 >();
 
 /** Whether `path` is Node 24 or later (`registerHooks` + type stripping). Cached per binary stat to avoid re-spawning. */
-export function isSupportedNode(path: string): boolean {
+export function isSupportedNode(path: string, timeoutMs: number = NODE_VERSION_TIMEOUT_MS): boolean {
   let stat: ReturnType<typeof statSync>;
   try {
     stat = statSync(path);
@@ -105,11 +105,12 @@ export function isSupportedNode(path: string): boolean {
     return cached.supported;
   const result = spawnSync(path, ["--version"], {
     encoding: "utf8",
-    timeout: NODE_VERSION_TIMEOUT_MS,
+    timeout: timeoutMs,
     stdio: ["ignore", "pipe", "ignore"],
   });
-  if (result.error !== undefined && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT")
-    return false;
+  // Fail open (uncached) on a transient probe timeout so a slow cold-start never bulk-dead-letters queued deliveries;
+  // the per-attempt child still enforces Node 24+ via `process.versions.node`.
+  if (result.error !== undefined && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") return true;
   const match = result.status === 0 ? /^v(\d+)\./.exec(result.stdout.trim()) : null;
   const supported = match !== null && Number.parseInt(match[1]!, 10) >= MIN_NODE_MAJOR;
   if (nodeVersionCache.size >= 32) nodeVersionCache.clear();
@@ -126,20 +127,20 @@ export function recipeRuntime(
   nodeSupported: (path: string) => boolean = executable === isExecutable ? isSupportedNode : () => true,
 ): RecipeRuntime | null {
   const windows = platform === "win32";
-  const { delimiter, isAbsolute, join } = windows ? win32 : posix;
+  const pathApi = windows ? win32 : posix;
   const search = env["PATH"] ?? (windows ? env["Path"] : undefined) ?? "";
   // Service managers often omit installer paths. Ignore relative entries because the child starts in the checkout.
   const folders = [
     ...new Set([
-      ...search.split(delimiter).filter(isAbsolute),
-      join(home, ".bun", "bin"),
+      ...search.split(pathApi.delimiter).filter((entry) => pathApi.isAbsolute(entry)),
+      pathApi.join(home, ".bun", "bin"),
       ...(windows ? ["C:\\Program Files\\nodejs"] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]),
     ]),
   ];
   const suffix = windows ? ".exe" : "";
   for (const kind of ["bun", "node"] as const)
     for (const folder of folders) {
-      const path = join(folder, kind + suffix);
+      const path = pathApi.join(folder, kind + suffix);
       if (executable(path) && (kind === "bun" || nodeSupported(path))) return { kind, path };
     }
   return null;

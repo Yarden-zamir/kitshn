@@ -159,6 +159,14 @@ describe("recipeRuntime", () => {
       expect(spawnSync("wc", ["-l", countFile], { encoding: "utf8" }).stdout.trim().split(/\s+/)[0]).toBe(
         "2",
       );
+
+      // A transient probe timeout fails open without caching so a slow cold-start never bulk-dead-letters deliveries.
+      const slow = join(dir, "slow-node");
+      writeFileSync(slow, "#!/bin/sh\nsleep 2\necho v20.11.0\n");
+      chmodSync(slow, 0o755);
+      expect(isSupportedNode(slow, 50)).toBe(true);
+      // Same uncached file without a short timeout now proves it was not cached as true.
+      expect(isSupportedNode(slow, 4_000)).toBe(false);
     },
   );
 });
