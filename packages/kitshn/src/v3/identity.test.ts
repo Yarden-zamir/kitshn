@@ -162,7 +162,7 @@ it("retries only the ready parent with the identical command and login", async (
     expect(JSON.stringify(call.body)).not.toContain("ab12cd34");
   }
   expect(f.err.join()).toContain("ab12cd34");
-  expect(f.err.join()).toContain(origin + "/ask/req");
+  expect(f.err.join()).toContain(origin + "/ask/req?request=1");
   expect(f.out.join()).not.toContain("ab12cd34");
   expect(f.out.join()).toContain("done");
 });
@@ -274,7 +274,7 @@ it("leaves approval step-up to the independently signed-in browser", async () =>
   const f = fixture(inbox, () => Response.json({ requirements: [{ id: "proof" }] }));
   expect(await f.run(["requests", "answer", "req", "row", "approve"])).toBe(1);
   expect(f.calls).toHaveLength(2);
-  expect(f.err.join()).toContain(origin + "/ask/req");
+  expect(f.err.join()).toContain(origin + "/ask/req?request=1");
 });
 it("does not resend an answer after a lost reply", async () => {
   const f = fixture(

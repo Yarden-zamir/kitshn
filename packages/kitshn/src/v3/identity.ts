@@ -6,6 +6,8 @@ import { askLink, personalHeaders, type Credentials, type Fetch } from "./client
 import { isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
+const requestLink = (origin: string, id: string) => askLink(origin, id) + "?request=1";
+
 const Person = Schema.Struct({
   kind: Schema.Literal("person"),
   origin: Schema.String,
@@ -172,7 +174,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     const needed = await post(fetcher, origin, session.headers, "requirements", { response });
     if (!Array.isArray(needed?.["requirements"])) return invalid();
     if (needed["requirements"].length)
-      return fail("Verify and answer this request in your browser at " + askLink(origin, id));
+      return fail("Verify and answer this request in your browser at " + requestLink(origin, id));
     await current();
     const result = await post(fetcher, origin, session.headers, "respond", { response });
     if (result?.["accepted"] !== true)
@@ -204,7 +206,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
             `  ${row.id}  ${row.label}  ${row.answered ? "answered" : row.actions.join(", ")}${row.validUntil === null ? "" : " until " + new Date(row.validUntil).toISOString()}`,
           ),
         );
-      io.out(askLink(origin, view.id));
+      io.out(requestLink(origin, view.id));
     }
   }
 
@@ -229,7 +231,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
       if (view.state !== "pending")
         return fail(`Request ${id} is ${view.state}. Check the target before acting again.`);
       if (!shown) {
-        io.err(safeText(`${person.email} · ${name} · ${askLink(origin, id)}`));
+        io.err(safeText(`${person.email} · ${name} · ${requestLink(origin, id)}`));
         const verifying = view.rows.some((row) => row.kind === "verification" && !row.answered);
         if (verifying && !code)
           return fail("No matching code for this login. Check the request before acting again.");
