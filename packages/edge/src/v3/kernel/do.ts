@@ -126,7 +126,7 @@ import { actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } fro
 import { isStatsOp, seesCard } from "./stats.ts";
 import { EventEngine, EventError, LEASE_MS, edgeOpOf, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
-import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
+import { isMachineEventOp, opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import {
@@ -713,7 +713,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       };
       const sql = this.ctx.storage.sql;
       const { deliveries } = this.events().publish(
-        loadGraph(sql),
+        unattendedGraph(sql),
         event,
         now,
         (placeId) => this.machineStatus(placeId).online,
@@ -759,7 +759,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ? "github.tagged"
           : "github.pr_synced";
     if (!this.events().subscribed(type)) return { cards: 0, deliveries: 0, budget: false };
-    const graph = loadGraph(this.ctx.storage.sql);
+    const graph = unattendedGraph(this.ctx.storage.sql);
     const repo = { repo: fact.repo, repoId: fact.repoId };
     let cards = 0;
     let deliveries = 0;
@@ -827,7 +827,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   publishSiteSubmission(event: SiteSubmission): SubmissionReply {
     if (!this.events().subscribed("site.submitted")) return "ack";
     const { siteId, id, time, collection, rowId, cause } = event;
-    if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
+    if (!unattendedGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
     const result = this.publishKernelEvent(
       "site.submitted",
       siteId as CardId,
@@ -886,7 +886,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const actionName = progress["action"];
       // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
       if (typeof actionName !== "string" || progress["health"] === true) return false;
-      const graph = loadGraph(sql);
+      const graph = unattendedGraph(sql);
       const card = graph.cards.get(job.cardId as CardId);
       const action = card === undefined ? undefined : actionsOf(card)[actionName];
       if (card === undefined || action === undefined || !hasScheduleRow(sql, card.id, actionName))
@@ -959,7 +959,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
           const batch = actionFailingPush(
             sql,
-            loadGraph(sql),
+            unattendedGraph(sql),
             card,
             action.title,
             owner,
@@ -1174,7 +1174,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
-    const card = loadGraph(sql).cards.get(change.storeId);
+    const card = unattendedGraph(sql).cards.get(change.storeId);
     const meta = card === undefined ? undefined : keyMetas(capabilityConfig(card, "values_meta"))[change.key];
     if (meta === undefined) return;
     if (meta.expiresAt !== undefined && (change.created || change.deleted))
@@ -1230,7 +1230,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           null,
         );
       this.pushLater(`the expiry of a key of ${cardId}`, async () => {
-        const graph = loadGraph(sql);
+        const graph = unattendedGraph(sql);
         const card = graph.cards.get(cardId);
         const batch = card === undefined ? null : keyExpiryPush(sql, graph, card, key, expired, Date.now());
         if (batch !== null)
@@ -2051,7 +2051,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const job = store.getJob(sql, jobId);
     if (job === null || job.state !== "failed") return;
     await Promise.all(
-      jobPushes(sql, loadGraph(sql), job, Date.now()).map(({ targets, message }) =>
+      jobPushes(sql, unattendedGraph(sql), job, Date.now()).map(({ targets, message }) =>
         this.deliverPush(targets, message, { urgency: "normal", event: `job:${jobId}` }),
       ),
     );
@@ -2062,7 +2062,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
     if (job === null) return;
-    const batch = jobEndPush(sql, loadGraph(sql), job, Date.now());
+    const batch = jobEndPush(sql, unattendedGraph(sql), job, Date.now());
     if (batch !== null)
       await this.deliverPush(batch.targets, batch.message, { urgency: "normal", event: `job:${jobId}` });
   }
@@ -2095,7 +2095,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const due = takeOfflineDue(sql, now).filter((placeId) => !this.machineStatus(placeId).online);
     if (due.length === 0) return;
-    const graph = loadGraph(sql);
+    const graph = unattendedGraph(sql);
     await Promise.all(
       due.map(async (placeId) => {
         const place = graph.cards.get(placeId);
@@ -2490,7 +2490,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 if (pauseModeOf(this.ctx.storage.sql) !== "off") return;
                 this.pushLater(`issues on ${entries.length} card(s)`, async () => {
                   const sql = this.ctx.storage.sql;
-                  const graph = loadGraph(sql);
+                  const graph = unattendedGraph(sql);
                   const now = Date.now();
                   // Persisted in `plugin_kv` so the 15-minute push cooldown survives DO hibernation.
                   const cooldownKind = "issue-push-cooldown";
@@ -3702,6 +3702,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
     const parentId = request.headers.get("x-kitshn-request-parent") ?? undefined;
+    // Only a machine acting as itself may use the unattended event path.
+    const machineEvent =
+      forwarded.value.verifier === "token" &&
+      postOp &&
+      url.pathname === "/op/" + opName &&
+      isMachineEventOp(opName) &&
+      !forwarded.value.preview &&
+      !forwarded.value.passkey &&
+      !passive &&
+      parentId === undefined &&
+      ![ATTEST_HEADER, PLUGIN_HEADER, CARD_CALL_HEADER].some((h) => request.headers.has(h)) &&
+      requiresPolicyReader(sql) &&
+      this.identityRuntime()?.bindings.runtime?.enabled() === true;
     const automated =
       forwarded.value.verifier !== "person" &&
       postOp &&
@@ -3723,6 +3736,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
     if (mapRead && !mapRuntime) return error(403, "refused", "Identity is unavailable.");
     const keepIdentity =
+      machineEvent ||
       !!automated ||
       !!mapRuntime ||
       identityDispatch ||
@@ -3820,7 +3834,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return response;
     }
     if (
-      (requiresPolicyReader(sql) && !automated?.bindings.runtime) ||
+      (requiresPolicyReader(sql) && !machineEvent && !automated?.bindings.runtime) ||
       (forwardedCaller.verifier === "person" &&
         (path === STATE_PATH ||
           supportsOperation(tool?.name ?? opName) ||
@@ -3841,7 +3855,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (parentId !== undefined && !uuid(parentId)))
     )
       return error(403, "refused", "Unsupported automated request.");
-    const graph = automated ? unattendedGraph(sql) : loadGraph(sql);
+    const graph = automated || machineEvent ? unattendedGraph(sql) : loadGraph(sql);
     if (infrastructureRead || infrastructureWrite) {
       if (
         forwardedCaller.verifier !== "person" ||
