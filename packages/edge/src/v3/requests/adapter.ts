@@ -44,7 +44,7 @@ export interface Kernel {
   /** Reconstruct current verifier and workflow constraints independently of the responding device. */
   identity(locator: Locator): Identity | null;
   /** Null for observed drift, Pause, failed owner simulation or restrictions. Throw on transient failure. */
-  operation(locator: Locator): Operation | null;
+  operation(locator: Locator & { scope: ReturnType<typeof index>["scope"] }): Operation | null;
   /** Persist redacted operation references needed by the two lookups above. */
   reserve(locator: Locator): undefined;
   commit(
@@ -86,15 +86,18 @@ const locate = ({ id, op, origin }: Review): Locator => ({ id, op, origin });
 
 class Authority implements RequestAuthority {
   // A review object never survives a transition. Rebuild after any asynchronous verification.
+  private sources = new WeakMap<Review["origin"], ReturnType<typeof index>>();
   private plans = new WeakMap<Review["origin"], Plan>();
   constructor(
     readonly s: Sessions,
     readonly kernel: Kernel,
   ) {}
-  source() {
+  source(review?: Review) {
+    const cached = review && this.sources.get(review.origin);
+    if (cached) return cached;
     const source = this.kernel.source();
     const settings = source.settings;
-    return index(
+    const result = index(
       {
         input: source.input,
         providers: (row, locator) => source.providers(row, locator),
@@ -110,11 +113,13 @@ class Authority implements RequestAuthority {
       },
       this.s.auth.trustVersion(),
     );
+    if (review) this.sources.set(review.origin, result);
+    return result;
   }
   origin(review: Review) {
     const identity = this.kernel.identity(locate(review));
     if (!identity || identity.memberId !== review.origin.caller) return false;
-    const source = this.source();
+    const source = this.source(review);
     if (!source.actor(identity.memberId)) return false;
     const { argsHash, reference } = review.origin;
     return (
@@ -129,9 +134,10 @@ class Authority implements RequestAuthority {
   }
   current(review: Review) {
     const locator = locate(review);
-    const operation = this.kernel.operation(locator);
+    const source = this.source(review);
+    const operation = this.kernel.operation({ ...locator, scope: source.scope });
     if (!operation) return false;
-    const plan = this.source().plan(locator, operation, review.now, review.paths);
+    const plan = source.plan(locator, operation, review.now, review.paths);
     if (
       !plan?.decision ||
       plan.ask.scopeDigest !== review.scopeDigest ||
@@ -319,7 +325,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         requireValid(call.continuation === undefined);
         id = crypto.randomUUID();
         const locator = { id, op: call.op, origin };
-        const operation = kernel.operation(locator);
+        const operation = kernel.operation({ ...locator, scope: source.scope });
         requireValid(operation);
         const plan = source.plan(locator, operation, now);
         requireValid(plan);

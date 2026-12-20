@@ -1,13 +1,9 @@
 import {
   EVERYONE_MEMBER_ID,
-  INITIAL_VERIFICATION_AGE_MS,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
-  buildGraph,
-  buildWirePolicy,
   canonicalJson,
   kernelOps,
-  kernelRequirements,
   targetKey,
   showValue,
   parseCardIcon,
@@ -21,7 +17,7 @@ import { identityEnabled } from "../db/store.ts";
 import { IdentityUnavailable, type Sessions } from "../identity/session.ts";
 import { requestAdapter, type Authenticated, type Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
-import type { Locator, Operation, Source } from "../requests/planning.ts";
+import { LegacyApproval, type Operation, type Source } from "../requests/planning.ts";
 import {
   currentIdentity,
   operationReference,
@@ -58,7 +54,6 @@ export interface OperationRequest extends OperationHooks {
 }
 
 type Start = { projection: Projection; execute: () => OpOutcome; noAsk: boolean };
-class LegacyApproval extends Error {}
 
 // Project each field explicitly. No Caller, Ask hints, credentials, note contents or uploaded bytes.
 function project(caller: Caller, call: LocalCall): Projection {
@@ -148,7 +143,7 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
         ? currentIdentity(s.sql, projection.identity)
         : null;
     },
-    operation({ id, op, origin }: Locator) {
+    operation({ id, op, origin, scope }) {
       const saved = stored(id);
       const projection = saved ?? start?.projection;
       if (
@@ -160,18 +155,14 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
       )
         return null;
       const { review } = projection;
-      const { input, settings } = kernel.source();
-      const policy = buildWirePolicy(input, settings);
-      if (!policy.checkK105(s.now()).ok) return null;
-      // These operations only need target lookup. Never expose a stripped Wire to an authorizer.
-      const graph = buildGraph({ ...input, wires: [] });
+      if (!scope.checkK105(s.now()).ok) return null;
       const effects: string[] = [];
       if (review.op === "room.rename") {
         const { roomId } = review.input;
-        if (roomId === PRIVATE_ROOM_ID || roomId === KITSHN_ROOM_ID || !graph.rooms.has(roomId)) return null;
-        effects.push("Current Room name " + showValue(graph.rooms.get(roomId)!.name));
+        if (roomId === PRIVATE_ROOM_ID || roomId === KITSHN_ROOM_ID || !scope.rooms.has(roomId)) return null;
+        effects.push("Current Room name " + showValue(scope.rooms.get(roomId)!.name));
       } else {
-        const card = graph.cards.get(review.input.cardId);
+        const card = scope.cards.get(review.input.cardId);
         if (!card) return null;
         if (review.op === "card.set_data") {
           const { icon, notes } = review.input;
@@ -184,34 +175,15 @@ function operationKernelFor(hooks: OperationHooks, start?: Start) {
           effects.push("Store this image without changing the displayed icon.");
         if (review.op === "card.set_tags") effects.push("Replace tags " + showValue(card.tags));
       }
-      const requirements = kernelRequirements(graph, review);
+      const requirements = scope.requirements(review);
       const floors = hooks.floors?.(review.op) ?? [];
       const text = renderText(
         kernelOps[review.op].ask!,
         review.input,
         review.op === "card.set_data" && review.input.icon === null ? { icon: "Automatic" } : {},
       );
-      // start() has already looked up command links and exact pending requests. Only a new
-      // plain legacy approval can use the duration-capable Ask gate.
-      if (
-        !saved &&
-        !floors.length &&
-        settings.defaultAgeMs === INITIAL_VERIFICATION_AGE_MS &&
-        input.wires.every((w) => !w.requirements)
-      ) {
-        const decision = policy.evaluate(
-          {
-            caller: projection.identity.memberId,
-            requirements,
-            verified: () => false,
-            answerVerified: () => false,
-            signedCheck: () => "unavailable",
-          },
-          s.now(),
-        );
-        if (decision.verdict === "pending" && decision.singleApproval) throw new LegacyApproval();
-      }
       return {
+        allowDuration: !saved,
         target: targetKey(requirements[0]!),
         completion: "retry",
         floors,
