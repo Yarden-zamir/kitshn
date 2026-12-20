@@ -3,6 +3,7 @@
 import {
   INTENT_HEADER,
   REQUEST_HEADER,
+  REQUEST_ID,
   hasCommandReceipt,
   requestIdOf,
   recoverCommand,
@@ -19,6 +20,7 @@ export type OpAnswer<T = unknown> =
   | {
       readonly ok: false;
       readonly askId: string;
+      readonly identityRequest?: true;
       readonly continuation?: string;
       readonly requestRecovery?: "unavailable";
     }
@@ -140,7 +142,11 @@ export function opClient(
     const authHeaders = await callHeaders(headers, options.passkey ?? false, options.signal);
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);
-    const personal = !!authHeaders["Kitshn-Login"];
+    const auth = new Headers(authHeaders);
+    const service = auth.has("cf-access-client-id") && auth.has("cf-access-client-secret");
+    const personal = auth.has("Kitshn-Login");
+    if (personal && (oidc || service || auth.has(ATTEST_HEADER)))
+      return fail("Cannot combine a personal login with service or workflow credentials.");
     if (personal && !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(name))
       return fail("Invalid identity operation name.");
     const requestId = requestIdOf(name, input, options.requestId);
@@ -197,17 +203,20 @@ export function opClient(
         });
         if (isRecord(raw) && ("identityRequest" in raw || ("code" in raw && "askId" in raw))) {
           if (
-            !personal ||
-            !waitForRequest ||
             parent ||
             raw["identityRequest"] !== true ||
             response.status !== 202 ||
             raw["ok"] !== false ||
             typeof raw["askId"] !== "string" ||
+            !REQUEST_ID.test(raw["askId"]) ||
             "continuation" in raw ||
             "error" in raw ||
             "data" in raw
           )
+            return fail("Cannot continue this identity request. Check the request before acting again.");
+          if (service && !("code" in raw) && !("handle" in raw))
+            return { ok: false, askId: raw["askId"], identityRequest: true };
+          if (!personal || !waitForRequest)
             return fail("Cannot continue this identity request. Check the request before acting again.");
           const wait = options.requestWait;
           const signals = [AbortSignal.timeout(wait?.timeoutMs ?? 15 * 60_000)];

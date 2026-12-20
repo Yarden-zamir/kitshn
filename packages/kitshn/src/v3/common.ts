@@ -53,6 +53,10 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
         : name === "wire.set" || name === "wire.delete" || name === "member.set"
           ? "Finish this change before requesting another for the same audience. An access change can invalidate a pending approval.\n"
           : "";
+    if (answer.identityRequest)
+      throw new AskedError(
+        `${name} waits for approval. Review the request at ${askLink(client.server, answer.askId)}?request=1\n${scope}Check the decision before repeating the call.`,
+      );
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
         scope +

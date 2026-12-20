@@ -348,3 +348,213 @@ it("stops when the initiating session has no matching code", async () => {
   expect(await f.run(op)).toBe(1);
   expect(f.calls).toHaveLength(2);
 });
+
+it("returns a service approval link without a login, verification code or personal wait", async () => {
+  for (const extra of [{}, { code: "ab12cd34" }, { continuation: "private" }, { askId: "../bad" }]) {
+    const f = fixture(() =>
+      Response.json({ ok: false, identityRequest: true, askId: "req", ...extra }, { status: 202 }),
+    );
+    const code = await runCli(op, { ...f.io, env: { ...f.io.env, KITSHN_TOKEN: "service:secret" } });
+    expect(code).toBe(Object.keys(extra).length ? 1 : 3);
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]!.headers.has("Kitshn-Login")).toBe(false);
+    expect(f.calls[0]!.headers.has("Kitshn-Identity")).toBe(false);
+    expect(f.err.join(" ")).not.toMatch(/ab12cd34|private|verify|--passkey/i);
+    if (code === 3) expect(f.err.join(" ")).toContain("/ask/req?request=1");
+  }
+});
+
+function sharingFixture() {
+  const f = fixture();
+  const paths: string[] = [];
+  const commits: unknown[] = [];
+  let wires: Record<string, unknown>[] = [];
+  let receipt = "stale";
+  const mode = {
+    viewer: person.member as string,
+    revision: "v1",
+    effect: "Grant use",
+    lose: false,
+    pending: false,
+    wrong: false,
+    hidden: false,
+    replace: false,
+    stale: false,
+  };
+  const io: CliIo = {
+    ...f.io,
+    fetch: async (url, init) => {
+      const path = url.pathname.split("/").at(-1)!;
+      paths.push(path);
+      const headers = new Headers(init.headers);
+      if (path === "version") {
+        expect(headers.has("Kitshn-Login")).toBe(false);
+        return new Response(null, {
+          headers: { "x-kitshn-passive-state": "1", "x-kitshn-passive-ops": "state.access" },
+        });
+      }
+      expect(headers.get("Kitshn-Login")).toBe(identity.handle);
+      const body = JSON.parse(String(init.body));
+      const ok = (data: unknown) => Response.json({ ok: true, data });
+      switch (path) {
+        case "state.read":
+          return ok({
+            viewer: { memberId: person.member },
+            cards: [{ id: "book", name: "Book", wires }],
+            members: [{ id: "sam", name: "Sam" }],
+          });
+        case "snapshot":
+          return Response.json({ revision: mode.revision, viewer: mode.viewer, wires, extendedWrites: true });
+        case "review":
+          if (mode.replace) f.save({ ...tokens, identity: { ...identity, handle: "z".repeat(43) } });
+          return Response.json({
+            proposal: mode.wrong ? { ...body, viewer: "other" } : body,
+            reviewKey: "key",
+            revisionProof: "proof",
+            effects: [mode.effect],
+          });
+        case "commit": {
+          commits.push(body);
+          if (mode.stale) return Response.json({ state: "stale" });
+          if (mode.pending && receipt !== "pending") {
+            receipt = "pending";
+            return Response.json({ state: receipt, parent: "req" });
+          }
+          const wire = body.proposal.wires[0];
+          wires = wire.delete ? [] : [wire];
+          receipt = "committed";
+          if (mode.lose) throw Error("lost");
+          return Response.json({ state: receipt });
+        }
+        case "inbox":
+          return inbox({ op: "wire.set", state: "ready" });
+        case "status":
+          return Response.json({ state: receipt, ...(receipt === "pending" ? { parent: "req" } : {}) });
+        case "state.access":
+          expect(body).toEqual({ _passive: true, cardId: "book" });
+          return ok({
+            kind: "card",
+            cardId: "book",
+            caller: person.member,
+            partial: mode.hidden,
+            name: "Book",
+            wires: mode.hidden ? [] : wires,
+            grants: [],
+            inheritedWires: [],
+            site: null,
+          });
+        default:
+          throw Error(path);
+      }
+    },
+  };
+  const grant = ["grant", "book", "sam", "--level", "use", "--permanent"];
+  const run = (args: string[]) => runCli(["access", ...args, "--json"], io);
+  async function preview(args = grant) {
+    expect(await run([...args, "--preview"]), f.err.join(" ")).toBe(0);
+    const review = JSON.parse(f.out.at(-1)!);
+    expect(review).toMatchObject({ kind: "review", effects: [mode.effect] });
+    expect(review).not.toHaveProperty("revisionProof");
+    return [...args, "--confirm", review.confirm];
+  }
+  return { ...f, paths, commits, mode, io, run, preview, grant };
+}
+
+it("requires explicit consent and verifies personal grants and revocations without legacy previews", async () => {
+  const f = sharingFixture();
+  expect(await f.run(f.grant)).toBe(1);
+  const grant = await f.preview();
+  expect(f.commits).toHaveLength(0);
+  expect(await f.run(grant), f.err.join(" ")).toBe(0);
+  const { requestId } = JSON.parse(f.out.at(-1)!);
+  expect(f.commits[0]).toMatchObject({
+    proposal: { viewer: person.member, requestId, wires: [{ id: requestId, who: "sam", requirements: [] }] },
+  });
+  f.mode.effect = "Remove use";
+  const revoke = await f.preview(["revoke", requestId]);
+  expect(await f.run(revoke), f.err.join(" ")).toBe(0);
+  expect(f.commits[1]).toMatchObject({ proposal: { wires: [{ id: requestId, delete: true }] } });
+  expect(f.paths.filter((p) => p === "state.access")).toHaveLength(2);
+});
+
+it("stops before commit on changed effects, revision, viewer, proposal or login", async () => {
+  for (const change of [
+    { effect: "Other" },
+    { revision: "v2" },
+    { viewer: "wrong" },
+    { wrong: true },
+    { replace: true },
+  ]) {
+    const f = sharingFixture();
+    const grant = await f.preview();
+    Object.assign(f.mode, change);
+    expect(await f.run(grant)).toBe(1);
+    expect(f.commits).toHaveLength(0);
+  }
+});
+it("recovers a lost reply by receipt and reads the receipt independently", async () => {
+  const f = sharingFixture();
+  f.mode.lose = true;
+  expect(await f.run(await f.preview())).toBe(0);
+  const { requestId } = JSON.parse(f.out.at(-1)!);
+  expect(await runCli(["requests", "sharing-status", requestId, "--json"], f.io)).toBe(0);
+  expect(JSON.parse(f.out.at(-1)!)).toEqual({ requestId, state: "committed" });
+  expect(f.paths.filter((p) => p === "status")).toHaveLength(2);
+  expect(f.commits).toHaveLength(1);
+});
+it("rechecks the parent before consuming an answered sharing request exactly once", async () => {
+  const f = sharingFixture();
+  f.mode.pending = true;
+  expect(await f.run(await f.preview()), f.err.join(" ")).toBe(0);
+  expect(f.paths.slice(-6)).toEqual(["commit", "inbox", "status", "commit", "snapshot", "state.access"]);
+  expect(f.commits[1]).toEqual(f.commits[0]);
+});
+it("distinguishes stale reviews from committed changes hidden on readback", async () => {
+  for (const change of [{ stale: true }, { hidden: true }]) {
+    const f = sharingFixture();
+    Object.assign(f.mode, change);
+    expect(await f.run(await f.preview())).toBe(1);
+    expect(f.commits).toHaveLength(1);
+    expect(f.err.join(" ")).toContain(change.stale ? "stale" : "Could not verify");
+  }
+});
+
+it("keeps explicit passkey grants narrow and refuses an edit that would lose the method", async () => {
+  const f = sharingFixture();
+  const grant = await f.preview([...f.grant, "--require-passkey", "--approver", "sam"]);
+  expect(await f.run(grant)).toBe(0);
+  const { requestId } = JSON.parse(f.out.at(-1)!);
+  expect(f.commits[0]).toMatchObject({
+    proposal: {
+      wires: [
+        {
+          requirements: [
+            { kind: "approval", memberId: "sam" },
+            { kind: "verification", methods: ["access-passkey"], maxAgeMs: null },
+          ],
+        },
+      ],
+    },
+  });
+  expect(await f.run(["edit", requestId, "--level", "view", "--preview"])).toBe(1);
+  expect(f.commits).toHaveLength(1);
+  expect(f.err.join(" ")).toContain("map");
+});
+
+it("never dispatches a login handle with service credentials", async () => {
+  let sent = false;
+  const client = opClient(
+    origin,
+    async () => ({
+      "Kitshn-Login": identity.handle,
+      "CF-Access-Client-Id": "service",
+      "CF-Access-Client-Secret": "secret",
+    }),
+    async () => {
+      sent = true;
+      return done();
+    },
+  );
+  await expect(client.call("room.rename", {})).rejects.toThrow(/combine/);
+  expect(sent).toBe(false);
+});

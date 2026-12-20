@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
+import type { identityClient } from "./identity.ts";
 import { decodeOpInput } from "@kitshn/core";
 import {
   canonicalJson,
+  legacyConditions,
+  normalizeWireRequirements,
+  type PolicyWire,
   parseWireRequirements,
   type BuiltinOutput,
   type CardId,
@@ -10,6 +15,8 @@ import { fail } from "../cli-error.ts";
 import {
   executeAccess,
   parseAccess,
+  resolveAccess,
+  type AccessCommand,
   type AccessFlags,
   type AccessMutation,
   type AccessReview,
@@ -23,6 +30,15 @@ type Access = BuiltinOutput<"state.access">;
 type Card = Extract<Access, { kind: "card" }>;
 type Impact = Exclude<Access, Card | { kind: "room" }>;
 type Audience = Pick<Card, "grants" | "site">;
+
+function normalizedWire(w: PolicyWire | Card["wires"][number]) {
+  const { id, targetId, targetKind, who, ops, level, endsAt } = w;
+  const requirements =
+    "requirements" in w
+      ? parseWireRequirements(w.requirements)
+      : normalizeWireRequirements(wireRecord({ ...w }));
+  return { id, targetId, targetKind, who, ops, level, endsAt, requirements };
+}
 
 function wireRecord(view: Record<string, unknown>): Wire {
   if ("requirements" in view) return fail("Review this Wire’s requirements on the map before editing it.");
@@ -188,21 +204,169 @@ function showReview({ status, impact }: AccessReview<Impact>, line: (s: string) 
   }
 }
 
+type PersonalClient = ReturnType<typeof identityClient>;
+type AccessOptions = AccessFlags & { json?: boolean; intent?: string };
+
+async function personalAccess(
+  identity: PersonalClient,
+  person: NonNullable<Awaited<ReturnType<PersonalClient["person"]>>>,
+  command: Exclude<AccessCommand, { kind: "lookup" }>,
+  flags: AccessOptions,
+  state: Awaited<ReturnType<typeof passiveState>>,
+  selected: readonly Record<string, unknown>[],
+  io: CliIo,
+  line: (text: string) => void,
+  lookup: (id: CardId) => Promise<Card>,
+) {
+  if (flags.intent !== undefined)
+    return fail("Personal sharing does not support --intent. Review without it.");
+  const snapshot = async () => {
+    const data = await identity.sharing("snapshot", {});
+    const { viewer, revision, wires } = data;
+    if (
+      viewer !== person.member ||
+      typeof revision !== "string" ||
+      !revision ||
+      !Array.isArray(wires) ||
+      wires.some((w) => !isRecord(w) || typeof w["id"] !== "string") ||
+      new Set(wires.map((w) => w.id)).size !== wires.length
+    )
+      return fail("Invalid sharing snapshot for this login.");
+    return { viewer, revision, wires: wires as PolicyWire[], writable: data.extendedWrites === true };
+  };
+  const source = await snapshot();
+  if (!source.writable) return fail("Personal sharing is unavailable for this login. No change submitted.");
+  // One UUID also gives a new Wire a stable ID across preview, confirmation and recovery.
+  const requestId = flags.confirm?.split(".")[0] ?? crypto.randomUUID();
+  const before = command.kind === "grant" ? undefined : source.wires.find((w) => w.id === command.wireId);
+  if (
+    command.kind !== "grant" &&
+    (!before ||
+      before.targetKind !== "card" ||
+      selected.length !== 1 ||
+      selected[0]?.["targetId"] !== before.targetId)
+  )
+    return fail("Choose an exact visible card Wire ID.");
+  if (!before && source.wires.some((w) => w.id === requestId))
+    return fail("Wire ID already exists. Check the sharing receipt before acting again.");
+  const change = () => {
+    if (command.kind === "revoke") return { id: command.wireId, delete: true } as const;
+    const wires: Wire[] = [];
+    if (before) {
+      const conditions = legacyConditions(before);
+      if (!conditions) return fail("Edit this Wire on the map to preserve its requirements.");
+      const { id, targetKind, targetId, who, level, ops, endsAt } = before;
+      wires.push(wireRecord({ id, targetKind, targetId, who, level, ops, endsAt, ...conditions }));
+    }
+    const mutation = resolveAccess(command, { ...state, wires });
+    if (mutation.op !== "wire.set") return fail("Missing Wire proposal.");
+    const { wireId, asks, needsPasskey, ...scope } = mutation.input;
+    return {
+      ...scope,
+      id: wireId ?? requestId,
+      // A newly requested passkey must not silently allow another verification method.
+      requirements: normalizeWireRequirements({ asks, needsPasskey }).map((row) =>
+        row.kind === "verification" && command.change.needsPasskey === true
+          ? { ...row, methods: ["access-passkey"] }
+          : row,
+      ),
+    };
+  };
+  const wire = change();
+  const proposal = { viewer: source.viewer, revision: source.revision, requestId, wires: [wire] };
+  const review = await identity.sharing("review", proposal);
+  const { effects, reviewKey, revisionProof } = review;
+  if (
+    !same(review.proposal, proposal) ||
+    "blocked" in review ||
+    typeof reviewKey !== "string" ||
+    !reviewKey ||
+    typeof revisionProof !== "string" ||
+    !revisionProof ||
+    !Array.isArray(effects) ||
+    !effects.length ||
+    effects.some((e) => typeof e !== "string" || !e.trim())
+  )
+    return fail("The server did not review this exact Wire change.");
+  // The confirmation carries no proof. Rebuild the review under the original login on each invocation.
+  const confirm =
+    requestId + "." + createHash("sha256").update(canonicalJson({ person, review })).digest("hex");
+  const context = {
+    server: person.origin,
+    installation: person.installation,
+    viewerId: person.member,
+    requestId,
+  };
+  line(person.member + " on " + person.origin + " · " + person.installation);
+  effects.forEach(line);
+  if (!flags.confirm) {
+    line(
+      "Nothing submitted. To accept these effects, repeat the command without --preview and add --confirm " +
+        confirm,
+    );
+    if (flags.json) io.out(JSON.stringify({ ...context, kind: "review", effects, confirm }));
+    return command.preview ? EXIT.ok : EXIT.failed;
+  }
+  if (flags.confirm !== confirm) return fail("Sharing review changed. Preview again before confirming.");
+  io.err("Check this change with kitshn requests sharing-status " + requestId);
+  await identity.commitSharing("delete" in wire ? "wire.delete" : "wire.set", requestId, review);
+  const cardId = ("delete" in wire ? before!.targetId : wire.targetId) as CardId;
+  let verified = false;
+  let observed: Card | undefined;
+  try {
+    const current = await snapshot();
+    const saved = current.wires.find((w) => w.id === wire.id);
+    observed = await lookup(cardId);
+    const visible = observed.wires.find((w) => w.id === wire.id);
+    verified =
+      "delete" in wire
+        ? !saved && !visible && (observed.directWiresComplete === true || !observed.partial)
+        : !!saved && !!visible && same(normalizedWire(saved), wire) && same(normalizedWire(visible), wire);
+  } catch {
+    /* Losing visibility cannot undo a committed change. */
+  }
+  line("Wire change committed on " + cardId + ".");
+  if (observed) showCard(observed, line);
+  if (!verified)
+    io.err(
+      "Committed. Could not verify the current Wire. Check kitshn access " +
+        safeText(cardId) +
+        " before retrying.",
+    );
+  else line("Verified the Wire. Other Wires can still grant access.");
+  if (flags.json)
+    io.out(
+      JSON.stringify({
+        ...context,
+        kind: "committed",
+        verification: verified ? "verified" : "unconfirmed",
+        observed,
+      }),
+    );
+  return verified ? EXIT.ok : EXIT.failed;
+}
+
 export async function access(
   client: OpClient,
   mcp: McpTarget,
   io: CliIo,
   args: readonly string[],
-  flags: AccessFlags & { json?: boolean },
+  flags: AccessOptions,
+  identity?: PersonalClient,
 ) {
   const command = parseAccess(args, flags);
-  const support = await discoverySupport(mcp);
+  const person = await identity?.person();
+  if (flags.confirm && !person) return fail("Sharing confirmation requires the original personal login.");
+  const support = await discoverySupport(
+    person && identity ? { ...mcp, credentials: identity.credentials } : mcp,
+  );
   if (!supportsPassive(support, "state.access"))
     return fail("This server does not advertise passive state.access.");
   const state = await passiveState(client, support);
-  const wires = state.wireViews
-    .filter((w) => (command.kind === "edit" || command.kind === "revoke") && w["id"] === command.wireId)
-    .map(wireRecord);
+  if (person && person.member !== state.viewerId) return fail("The map does not match this login.");
+  const selected = state.wireViews.filter(
+    (w) => (command.kind === "edit" || command.kind === "revoke") && w["id"] === command.wireId,
+  );
   const line = (text: string) => {
     if (!flags.json) io.out(safeText(text));
   };
@@ -224,6 +388,10 @@ export async function access(
       return fail("Access to this card is unavailable.");
     return view;
   }
+  if (person && identity && command.kind !== "lookup") {
+    return personalAccess(identity, person, command, flags, state, selected, io, line, lookup);
+  }
+  const wires = selected.map(wireRecord);
   const result = await executeAccess(command, {
     client,
     state: { ...state, wires },
@@ -274,7 +442,10 @@ export async function access(
   if (!answer.ok) {
     if ("askId" in answer) {
       const { continuation: _, ...pending } = answer;
-      finish(EXIT.asked, { answer: pending, link: askLink(client.server, answer.askId) });
+      finish(EXIT.asked, {
+        answer: pending,
+        link: askLink(client.server, answer.askId) + (answer.identityRequest ? "?request=1" : ""),
+      });
     } else finish(EXIT.failed);
     dataOf(client, mutation.op, answer);
     return EXIT.failed;
