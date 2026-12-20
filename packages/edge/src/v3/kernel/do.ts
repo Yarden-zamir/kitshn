@@ -1,7 +1,7 @@
 import { unattendedGraph } from "./unattended.ts";
 import { nextPromptDue, requestMessage } from "../requests/notifications.ts";
 import { CALLS_PER_RUN } from "../reconcile/engine.ts";
-import { operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
+import { operations, operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
 import { uuid } from "../sharing/proposal.ts";
 import { supportsOperation } from "./operation-references.ts";
 import type { OperationRequest } from "./operation-requests.ts";
@@ -3647,14 +3647,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
     const parentId = request.headers.get("x-kitshn-request-parent") ?? undefined;
+    const automated =
+      forwarded.value.verifier !== "person" &&
+      postOp &&
+      (supportsOperation(opName) || (opName === "command.status" && !publicOp && !parentId)) &&
+      requiresPolicyReader(sql)
+        ? this.identityRuntime()
+        : null;
     const identityDispatch =
       request.headers.has("Kitshn-Identity") ||
-      parentId !== undefined ||
+      (parentId !== undefined && !automated) ||
       request.headers.has("Kitshn-Login") ||
       (postOp && hasLoginCookie(request.headers) && !!this.identityBindings()?.runtime);
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const keepIdentity =
+      !!automated ||
       identityDispatch ||
       infrastructureRead ||
       infrastructureWrite ||
@@ -3723,13 +3731,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
     }
     if (
-      requiresPolicyReader(sql) ||
+      (requiresPolicyReader(sql) && !automated?.bindings.runtime) ||
       (forwardedCaller.verifier === "person" &&
         supportsOperation(tool?.name ?? opName) &&
         this.identityRuntime()?.bindings.runtime)
     )
       return error(403, "refused", "Sign in with a compatible Kitshn client.");
-    const graph = loadGraph(sql);
+    if (
+      automated &&
+      (forwardedCaller.preview ||
+        forwardedCaller.passkey ||
+        bytes ||
+        passive ||
+        !["token", "repo", "everyone"].includes(forwardedCaller.verifier) ||
+        path !== "/op/" + opName ||
+        request.headers.has(PLUGIN_HEADER) ||
+        request.headers.has(CARD_CALL_HEADER) ||
+        (parentId !== undefined && !uuid(parentId)))
+    )
+      return error(403, "refused", "Unsupported automated request.");
+    const graph = automated ? unattendedGraph(sql) : loadGraph(sql);
     if (infrastructureRead || infrastructureWrite) {
       if (
         forwardedCaller.verifier !== "person" ||
@@ -3863,6 +3884,37 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
       }
       if (Option.isNone(input)) return error(400, "invalid", "The body is not JSON.");
+      if (automated) {
+        const policy = automated.bindings.runtime;
+        if (!policy || caller.plugin || caller.preview)
+          return error(403, "refused", "Unsupported automated request.");
+        try {
+          await automated.bindings.preparePolicy?.();
+          const hooks = operations(automated.sessions, policy);
+          const outcome = await this.runOperation(
+            caller,
+            opName,
+            input.value,
+            null,
+            request.headers.get(REQUEST_HEADER) ?? undefined,
+            {
+              ...hooks,
+              login: null,
+              enabled: () => hooks.enabled() && unattendedGraph(sql) === graph,
+              ...(parentId === undefined ? {} : { parentId }),
+            },
+          );
+          const response = publicOp ? anonymousAnswer(outcome) : answer(outcome);
+          response.headers.set("cache-control", "no-store");
+          return response;
+        } catch {
+          return error(403, "refused", "Could not confirm this operation.");
+        } finally {
+          invalidate(this.ctx, automated);
+          this.pushLater("identity request", () => this.pushRequests(automated));
+          await this.scheduleAlarm(null);
+        }
+      }
       const outcome = await this.op(
         caller,
         opName,
@@ -4199,7 +4251,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       group === undefined ? null : await attestedGroupId(payload.placeId, payload.plugin, group);
     const created = this.ctx.storage.transactionSync(() => {
       // Read again: another request may have made the leaf while the signature was checked.
-      const graph = loadGraph(sql);
+      const graph = create ? loadGraph(sql) : unattendedGraph(sql);
       const found = findLeaf(graph, "place", externalId);
       if (found !== null && (!create || !title)) return { memberId: found, changeId: null };
       if (!create) return { memberId: null, changeId: null };

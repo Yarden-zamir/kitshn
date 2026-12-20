@@ -42,7 +42,7 @@ function authenticated(s: Sessions, actor: Session): Authenticated {
   };
 }
 
-function operations(s: Sessions, policy: RuntimePolicy): OperationHooks {
+export function operations(s: Sessions, policy: RuntimePolicy): OperationHooks {
   return {
     sessions: s,
     enabled: () => identityEnabled(s.sql) && policy.enabled() === true,

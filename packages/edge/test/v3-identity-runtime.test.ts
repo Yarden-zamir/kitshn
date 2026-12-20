@@ -136,7 +136,7 @@ async function fixture(state: DurableObjectState) {
   const admin = await login("owner");
   const snapshot = async () =>
     (await admin.post("sharing/snapshot")).json<{ revision: string; extendedWrites: boolean }>();
-  async function grant(requirements: unknown[]) {
+  async function grant(requirements: unknown[], who = "sam") {
     const proposal = {
       viewer: "owner",
       revision: (await snapshot()).revision,
@@ -147,7 +147,7 @@ async function fixture(state: DurableObjectState) {
           targetKind: "room",
           targetId: "garden",
           level: "control",
-          who: "sam",
+          who,
           ops: null,
           endsAt: null,
           requirements,
@@ -481,5 +481,39 @@ scenario(
     const graph = unattendedGraph(sql);
     expect([...graph.wires.values()].map((w) => w.id)).toEqual(["admin"]);
     await map.runActionSchedules(Date.now());
+  },
+);
+
+scenario(
+  "a service retries its approved command with a renewed Access assertion and no person login",
+  async ({ sql, admin, grant, room }) => {
+    for (const id of ["build", "other"])
+      putMember(sql, { id, kind: "leaf", verifier: "token", externalId: id, body: {} });
+    await grant([approval], "build");
+    const run = async (id: string, parent?: string, login = false) =>
+      admin.post(
+        "/op/room.rename",
+        input,
+        {
+          "cf-access-jwt-assertion": await accessToken(
+            "admin",
+            { common_name: id },
+            { expiresAt: Math.floor(Date.now() / 1000) + (parent ? 180 : 240) },
+          ),
+          "x-kitshn-request-id": "service",
+          ...(parent ? { "x-kitshn-request-parent": parent } : {}),
+        },
+        login,
+      );
+    const pending = await run("build");
+    expect(pending.status).toBe(202);
+    const { askId } = await pending.json<{ askId: string }>();
+    const response = await admin.action(askId, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect((await run("other", askId)).ok).toBe(false);
+    expect((await run("build", askId, true)).ok).toBe(false);
+    expect(room()).toBe("Garden");
+    expect(await (await run("build", askId)).json()).toMatchObject({ ok: true });
+    expect(room()).toBe("Orchard");
   },
 );
