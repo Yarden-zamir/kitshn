@@ -219,16 +219,22 @@
 .infra-details > summary::-webkit-details-marker {
   display: none;
 }
+/* The triangle is decoration: empty alternative text keeps it out of the accessible name. */
 .infra-details > summary::before {
   content: "▸";
+  content: "▸" / "";
   font-size: 0.8em;
 }
 .infra-details[open] > summary::before {
   content: "▾";
+  content: "▾" / "";
 }
-.infra-details > summary:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--focus);
+/* <details> lays out its content in one slot, so the gap between the content lives on this wrapper. */
+.infra-details-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
 }
 .infra-hosts > summary {
   font-size: 0.78rem;

@@ -375,35 +375,37 @@ export function Infrastructure({
             }
           >
             <summary>Review token permissions</summary>
-            <p>Edit the existing token for this account.</p>
-            <dl className="infra-perms">
-              <dt>Map</dt>
-              <dd>
-                <Tag>Workers Scripts Read</Tag>
-              </dd>
-              <dt>Storage</dt>
-              <dd>
-                <Tag>Workers R2 Storage Edit</Tag>
-              </dd>
-              <dt>Domains</dt>
-              <dd>
-                <Tag>Zone Read</Tag>
-                <Tag>DNS Edit</Tag>
-                <Tag>Workers Routes Edit</Tag>
-              </dd>
-            </dl>
-            {data.worker === "permission" && (
-              <p>
-                If the stored token is missing or expired, update only the CLOUDFLARE_API_TOKEN secret in{" "}
-                {open("/workers/services/view/kitshn/production/settings", "Worker settings")}. Keep
-                credentials out of chat.
-              </p>
-            )}
-            <div className="infra-links">
-              {open("/api-tokens", "Account tokens")}
-              <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">
-                User tokens ↗
-              </a>
+            <div className="infra-details-body">
+              <p>Edit the existing token for this account.</p>
+              <dl className="infra-perms">
+                <dt>Map</dt>
+                <dd>
+                  <Tag>Workers Scripts Read</Tag>
+                </dd>
+                <dt>Storage</dt>
+                <dd>
+                  <Tag>Workers R2 Storage Edit</Tag>
+                </dd>
+                <dt>Domains</dt>
+                <dd>
+                  <Tag>Zone Read</Tag>
+                  <Tag>DNS Edit</Tag>
+                  <Tag>Workers Routes Edit</Tag>
+                </dd>
+              </dl>
+              {data.worker === "permission" && (
+                <p>
+                  If the stored token is missing or expired, update only the CLOUDFLARE_API_TOKEN secret in{" "}
+                  {open("/workers/services/view/kitshn/production/settings", "Worker settings")}. Keep
+                  credentials out of chat.
+                </p>
+              )}
+              <div className="infra-links">
+                {open("/api-tokens", "Account tokens")}
+                <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">
+                  User tokens ↗
+                </a>
+              </div>
             </div>
           </details>
         </section>
@@ -456,9 +458,7 @@ function ZoneItem({ zone, disabled, onDetach }: { zone: Zone; disabled: boolean;
             </li>
           ))}
         </ul>
-      ) : (
-        !reasons.length && <p className="muted infra-meta">No addresses claimed</p>
-      )}
+      ) : null}
       {!!reasons.length && (
         <p className="muted infra-meta infra-refs">Active references: {reasons.join(" · ")}</p>
       )}
@@ -471,39 +471,43 @@ function ZoneItem({ zone, disabled, onDetach }: { zone: Zone; disabled: boolean;
 
 function HostList({ zone, hosts }: { zone: string; hosts: string[] }) {
   const [query, setQuery] = useState("");
-  const term = query.trim().toLowerCase();
+  // The filter goes away at FILTER_HOSTS or fewer, so must its query: nothing could clear it.
+  const term = hosts.length > FILTER_HOSTS ? query.trim().toLowerCase() : "";
   const shown = term ? hosts.filter((host) => host.toLowerCase().includes(term)) : hosts;
   return (
     <details className="infra-details infra-hosts">
       <summary>Show {plural(hosts.length, "address", "addresses")}</summary>
-      {hosts.length > FILTER_HOSTS && (
-        <div className="infra-filter">
-          <input
-            className="field"
-            type="text"
-            inputMode="url"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="Filter addresses"
-            aria-label={"Filter addresses for " + zone}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <span role="status">{term ? `Showing ${shown.length} of ${hosts.length}` : ""}</span>
-        </div>
-      )}
-      {shown.length ? (
-        <ul className="infra-chips infra-host-scroll" aria-label={"Addresses on " + zone}>
-          {shown.map((host) => (
-            <li key={host} className="infra-host-chip">
-              {host}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="muted infra-meta">No addresses match.</p>
-      )}
+      <div className="infra-details-body">
+        {hosts.length > FILTER_HOSTS && (
+          <div className="infra-filter">
+            <input
+              className="field"
+              type="text"
+              inputMode="url"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="Filter addresses"
+              aria-label={"Filter addresses for " + zone}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <span role="status">{term ? `Showing ${shown.length} of ${hosts.length}` : ""}</span>
+          </div>
+        )}
+        {shown.length ? (
+          // Focusable so a keyboard can scroll it in Safari too.
+          <ul className="infra-chips infra-host-scroll" aria-label={"Addresses on " + zone} tabIndex={0}>
+            {shown.map((host) => (
+              <li key={host} className="infra-host-chip">
+                {host}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted infra-meta">No addresses match.</p>
+        )}
+      </div>
     </details>
   );
 }
@@ -529,7 +533,7 @@ function AffectedApps({ apps }: { apps: string[] }) {
   return (
     <details className="infra-details infra-affected">
       <summary>Show {plural(apps.length, "affected app")}</summary>
-      {chips}
+      <div className="infra-details-body">{chips}</div>
     </details>
   );
 }

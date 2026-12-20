@@ -118,7 +118,7 @@ it("collapses a domain with dozens of addresses and filters them on demand", asy
   const disclosure = card.querySelector("details.infra-hosts");
   expect(disclosure?.hasAttribute("open")).toBe(false);
   expect(within(card).getByText("Show 55 addresses")).toBeTruthy();
-  expect(within(card).queryByRole("listitem", { name: "Detach yarden-zamir.com" })).toBeNull();
+  expect(within(card).queryByRole("button", { name: "Detach yarden-zamir.com" })).toBeNull();
 
   await user.click(within(card).getByText("Show 55 addresses"));
   expect(disclosure?.hasAttribute("open")).toBe(true);
@@ -186,7 +186,7 @@ it("shows a few addresses as chips and detaches an unused domain", async () => {
 
   const home = screen.getByRole("listitem", { name: "home.example" });
   expect(within(home).getByText("Unused")).toBeTruthy();
-  expect(within(home).getByText("No addresses claimed")).toBeTruthy();
+  expect(home.textContent).not.toContain("No addresses claimed");
   expect(within(home).queryByRole("button")).toBeNull();
 
   const spare = screen.getByRole("listitem", { name: "spare.example" });
@@ -253,4 +253,31 @@ it("reports confirmed permissions and puts Settings and the draft in one toolbar
   expect(within(toolbar!).getByRole("button", { name: "Keep draft" })).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "← Settings" }));
   expect(back).toHaveBeenCalledOnce();
+});
+
+it("drops a filter that disappears when a recheck leaves too few addresses to filter", async () => {
+  const user = userEvent.setup();
+  const many = (count: number) => ({
+    name: "garden.example",
+    installed: true,
+    observed: true,
+    dependents: Array.from({ length: count }, (_, index) => `host-${index}.garden.example`),
+  });
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(inventory({ zones: [many(9)], available: [] }))
+    .mockResolvedValueOnce(inventory({ zones: [many(8)], available: [] }));
+  render(<Infrastructure />);
+  const card = await screen.findByRole("listitem", { name: "garden.example" });
+  await user.click(within(card).getByText("Show 9 addresses"));
+  await user.type(
+    within(card).getByRole("textbox", { name: "Filter addresses for garden.example" }),
+    "host-3",
+  );
+  expect(within(card).getByText("Showing 1 of 9")).toBeTruthy();
+  fireEvent.focus(window);
+  await within(card).findByText("Show 8 addresses");
+  expect(within(card).queryByRole("textbox")).toBeNull();
+  expect(
+    within(within(card).getByRole("list", { name: "Addresses on garden.example" })).getAllByRole("listitem"),
+  ).toHaveLength(8);
 });
