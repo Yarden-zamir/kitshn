@@ -361,12 +361,18 @@ describe("Rooms map", () => {
   it("pans and zooms via wheel and pointer drag without re-rendering the map tree", async () => {
     const onRender = vi.fn();
     const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "check");
     render(
       <Profiler id="app" onRender={onRender}>
         <App demo source={source} />
       </Profiler>,
     );
     await room("Games");
+    // Let the debounced initial badges land before attributing renders to camera input.
+    await waitFor(() => expect(check).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.all(check.mock.results.map((result) => result.value));
+    });
     const mapEl = screen.getByRole("application", { name: "Rooms map" });
     Object.defineProperty(mapEl, "clientWidth", { configurable: true, value: 1200 });
     Object.defineProperty(mapEl, "clientHeight", { configurable: true, value: 800 });
