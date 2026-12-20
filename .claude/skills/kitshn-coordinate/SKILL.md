@@ -9,11 +9,11 @@ Follow [the delivery workflow](../../../docs/v3/WORKFLOW.md). Assign models by [
 
 ## Assign
 
-Give each domain a queue and one writer. Specify the outcome, observed failure, hypotheses, owned paths, invariants, acceptance evidence, prohibited effects and publication authority. Include the source session, relevant preferences and tools. Use an isolated worktree for independent implementation. Wait for completion events.
+Give each domain a queue and one writer. Specify the outcome, observed failure, hypotheses, owned paths, invariants, acceptance evidence, prohibited effects and publication authority. Include the source session, relevant preferences and tools. Use an isolated worktree for independent implementation. Give each writer a named branch, remote and PR destination. Require the first push before extended implementation and another push at each checkpoint. Link each branch from the integration PR if it shares that PR. Wait for completion events.
 
 ## Receive
 
-Require only the final message to start with `FINAL REPORT`. It names the outcome, verified revision, changed surfaces, checks, gaps, risks and ownership release. Before takeover, verify the author stopped and inspect HEAD and dirty paths. Integrate from the returned revision. Never edit another writer's checkout during verification.
+Require only the final message to start with `FINAL REPORT`. For implementation it includes the PR link and verified remote head. It names the outcome, verified revision, changed surfaces, checks, gaps, risks and ownership release. Before takeover, verify the author stopped and inspect HEAD and dirty paths. Integrate from the returned revision. Never edit another writer's checkout during verification.
 
 ## Challenge
 
