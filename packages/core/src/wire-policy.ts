@@ -48,6 +48,8 @@ export interface PolicyCall {
   readonly signedCheck: (row: SignedCheckRow) => "ready" | "pending" | "unavailable";
   /** Exact Wire ids in requirement order, bound by the request's review key. */
   readonly frozen?: readonly WireId[];
+  /** Recheck this leaf with answerVerified without reserving another approval. */
+  readonly denier?: MemberId;
   /** Approval Member to actual answering leaf. Use only authenticated, effect-bound answers. */
   readonly answers?: ReadonlyMap<MemberId, MemberId>;
 }
@@ -68,6 +70,7 @@ export type PolicyDecision =
       readonly rows: readonly WireRequirement[];
       readonly pending: readonly WireRequirement[];
       readonly eligible: ReadonlyMap<MemberId, readonly MemberId[]>;
+      readonly deniers: ReadonlyMap<MemberId, readonly MemberId[]>;
       readonly singleApproval: boolean;
     };
 
@@ -163,7 +166,7 @@ export function buildWirePolicy(
     const immediate = new Map<MemberId, boolean>();
     function canAnswer(leaf: MemberId) {
       // A potential approver may still step up. Recorded answers require actual current proof.
-      const proof = reservedLeaves.has(leaf) ? call.answerVerified : () => true;
+      const proof = reservedLeaves.has(leaf) || call.denier === leaf ? call.answerVerified : () => true;
       if (!immediate.has(leaf))
         immediate.set(
           leaf,
@@ -203,20 +206,27 @@ export function buildWirePolicy(
       if (!distinctAssignment(choices)) return null;
       if (partial) return true;
       const eligible = new Map<MemberId, MemberId[]>();
+      const deniers = new Map<MemberId, MemberId[]>();
       approvals.forEach(({ memberId }, i) => {
-        if (!answers.has(memberId))
-          eligible.set(
-            memberId,
-            options[i]!.filter((leaf) =>
-              distinctAssignment(choices.map((list, j) => (i === j ? [principal(leaf)] : list))),
-            ),
-          );
+        if (answers.has(memberId)) return;
+        // A denial ends the request without reserving an approval.
+        deniers.set(
+          memberId,
+          options[i]!.filter((leaf) => principal(leaf) !== principal(caller)),
+        );
+        eligible.set(
+          memberId,
+          options[i]!.filter((leaf) =>
+            distinctAssignment(choices.map((list, j) => (i === j ? [principal(leaf)] : list))),
+          ),
+        );
       });
       return {
         verdict: pending.length ? ("pending" as const) : ("run" as const),
         rows,
         pending,
         eligible,
+        deniers,
         selected,
         alternatives,
         singleApproval,

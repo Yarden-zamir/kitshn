@@ -256,6 +256,7 @@ export function prepare(
   p: Proposal,
   session: string,
   now: number,
+  reviewOwner = session,
 ) {
   const snapshot = before.snapshot;
   requireValid(p.revision === snapshot.revision);
@@ -360,7 +361,7 @@ export function prepare(
       ? [{ kind: "verification", methods: [methods.native, methods.browser], maxAgeMs: 0 }]
       : [],
     ...(wire ? { requestedWire: wire } : {}),
-    revision: fingerprint(session, [
+    revision: fingerprint(reviewOwner, [
       snapshot.trust.revision,
       s.auth.trustVersion(),
       labels,

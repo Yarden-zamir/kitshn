@@ -176,8 +176,13 @@ export function index(source: Source, trustVersion: string) {
     const eligible = [...decision.eligible].map(([id, leaves]) => [
       id,
       leaves.map((leaf) => [actor(leaf), reviewMember(graph.members.get(leaf))]),
+      decision.deniers.get(id)?.map((leaf) => [actor(leaf), reviewMember(graph.members.get(leaf))]),
     ]);
-    const involved = new Set([caller, ...[...decision.eligible.values()].flat(), EVERYONE_MEMBER_ID]);
+    const involved = new Set([
+      caller,
+      ...[...decision.eligible.values(), ...decision.deniers.values()].flat(),
+      EVERYONE_MEMBER_ID,
+    ]);
     const wireIds = new Set(paths);
     for (const need of [...spec.requirements, ...(requestedWire ? [requestedWire] : [])])
       for (const grant of effectiveAudience(graph, need, now).grants)
@@ -272,7 +277,11 @@ export function index(source: Source, trustVersion: string) {
       verified: PolicyCall["verified"] = base.verified,
       signedCheck: PolicyCall["signedCheck"] = base.signedCheck,
     ) => policy.evaluate({ ...base, frozen: paths, answers, answerVerified, verified, signedCheck }, now);
-    return { ask, requirements, decision, rows, evaluate, providers, actor, settings };
+    function canDeny(member: MemberId, denier: MemberId, answerVerified: PolicyCall["answerVerified"]) {
+      const result = policy.evaluate({ ...base, frozen: paths, denier, answerVerified }, now);
+      return result.verdict !== "refuse" && result.deniers.get(member)?.includes(denier) === true;
+    }
+    return { ask, requirements, decision, rows, evaluate, canDeny, providers, actor, settings };
   }
   return { actor, origin, plan };
 }
@@ -281,7 +290,8 @@ export function reservations(plan: Plan, review: Review) {
   const answers = new Map<MemberId, MemberId>();
   for (const row of review.rows) {
     const rule = plan.rows.get(row.id);
-    if (rule?.kind === "approval" && row.answer) answers.set(rule.memberId, row.answer.leaf as MemberId);
+    if (rule?.kind === "approval" && row.answer?.action === "approve")
+      answers.set(rule.memberId, row.answer.leaf as MemberId);
   }
   return answers;
 }

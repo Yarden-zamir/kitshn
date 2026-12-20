@@ -189,6 +189,7 @@ describe("one complete path per target", () => {
     const decision = p.evaluate(req, 99);
     if (decision.verdict === "refuse") throw Error(decision.reason);
     expect(decision.eligible.get(M("team"))).toEqual(["bob"]);
+    expect(decision.deniers.get(M("team"))).toEqual(["alice", "bob"]);
     expect(decision.rows).toHaveLength(2);
     expect(decision.singleApproval).toBe(false);
     const answers = new Map([[M("team"), M("alice")]]);
