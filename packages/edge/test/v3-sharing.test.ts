@@ -138,7 +138,8 @@ test("commits an ordinary grant once and recovers a lost reply from private stor
   expect(sharingAdapter(s, hooks, await login("ana")).status(p.requestId)).toEqual({ state: "stale" });
   expect(count()).toBe(1);
   expect(JSON.stringify(stateRows(sql))).not.toContain(p.requestId);
-  expect(api.snapshot().wires).toContainEqual(p.wires[0]);
+  const { requirements: _, ...scope } = p.wires[0]!;
+  expect(api.snapshot().wires).toContainEqual({ ...scope, asks: null, needsPasskey: false });
 });
 test("blocks unauthorized, disabled, tampered, paused and stale edits", async ({
   s,

@@ -916,3 +916,15 @@ scenario(
     expect(await (await jo.post("temporary", status)).json()).toEqual({ state: "committed" });
   },
 );
+
+scenario(
+  "plain shares keep legacy browser operations available without bypassing protected dispatch",
+  async ({ sql, grant, login }) => {
+    const browser = await login("owner", true);
+    await grant([]);
+    expect(sql.exec("SELECT * FROM wire_requirements").toArray()).toEqual([]);
+    expect((await browser.post("/op/room.rename", input)).status).toBe(403);
+    const created = await browser.post("/op/room.create", { name: "Orchard", parentRoomId: "garden" });
+    expect(await created.json()).toMatchObject({ ok: true });
+  },
+);

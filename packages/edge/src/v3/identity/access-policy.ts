@@ -1,9 +1,11 @@
+import type { Api } from "../reconcile/client.ts";
 import type { CfApiClient } from "../reconcile/engine.ts";
 import { FRESH_PASSKEY_MFA, FRESH_PASSKEY_NAME } from "../reconcile/plan.ts";
 import { IdentityUnavailable } from "./session.ts";
 
 type Listings = Pick<CfApiClient, "listAccessApps" | "listAccessPolicies">;
 type App = Awaited<ReturnType<Listings["listAccessApps"]>>[number] & {
+  destinations?: { type: string; uri: string }[];
   type?: string;
   session_duration?: string;
   path_cookie_attribute?: boolean;
@@ -11,7 +13,8 @@ type App = Awaited<ReturnType<Listings["listAccessApps"]>>[number] & {
 };
 type Policy = Awaited<ReturnType<Listings["listAccessPolicies"]>>[number] & {
   decision?: string;
-  mfa_config?: { session_duration?: string; allowed_authenticators?: unknown[] };
+  session_duration?: string;
+  mfa_config?: { mfa_disabled?: boolean; session_duration?: string; allowed_authenticators?: unknown[] };
 };
 
 function bounded(host: string, audience: string, apps: readonly App[], policies: readonly Policy[]) {
@@ -30,6 +33,11 @@ function bounded(host: string, audience: string, apps: readonly App[], policies:
     app.name === "kitshn passkey" &&
     app.type === "self_hosted" &&
     app.domain === path &&
+    (app.self_hosted_domains === undefined ||
+      (Array.isArray(app.self_hosted_domains) && app.self_hosted_domains.every((d) => d === path))) &&
+    (app.destinations === undefined ||
+      (Array.isArray(app.destinations) &&
+        app.destinations.every((d) => d.type === "public" && d.uri === path))) &&
     app.aud === audience &&
     app.session_duration === FRESH_PASSKEY_MFA.session_duration &&
     app.path_cookie_attribute === true &&
@@ -40,11 +48,37 @@ function bounded(host: string, audience: string, apps: readonly App[], policies:
     policy.id.length > 0 &&
     app.policies[0]?.id === policy.id &&
     policy.decision === "allow" &&
+    (policy.session_duration === undefined ||
+      policy.session_duration === FRESH_PASSKEY_MFA.session_duration) &&
+    (policy.mfa_config?.mfa_disabled === undefined || policy.mfa_config.mfa_disabled === false) &&
     policy.mfa_config?.session_duration === FRESH_PASSKEY_MFA.session_duration &&
     Array.isArray(methods) &&
     methods.length > 0 &&
     methods.every((m) => allowed.includes(m))
   );
+}
+
+// Each observation reserves exactly two API reads in the request budget.
+export function policyInventory(api: Api, account: string): Listings {
+  async function list<T extends { id?: string }>(kind: string) {
+    const { result, result_info: info } = await api<{
+      result: T[];
+      result_info?: { page: number; count: number; total_count: number; total_pages?: number };
+    }>("GET", "/accounts/" + account + "/access/" + kind + "?per_page=1000&page=1", undefined, true);
+    if (
+      !info ||
+      info.page !== 1 ||
+      !Array.isArray(result) ||
+      info.count !== result.length ||
+      info.total_count !== result.length ||
+      (info.total_pages !== undefined && info.total_pages > 1) ||
+      result.some((row) => !row.id) ||
+      new Set(result.map((row) => row.id)).size !== result.length
+    )
+      throw new IdentityUnavailable();
+    return result;
+  }
+  return { listAccessApps: () => list<App>("apps"), listAccessPolicies: () => list<Policy>("policies") };
 }
 
 // One instance per installation. A transient API failure has no authority to

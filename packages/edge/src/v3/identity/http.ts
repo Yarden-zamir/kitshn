@@ -275,11 +275,8 @@ export async function identityHttp(
       return client.native ? json({ ...info, handle }) : setCookie(json(info), handle);
     }
     if (path === "logout") {
-      if (client.handle && !s.signedOut(digest(token))) {
-        if (passkey) await s.passkey(token, byHandle(s, client.handle).id);
-        else await s.authenticate(token, client.handle, (old, next) => requests?.rotate?.(old, next));
-      }
-      await s.signOut(token, passkey ? "passkey" : "admin");
+      // Revoking the signed assertion must work even after the handle expired.
+      await s.signOut(token, passkey ? "passkey" : "admin", client.handle);
       changed();
       return client.native || passkey ? json(accepted) : setCookie(json(accepted), "");
     }

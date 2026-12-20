@@ -3532,7 +3532,14 @@ describe("alarm", () => {
         endsAt: null,
         requirements: [],
       } as const;
-      const timed = { ...owner, id: "temporary", targetId: "team", who: "bob", endsAt: now };
+      const timed = {
+        ...owner,
+        id: "temporary",
+        targetId: "team",
+        who: "bob",
+        endsAt: now,
+        requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: 86_400_000 }],
+      } as const;
       const write = (wires: NonNullable<Parameters<typeof changeIdentity>[1]["wires"]>) =>
         changeIdentity(
           storage,
@@ -3582,8 +3589,10 @@ describe("alarm", () => {
       instance.cf.heal();
       await run(now + 240000);
       expect(expiredForReconcile(sql, now)).toEqual([]);
-      expect(identitySnapshot(sql).wires).toContainEqual(owner);
-      expect(sql.exec("SELECT wire_id FROM wire_requirements").toArray()).toEqual([{ wire_id: owner.id }]);
+      expect(identitySnapshot(sql).wires).toContainEqual(
+        expect.objectContaining({ id: owner.id, who: owner.who, asks: null, needsPasskey: false }),
+      );
+      expect(sql.exec("SELECT wire_id FROM wire_requirements").toArray()).toEqual([]);
       expect(pendingCapabilitySync(sql)).toEqual([]);
     });
   });

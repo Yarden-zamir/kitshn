@@ -12,7 +12,7 @@ import {
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
 import { PRIVATE_IDENTITY_TABLES, PROJECTION_DRAIN_KEY, SHARING_SYNC_KEY } from "./identity-migration.ts";
-import { deleteMeta, identityEnabled, policyGraphRows, type StoredPolicyWire } from "./store.ts";
+import { deleteMeta, identityEnabled, putWire, policyGraphRows, type StoredPolicyWire } from "./store.ts";
 
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Provider = Omit<CheckTrust, "revision">;
@@ -86,7 +86,16 @@ export function trustSettings(sql: SqlStorage): TrustSettings & { revision: stri
 export function toPolicyWire(row: StoredPolicyWire): PolicyWire {
   const target =
     row.targetKind === "room" ? roomTarget(row.targetId as RoomId) : cardTarget(row.targetId as CardId);
-  return { ...row, ...target, id: row.id as WireId, who: row.who as MemberId };
+  const base = {
+    ...target,
+    id: row.id as WireId,
+    who: row.who as MemberId,
+    ops: row.ops,
+    endsAt: row.endsAt,
+    level: row.level,
+  };
+  if (row.requirements?.length === 0) return { ...base, asks: null, needsPasskey: false };
+  return { ...row, ...base };
 }
 
 export function identitySnapshot(sql: SqlStorage) {
@@ -139,6 +148,12 @@ export function changeIdentity(
       if (rows.some((row) => row.kind === "approval" && !before.members.some((m) => m.id === row.memberId)))
         throw new Error("Unknown approval Member");
       if (old) sql.exec("DELETE FROM wires WHERE id=?", next.id);
+      // Empty requirements are losslessly representable for every legacy reader.
+      if (!rows.length) {
+        const { requirements: _, ...scope } = next;
+        putWire(sql, { ...scope, asks: null, needsPasskey: false });
+        continue;
+      }
       sql.exec(
         "INSERT INTO wire_requirements VALUES (?,?,?)",
         next.id,

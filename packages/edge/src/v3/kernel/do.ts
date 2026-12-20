@@ -3717,7 +3717,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (!mapRead && request.headers.has("Kitshn-Identity")) ||
       (parentId !== undefined && !automated) ||
       request.headers.has("Kitshn-Login") ||
-      (postOp && hasLoginCookie(request.headers) && !!this.identityBindings()?.runtime);
+      (postOp &&
+        (supportsOperation(opName) || forwarded.value.verifier !== "person") &&
+        hasLoginCookie(request.headers) &&
+        !!this.identityBindings()?.runtime);
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
@@ -4757,7 +4760,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
       syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
-      promptDue === null ? null : Math.max(now + 1000, promptDue),
+      promptDue === null ? null : promptDue <= now ? now + ALARM_RETRY_MS : promptDue,
       sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
       requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
       nextReceiptSweep(sql, now),
@@ -4848,7 +4851,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const retryAt = await this.revokeSessions(expired, now);
     // Even a replacement with the same deadline needs its own revocation.
     // Only timed rows can retire here, so permanent K-105 paths stay intact.
-    if (store.getMeta(sql, "graph_revision") !== revision) return now;
+    if (store.getMeta(sql, "graph_revision") !== revision) return now + ALARM_RETRY_MS;
     this.ctx.storage.transactionSync(() => {
       for (const wire of expired)
         sql.exec("DELETE FROM wires WHERE id=? AND ends_at=? AND ends_at<=?", wire.id, wire.endsAt, now);
@@ -4884,26 +4887,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
             identity.requests?.sweep();
           }
           invalidate(this.ctx, identity, due != null && due <= now);
+          const storage = this.ctx.storage;
+          const resume = "identity:resume-maintenance";
+          const maintenance = await storage.get(resume);
+          if (maintenance) await storage.delete(resume);
           // Spend a separate wake on overflow. Reserve the next wake for reconciliation
           // even if more prompts arrive while the push service is responding.
           if (
+            !maintenance &&
             identity.requests?.deliveries &&
             identity.bindings.runtime?.enabled() &&
             (nextPromptDue(this.ctx.storage.sql) ?? Infinity) <= now
           ) {
-            const storage = this.ctx.storage;
-            const resume = "identity:resume-maintenance";
-            if (await storage.get(resume)) await storage.delete(resume);
-            else {
-              await storage.put(resume, true);
-              await this.scheduleAlarm(now);
-              try {
-                await this.pushRequests(identity);
-              } catch {
-                console.error("v3 identity prompts unavailable");
-              }
-              return;
+            await storage.put(resume, true);
+            await this.scheduleAlarm(now);
+            try {
+              await this.pushRequests(identity);
+            } catch {
+              console.error("v3 identity prompts unavailable");
             }
+            return;
           }
         }
       } catch {

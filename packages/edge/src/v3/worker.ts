@@ -1,4 +1,4 @@
-import { AccessPolicy } from "./identity/access-policy.ts";
+import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
@@ -264,9 +264,13 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const audiences = audTags(this.env.ACCESS_PASSKEY_AUD);
     if (audiences.length !== 1) return null;
     if (!this.observedPasskey) {
-      const config = this.createCloudflare();
-      if (!config) return null;
-      this.observedPasskey = new AccessPolicy(config.client, this.env.KITSHN_HOST, audiences[0]!);
+      if (!this.env.CLOUDFLARE_API_TOKEN || !this.env.CLOUDFLARE_ACCOUNT_ID || !this.createCloudflare())
+        return null;
+      this.observedPasskey = new AccessPolicy(
+        policyInventory(tokenApi(this.env.CLOUDFLARE_API_TOKEN), this.env.CLOUDFLARE_ACCOUNT_ID),
+        this.env.KITSHN_HOST,
+        audiences[0]!,
+      );
     }
     const policy = this.observedPasskey;
     return {

@@ -410,6 +410,7 @@ check_passkey() {
     ($fresh | length) <= 1 and
     all($fresh[];
       (.id | type == "string" and length > 0) and .decision == "allow" and
+      .mfa_config.mfa_disabled != true and (.session_duration == null or .session_duration == $mfa.session_duration) and
       .mfa_config.session_duration == $mfa.session_duration and
       (.mfa_config.allowed_authenticators | type == "array" and length > 0 and
         (. - $mfa.allowed_authenticators | length) == 0)) and

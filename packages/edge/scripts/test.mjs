@@ -9,6 +9,7 @@ const args = process.argv.slice(2);
 const run = (...options) => execFileSync(process.execPath, [bin, "run", ...options], { stdio: "inherit" });
 if (args.length) run(...args);
 else {
-  const shards = 12;
-  for (let i = 1; i <= shards; i++) run(`--shard=${i}/${shards}`, "--maxWorkers=2");
+  run("--project", "node", "--maxWorkers=2");
+  const shards = 8;
+  for (let i = 1; i <= shards; i++) run("--project", "!node", `--shard=${i}/${shards}`, "--maxWorkers=2");
 }

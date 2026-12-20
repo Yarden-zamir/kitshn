@@ -400,3 +400,19 @@ scenario(
     });
   },
 );
+
+scenario(
+  "a revoked browser handle can still sign out its assertion and clear the cookie",
+  async ({ call, sql, policy, proof }) => {
+    const start = await call("capabilities", { version: 1 }, { origin });
+    const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+    sql.exec("UPDATE auth_sessions SET active=0");
+    policy.confirmed = false;
+    expect((await call("/op/passkey/identity/logout", {}, { origin, cookie }, proof)).status).toBe(200);
+    const out = await call("logout", {}, { origin, cookie });
+    expect(out.status).toBe(200);
+    expect(out.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect((await call("capabilities", { version: 1 }, { origin })).status).toBe(403);
+    expect(sql.exec("SELECT digest FROM auth_signouts").toArray()).toHaveLength(2);
+  },
+);

@@ -217,13 +217,22 @@ export class Sessions {
     });
   }
   // Invoke with the authenticated assertion, even when this client never needed a protected session.
-  async signOut(token: string, audience: "admin" | "passkey" = "admin") {
+  async signOut(token: string, audience: "admin" | "passkey" = "admin", handle?: string) {
     const login = await this.verify(token, audience === "passkey");
-    this.sql.exec(
-      "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING",
-      login.digest,
-      login.expires,
-    );
+    this.store.transactionSync(() => {
+      this.sql.exec(
+        "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING",
+        login.digest,
+        login.expires,
+      );
+      if (handle && audience === "admin")
+        this.sql.exec(
+          "UPDATE auth_sessions SET active=0 WHERE handle_hash=? AND active=1 AND member=? AND authority=?",
+          digest(handle),
+          login.member,
+          login.authority,
+        );
+    });
   }
   revokeKey(session: string, id: string) {
     const login = this.live(session);

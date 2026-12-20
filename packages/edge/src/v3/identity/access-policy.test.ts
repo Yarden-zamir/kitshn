@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { AccessPolicy } from "./access-policy.ts";
+import { AccessPolicy, policyInventory } from "./access-policy.ts";
 
 const host = "home.example.com";
 const app = {
@@ -55,6 +55,8 @@ it("coalesces observations, expires evidence and distinguishes outage from confi
   expect(observer.confirmed()).toBe(true);
 });
 it.each([
+  { self_hosted_domains: ["other"] },
+  { destinations: [{ type: "public", uri: "wrong" }] },
   { aud: "wrong" },
   { domain: "other/op/passkey" },
   { session_duration: "24h" },
@@ -69,6 +71,8 @@ it.each([
   expect(observer.confirmed()).toBe(false);
 });
 it.each([
+  { session_duration: "24h" },
+  { mfa_config: { ...policy.mfa_config, mfa_disabled: true } },
   { decision: "bypass" },
   { id: "different" },
   { mfa_config: { session_duration: "10m", allowed_authenticators: ["otp"] } },
@@ -78,4 +82,14 @@ it.each([
   client.listAccessPolicies.mockResolvedValueOnce([{ ...policy, ...change }]);
   await observer.prepare();
   expect(observer.confirmed()).toBe(false);
+});
+
+it("treats missing or incomplete pagination as inconclusive", async () => {
+  for (const info of [undefined, { page: 1, count: 1, total_count: 2 }]) {
+    const inventory = policyInventory(
+      async <T>() => ({ result: [{ ...app, id: "app" }], result_info: info }) as T,
+      "account",
+    );
+    await expect(inventory.listAccessApps()).rejects.toThrow();
+  }
 });
