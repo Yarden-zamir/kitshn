@@ -1,3 +1,4 @@
+import { temporary } from "./temporary.ts";
 import { IDENTITY_PREFIX, PROOF_PREFIX } from "../kernel/router.ts";
 import { ACCESS_JWT_HEADER } from "../plugins/cf-access.ts";
 import { readLimited } from "../shared/read-limited.ts";
@@ -116,6 +117,7 @@ function inbox(runtime: Transport, actor: Session, body: Body) {
     requests: views,
     sessions,
     devices,
+    // Older Desktop readers require this field. Wire details now load on demand through temporary/list.
     temporary: [],
     bound: actor.device,
   });
@@ -305,6 +307,12 @@ export async function identityHttp(
     if (!passkey && path === "refresh") return json({ person: person(s, actor), expiresAt: actor.expires });
     await requests?.prepare?.();
     actor = s.current(actor.id);
+    if (!passkey && path === "temporary") {
+      requireValid(requests);
+      const result = await temporary(s, actor, requests, body);
+      if (body.action === "commit") changed();
+      return json(result);
+    }
     if (!passkey && path.startsWith("sharing/")) {
       requireValid(requests?.sharing);
       const result = await requests.sharing(actor, path, body);

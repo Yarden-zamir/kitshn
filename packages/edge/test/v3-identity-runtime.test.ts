@@ -769,3 +769,150 @@ scenario(
     expect((await probe({ common_name: "machine.access" })).status).toBe(426);
   },
 );
+
+scenario(
+  "temporary access counts only used approvals, reviews one operation and recovers receipts",
+  async ({ admin, login, snapshot, flags }) => {
+    const sam = await login("sam");
+    const browser = await login("owner", true);
+    const temporary = (action: string, body: object = {}) =>
+      browser.post("temporary", { installation: "home", viewer: "owner", action, ...body });
+    const list = async () =>
+      (await temporary("list")).json<{
+        revision: string;
+        grants: { id: string }[];
+        suggestions: { id: string; count: number; expiresAt: number }[];
+      }>();
+    const endsAt = Date.now() + 600000;
+    const source = {
+      ...owner,
+      id: crypto.randomUUID(),
+      who: "sam",
+      targetKind: "card",
+      targetId: "app",
+      endsAt,
+    };
+    const { asks: _, needsPasskey: __, ...scope } = source;
+    const edit = {
+      viewer: "owner",
+      revision: (await snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      wires: [{ ...scope, requirements: [approval] }],
+    };
+    const review = await (await admin.post("sharing/review", edit)).json();
+    expect(await (await admin.post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+    for (const tag of ["disabled", "archived"]) {
+      const run = (parent?: string) => sam.op("card.set_tags", { cardId: "app", tags: [tag] }, parent, tag);
+      const pending = await run();
+      expect(pending.status).toBe(202);
+      const { askId } = await pending.json<{ askId: string }>();
+      expect((await admin.post("respond", { response: await admin.action(askId, "approve") })).status).toBe(
+        200,
+      );
+      expect((await list()).suggestions).toEqual([]);
+      expect((await run(askId)).status).toBe(200);
+    }
+    const { revision, suggestions, grants } = await list();
+    expect(grants).toHaveLength(1);
+    expect(suggestions).toEqual([
+      {
+        id: expect.any(String),
+        label: "sam · card:app · control · card.set_tags",
+        count: 2,
+        expiresAt: endsAt,
+      },
+    ]);
+    const requestId = crypto.randomUUID();
+    const grant = { requestId, id: suggestions[0]!.id, revision, endsAt };
+    expect((await temporary("review", { ...grant, endsAt: endsAt + 1 })).status).toBe(409);
+    expect((await temporary("review", { ...grant, viewer: "sam" })).status).toBe(409);
+    expect((await temporary("review", { ...grant, requestId: source.id })).status).toBe(409);
+    const { binding } = await (await temporary("review", grant)).json<{ binding: string }>();
+    expect(binding).toBeTruthy();
+    expect((await temporary("commit", { ...grant, binding: "wrong" })).status).toBe(409);
+    expect((await temporary("commit", { ...grant, endsAt: endsAt - 1, binding })).status).toBe(409);
+    flags.fail = true;
+    expect((await temporary("commit", { ...grant, binding })).status).toBe(409);
+    flags.fail = false;
+    expect((await list()).grants).toHaveLength(1);
+    expect(await (await temporary("commit", { ...grant, binding })).json()).toEqual({ state: "committed" });
+    expect(await (await temporary("status", { requestId })).json()).toEqual({ state: "committed" });
+    expect(await (await admin.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
+    const after = await list();
+    expect(after.suggestions).toEqual([]);
+    expect(after.grants).toHaveLength(2);
+    expect((await sam.op("card.set_tags", { cardId: "app", tags: [] }, undefined, "blue")).status).toBe(200);
+    expect(
+      (await sam.op("card.set_data", { cardId: "app", name: "New" }, undefined, "different")).status,
+    ).toBe(202);
+    const revoke = {
+      revision: (await list()).revision,
+      id: requestId,
+      requestId: crypto.randomUUID(),
+      endsAt: null,
+    };
+    expect((await temporary("review", { ...revoke, id: owner.id })).status).toBe(409);
+    expect((await temporary("review", { ...revoke, revision })).status).toBe(409);
+    const removal = await (await temporary("review", revoke)).json<{ binding: string }>();
+    expect(removal.binding).toBeTruthy();
+    flags.writes = false;
+    expect((await temporary("commit", { ...revoke, binding: removal.binding })).status).toBe(409);
+    flags.writes = true;
+    expect(await (await temporary("commit", { ...revoke, binding: removal.binding })).json()).toEqual({
+      state: "committed",
+    });
+    expect((await list()).grants.map((w) => w.id)).toEqual([source.id]);
+    expect(
+      (await sam.op("card.set_tags", { cardId: "app", tags: ["archived", "disabled"] }, undefined, "black"))
+        .status,
+    ).toBe(202);
+  },
+);
+
+scenario(
+  "temporary revocation requires the original login and explicit retry after approval",
+  async ({ admin, login, sql, snapshot }) => {
+    putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
+    putWire(sql, { ...owner, id: "share", targetKind: "card", targetId: "app", who: "jo", asks: "owner" });
+    const id = crypto.randomUUID();
+    putWire(sql, {
+      ...owner,
+      id,
+      targetKind: "card",
+      targetId: "app",
+      who: "sam",
+      endsAt: Date.now() + 600000,
+    });
+    const jo = await login("jo");
+    const second = await login("jo");
+    const change = {
+      viewer: "jo",
+      installation: "home",
+      id,
+      revision: (await snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      endsAt: null,
+    };
+    const { binding } = await (
+      await jo.post("temporary", { ...change, action: "review" })
+    ).json<{ binding: string }>();
+    const commit = { ...change, binding, action: "commit" };
+    const status = { viewer: "jo", installation: "home", action: "status", requestId: change.requestId };
+    const pending = await (await jo.post("temporary", commit)).json<{ parent: string }>();
+    expect(pending.parent).toBeTruthy();
+    expect(await (await jo.post("temporary", status)).json()).toMatchObject({
+      state: "pending",
+      ready: false,
+    });
+    expect((await second.post("temporary", commit)).status).toBe(409);
+    const response = await admin.action(pending.parent, "approve");
+    expect((await admin.post("respond", { response })).status).toBe(200);
+    expect(await (await jo.post("temporary", status)).json()).toMatchObject({
+      state: "pending",
+      ready: true,
+    });
+    expect(await (await second.post("temporary", status)).json()).toEqual({ state: "stale" });
+    expect(await (await jo.post("temporary", commit)).json()).toEqual({ state: "committed" });
+    expect(await (await jo.post("temporary", status)).json()).toEqual({ state: "committed" });
+  },
+);

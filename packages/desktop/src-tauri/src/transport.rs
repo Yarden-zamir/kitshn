@@ -186,7 +186,6 @@ pub struct Inbox {
     pub requests: Vec<Request>,
     pub sessions: Vec<Grant>,
     pub devices: Vec<Grant>,
-    pub temporary: Vec<Grant>,
     pub bound: Option<String>,
 }
 #[derive(Serialize)]
@@ -238,9 +237,6 @@ impl Login {
                     .iter()
                     .any(|row| !row.answered && !row.actions.is_empty())
         });
-        inbox
-            .temporary
-            .retain(|g| g.expires_at.is_some_and(|t| t > now()));
         Ok(inbox)
     }
 }
