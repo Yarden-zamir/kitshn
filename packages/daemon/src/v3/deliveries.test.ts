@@ -286,4 +286,24 @@ describe("delivery worker", () => {
     await worker.idle();
     expect(callsOf("deliveries.complete")[0]!.input).toMatchObject({ deliveryId: "d1" });
   });
+
+  it("claims with pinnedRecipes matching whether this machine has a recipe runtime", async () => {
+    let available = false;
+    const { ops, callsOf } = fakeOps([]);
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: { command: async () => ({ _tag: "ack" }), recipe: noRecipe },
+      canRunRecipes: () => available,
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    available = true;
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.claim").map((call) => call.input)).toEqual([
+      { pinnedRecipes: false },
+      { pinnedRecipes: true },
+    ]);
+  });
 });

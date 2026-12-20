@@ -62,7 +62,8 @@ import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
-import { commandHandler } from "./event-command.ts";
+import { commandHandler, daemonEnv } from "./event-command.ts";
+import { recipeRuntime } from "kitshn/recipe-callback";
 import { LocalEvents } from "./events.ts";
 import { AppEvents } from "./app-events.ts";
 import { FACTS_INTERVAL_MS, type Facts, probeFacts } from "./facts.ts";
@@ -974,6 +975,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       command: commandHandler(log),
       recipe: recipeHandler({ data, runner, zone: () => machine.get().zone, log }),
     },
+    canRunRecipes: () => recipeRuntime(daemonEnv()) !== null,
     log,
   });
 
