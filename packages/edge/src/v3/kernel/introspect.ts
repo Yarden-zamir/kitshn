@@ -568,20 +568,16 @@ function readAccess(
   const card = "cardId" in input ? visible.cards.find((c) => c.id === input.cardId) : undefined;
   if (!room && !card) return unavailable;
   const target = room ? roomTarget(room.id) : cardTarget(card!.id);
-  // These flags let a whole-map reader request a review. The sharing
-  // kernel checks the actual operation and every condition before committing.
   const allowed = (op: string, on: Target) =>
-    map && (!map.admin || context.pauseMode !== "off")
-      ? "refuse"
-      : evaluateRule(
-          map?.display ?? graph,
-          {
-            caller: memberId,
-            passkey: passkey || canUsePasskey(viewer.verifier),
-            requirements: [{ ...on, level: "control", op }],
-          },
-          now,
-        ).verdict;
+    evaluateRule(
+      graph,
+      {
+        caller: memberId,
+        passkey: passkey || canUsePasskey(viewer.verifier),
+        requirements: [{ ...on, level: "control", op }],
+      },
+      now,
+    ).verdict;
   const ids = new Set(visible.wires.map((wire) => wire.id));
   const audience = (on: Target) =>
     accessAudience(map?.display ?? graph, on, context, scope.admin, ids, undefined, map);
@@ -590,16 +586,20 @@ function readAccess(
   const inheritedWires = inheritanceChain(graph, target)
     .slice(1)
     .flatMap((link) => scope.wires.get(targetKey(link)) ?? []);
-  const removal = allowed("wire.delete", target);
+  const removal = map ? null : allowed("wire.delete", target);
   const common = {
     ...identity,
     canInvite:
-      context.pauseMode === "off" && room?.id !== PRIVATE_ROOM_ID && allowed("wire.set", target) !== "refuse",
+      context.pauseMode === "off" &&
+      room?.id !== PRIVATE_ROOM_ID &&
+      (map ? map.canReview(target, "wire.set") : allowed("wire.set", target) !== "refuse"),
     canRemove:
       room?.id !== PRIVATE_ROOM_ID &&
-      (removal === "run" || (context.pauseMode === "off" && removal === "ask")),
+      (removal === "run" ||
+        (context.pauseMode === "off" && (map ? map.canReview(target, "wire.delete") : removal === "ask"))),
     canEnroll:
-      !map && context.pauseMode === "off" && allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run",
+      context.pauseMode === "off" &&
+      (map ? map.canEnroll : allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run"),
     directWiresComplete: controls(scope, target),
     wires: wires.map(listed),
     inheritedWires: inheritedWires.map(listed),

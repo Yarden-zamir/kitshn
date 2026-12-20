@@ -318,7 +318,10 @@ export interface WireEditorProps {
 
 export function WireEditor(props: WireEditorProps) {
   const { graph, target, wire, now } = props;
-  const [who, setWho] = useState<MemberId | null>(wire?.who ?? null);
+  const [selected, setWho] = useState<MemberId | null>(wire?.who ?? null);
+  const [personId, setPersonId] = useState("");
+  const byId = props.invite && props.identity?.manageTrust && props.identity.partial;
+  const who = byId && personId.trim() ? (personId.trim() as MemberId) : selected;
   const [level, setLevel] = useState<Level>(wire?.level ?? props.level);
   const [expiry, setExpiry] = useState<Expiry>(
     wire
@@ -441,11 +444,15 @@ export function WireEditor(props: WireEditorProps) {
         {dismiss}
       </div>
     );
-  if (wire && (props.canEdit === false || isConnectedApp(graph.members.get(wire.who)))) {
+  const holder = wire ? graph.members.get(wire.who) : undefined;
+  if (wire && (props.canEdit === false || !holder || !canAssignMember(holder))) {
     return (
       <div className="wire-editor" role="group" aria-label={`Wire of ${memberName(wire.who)}`}>
         {!props.review && <strong>{memberName(wire.who)}</strong>}
-        {isConnectedApp(graph.members.get(wire.who)) && (
+        {holder?.kind === "leaf" && holder.verifier === "proxy_token" && (
+          <p className="matrix-note">Remove this Wire to revoke the proxy token.</p>
+        )}
+        {isConnectedApp(holder) && (
           <p className="matrix-note">
             This app’s access comes from its connection. Removing this Wire leaves its other Cards connected.
           </p>
@@ -475,10 +482,23 @@ export function WireEditor(props: WireEditorProps) {
               graph={graph}
               members={members}
               selected={who}
-              choose={setWho}
+              choose={(id) => {
+                setPersonId("");
+                setWho(id);
+              }}
               label={props.invite ? "Find a person" : "Find a Member"}
               icon={props.memberIcon}
             />
+            {byId && (
+              <Field
+                label="Invite by exact person ID"
+                value={personId}
+                onChange={(event) => {
+                  setWho(null);
+                  setPersonId(event.target.value);
+                }}
+              />
+            )}
             {props.onNewMember && (
               <Button size="sm" onClick={() => props.onNewMember?.(target, level)}>
                 + New Member…
@@ -599,7 +619,7 @@ export function WireEditor(props: WireEditorProps) {
             invalidEnd ||
             !!error ||
             props.canEdit === false ||
-            !members.some((m) => m.id === who)
+            (!members.some((m) => m.id === who) && !(byId && !graph.members.has(who)))
           }
           onClick={save}
         >

@@ -218,19 +218,19 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     return login.sessionRef;
   }
   function snapshot() {
-    const session = authenticate(),
-      now = s.now();
+    authenticate();
+    const now = s.now();
     const state = current(s, h, identitySnapshot(s.sql));
     const map = policyMap(state.snapshot, member, now);
-    const manageTrust = map.admin && viewer(state, h, member, session, now);
+    const manageTrust = viewer(state, member, now);
     const { revision: _, ...trust } = state.snapshot.trust;
     return {
       viewer: member,
       revision: state.snapshot.revision,
-      trust: map.admin ? trust : { ...trust, providers: [] },
+      trust: map.admin && manageTrust ? trust : { ...trust, providers: [] },
       wires: map.sources,
       methods: state.source.settings.methods(member),
-      extendedWrites: map.admin && writable(s, h, now),
+      extendedWrites: (manageTrust || map.canEdit) && writable(s, h, now),
       manageTrust,
     };
   }

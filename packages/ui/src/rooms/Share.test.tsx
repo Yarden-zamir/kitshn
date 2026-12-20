@@ -549,6 +549,7 @@ function identityFixture() {
     revision: "r1",
     extendedWrites: true,
     manageTrust: true,
+    partial: false,
     wires: graph.wires,
     methods: [
       { id: "access-passkey", assurance: "access-session", boundsConfirmed: true },
@@ -836,4 +837,53 @@ it("offers the system share sheet only after confirming access and retains a cop
   } finally {
     Reflect.deleteProperty(navigator, "share");
   }
+});
+
+it("lets a gated owner review a default without editing hidden providers", async () => {
+  const identity = identityFixture();
+  const { click } = fixture();
+  render(
+    <IdentitySettings
+      identity={{ ...identity, partial: true, trust: { defaultAgeMs: 600000, providers: [] } }}
+    />,
+  );
+  expect(screen.queryByText("+ Add trusted provider")).toBeNull();
+  await click("1 hour");
+  await click("Review settings");
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({ trust: { defaultAgeMs: 3600000, providers: [] } }),
+  );
+});
+it("offers only removal for an existing proxy token grant", async () => {
+  const restricted = buildGraph({
+    ...input,
+    members: input.members.map((m) =>
+      m.kind === "set"
+        ? { ...m, memberIds: [M("alice")] }
+        : m.id === M("bob") && m.kind === "leaf"
+          ? { ...m, verifier: "proxy_token" as const }
+          : m,
+    ),
+  });
+  const { open, click } = fixture();
+  const identity = identityFixture();
+  open(restricted, identity);
+  await click(/^bob ends/);
+  expect(screen.queryByText("Review access")).toBeNull();
+  await click("Review removal");
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({ wires: [{ id: "direct", delete: true }] }),
+  );
+});
+
+it("lets a gated owner address a known person without a directory", async () => {
+  const { open, click } = fixture();
+  const identity = identityFixture();
+  open(graph, { ...identity, partial: true });
+  await click("Invite someone");
+  fireEvent.change(screen.getByLabelText("Invite by exact person ID"), { target: { value: "known-person" } });
+  await click("Review access");
+  expect(identity.review).toHaveBeenCalledWith(
+    expect.objectContaining({ wires: [expect.objectContaining({ who: "known-person" })] }),
+  );
 });
