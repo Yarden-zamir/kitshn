@@ -9,8 +9,11 @@ import { accessToken, stubAccessCerts } from "./access.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import {
   addMemberEdge,
+  deleteWire,
   removeMemberEdge,
   getRoom,
+  getJob,
+  putJob,
   putCard,
   putMember,
   putMeta,
@@ -641,17 +644,7 @@ scenario(
   async ({ sql, pushes, grant, login, admin }) => {
     const sam = await login("sam");
     await grant([approval, verification]);
-    putMeta(sql, VAPID_META_KEY, await generateVapidJwk());
-    for (const id of ["sam", "owner", "jo"])
-      writeDevices(sql, id, [
-        {
-          id,
-          label: null,
-          endpoint: "https://push.example.com/" + id,
-          keys: { p256dh: "p", auth: "a" },
-          createdAt: 1,
-        },
-      ]);
+    await registerDevices(sql);
     const run = () => sam.op("room.rename", input);
     const { askId } = await (await run()).json<{ askId: string }>();
     await run();
@@ -914,6 +907,169 @@ scenario(
     expect(await (await second.post("temporary", status)).json()).toEqual({ state: "stale" });
     expect(await (await jo.post("temporary", commit)).json()).toEqual({ state: "committed" });
     expect(await (await jo.post("temporary", status)).json()).toEqual({ state: "committed" });
+  },
+);
+
+scenario(
+  "machine deliveries recheck unconditional authority on an extended graph",
+  async ({ sql, map, grant, login, admin, flags }) => {
+    putCard(
+      sql,
+      card("machine", {
+        roomId: "garden",
+        capabilities: {
+          place: {
+            kind: "machine",
+            ingress: "tunnel",
+            machine: {
+              clientId: "machine.access",
+              key: { kind: "public", publicKey: "test", fingerprint: "test" },
+            },
+          },
+        },
+      }),
+    );
+    putMember(sql, { id: "daemon", kind: "leaf", verifier: "place", externalId: "machine", body: {} });
+    putWire(sql, { ...owner, id: "run", who: "sam", targetId: "garden" });
+    const sam = await login("sam");
+    const spec = {
+      on: "site.submitted",
+      where: { subject: "machine" },
+      runOn: "machine",
+      handler: { kind: "command", run: "process" },
+      catchUp: true,
+    };
+    expect(await (await sam.legacy("/op/subscriptions.create", spec)).json()).toMatchObject({ ok: true });
+    await grant([approval], "jo");
+    const token = await accessToken("admin", { common_name: "machine.access" });
+    const call = (name: string, body = {}, assertion = token) =>
+      admin.post("/op/" + name, body, { "cf-access-jwt-assertion": assertion }, false);
+    expect((await call("subscriptions.create", spec)).status).toBe(403);
+    flags.enabled = false;
+    expect((await call("deliveries.claim")).status).toBe(403);
+    flags.enabled = true;
+    expect(
+      (await call("deliveries.claim", {}, await accessToken("admin", { common_name: "other.access" })))
+        .status,
+    ).toBe(403);
+    expect((await admin.legacy("/op/deliveries.claim", {})).status).toBe(403);
+    expect((await call("deliveries.list")).status).toBe(403);
+    expect((await call("deliveries.replay", { deliveryId: "old" })).status).toBe(403);
+    expect(
+      await (
+        await call("events.publish", {
+          type: "place.wake",
+          subject: "machine",
+          id: "w1",
+          data: { placeId: "machine", sleptMs: 10 },
+        })
+      ).json(),
+    ).toMatchObject({ ok: true });
+    const event = {
+      siteId: "machine",
+      id: crypto.randomUUID(),
+      time: Date.now(),
+      collection: "orders",
+      rowId: "one",
+      cause: null,
+    };
+    expect(map.publishSiteSubmission(event)).toBe("ack");
+    expect(map.publishSiteSubmission(event)).toBe("ack");
+    const claimed = await (
+      await call("deliveries.claim")
+    ).json<{ data: { delivery: { deliveryId: string; attempt: number } } }>();
+    expect(claimed).toMatchObject({ data: { delivery: { attempt: 1, event: { id: event.id } } } });
+    const { deliveryId, attempt } = claimed.data.delivery;
+    const lease = { deliveryId, attempt };
+    expect(await (await call("deliveries.heartbeat", lease)).json()).toMatchObject({
+      data: { status: "ok" },
+    });
+    expect(await (await call("deliveries.credentials", lease)).json()).toMatchObject({
+      data: { secrets: {}, repo: null },
+    });
+    deleteWire(sql, "run");
+    await grant([approval, verification]);
+    expect((await call("deliveries.credentials", lease)).status).toBe(403);
+    expect(await (await call("deliveries.heartbeat", lease)).json()).toMatchObject({
+      data: { status: "canceled" },
+    });
+    expect(
+      await (await call("deliveries.complete", { ...lease, outcome: { _tag: "ack" } })).json(),
+    ).toMatchObject({ data: { status: "fenced" } });
+    expect(map.publishSiteSubmission({ ...event, id: crypto.randomUUID() })).toBe("ack");
+    expect(await (await call("deliveries.claim")).json()).toMatchObject({ data: { delivery: null } });
+  },
+);
+
+async function registerDevices(sql: SqlStorage) {
+  putMeta(sql, VAPID_META_KEY, await generateVapidJwk());
+  for (const id of ["sam", "owner", "jo"])
+    writeDevices(sql, id, [
+      {
+        id,
+        label: null,
+        endpoint: "https://push.example.com/" + id,
+        keys: { p256dh: "p", auth: "a" },
+        createdAt: 1,
+      },
+    ]);
+}
+
+scenario(
+  "scheduled job health and pushes use only unconditional access",
+  async ({ map, sql, grant, pushes }) => {
+    await registerDevices(sql);
+    putCard(
+      sql,
+      card("runner", {
+        roomId: "garden",
+        capabilities: {
+          place: { kind: "machine", ingress: "tunnel" },
+          actions: {
+            backup: {
+              title: "Back up",
+              level: "control",
+              run: ["backup.sh"],
+              schedule: "* * * * *",
+              grantedBy: "owner",
+            },
+          },
+        },
+      }),
+    );
+    await grant([approval, verification]);
+    map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    for (const state of ["failed", "succeeded"] as const) {
+      const id = crypto.randomUUID();
+      putJob(sql, {
+        id,
+        placeId: "runner",
+        cardId: "runner",
+        kind: "action",
+        caller: "owner",
+        state,
+        progress: { action: "backup" },
+        summary: "Back up",
+        createdAt: Date.now(),
+        notify: true,
+      });
+      map.publish([
+        {
+          event: { type: "job.updated", jobId: id, state, cardId: "runner", kind: "action", progress: null },
+          to: "all",
+        },
+      ]);
+      expect(getJob(sql, id)?.progress).toMatchObject({ health: true });
+    }
+    await expect
+      .poll(() => pushes.map((p) => p.endpoint))
+      .toEqual(["https://push.example.com/owner", "https://push.example.com/owner"]);
+    expect(pushes.map((p) => p.message)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: "action of runner failed" }),
+        expect.objectContaining({ title: "Back up on runner ended" }),
+      ]),
+    );
   },
 );
 
