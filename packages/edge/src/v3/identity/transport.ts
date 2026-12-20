@@ -1,7 +1,7 @@
 import { RequestResponse, RequestView } from "../../../../core/src/request-contract.ts";
 import { Schema } from "effect";
 import { leafIdOf } from "../db/store.ts";
-import { trustSettings } from "../db/identity-store.ts";
+import { memberGeneration, trustSettings } from "../db/identity-store.ts";
 import { signedOutAt } from "../kernel/content.ts";
 import type { Caller, OpOutcome } from "../kernel/op.ts";
 import type { Evidence } from "./proof.ts";
@@ -38,6 +38,7 @@ export interface RequestActions {
 }
 export interface RequestTransport {
   prepare?(): Promise<void>;
+  deliveries?(budget: number): ReturnType<typeof import("../requests/notifications.ts").claimPrompts>;
   sharing?(actor: Session, path: string, body: unknown): Promise<unknown>;
   list(actor: Session, opened?: string): readonly RequestView[];
   actions(actor: Session): RequestActions;
@@ -49,7 +50,7 @@ export interface RequestTransport {
 export interface IdentityBindings extends Omit<Authority, "person" | "trustVersion"> {
   runtime?: import("./runtime.ts").RuntimePolicy;
   // Persistent incarnation, replaced even when the very same member ID and email return.
-  generation(member: string): string | null;
+  generation?(member: string): string | null;
   requests?(sessions: Sessions): RequestTransport;
   authorizeKey?(actor: Session, action: "register" | "revoke", keyId: string): boolean;
   dispatch?(
@@ -72,7 +73,8 @@ export function transport(storage: DurableObjectStorage, bindings: IdentityBindi
     person(email, issued) {
       if (issued < signedOutAt(sql)) return null;
       const member = leafIdOf(sql, "person", email);
-      const generation = member && bindings.generation(member);
+      const generation =
+        member && (bindings.generation ? bindings.generation(member) : memberGeneration(sql, member));
       return member && generation ? { member, generation } : null;
     },
     trustVersion() {

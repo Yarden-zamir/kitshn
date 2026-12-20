@@ -1,9 +1,4 @@
-import {
-  operationRequest,
-  pendingReply,
-  requiresPolicyReader,
-  runtimeRequests,
-} from "../identity/runtime.ts";
+import { operationRequest, requiresPolicyReader, runtimeRequests } from "../identity/runtime.ts";
 import { uuid } from "../sharing/proposal.ts";
 import { supportsOperation } from "./operation-references.ts";
 import type { OperationRequest } from "./operation-requests.ts";
@@ -592,11 +587,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }
         if (name !== "command.status" && !supportsOperation(name))
           throw new Error("Unsupported identity operation");
-        return pendingReply(
-          s,
-          actor,
-          await this.runOperation(caller, name, input, body, requestId, identity),
-        );
+        return this.runOperation(caller, name, input, body, requestId, identity);
       },
     });
   }

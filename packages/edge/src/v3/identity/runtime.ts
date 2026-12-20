@@ -1,8 +1,7 @@
 import { INITIAL_VERIFICATION_AGE_MS, type MemberId } from "@kitshn/core";
+import { stagePrompts, claimPrompts } from "../requests/notifications.ts";
 import { identityEnabled } from "../db/store.ts";
 import { trustSettings } from "../db/identity-store.ts";
-import { fingerprint } from "../kernel/asks.ts";
-import type { OpOutcome } from "../kernel/op.ts";
 import { supportsOperation } from "../kernel/operation-references.ts";
 import {
   operationKernel,
@@ -20,7 +19,7 @@ import { browserVerifier } from "./webauthn.ts";
 
 export type StageRequests = Kernel["stage"];
 export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" | "floors" | "providerLeaf"> {
-  keyAuthority(sessions: Sessions, member: MemberId): string | null;
+  keyAuthority?(sessions: Sessions, member: MemberId): string | null;
   allowed?: SharingHooks["allowed"];
   // Extended writes require a transactional audit and external reconciliation handoff.
   sharing?: Pick<SharingHooks, "extendedWrites" | "changed">;
@@ -47,9 +46,12 @@ function operations(s: Sessions, policy: RuntimePolicy): OperationHooks {
   return {
     sessions: s,
     enabled: () => identityEnabled(s.sql) && policy.enabled() === true,
-    stage: (change) => policy.stage(change),
+    stage: (change) => {
+      stagePrompts(s.sql, change, s.now());
+      return policy.stage(change);
+    },
     browser: browserVerifier,
-    keyAuthority: (id) => policy.keyAuthority(s, id),
+    keyAuthority: (id) => (policy.keyAuthority ? policy.keyAuthority(s, id) : s.keyAuthority(id)),
     floors: (op) => policy.floors?.(op) ?? [],
     providerLeaf: (id, row, locator) => {
       const pin = trustSettings(s.sql).providers.find((p) => p.id === id);
@@ -72,28 +74,6 @@ export function operationRequest(
     enabled: () => hooks.enabled() && s.current(actor.id).member === actor.member,
     ...(parentId === undefined ? {} : { parentId }),
   };
-}
-
-// A combined request may still be waiting for approvals. A CLI waits for ready
-// after its first 202, so deliver its private matching code before the verify
-// action becomes eligible. Only the originating, live attempt may receive it.
-export function pendingReply(s: Sessions, actor: Session, outcome: OpOutcome): OpOutcome {
-  const { result } = outcome;
-  if (!("identityRequest" in result) || result.code) return outcome;
-  const attempt = s.sql
-    .exec<{ attempt: string; scope: string }>(
-      `SELECT json_extract(attempt,'$.attemptId') AS attempt, json_extract(frozen,'$.scopeDigest') AS scope
-       FROM request_parents WHERE id=? AND caller=? AND json_extract(attempt,'$.sessionRef')=?
-       AND closed IS NULL AND expires_at>?`,
-      result.askId,
-      s.current(actor.id).member,
-      actor.id,
-      s.now(),
-    )
-    .toArray()[0];
-  if (!attempt) return outcome;
-  const code = fingerprint(attempt.attempt, [result.askId, attempt.scope]).slice(0, 8);
-  return { ...outcome, result: { ...result, code } };
 }
 
 export function runtimeRequests(
@@ -153,6 +133,20 @@ export function runtimeRequests(
       askKey = await key();
     },
     actions,
+    deliveries(budget) {
+      if (!kernel.enabled()) return [];
+      return claimPrompts(s.store, s.now(), budget, ({ parent, member, row_id, nonce }) => {
+        const api = requestAdapter(s, kernel, {
+          identity: { memberId: member, plugin: null, preview: false },
+          login: null,
+        });
+        const view = api.read(parent);
+        return (
+          view?.state === "pending" &&
+          view.rows.some((r) => r.id === row_id && r.nonce === nonce && r.actions.length > 0)
+        );
+      });
+    },
     list(actor, opened) {
       const api = actions(actor);
       // The lifecycle caps open parents at 256. Include a specifically opened terminal

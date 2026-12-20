@@ -271,9 +271,27 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       visit(review, row, authority.plan(review), actor),
     );
   }
+  // A caller waiting for approvals needs its matching code before verification becomes actionable.
+  function pendingCode(id: string) {
+    if (!login) return;
+    const row = s.sql
+      .exec<{ attempt: string; scope: string }>(
+        `SELECT json_extract(attempt,'$.attemptId') AS attempt,json_extract(frozen,'$.scopeDigest') AS scope
+    FROM request_parents WHERE id=? AND caller=? AND json_extract(attempt,'$.sessionRef')=? AND closed IS NULL AND expires_at>?`,
+        id,
+        identity.memberId,
+        login.sessionRef,
+        s.now(),
+      )
+      .toArray()[0];
+    if (row) return codeFor(row.attempt, id, row.scope);
+  }
+  function codeFor(attempt: string, id: string, scope: string) {
+    return fingerprint(attempt, [id, scope]).slice(0, 8);
+  }
   function matchingCode(review: Review) {
     requireValid(review.attempt);
-    return fingerprint(review.attempt.attemptId, [review.id, review.scopeDigest]).slice(0, 8);
+    return codeFor(review.attempt.attemptId, review.id, review.scopeDigest);
   }
   function bound(call: Call, continuation?: string) {
     if (identity.memberId !== EVERYONE_MEMBER_ID) {
@@ -355,6 +373,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         if (!code && view?.rows.some((r) => r.actions.includes("verify")))
           result = requests.retry(id, origin, login, now);
       }
+      if (result.state === "pending" && login && !code) code = pendingCode(id);
       return {
         id,
         ...result,

@@ -49,21 +49,11 @@ async function fixture(state: DurableObjectState) {
     enabled: true,
     fail: false,
     writes: true,
-    generation: "one",
     confirmed: true,
   };
   const runtime: RuntimePolicy = {
     enabled: () => flags.enabled,
     floors: (op) => (flags.floor && op === "room.rename" ? [verification] : []),
-    keyAuthority(s, id) {
-      const login = s.sql
-        .exec<{ id: string }>(
-          "SELECT id FROM auth_sessions WHERE member=? AND active=1 ORDER BY rowid DESC LIMIT 1",
-          id,
-        )
-        .toArray()[0];
-      return login ? s.live(login.id).authority : null;
-    },
     stage(change) {
       sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify(change));
       if (flags.fail) throw Error("outbox unavailable");
@@ -82,7 +72,6 @@ async function fixture(state: DurableObjectState) {
     protected override identityActivation() {
       return {
         installation: "home",
-        generation: () => flags.generation,
         passkeyPolicyConfirmed: () => flags.confirmed,
         runtime,
       };
@@ -303,7 +292,7 @@ scenario(
     expect((await admin.post("sharing/review", proposal)).status).toBe(409);
     putWire(sql, { ...owner, id: "second", who: "jo" });
     expect((await admin.post("sharing/review", proposal)).status).toBe(409);
-    flags.generation = "two";
+    sql.exec("UPDATE member_generations SET generation=hex(randomblob(16))");
     expect((await sam.post("inbox")).status).toBe(403);
     expect((await admin.op("room.rename", input)).status).toBe(403);
   },
