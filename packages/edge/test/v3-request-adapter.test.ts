@@ -62,13 +62,13 @@ async function fixture(storage: DurableObjectStorage) {
     },
     () => state.now,
   );
-  const token = (person: string, aud = "admin") =>
+  const token = (person: string, aud = "admin", lifetime = 600) =>
     new SignJWT({ email: person + "@example.com" })
       .setProtectedHeader({ alg: "RS256" })
       .setAudience(aud)
       .setIssuer(s.auth.issuer)
       .setIssuedAt(state.now / 1000)
-      .setExpirationTime(state.now / 1000 + (aud === "admin" ? 3600 : 600))
+      .setExpirationTime(state.now / 1000 + (aud === "admin" ? 3600 : lifetime))
       .setJti(crypto.randomUUID())
       .sign(keys.privateKey);
   const publicKey = await exportJWK(keys.publicKey);
@@ -218,14 +218,14 @@ test("overlapping sets reserve distinct principals and a failed automatic dispat
   const { id } = start();
   const bob = await login("bob"),
     carol = await login("carol");
-  expect(bob.read(id)!.rows.find((r) => r.label === "both")!.actions).toEqual([]);
+  expect(bob.read(id)!.rows.find((r) => r.label === "both")!.actions).toEqual(["deny"]);
   const first = response(bob, id, "approve", "pair");
   expect(bob.answer(first)).toBe(true);
   expect(bob.answer(first)).toBe(false);
   expect(
     api("alias")
       .read(id)
-      ?.rows.some((r) => r.nonce) ?? false,
+      ?.rows.some((r) => r.actions.includes("approve")) ?? false,
   ).toBe(false);
   const last = response(carol, id, "approve");
   state.fail = true;
@@ -462,7 +462,7 @@ test("the inbox and notification outbox follow the remaining eligible assignment
   expect(JSON.parse(outbox()).prompts).toEqual(
     expect.arrayContaining([
       { rowId: first.rowId, nonce: first.nonce, leaves: ["bob"] },
-      { rowId: other.rowId, nonce: other.nonce, leaves: ["carol"] },
+      { rowId: other.rowId, nonce: other.nonce, leaves: ["alias", "bob", "carol"] },
     ]),
   );
   expect(outbox()).not.toContain(bob.session.id);
@@ -493,4 +493,70 @@ test("a separate operation floor protects even a direct grant and never accepts 
   expect(start().id).toBe(id);
   expect(count("request_answers")).toBe(0);
   expect(count("dispatch")).toBe(0);
+});
+
+test("an independent sibling denial requires its own proof and cannot reserve a second approval", async ({
+  state,
+  start,
+  login,
+  response,
+  token,
+  count,
+  alice,
+}) => {
+  state.wires = [
+    grant("caller", "alice", approval("both"), approval("pair")),
+    grant("direct", "both", verify),
+  ];
+  const { id } = start();
+  const bob = await login("bob");
+  const approve = response(bob, id, "approve", "pair");
+  async function prove(action: typeof approve) {
+    const requirement = bob.answerRequirements(action)![0]!.id;
+    const { nonce } = bob.issueProof(action, "access", requirement);
+    await bob.submitProof(
+      action,
+      nonce,
+      { method: "access", token: await token("bob", "step") },
+      requirement,
+    );
+  }
+  await prove(approve);
+  expect(bob.answer(approve)).toBe(true);
+  const deny = response(bob, id, "deny", "both");
+  expect(bob.answer({ ...deny, action: "approve" })).toBe(false);
+  expect(alice.answer(deny)).toBe(false);
+  expect(bob.answer(deny)).toBe(false);
+  await prove(deny);
+  expect(bob.answer(deny)).toBe(true);
+  expect(bob.answer(deny)).toBe(false);
+  expect(alice.read(id)?.state).toBe("denied");
+  expect(count("dispatch")).toBe(0);
+});
+
+test("a revoked longer answer proof cannot shadow a valid shorter replacement", async ({
+  s,
+  state,
+  start,
+  login,
+  response,
+  token,
+  count,
+}) => {
+  state.wires = [grant("caller", "alice", approval("bob")), grant("direct", "bob", verify)];
+  const { id } = start();
+  const bob = await login("bob");
+  const action = response(bob, id, "approve");
+  async function prove(jwt: string) {
+    const requirement = bob.answerRequirements(action)![0]!.id;
+    const { nonce } = bob.issueProof(action, "access", requirement);
+    await bob.submitProof(action, nonce, { method: "access", token: jwt }, requirement);
+  }
+  const first = await token("bob", "step");
+  await prove(first);
+  await s.signOut(first, "passkey");
+  expect(bob.answer(action)).toBe(false);
+  await prove(await token("bob", "step", 120));
+  expect(bob.answer(action)).toBe(true);
+  expect(count("dispatch")).toBe(1);
 });

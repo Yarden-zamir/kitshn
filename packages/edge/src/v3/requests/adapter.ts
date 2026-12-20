@@ -2,6 +2,7 @@ import {
   EVERYONE_MEMBER_ID,
   canonicalJson,
   type MemberId,
+  type RequestAction,
   type RequestReceipt,
   type RequestResponse,
 } from "@kitshn/core";
@@ -54,13 +55,17 @@ export interface Kernel {
   ): undefined;
 }
 
-function recipients(plan: Plan, review: Review, row: Row) {
+function recipients(plan: Plan, review: Review, row: Row, action?: RequestAction) {
   const rule = plan.rows.get(row.id);
   if (rule?.kind === "verification") return [review.origin.caller];
   if (rule?.kind === "signed-check") return plan.providers(rule).map((p) => p.leaf);
   if (!rule) return [];
+  const deniers = plan.decision.deniers.get(rule.memberId) ?? [];
+  if (action === "deny") return deniers;
   const decision = plan.evaluate(reservations(plan, review), answerProofsForEligibility);
-  return decision.verdict === "refuse" ? [] : (decision.eligible.get(rule.memberId) ?? []);
+  if (decision.verdict === "refuse") return [];
+  const approvers = decision.eligible.get(rule.memberId) ?? [];
+  return action === "approve" ? approvers : [...new Set([...approvers, ...deniers])].sort();
 }
 // Only for potential candidates. Validate all real reservations with answerProofs before accepting.
 const answerProofsForEligibility = () => true;
@@ -182,6 +187,11 @@ class Authority implements RequestAuthority {
           )
       );
     if (!rule || (answer.action !== "approve" && answer.action !== "deny")) return false;
+    if (answer.action === "deny") {
+      // Refresh has checked every reservation. Check the denial with only this row's proof.
+      const proofs = answerProofs(this.s, plan, { ...review, rows: [{ ...row, answer }] });
+      return plan.canDeny(rule.memberId, answer.leaf as MemberId, proofs.verified);
+    }
     const proposed = { ...review, rows: review.rows.map((r) => (r.id === row.id ? { ...r, answer } : r)) };
     return (
       plan.evaluate(reservations(plan, proposed), answerProofs(this.s, plan, proposed).verified).verdict !==
@@ -199,8 +209,8 @@ class Authority implements RequestAuthority {
         row.answer?.leaf === actor.leaf || recipients(plan, review, row).some((leaf) => leaf === actor.leaf),
     );
   }
-  eligible(review: Review, row: Row, actor: Actor) {
-    return recipients(this.plan(review), review, row).some((leaf) => leaf === actor.leaf);
+  eligible(review: Review, row: Row, actor: Actor, action: RequestAction) {
+    return recipients(this.plan(review), review, row, action).some((leaf) => leaf === actor.leaf);
   }
   invalidate(review: Review, _attempt: Attempt) {
     this.clear(review.id + ":caller:");
@@ -382,17 +392,19 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       };
     });
   }
-  function approval(review: Review, row: Row, plan: Plan, actor: Actor) {
+  function approval(action: RequestAction, review: Review, row: Row, plan: Plan, actor: Actor) {
     requireValid(row.kind === "approval");
     const rule = plan.rows.get(row.id);
     requireValid(rule?.kind === "approval");
-    const answers = reservations(plan, review);
-    answers.set(rule.memberId, actor.leaf as MemberId);
     const proofs = answerProofs(s, plan, review, {
       row,
       leaf: actor.leaf,
       session: login?.sessionRef ?? null,
     });
+    if (action === "deny")
+      return { proofs, ready: plan.canDeny(rule.memberId, actor.leaf as MemberId, proofs.verified) };
+    const answers = reservations(plan, review);
+    answers.set(rule.memberId, actor.leaf as MemberId);
     const result = plan.evaluate(answers, proofs.verified);
     return { proofs, ready: result.verdict !== "refuse" };
   }
@@ -407,7 +419,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
         );
         return verification(plan, review, row, rule, actor.leaf, review.attempt.sessionRef);
       }
-      const { proofs, ready } = approval(review, row, plan, actor);
+      const { proofs, ready } = approval(response.action, review, row, plan, actor);
       const rule = requirement && proofs.missing.get(requirement);
       requireValid(!ready && rule);
       return verification(plan, review, row, rule, actor.leaf, login.sessionRef);
@@ -446,7 +458,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       if (response.action !== "verify")
         return (
           inspect(response, (review, row, plan, actor) => {
-            const { proofs } = approval(review, row, plan, actor);
+            const { proofs } = approval(response.action, review, row, plan, actor);
             return proofs.proofs.has(id);
           }) === true
         );
@@ -509,7 +521,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       ),
     answerRequirements: (response: RequestResponse) =>
       inspect(response, (...args) => {
-        const { proofs, ready } = approval(...args);
+        const { proofs, ready } = approval(response.action, ...args);
         return ready
           ? []
           : [...proofs.missing].map(([id, rule]) => ({
@@ -520,7 +532,7 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
       }),
     answer: (response: RequestResponse) =>
       inspect(response, (review, row, plan, actor) => {
-        const { proofs, ready } = approval(review, row, plan, actor);
+        const { proofs, ready } = approval(response.action, review, row, plan, actor);
         return ready && requests.answer(response, actor, proofs.evidence(), review.now);
       }) === true,
   };

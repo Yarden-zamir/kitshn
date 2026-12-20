@@ -343,3 +343,113 @@ test("demands a separate decision from an independently authorized approver", as
   expect(api.commit(review).state).toBe("committed");
   expect(count()).toBe(1);
 });
+
+test("an exact sharing retry after login loss preserves approvals across unrelated revisions and rollback", async ({
+  s,
+  sql,
+  hooks,
+  login,
+  actions,
+  base,
+  wire,
+  owner,
+  state,
+  count,
+}) => {
+  putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
+  putWire(sql, { ...owner, id: "share", who: "carol", targetKind: "card", targetId: "app", asks: "ana" });
+  const original = await login("carol");
+  const api = sharingAdapter(s, hooks, original);
+  const replacement = sharingAdapter(s, hooks, await login("carol"));
+  const proposal = () => ({
+    ...base(),
+    viewer: "carol",
+    wires: [{ ...wire, requirements: [{ kind: "approval", memberId: "ana" }] }],
+  });
+  const review = await api.review(proposal());
+  const unsubmitted = await api.review(proposal());
+  expect(replacement.commit(review).state).toBe("stale");
+  const { parent } = api.commit(review);
+  const row = actions()
+    .read(parent!)!
+    .rows.find((r) => r.actions.includes("approve"))!;
+  expect(actions().answer({ requestId: parent!, rowId: row.id, nonce: row.nonce!, action: "approve" })).toBe(
+    true,
+  );
+  const expiry = () =>
+    sql.exec("SELECT expires_at FROM request_parents WHERE id=?", parent!).one().expires_at;
+  const deadline = expiry();
+  putCard(sql, card("other"));
+  expect(api.commit(unsubmitted).state).toBe("stale");
+  sql.exec("DELETE FROM auth_sessions WHERE id=?", original.login.sessionRef);
+  expect(actions().read(parent!)?.state).toBe("ready");
+  expect(
+    replacement.commit({ ...review, proposal: { ...review.proposal, requestId: crypto.randomUUID() } }).state,
+  ).toBe("stale");
+  expect(replacement.commit({ ...review, effects: [] }).state).toBe("stale");
+  state.fail = true;
+  expect(() => replacement.commit(review)).toThrow("interrupted");
+  expect(count()).toBe(0);
+  expect(sql.exec("SELECT session FROM sharing_receipts WHERE parent=?", parent!).one().session).toBe(
+    original.login.sessionRef,
+  );
+  state.fail = false;
+  expect(replacement.commit(review).state).toBe("committed");
+  expect(replacement.commit(review).state).toBe("committed");
+  expect(expiry()).toBe(deadline);
+  expect(count()).toBe(1);
+  expect(sharingAdapter(s, hooks, await login("carol")).commit(review).state).toBe("stale");
+});
+
+for (const drift of ["target", "old Wire", "authority", "generation"] as const)
+  test(
+    "a frozen sharing edit refuses changed " + drift,
+    async ({ s, sql, hooks, owner, wire, base, actions, login, count, token }) => {
+      putWire(sql, { ...owner, id: "read", who: "carol", ops: ["state.read"] });
+      const share = {
+        ...owner,
+        id: "share",
+        who: "carol",
+        targetKind: "card",
+        targetId: "app",
+        asks: "ana",
+      } as const;
+      putWire(sql, share);
+      const old = {
+        ...owner,
+        id: wire.id,
+        who: "bob",
+        targetKind: "card",
+        targetId: "app",
+        endsAt: s.now() - 1000,
+      } as const;
+      putWire(sql, old);
+      const api = sharingAdapter(s, hooks, await login("carol"));
+      const review = await api.review({ ...base(), viewer: "carol", wires: [{ id: wire.id, delete: true }] });
+      const { parent } = api.commit(review);
+      const row = actions()
+        .read(parent!)!
+        .rows.find((r) => r.actions.includes("approve"))!;
+      expect(
+        actions().answer({ requestId: parent!, rowId: row.id, nonce: row.nonce!, action: "approve" }),
+      ).toBe(true);
+      if (drift === "target") putCard(sql, card("app", { name: "Renamed" }));
+      if (drift === "old Wire") putWire(sql, { ...old, endsAt: s.now() - 2000 });
+      if (drift === "authority") putWire(sql, { ...share, asks: null });
+      if (drift === "generation") {
+        const next = new Sessions(
+          s.store,
+          { ...s.auth, person: (email) => ({ member: email.split("@")[0]!, generation: "2" }) },
+          s.now,
+        );
+        const renewed = await next.authenticate(await token("carol"));
+        const actor = {
+          identity: { memberId: "carol" as MemberId, plugin: null, preview: false },
+          login: { sessionRef: renewed.session.id, device: "Web" },
+        };
+        expect(sharingAdapter(next, hooks, actor).commit(review).state).toBe("stale");
+        expect(requestAdapter(next, sharingKernel(next, hooks), actor).read(parent!)).toBeNull();
+      } else expect(api.commit(review).state).toBe("stale");
+      expect(count()).toBe(0);
+    },
+  );

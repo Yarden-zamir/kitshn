@@ -25,7 +25,11 @@ type RecordRow = {
   proposal: string | null;
   expires: number;
 };
-type Ticket = { proposal: Proposal; session: string };
+type Ticket = {
+  proposal: Proposal;
+  session: string;
+  frozen?: { binding: string; revisionProof: string };
+};
 type Result = { state: "committed" | "stale" | "pending"; parent?: string; code?: string };
 const stale: Result = { state: "stale" };
 const who = (memberId: MemberId): Identity => ({ memberId, plugin: null, preview: false });
@@ -50,34 +54,64 @@ function writable(s: Sessions, h: SharingHooks, now: number) {
     typeof h.providers === "function"
   );
 }
-function owner(s: Sessions, h: SharingHooks, member: string, session: string) {
+function owner(s: Sessions, h: SharingHooks, member: string) {
+  // Includes the current person mapping, membership generation and Access authority.
+  const authority = s.keyAuthority(member);
+  requireValid(authority);
   return createHmac("sha256", h.askKey)
-    .update(canonicalJson(["sharing", s.auth.installation, s.auth.origin, member, session]))
+    .update(canonicalJson(["sharing", s.auth.installation, s.auth.origin, member, authority]))
     .digest("hex");
+}
+// Only the committing login can recover a receipt, including after a lost reply.
+function receiptPrefix(subject: string, session: string) {
+  return fingerprint(subject, ["receipt", session]) + ".";
 }
 function record(s: Sessions, id: string, subject: string) {
   return s.sql
     .exec<RecordRow>("SELECT * FROM sharing_receipts WHERE owner=? AND request_id=?", subject, id)
     .toArray()[0];
 }
+function stored(row: RecordRow) {
+  requireValid(row.proposal && row.session);
+  const { proposal, revisionProof } = JSON.parse(row.proposal);
+  requireValid(typeof revisionProof === "string");
+  return {
+    proposal: decodeProposal(proposal),
+    session: row.session,
+    frozen: { binding: row.binding, revisionProof },
+  };
+}
 function pending(s: Sessions, parent: string) {
   const row = s.sql.exec<RecordRow>("SELECT * FROM sharing_receipts WHERE parent=?", parent).toArray()[0];
   if (!row?.proposal || !row.session || row.expires <= s.now()) return null;
-  return { proposal: decodeProposal(JSON.parse(row.proposal)), session: row.session };
+  return { ...stored(row), subject: row.owner };
 }
 
 function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
   const { proposal: p, session } = ticket;
   const now = s.now();
-  requireValid(writable(s, h, now) && live(s, session, p.viewer));
+  const active = live(s, session, p.viewer);
+  requireValid(writable(s, h, now) && (active || ticket.frozen));
   const before = current(s, h, identitySnapshot(s.sql));
-  const { operation, after } = prepare(s, h, before, p, session, now);
-  const subject = owner(s, h, p.viewer, session);
+  const subject = owner(s, h, p.viewer);
+  // Only a stored review can advance the optimistic write revision. Recompute its
+  // exact scope below, without using map evidence from a dead login.
+  const edit = ticket.frozen ? { ...p, revision: before.snapshot.revision } : p;
+  const { operation, after } = prepare(
+    s,
+    active ? h : { ...h, mapVerified: () => () => false },
+    before,
+    edit,
+    session,
+    now,
+    subject,
+  );
   // K-1714. The global revision is a separate storage precondition.
   const { revision: _, ...input } = p;
   const { op, text } = operation.spec;
+  const old = before.snapshot.wires.find((w) => w.id === p.wires?.[0]?.id) ?? null;
   const argsHash = createHmac("sha256", h.askKey)
-    .update(text + "\n" + canonicalJson({ subject, input }))
+    .update(text + "\n" + canonicalJson({ subject, input, old }))
     .digest("hex");
   const call = { op, argsHash };
   const source = index(before.source, s.auth.trustVersion());
@@ -93,17 +127,28 @@ function plan(s: Sessions, h: SharingHooks, ticket: Ticket) {
     proposal: p,
     reviewKey,
     effects,
-    revisionProof: fingerprint(subject, [p.revision, reviewKey]),
+    // Before reservation only the reviewing login can submit. Then preserve the
+    // original review verbatim across an authenticated retry.
+    revisionProof: ticket.frozen?.revisionProof ?? fingerprint(subject, [session, p.revision, reviewKey]),
   };
   const binding = fingerprint(subject, review);
+  requireValid(!ticket.frozen || ticket.frozen.binding === binding);
   return { before, after, operation, subject, call, review, binding };
 }
 
-function save(s: Sessions, h: SharingHooks, ticket: Ticket, expected: string, parent: string | null) {
+function save(
+  s: Sessions,
+  h: SharingHooks,
+  ticket: Ticket,
+  expected: string,
+  parent: { id: string; scopeDigest: string } | null,
+) {
   const { proposal: p } = ticket;
-  const { subject, binding, before, after } = plan(s, h, ticket);
-  requireValid(expected === binding);
-  const { viewer: member, requestId, ...edit } = p;
+  const { subject, binding, before, after, review } = plan(s, h, ticket);
+  if (parent) requireValid(review.reviewKey === parent.scopeDigest);
+  requireValid(expected === binding && live(s, ticket.session, p.viewer));
+  const receipt = receiptPrefix(subject, ticket.session) + binding;
+  const { viewer: member, requestId, ...edit } = { ...p, revision: before.snapshot.revision };
   changeIdentity(s.store, edit, {
     extendedWrites: true,
     supported: (w, row) =>
@@ -128,12 +173,13 @@ function save(s: Sessions, h: SharingHooks, ticket: Ticket, expected: string, pa
     requireValid(
       s.sql
         .exec(
-          "UPDATE sharing_receipts SET proposal=NULL,session=NULL,expires=? WHERE owner=? AND request_id=? AND binding=? AND parent=? AND proposal IS NOT NULL RETURNING request_id",
+          "UPDATE sharing_receipts SET proposal=NULL,session=NULL,binding=?,expires=? WHERE owner=? AND request_id=? AND binding=? AND parent=? AND proposal IS NOT NULL RETURNING request_id",
+          receipt,
           deadline,
           subject,
           requestId,
           binding,
-          parent,
+          parent.id,
         )
         .one().request_id === requestId,
     );
@@ -142,7 +188,7 @@ function save(s: Sessions, h: SharingHooks, ticket: Ticket, expected: string, pa
       "INSERT INTO sharing_receipts(owner,request_id,binding,expires) VALUES(?,?,?,?)",
       subject,
       requestId,
-      binding,
+      receipt,
       deadline,
     );
 }
@@ -157,7 +203,13 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
     stage: (change) => h.stage(change),
     identity: ({ id }) => {
       const t = pending(s, id);
-      return t && live(s, t.session, t.proposal.viewer) ? who(t.proposal.viewer) : null;
+      if (!t) return null;
+      try {
+        return owner(s, h, t.proposal.viewer) === t.subject ? who(t.proposal.viewer) : null;
+      } catch (error) {
+        if (error instanceof IdentityUnavailable) return null;
+        throw error;
+      }
     },
     operation: ({ id, op, origin }) => {
       const ticket = pending(s, id) ?? start;
@@ -176,7 +228,7 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
     },
     reserve: ({ id, origin }) => {
       requireValid(start);
-      const { subject, binding, call } = plan(s, h, start);
+      const { subject, binding, call, review } = plan(s, h, start);
       requireValid(origin.argsHash === call.argsHash);
       s.sql.exec(
         "INSERT INTO sharing_receipts VALUES(?,?,?,?,?,?,?)",
@@ -185,7 +237,7 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
         binding,
         id,
         start.session,
-        JSON.stringify(start.proposal),
+        JSON.stringify({ proposal: start.proposal, revisionProof: review.revisionProof }),
         s.now() + ASK_TTL_MS,
       );
       return undefined;
@@ -193,9 +245,7 @@ export function sharingKernel(s: Sessions, h: SharingHooks, start?: Ticket): Ker
     commit: ({ id, scopeDigest }) => {
       const t = pending(s, id);
       requireValid(t);
-      const { subject, review } = plan(s, h, t);
-      requireValid(review.reviewKey === scopeDigest);
-      save(s, h, t, record(s, t.proposal.requestId, subject)!.binding, id);
+      save(s, h, t, t.frozen.binding, { id, scopeDigest });
       return "confirmed";
     },
   };
@@ -239,14 +289,30 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     const proposal = decodeProposal(structuredClone(input));
     requireValid(proposal.viewer === member);
     await checkKeys(proposal);
+    authenticate();
+    const prior = record(s, proposal.requestId, owner(s, h, member));
+    if (
+      prior?.proposal &&
+      prior.expires > s.now() &&
+      (prior.session === session || !live(s, prior.session!, member))
+    ) {
+      const { frozen } = stored(prior);
+      return plan(s, h, { proposal, session, frozen }).review;
+    }
     return plan(s, h, { proposal, session }).review;
   }
   function status(id: unknown): Result {
     const session = authenticate();
     requireValid(uuid(id));
-    const row = record(s, id, owner(s, h, member, session));
+    const subject = owner(s, h, member);
+    const row = record(s, id, subject);
     if (!row || row.expires <= s.now()) return stale;
-    if (!row.proposal) return { state: "committed" };
+    if (!row.proposal)
+      return row.binding.startsWith(receiptPrefix(subject, session)) ? { state: "committed" } : stale;
+    if (row.session !== session) return stale;
+    return pendingStatus(row);
+  }
+  function pendingStatus(row: RecordRow): Result {
     const parent = row.parent!;
     const active = s.sql
       .exec("SELECT 1 FROM request_parents WHERE id=? AND closed IS NULL AND expires_at>?", parent, s.now())
@@ -258,14 +324,18 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
     requireValid(input && typeof input === "object" && "proposal" in input);
     const proposal = decodeProposal(input.proposal);
     requireValid(proposal.viewer === member);
-    const ticket = { proposal, session };
+    const ticket: Ticket = { proposal, session };
     return s.store.transactionSync(() => {
-      const subject = owner(s, h, member, session);
+      const subject = owner(s, h, member);
+      const binding = fingerprint(subject, input);
       const prior = record(s, proposal.requestId, subject);
       if (prior) {
-        if (prior.binding !== fingerprint(subject, input)) return stale;
-        const result = status(proposal.requestId);
-        if (result.state !== "pending") return result;
+        if (prior.expires <= s.now()) return stale;
+        if (!prior.proposal)
+          return prior.binding === receiptPrefix(subject, session) + binding ? { state: "committed" } : stale;
+        if (prior.binding !== binding || pendingStatus(prior).state !== "pending") return stale;
+        if (prior.session !== session && live(s, prior.session!, member)) return stale;
+        ticket.frozen = stored(prior).frozen;
       }
       let fresh;
       try {
@@ -274,7 +344,21 @@ export function sharingAdapter(s: Sessions, h: SharingHooks, auth: Authenticated
         if (e instanceof IdentityUnavailable) return stale;
         throw e;
       }
-      if (fresh.binding !== fingerprint(subject, input)) return stale;
+      if (fresh.binding !== binding) return stale;
+      if (prior && prior.session !== session) {
+        // The lifecycle independently retires the ended attempt, rotates its nonces
+        // and binds the new login in this same transaction.
+        requireValid(
+          s.sql.exec(
+            "UPDATE sharing_receipts SET session=? WHERE owner=? AND request_id=? AND session=? AND binding=?",
+            session,
+            subject,
+            proposal.requestId,
+            prior.session,
+            binding,
+          ).rowsWritten === 1,
+        );
+      }
       const adapter = requestAdapter(s, sharingKernel(s, h, ticket), { identity: who(member), login });
       const response = adapter.start(fresh.call, prior?.parent ?? undefined);
       if (response.state === "direct") {

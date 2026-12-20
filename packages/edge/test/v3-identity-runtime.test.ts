@@ -916,3 +916,112 @@ scenario(
     expect(await (await jo.post("temporary", status)).json()).toEqual({ state: "committed" });
   },
 );
+
+scenario(
+  "signed Access rotation keeps sharing approval, resets verification and preserves private recovery",
+  async ({ login, admin, sql, snapshot }) => {
+    putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
+    putWire(sql, {
+      ...owner,
+      id: "share",
+      targetKind: "card",
+      targetId: "app",
+      who: "jo",
+      asks: "owner",
+      needsPasskey: true,
+    });
+    const jo = await login("jo", true);
+    const requestId = crypto.randomUUID();
+    const proposal = {
+      viewer: "jo",
+      revision: (await snapshot()).revision,
+      requestId,
+      wires: [
+        {
+          id: crypto.randomUUID(),
+          targetKind: "card",
+          targetId: "app",
+          who: "sam",
+          level: "use",
+          endsAt: null,
+          ops: null,
+          requirements: [approval],
+        },
+      ],
+    };
+    const review = await (await jo.post("sharing/review", proposal)).json<Record<string, unknown>>();
+    const first = await (await jo.post("sharing/commit", review)).json<{ parent: string; code: string }>();
+    expect(first.parent).toBeTruthy();
+    const response = await admin.action(first.parent, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    const old = await jo.action(first.parent, "verify");
+    const active = await login("jo", true);
+    expect(await (await active.post("sharing/commit", review)).json()).toEqual({ state: "stale" });
+    const oldChallenge = await (
+      await jo.post("challenge", { response: old, purpose: "access" })
+    ).json<{ nonce: string }>();
+    const rotated = {
+      "cf-access-jwt-assertion": await accessToken(
+        "admin",
+        { email: "jo@example.com" },
+        { expiresAt: Math.floor(Date.now() / 1000) + 900 },
+      ),
+    };
+    const post = (path: string, body: unknown) => jo.post(path, body, rotated);
+    expect((await post("sharing/status", { requestId })).status).toBe(200);
+    putCard(sql, card("unrelated"));
+    expect(await admin.inbox(first.parent)).toMatchObject([{ state: "pending" }]);
+    expect(await (await post("sharing/commit", { ...review, effects: [] })).json()).toEqual({
+      state: "stale",
+    });
+    const retry = await (await post("sharing/commit", review)).json<{ parent: string; code: string }>();
+    expect(retry.parent).toBe(first.parent);
+    expect(retry.code).toBeTruthy();
+    expect(retry.code).not.toBe(first.code);
+    expect(
+      (
+        await jo.post("/op/passkey/identity/respond", {
+          response: old,
+          purpose: "access",
+          nonce: oldChallenge.nonce,
+        })
+      ).status,
+    ).toBe(409);
+    const fresh = await active.action(first.parent, "verify");
+    expect(fresh.nonce).not.toBe(old.nonce);
+    const challenge = { purpose: "access", response: fresh, code: retry.code };
+    const { nonce } = await (await active.post("challenge", challenge)).json<{ nonce: string }>();
+    expect(await (await active.post("/op/passkey/identity/respond", { ...challenge, nonce })).json()).toEqual(
+      { accepted: true },
+    );
+    expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+    expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+    expect(await (await active.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
+    expect(sql.exec("SELECT 1 FROM changes WHERE summary='Updated sharing'").toArray()).toHaveLength(1);
+  },
+);
+
+scenario(
+  "signed answers permit a sibling denial without a second reservation",
+  async ({ login, grant, admin, sql, room }) => {
+    putMember(sql, { id: "team", kind: "set", body: {} });
+    addMemberEdge(sql, "team", "owner");
+    addMemberEdge(sql, "team", "jo");
+    putWire(sql, { ...owner, id: "second", who: "jo" });
+    await grant([approval, { kind: "approval", memberId: "team" }]);
+    const sam = await login("sam");
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    const response = await admin.action(askId, "approve");
+    expect((await admin.post("respond", { response })).status).toBe(200);
+    const [view] = await admin.inbox(askId);
+    const row = view!.rows.find((r) => !r.answered)!;
+    expect(row.actions).toEqual(["deny"]);
+    const deny = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "deny" };
+    expect((await admin.post("respond", { response: { ...deny, action: "approve" } })).status).toBe(409);
+    expect(await (await admin.post("requirements", { response: deny })).json()).toEqual({ requirements: [] });
+    expect((await admin.post("respond", { response: deny })).status).toBe(200);
+    expect((await admin.post("respond", { response: deny })).status).toBe(409);
+    expect(await sam.inbox(askId)).toMatchObject([{ state: "denied" }]);
+    expect(room()).toBe("Garden");
+  },
+);

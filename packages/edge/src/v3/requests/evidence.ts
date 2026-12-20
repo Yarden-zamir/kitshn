@@ -105,32 +105,37 @@ export function answerProofs(
     if (fresh) missing.set(key, rule);
     if (!session || !live(s, session, leaf)) return false;
     const a = verification(plan, review, row, rule, leaf, session);
-    const id = fresh
-      ? (s.sql
-          .exec<{ id: string }>(
-            "SELECT id FROM verification_proofs WHERE session=? AND attempt=? AND scope=? AND expires>? ORDER BY expires DESC LIMIT 1",
-            session,
-            a.attempt,
-            a.scope,
-            review.now,
-          )
-          .toArray()[0]?.id ?? reusableProof(s, a)?.id)
-      : bundle?.ids[key];
-    if (!id) return false;
-    try {
-      const proof = checkProof(s, a, id);
-      if (methods[proof.method] !== method.id) return false;
-      proofs.set(id, a);
-      if (fresh) {
-        missing.delete(key);
-        ids[key] = id;
-        validUntil = Math.min(validUntil, proof.expires);
+    // Try the newest submission first, even when a revoked assertion lasts longer.
+    // A recorded answer can only use the original, row-bound evidence.
+    function accept(id: string | undefined) {
+      if (!id) return false;
+      try {
+        const proof = checkProof(s, a, id);
+        if (methods[proof.method] !== method.id) return false;
+        proofs.set(id, a);
+        if (fresh) {
+          missing.delete(key);
+          ids[key] = id;
+          validUntil = Math.min(validUntil, proof.expires);
+        }
+        return true;
+      } catch (e) {
+        if (e instanceof IdentityUnavailable) return false;
+        throw e;
       }
-      return true;
-    } catch (e) {
-      if (e instanceof IdentityUnavailable) return false;
-      throw e;
     }
+    if (!fresh) return accept(bundle?.ids[key]);
+    const candidates = s.sql
+      .exec<{ id: string }>(
+        `SELECT id FROM verification_proofs WHERE session=? AND attempt=? AND scope=? AND expires>?
+           ORDER BY issued DESC, rowid DESC LIMIT 16`,
+        session,
+        a.attempt,
+        a.scope,
+        review.now,
+      )
+      .toArray();
+    return candidates.some(({ id }) => accept(id)) || accept(reusableProof(s, a)?.id);
   };
   return {
     verified,
