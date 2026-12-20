@@ -514,11 +514,18 @@ export function requestAdapter(s: Sessions, kernel: Kernel, auth: Authenticated)
               maxAgeMs: rule.maxAgeMs ?? args[2].settings.defaultAgeMs,
             }));
       }),
-    answer: (response: RequestResponse) =>
-      inspect(response, (review, row, plan, actor) => {
-        const { proofs, ready } = approval(response.action, review, row, plan, actor);
-        return ready && requests.answer(response, actor, proofs.evidence(), review.now);
-      }) === true,
+    answer(response: RequestResponse) {
+      const { actor } = context();
+      return requests.answer(
+        response,
+        actor,
+        (review, row) => {
+          const { proofs, ready } = approval(response.action, review, row, authority.plan(review), actor);
+          return ready ? proofs.evidence() : null;
+        },
+        s.now(),
+      );
+    },
   };
 }
 

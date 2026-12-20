@@ -12,7 +12,6 @@ import {
   principalOf,
   requirementKey,
   supportsVerification,
-  targetKey,
   type MemberId,
   type PolicyCall,
   type PolicyDecision,
@@ -23,8 +22,7 @@ import {
   type WireRequirement,
 } from "@kitshn/core";
 import { digest } from "../identity/session.ts";
-import { fingerprint, reviewKey, type AskSpec } from "../kernel/asks.ts";
-import { visibleDescendants } from "../kernel/descendants.ts";
+import { affectedTargets, fingerprint, reviewKey, type AskSpec } from "../kernel/asks.ts";
 import { reviewMember } from "../kernel/graph.ts";
 import type { Caller } from "../kernel/op.ts";
 import type { CheckTrust } from "../plugins/signed-check.ts";
@@ -188,16 +186,11 @@ export function index(source: Source, trustVersion: string) {
       EVERYONE_MEMBER_ID,
     ]);
     const wireIds = new Set(paths);
-    for (const need of [...spec.requirements, ...(requestedWire ? [requestedWire] : [])])
+    const wireEdit = op === "wire.set" || op === "wire.delete";
+    const targets = wireEdit ? affectedTargets(graph, spec) : spec.requirements;
+    for (const need of [...targets, ...(requestedWire ? [requestedWire] : [])])
       for (const grant of effectiveAudience(graph, need, now).grants)
-        if (involved.has(grant.leafId) || op === "wire.set" || op === "wire.delete")
-          wireIds.add(grant.source.wireId);
-    if (op === "wire.set" || op === "wire.delete") {
-      const rooms = new Set(spec.requirements.filter((r) => r.targetKind === "room").map(targetKey));
-      if (rooms.size)
-        for (const child of visibleDescendants(graph, rooms, null))
-          for (const grant of effectiveAudience(graph, child, now).grants) wireIds.add(grant.source.wireId);
-    }
+        if (wireEdit || involved.has(grant.leafId)) wireIds.add(grant.source.wireId);
     const wires = input.wires.filter((w) => wireIds.has(w.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
     const checks = decision.rows
       .filter((r) => r.kind === "signed-check")

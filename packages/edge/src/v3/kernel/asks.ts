@@ -714,7 +714,7 @@ const source = (graph: Graph, grant: Grant) =>
   `${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)}`;
 
 const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
-const affectedTargets = (graph: Graph, spec: AskSpec, requirements: readonly Requirement[]) => {
+export const affectedTargets = (graph: Graph, spec: AskSpec, requirements = spec.requirements) => {
   const targets = new Map(requirements.map((need) => [targetKey(need), asTarget(need)]));
   // Private Ask bindings include descendants even when the caller sees only part of the Room.
   if (spec.op === "wire.set" || spec.op === "wire.delete") {

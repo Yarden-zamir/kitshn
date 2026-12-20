@@ -23,6 +23,7 @@ import type {
 type Storage = Pick<DurableObjectStorage, "sql" | "transactionSync">;
 type Closed = Exclude<RequestState, "pending" | "ready">;
 type Snapshot = { review: Review; closed: Closed | null; closedAt: number | null };
+type Proof = Pick<Answer, "evidenceRef" | "validUntil">;
 type Login = Pick<Attempt, "sessionRef" | "device">;
 
 const complete = (row: Row) => row.answer !== null;
@@ -118,18 +119,16 @@ export class Requests {
         ].every(Boolean),
       );
       check(requirements.length > 0 && requirements.length <= 64 && requirements.every((r) => !!r.id));
-      check(
-        this.sql.exec("SELECT id FROM request_parents WHERE closed IS NULL LIMIT 1 OFFSET 255").toArray()
-          .length === 0,
-      );
-      check(
-        this.sql
-          .exec(
-            "SELECT id FROM request_parents WHERE closed IS NULL AND caller=? LIMIT 1 OFFSET 31",
-            origin.caller,
-          )
-          .toArray().length === 0,
-      );
+      const { full } = this.sql
+        .exec<{ full: number }>(
+          `SELECT
+        EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL LIMIT 1 OFFSET 255)
+        OR EXISTS(SELECT 1 FROM request_parents WHERE closed IS NULL AND caller=? LIMIT 1 OFFSET 31)
+        AS full`,
+          origin.caller,
+        )
+        .one();
+      check(full === 0);
       const rows = requirements.map(({ id, kind, label }) => ({
         id,
         kind,
@@ -171,14 +170,13 @@ export class Requests {
         attempt && JSON.stringify(attempt),
         ask.expiresAt,
       );
-      for (const { id, kind, label, nonce } of rows)
-        this.sql.exec(
-          "INSERT INTO request_rows(parent,id,requirement,nonce) VALUES(?,?,?,?)",
-          ask.id,
-          id,
-          JSON.stringify({ kind, label }),
-          nonce,
-        );
+      this.sql.exec(
+        `INSERT INTO request_rows(parent,id,requirement,nonce)
+         SELECT ?, value->>'id', json_object('kind',value->>'kind','label',value->>'label'), value->>'nonce'
+         FROM json_each(?)`,
+        ask.id,
+        JSON.stringify(rows),
+      );
       this.authority.stage({ requestId: ask.id, dismiss: [], prompt: prompts(review) }, review, false);
     });
   }
@@ -395,19 +393,21 @@ export class Requests {
   answer(
     response: RequestResponse,
     actor: Actor,
-    evidence: Pick<Answer, "evidenceRef" | "validUntil">,
+    evidence: Proof | ((review: Review, row: Row) => Proof | null),
     now: number,
   ): boolean {
     if (!actor.principal || !actor.leaf) return false;
     return (
       this.inspect(response, actor, now, (review, row) => {
         const { requestId, rowId, action } = response;
+        const proof = typeof evidence === "function" ? evidence(review, row) : evidence;
+        if (!proof) return false;
         const answer: Answer = {
           leaf: actor.leaf,
           principal: actor.principal,
           action,
-          evidenceRef: evidence.evidenceRef,
-          validUntil: Math.min(review.expiresAt, evidence.validUntil),
+          evidenceRef: proof.evidenceRef,
+          validUntil: Math.min(review.expiresAt, proof.validUntil),
         };
         if (
           !(answer.validUntil > now) ||
