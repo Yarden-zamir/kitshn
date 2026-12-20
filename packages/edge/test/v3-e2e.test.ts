@@ -75,7 +75,7 @@ import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/pa
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
-import { adminHosts, serveHost } from "../src/v3/worker.ts";
+import { adminHosts, createSiteCache, serveHost } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -2525,11 +2525,15 @@ describe("hosts of the production Worker", () => {
       await v3Env.BUCKET!.put("site-releases/mixed/rev1/" + path, path, {
         httpMetadata: { contentType: "text/html" },
       });
+    let now = 0;
+    const cache = createSiteCache(() => now);
     const get = (path: string, headers: Record<string, string> = {}, method = "GET") =>
       serveHost(
         new Request("https://" + hostname + path, { method, headers: { accept: "text/html", ...headers } }),
         v3Env,
         object,
+        undefined,
+        cache,
       );
     expect(await (await get("/")).text()).toBe("index.html");
     expect(await (await get("/docs")).text()).toBe("docs/index.html");
@@ -2559,6 +2563,7 @@ describe("hosts of the production Worker", () => {
     await runInDurableObject(object, (_, durable) => {
       durable.storage.sql.exec("DELETE FROM wires WHERE target_id=?", id);
     });
+    now += 5_000;
     expect((await get("/tasks/1.2", { "if-none-match": tag })).status).toBe(403);
   });
 
@@ -2716,7 +2721,15 @@ describe("hosts of the production Worker", () => {
     expect(await object.activeSite("on-machine.example.com", null, null)).toEqual({ kind: "none" });
   });
 
-  it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async () => {
+  it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async ({
+    onTestFinished,
+  }) => {
+    const match = vi.spyOn(Cache.prototype, "match");
+    const store = vi.spyOn(Cache.prototype, "put");
+    onTestFinished(() => {
+      match.mockRestore();
+      store.mockRestore();
+    });
     const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
     const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
     const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
@@ -2846,7 +2859,12 @@ describe("hosts of the production Worker", () => {
         if (login.cookie === undefined) headers.set("cf-access-jwt-assertion", token);
         else headers.set("cookie", `other=1; ${login.cookie}=${token}`);
       }
-      const response = await serveHost(new Request(url, { headers }), env, object);
+      const response = await serveHost(new Request(url, { headers }), env, object, { waitUntil: () => {} });
+      if (response.ok) {
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+        expect(response.headers.get("content-security-policy")).toContain("sandbox");
+        expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      }
       return { status: response.status, text: await response.text() };
     };
     const ownerPasskey = { aud: "pages-passkey-aud", email: "LIB-OWNER@example.com" };
@@ -2941,6 +2959,8 @@ describe("hosts of the production Worker", () => {
     );
     expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
     expect((await get("https://pages.example.com/hello")).status).toBe(403);
+    expect(match).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
   });
 
   it("serves /join/version, /deploy/version, and /join/windows.ps1 on the admin host (K-617, K-625)", async () => {
@@ -2990,7 +3010,7 @@ describe("503 answers of a content host", () => {
     } as Fetcher,
   });
   const serve = async (request: Request, answer: unknown, origin: Response | Error, env: V3Env) => {
-    const stub = { content: async () => answer } as unknown as Parameters<typeof serveHost>[2];
+    const stub = { publicHost: async () => answer } as unknown as Parameters<typeof serveHost>[2];
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       origin instanceof Error ? Promise.reject(origin) : origin,
     );

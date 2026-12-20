@@ -127,6 +127,7 @@ import {
   accessAudiences,
   resolveActiveSite,
   resolveContent,
+  resolvePublicHost,
   signedOutAt,
   type ActiveSiteAnswer,
   type ContentAnswer,
@@ -2511,6 +2512,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return sampleSql(this.ctx.storage.sql, "content", (sql) =>
       resolveContent(sql, request, { login, now: Date.now() }),
     );
+  }
+
+  publicHost(hostname: string) {
+    return sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, Date.now()));
+  }
+
+  /** Library audiences come from Worker bindings. Only the sign-out cutoff needs a lookup there. */
+  contentAuth(hostname: string | null) {
+    return {
+      audiences: hostname === null ? null : this.contentAudiences(hostname),
+      signedOutAt: this.signedOutAt(),
+    };
   }
 
   /**
