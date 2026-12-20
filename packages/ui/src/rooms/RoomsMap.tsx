@@ -87,7 +87,7 @@ import {
   type SlotIntent,
 } from "./drop.ts";
 import { useNameClick } from "./quick-rename.ts";
-import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
+import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
 import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
 import {
@@ -1909,7 +1909,7 @@ export function RoomsMap(props: RoomsMapProps) {
         ? [
             {
               x: windowPlace.x + PAD,
-              y: windowPlace.y + WIN_HEAD + PAD,
+              y: windowPlace.y + winHeadHeight(windowPlace.cols) + PAD,
               items: folderPack.items,
               roomId: folderParent.room.id,
               onTop: true,
@@ -1922,7 +1922,10 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The open Folder window on the canvas, in world units. `rows`: the rows that a drop preview grows it to. */
   const folderWindowRect = (rows = 0): WorldRect | null => {
     if (!folder || !windowPlace || !folderPack) return null;
-    const height = WIN_HEAD + PAD * 2 + gridHeight(Math.max(folderPack.rows, windowPlace.rows, rows));
+    const height =
+      winHeadHeight(windowPlace.cols) +
+      PAD * 2 +
+      gridHeight(Math.max(folderPack.rows, windowPlace.rows, rows));
     return {
       left: windowPlace.x,
       top: windowPlace.y,
@@ -2082,7 +2085,7 @@ export function RoomsMap(props: RoomsMapProps) {
         return {
           roomId: folder.id,
           lx: world.x - (win.left + PAD),
-          ly: world.y - (win.top + WIN_HEAD + PAD),
+          ly: world.y - (win.top + winHeadHeight(windowPlace!.cols) + PAD),
         };
       }
       for (const box of boxes) {
@@ -3675,6 +3678,13 @@ export function RoomsMap(props: RoomsMapProps) {
                 setOpenFolder(null);
                 void store.run("room.turn_into_room", { roomId: folder.id });
               }}
+              onOpenMenu={(anchor) =>
+                setMapMenu({
+                  label: `Folder ${folder.name} actions`,
+                  items: folderItems(folder, anchor),
+                  anchor,
+                })
+              }
               onClose={() => setOpenFolder(null)}
             >
               {folderPack.items.map((item) => renderItem(item, folder.id, folderPreview))}
