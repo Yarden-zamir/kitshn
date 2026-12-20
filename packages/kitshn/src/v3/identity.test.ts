@@ -373,6 +373,7 @@ function sharingFixture() {
   const mode = {
     viewer: person.member as string,
     revision: "v1",
+    interrupted: false,
     effect: "Grant use",
     lose: false,
     pending: false,
@@ -427,6 +428,7 @@ function sharingFixture() {
           return Response.json({ state: receipt });
         }
         case "inbox":
+          if (mode.interrupted) throw new Error("interrupted");
           return inbox({ op: "wire.set", state: "ready" });
         case "status":
           return Response.json({ state: receipt, ...(receipt === "pending" ? { parent: "req" } : {}) });
@@ -557,4 +559,17 @@ it("never dispatches a login handle with service credentials", async () => {
   );
   await expect(client.call("room.rename", {})).rejects.toThrow(/combine/);
   expect(sent).toBe(false);
+});
+
+it("resumes an already reserved sharing review after an unrelated revision changes", async () => {
+  const f = sharingFixture();
+  const args = await f.preview();
+  Object.assign(f.mode, { pending: true, interrupted: true });
+  expect(await f.run(args)).toBe(1);
+  expect(f.commits).toHaveLength(1);
+  Object.assign(f.mode, { revision: "v2", interrupted: false });
+  expect(await f.run(args)).toBe(0);
+  expect(f.commits).toHaveLength(2);
+  expect(f.commits[1]).toEqual(f.commits[0]);
+  expect(f.paths).toContain("status");
 });

@@ -226,7 +226,7 @@ async function personalAccess(
     if (
       viewer !== person.member ||
       typeof revision !== "string" ||
-      !revision ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(revision) ||
       !Array.isArray(wires) ||
       wires.some((w) => !isRecord(w) || typeof w["id"] !== "string") ||
       new Set(wires.map((w) => w.id)).size !== wires.length
@@ -273,7 +273,12 @@ async function personalAccess(
     };
   };
   const wire = change();
-  const proposal = { viewer: source.viewer, revision: source.revision, requestId, wires: [wire] };
+  // Only a reserved request can retain an older revision. The authority still
+  // reproduces its original scoped effects and the CLI checks the complete digest.
+  const revision = flags.confirm?.split(".")[1] ?? source.revision;
+  if (revision !== source.revision && (await identity.sharingStatus(requestId)).state !== "pending")
+    return fail("Sharing review changed. Preview again before confirming.");
+  const proposal = { viewer: source.viewer, revision, requestId, wires: [wire] };
   const review = await identity.sharing("review", proposal);
   const { effects, reviewKey, revisionProof } = review;
   if (
@@ -290,7 +295,11 @@ async function personalAccess(
     return fail("The server did not review this exact Wire change.");
   // The confirmation carries no proof. Rebuild the review under the original login on each invocation.
   const confirm =
-    requestId + "." + createHash("sha256").update(canonicalJson({ person, review })).digest("hex");
+    requestId +
+    "." +
+    revision +
+    "." +
+    createHash("sha256").update(canonicalJson({ person, review })).digest("hex");
   const context = {
     server: person.origin,
     installation: person.installation,

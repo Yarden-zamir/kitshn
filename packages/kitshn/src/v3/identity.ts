@@ -310,6 +310,7 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     command,
     wait,
     sharing,
+    sharingStatus: status,
     commitSharing,
     person: async () => (await current())?.login.person,
   };
