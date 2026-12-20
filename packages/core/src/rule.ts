@@ -27,6 +27,7 @@ import {
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
+import { preservesRequirements } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
@@ -67,10 +68,11 @@ export type Refuse =
 const opsCover = (ops: readonly string[] | null, op: string | null) =>
   op === null ? ops === null : ops === null || ops.some((pattern) => opPatternCovers(pattern, op));
 
+const coversScope = (grant: Pick<Grant, "level" | "ops">, level: Level, op: string | null) =>
+  atLeast(grant.level, level) && opsCover(grant.ops, op);
+
 export const covers = (grant: Grant, requirement: Requirement, passkey: boolean) =>
-  atLeast(grant.level, requirement.level) &&
-  opsCover(grant.ops, requirement.op) &&
-  (!grant.needsPasskey || passkey);
+  coversScope(grant, requirement.level, requirement.op) && (!grant.needsPasskey || passkey);
 
 /** An audience cache for one evaluation, so a call with many requirements on one target reads it once. */
 function audiences(graph: Graph, now: number) {
@@ -85,18 +87,21 @@ function audiences(graph: Graph, now: number) {
   };
 }
 
-/** The shape of a connection grant. Map reach and connection checks use the same scope. */
-export const isOAuthCardRead = (wire: Wire, now: number) =>
+/** Restricted verifiers only receive direct, expiring access to one Card operation. */
+const restrictedCardWire = (wire: Wire, now: number, level: Level, op: string) =>
   !("requirements" in wire) &&
   wire.targetKind === "card" &&
-  wire.level === "view" &&
+  wire.level === level &&
   wire.ops?.length === 1 &&
-  wire.ops[0] === "card.read" &&
+  wire.ops[0] === op &&
   wire.asks === null &&
   !wire.needsPasskey &&
   wire.endsAt !== null &&
   wire.endsAt > 0 &&
   isActive(wire, now);
+
+export const isOAuthCardRead = (wire: Wire, now: number) =>
+  restrictedCardWire(wire, now, "view", "card.read");
 
 /** Access displays include consented app reads without expanding ordinary kernel authority. */
 export function* mapGrants(graph: Graph, target: Target, now: number): Iterable<Grant> {
@@ -131,16 +136,7 @@ export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: numbe
 
 /** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
 export const isProxyTokenCallWire = (wire: Wire, now: number) =>
-  !("requirements" in wire) &&
-  wire.targetKind === "card" &&
-  wire.level === "use" &&
-  wire.ops?.length === 1 &&
-  wire.ops[0] === "proxy.call" &&
-  wire.asks === null &&
-  !wire.needsPasskey &&
-  wire.endsAt !== null &&
-  wire.endsAt > 0 &&
-  isActive(wire, now);
+  restrictedCardWire(wire, now, "use", "proxy.call");
 
 /** Only a direct, expiring `proxy.call` Wire on `proxyCardId` lets a `proxy_token` leaf call the proxy. */
 export function evaluateProxyTokenRule(
@@ -207,10 +203,7 @@ function conferringWires(graph: Graph, requirement: Requirement, now: number): W
       const recipient = graph.members.get(wire.who);
       return recipient?.kind !== "leaf" || !isRestrictedVerifier(recipient.verifier);
     })
-    .filter(
-      (wire) =>
-        isActive(wire, now) && atLeast(wire.level, requirement.level) && opsCover(wire.ops, requirement.op),
-    )
+    .filter((wire) => isActive(wire, now) && coversScope(wire, requirement.level, requirement.op))
     .map((wire) => wire.id);
 }
 
@@ -237,15 +230,7 @@ export function holdsGrant(
   now: number,
 ): boolean {
   if ("requirements" in grant) return false;
-  return coversGrant(
-    graph,
-    holder,
-    grant,
-    now,
-    (held) =>
-      (!held.needsPasskey || grant.needsPasskey || passkey) &&
-      (held.asks === null || held.asks === grant.asks),
-  );
+  return coversGrant(graph, holder, grant, now, (held) => preservesRequirements(held, grant, () => passkey));
 }
 
 /** Scope, operation patterns and lifetime are common to both condition formats. */
@@ -266,8 +251,7 @@ export function coversGrant(
     ops.every((op) =>
       mine.some(
         (held) =>
-          atLeast(held.level, grant.level) &&
-          opsCover(held.ops, op) &&
+          coversScope(held, grant.level, op) &&
           accepts(held) &&
           (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
       ),
