@@ -40,18 +40,19 @@ const prompts = (review: Review) =>
     )
     .map((row) => row.id);
 
-function sameOrigin(a: Origin, b: Origin) {
-  return (
-    a.installation === b.installation &&
-    a.caller === b.caller &&
-    a.principal === b.principal &&
-    a.identity === b.identity &&
-    a.argsHash === b.argsHash &&
-    a.reference.kind === b.reference.kind &&
-    a.reference.binding === b.reference.binding &&
-    (a.reference.kind !== "command" ||
-      (b.reference.kind === "command" && a.reference.scope === b.reference.scope))
-  );
+// Match the request_pending index and persist only authenticated binding fields.
+function exactOrigin({ installation, caller, principal, identity, argsHash, reference }: Origin): Origin {
+  return {
+    installation,
+    caller,
+    principal,
+    identity,
+    argsHash,
+    reference:
+      reference.kind === "command"
+        ? { kind: "command", scope: reference.scope, binding: reference.binding }
+        : { kind: reference.kind, binding: reference.binding },
+  };
 }
 
 function check(ok: boolean): asserts ok {
@@ -86,15 +87,17 @@ export class Requests {
 
   /** Exact resends without a client request ID. Never infer a closed receipt from matching input. */
   pending(op: string, origin: Origin): string | null {
-    const candidates = this.sql
-      .exec<{ id: string; source: string }>(
-        `SELECT id,json_extract(frozen,'$.origin') AS source FROM request_parents
-       WHERE closed IS NULL AND caller=? AND json_extract(frozen,'$.op')=?`,
-        origin.caller,
-        op,
-      )
-      .toArray();
-    return candidates.find((row) => sameOrigin(JSON.parse(row.source), origin))?.id ?? null;
+    return (
+      this.sql
+        .exec<{ id: string }>(
+          `SELECT id FROM request_parents WHERE closed IS NULL AND caller=?
+        AND json_extract(frozen,'$.op')=? AND json_extract(frozen,'$.origin')=?`,
+          origin.caller,
+          op,
+          JSON.stringify(exactOrigin(origin)),
+        )
+        .toArray()[0]?.id ?? null
+    );
   }
 
   create(ask: FrozenAsk, requirements: readonly Requirement[], login: Login | null, now: number) {
@@ -140,7 +143,6 @@ export class Requests {
       const attempt = login && rows.some(verifies) ? this.attempt(login) : null;
       // Project explicitly. Kernel calls and credentials often carry additional private fields.
       const { id, target, expiresAt, op, text, effects, scopeDigest, paths, completion } = ask;
-      const { installation, caller, principal, identity, argsHash, reference } = origin;
       const frozen: FrozenAsk = {
         id,
         target,
@@ -151,17 +153,7 @@ export class Requests {
         scopeDigest,
         paths,
         completion,
-        origin: {
-          installation,
-          caller,
-          principal,
-          identity,
-          argsHash,
-          reference:
-            reference.kind === "command"
-              ? { kind: "command", scope: reference.scope, binding: reference.binding }
-              : { kind: reference.kind, binding: reference.binding },
-        },
+        origin: exactOrigin(origin),
       };
       const review: Review = { ...frozen, rows, attempt, now };
       check(
@@ -421,48 +413,39 @@ export class Requests {
     evidence: Pick<Answer, "evidenceRef" | "validUntil">,
     now: number,
   ): boolean {
-    return this.storage.transactionSync(() => {
-      const { requestId, rowId, nonce, action } = response;
-      const { review, closed } = this.refresh(this.load(requestId, now));
-      const row = review.rows.find((r) => r.id === rowId);
-      if (
-        closed ||
-        !row ||
-        row.nonce !== nonce ||
-        !actor.principal ||
-        !actor.leaf ||
-        this.authority.visible(review, actor) !== true ||
-        !this.allowed(review, row, actor, action)
-      )
-        return false;
-      const answer: Answer = {
-        leaf: actor.leaf,
-        principal: actor.principal,
-        action,
-        evidenceRef: evidence.evidenceRef,
-        validUntil: Math.min(review.expiresAt, evidence.validUntil),
-      };
-      if (
-        !(answer.validUntil > now) ||
-        (row.kind !== "approval" && !answer.evidenceRef) ||
-        this.authority.valid(review, row, answer) !== true
-      )
-        return false;
-      this.sql.exec(
-        "INSERT INTO request_answers(parent,row_id,principal,decision) VALUES(?,?,?,?)",
-        requestId,
-        rowId,
-        row.kind === "approval" ? actor.principal : null,
-        JSON.stringify(answer),
-      );
-      const next = this.load(requestId, now);
-      if (action === "deny") this.close(next.review, "denied");
-      else if (state(next) === "ready" && !needsRetry(review)) {
-        const current = this.refresh(next);
-        if (state(current) === "ready") this.consume(current.review);
-      } else this.changed(review, next.review, [rowId]);
-      return true;
-    });
+    if (!actor.principal || !actor.leaf) return false;
+    return (
+      this.inspect(response, actor, now, (review, row) => {
+        const { requestId, rowId, action } = response;
+        const answer: Answer = {
+          leaf: actor.leaf,
+          principal: actor.principal,
+          action,
+          evidenceRef: evidence.evidenceRef,
+          validUntil: Math.min(review.expiresAt, evidence.validUntil),
+        };
+        if (
+          !(answer.validUntil > now) ||
+          (row.kind !== "approval" && !answer.evidenceRef) ||
+          this.authority.valid(review, row, answer) !== true
+        )
+          return false;
+        this.sql.exec(
+          "INSERT INTO request_answers(parent,row_id,principal,decision) VALUES(?,?,?,?)",
+          requestId,
+          rowId,
+          row.kind === "approval" ? actor.principal : null,
+          JSON.stringify(answer),
+        );
+        const next = this.load(requestId, now);
+        if (action === "deny") this.close(next.review, "denied");
+        else if (state(next) === "ready" && !needsRetry(review)) {
+          const current = this.refresh(next);
+          if (state(current) === "ready") this.consume(current.review);
+        } else this.changed(review, next.review, [rowId]);
+        return true;
+      }) === true
+    );
   }
 
   private consume(review: Review): RequestReceipt {
@@ -474,11 +457,15 @@ export class Requests {
     return { requestId: review.id, acceptedAt: review.now, outcome };
   }
 
+  private exact(id: string, origin: Origin, now: number) {
+    const stored = this.load(id, now);
+    check(JSON.stringify(exactOrigin(stored.review.origin)) === JSON.stringify(exactOrigin(origin)));
+    return this.refresh(stored);
+  }
+
   retry(id: string, origin: Origin, login: Login | null, now: number): RequestRetry {
     return this.storage.transactionSync(() => {
-      const stored = this.load(id, now);
-      check(sameOrigin(stored.review.origin, origin));
-      const snapshot = this.refresh(stored);
+      const snapshot = this.exact(id, origin, now);
       const { review, closedAt } = snapshot;
       const status = state(snapshot);
       if (status === "consumed") {
@@ -515,9 +502,7 @@ export class Requests {
 
   cancel(id: string, origin: Origin, now: number) {
     return this.storage.transactionSync(() => {
-      const stored = this.load(id, now);
-      check(sameOrigin(stored.review.origin, origin));
-      const { review, closed } = this.refresh(stored);
+      const { review, closed } = this.exact(id, origin, now);
       if (closed) return false;
       this.close(review, "cancelled");
       return true;
