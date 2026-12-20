@@ -279,6 +279,18 @@ test("the combined revision gets the same offline checks and only publication ca
   }
 });
 
+test("checks and releases use the Bun version that supplies the test and daemon types", () => {
+  const version = readFileSync(join(root, ".bun-version"), "utf8").trim();
+  const dependencies = (dir: string) =>
+    JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).devDependencies;
+  expect(dependencies(".")["bun-types"]).toBe(version);
+  expect(dependencies("packages/daemon")["@types/bun"]).toBe(version);
+  for (const job of ["check", "build-release"]) {
+    const setup = edge.jobs[job]!.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+    expect(setup?.with?.["bun-version-file"]).toBe(".bun-version");
+  }
+});
+
 test("check exercises the packed CLI, native daemon and offline examples before release", () => {
   for (const [job, daemon] of [
     ["check", "node scripts/build.ts --v3 linux-x64"],
@@ -309,6 +321,8 @@ test("check exercises the packed CLI, native daemon and offline examples before 
       expect(index("pnpm --filter @kitshn/ui exec playwright install --with-deps chromium")).toBeLessThan(
         index("pnpm --filter @kitshn/ui overflow"),
       );
+      expect(index("pnpm run check")).toBeLessThan(build);
+      expect(index("pnpm exec tsc -p scripts/app-recipes")).toBeGreaterThan(pack);
       index("node --test examples/active-sites/*/*.test.mjs");
       expect(index("for recipe in examples/active-sites/*/kitshn.recipe.ts; do")).toBeGreaterThan(build);
       index('node packages/kitshn/dist/kitshn.mjs check --dir "${recipe%/*}"');

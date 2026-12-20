@@ -5,7 +5,7 @@
   "scripts": {
     "dev:v3": "wrangler dev -c wrangler.v3.jsonc",
     "build": "node scripts/bundle-v3.ts",
-    "typecheck": "tsc -p tsconfig.json && tsc -p scripts/tsconfig.e2e.json",
+    "typecheck": "bun check --no-script -p tsconfig.json && bun check --no-script -p scripts/tsconfig.e2e.json",
     "test": "vitest run"
   },
   "dependencies": {
@@ -19,7 +19,6 @@
     "@cloudflare/workers-types": "5.20261216.1",
     "@types/node": "24.19.5",
     "miniflare": "5.20261210.1",
-    "typescript": "7.1.2",
     "vitest": "5.1.2",
     "wrangler": "4.175.0"
   },

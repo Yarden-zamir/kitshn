@@ -96,7 +96,7 @@ describe("callOp", () => {
       });
       await import(${JSON.stringify(url)});
     `;
-    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    const run = spawnSync("node", ["--input-type=module", "-e", script], {
       cwd: fileURLToPath(new URL("../..", import.meta.url)),
       encoding: "utf8",
     });

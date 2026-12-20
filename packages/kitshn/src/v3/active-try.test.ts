@@ -398,7 +398,7 @@ describe("local test identities", () => {
       server.site.data.sql.all(
         "SELECT name FROM sqlite_master WHERE type='index' AND name GLOB 'site_compound_*'",
       );
-    const send = async (path: string, body: unknown, method = "POST", headers = {}) => {
+    const send = async (path: string, body: unknown, method: "POST" | "PATCH" = "POST", headers = {}) => {
       const response = await fetch(origin + "/_kitshn/" + path, {
         method,
         body: JSON.stringify(body),

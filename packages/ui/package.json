@@ -8,8 +8,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && vite build --config vite.join.config.ts",
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run",
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "test": "bun test --parallel=4",
     "capture": "node scripts/capture.ts",
     "overflow": "node scripts/overflow.ts"
   },
@@ -33,8 +33,6 @@
     "babel-plugin-react-compiler": "1.0.0",
     "happy-dom": "21.0.4",
     "playwright": "1.66.0",
-    "typescript": "7.1.2",
-    "vite": "8.4.4",
-    "vitest": "5.1.2"
+    "vite": "8.4.4"
   }
 }

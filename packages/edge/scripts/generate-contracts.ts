@@ -4,7 +4,7 @@ import { URL } from "node:url";
 import { machineContracts } from "../src/v3/plugins/machine-contracts.ts";
 import { RecipeAction, FIELD_TARGETS, APP_FIELD_NAMES, PLUGIN_FIELDS } from "../../kitshn/src/v3/recipe.ts";
 import { readFile, writeFile } from "node:fs/promises";
-import { format, resolveConfig } from "prettier";
+import { execFileSync } from "node:child_process";
 import { Codegen, Schema } from "effect";
 import {
   ActiveConfigSchema,
@@ -102,10 +102,18 @@ function types(name: string, schema: Schema.Top) {
 
 const root = new URL("../../../", import.meta.url);
 const check = process.argv.includes("--check");
-const config = await resolveConfig(new URL("package.json", root));
 async function emit(path: string, source: string) {
   const target = new URL(path, root);
-  const content = await format(source, { ...config, filepath: target.pathname });
+  // Format the generated Markdown tables too. The repository-wide formatter skips Markdown.
+  const content = execFileSync(
+    process.execPath,
+    ["fmt", "--ignore-path", ".gitignore", "--stdin-filepath", path],
+    {
+      cwd: root,
+      input: source,
+      encoding: "utf8",
+    },
+  );
   const current = await readFile(target, "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return "";
     throw error;

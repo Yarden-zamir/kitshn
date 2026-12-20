@@ -50,7 +50,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      # The daemon's tests run on Bun, the runtime that it ships with (Bun.YAML, K-818).
+      # The pinned Bun runs format, lint, type checks and the core, daemon and UI suites.
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -91,6 +91,7 @@ jobs:
           for recipe in examples/active-sites/*/kitshn.recipe.ts; do
             node packages/kitshn/dist/kitshn.mjs check --dir "${recipe%/*}"
           done
+      # Check the published declarations with the TypeScript compiler that consumers use.
       - name: Check pinned consumers against the public types and CLI
         run: |
           pnpm exec tsc -p scripts/app-recipes
