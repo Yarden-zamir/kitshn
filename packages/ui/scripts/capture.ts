@@ -609,7 +609,7 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
     await nav.getByRole("button", { name: /^Inbox/ }).click();
     await page
       .getByRole("dialog", { name: "Inbox" })
-      .getByText(/^ASK \d+ OF \d+$/)
+      .getByText(/^\d+ of \d+$/)
       .waitFor();
     return;
   }
@@ -729,7 +729,7 @@ try {
         const page = await context.newPage();
         if (shot === "ask") {
           await page.goto(`${server.url}ask/ask-prune?demo=1`);
-          await page.getByText(/^ASK \d+ OF \d+$/).waitFor();
+          await page.getByText(/^\d+ of \d+$/).waitFor();
         } else {
           await page.goto(`${server.url}?demo=1`);
           await page.getByRole("application", { name: "Rooms map" }).waitFor();
