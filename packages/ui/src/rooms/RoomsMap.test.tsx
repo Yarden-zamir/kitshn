@@ -275,10 +275,14 @@ describe("Rooms map", () => {
     const card = tile(/^minecraft/);
     const menu = () => screen.queryByRole("menu", { name: "minecraft actions" });
     fireEvent.pointerDown(card, { button: 0, pointerType: "touch", clientX: 10, clientY: 10 });
-    // Android fires `contextmenu` for the same press, before or after the long-press picks the card.
+    // Android fires `contextmenu` for the same press, before or after the hold lifts the card.
     fireEvent.contextMenu(card, { clientX: 10, clientY: 10 });
     expect(menu()).toBeNull();
     await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    fireEvent.contextMenu(card, { clientX: 10, clientY: 10 });
+    expect(menu()).toBeNull();
+    // A release in place picks the card.
+    fireEvent.pointerUp(window, { pointerType: "touch", clientX: 10, clientY: 10 });
     expect(screen.getByRole("toolbar", { name: "Selection" })).toBeTruthy();
     fireEvent.contextMenu(card, { clientX: 10, clientY: 10 });
     expect(menu()).toBeNull();
