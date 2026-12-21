@@ -13,6 +13,7 @@ import {
   type RouteResult,
 } from "@kitshn/core/client";
 import { EXIT, nameWithId, usage } from "./common.ts";
+import { sessionLoginMessage } from "./help.ts";
 import { findPlace, readState, availableSessionRoute, type Remote } from "./remote.ts";
 import type { Fetch } from "./client.ts";
 import type { SessionRoute } from "./session.ts";
@@ -118,7 +119,9 @@ export async function connection(remote: Remote, name: string, json: boolean) {
       : agent === "legacy"
         ? "Update the machine agent."
         : result.outcome === "login"
-          ? "Sign in with the same identity."
+          ? attemptedAt === null
+            ? sessionLoginMessage(remote.client.server)
+            : "Sign in with the same identity."
           : result.outcome === "refused"
             ? "Check this identity’s route access."
             : result.outcome === "unreachable"

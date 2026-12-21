@@ -27,6 +27,7 @@ import {
 import {
   EXIT,
   callData,
+  dataOf,
   isRecord,
   nameWithId,
   safeText,
@@ -34,6 +35,7 @@ import {
   type CliIo,
   type LocalSignal,
 } from "./common.ts";
+import { sessionLoginMessage, shellLine } from "./help.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import {
   ACCESS_TOKEN_HEADER,
@@ -305,12 +307,7 @@ async function cardOf(client: OpClient, target: string): Promise<string> {
  * token, so a run dials the relay with the OIDC token of the same `--server` origin that its ops use (K-811, K-1209).
  */
 export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
-  return (
-    (await availableSessionRoute(remote)) ??
-    fail(
-      `opening a Session needs KITSHN_TOKEN, or kitshn login as a person to ${new URL(remote.client.server).origin}.`,
-    )
-  );
+  return (await availableSessionRoute(remote)) ?? fail(sessionLoginMessage(remote.client.server));
 }
 
 export async function availableSessionRoute(remote: Remote): Promise<SessionRoute | null> {
@@ -401,13 +398,16 @@ export function exitCodeOf(exit: Pick<JobExit, "code" | "signal">): number {
  * a missing program.
  */
 const NOT_STARTED = 127;
+// The Bun job shim forwards Error.message, which can omit the ENOENT code.
+const MISSING_PROGRAM = /\bENOENT\b|Executable not found in \$PATH/;
 /** A command that the caller ended with a second Ctrl-C, as a shell answers SIGINT. */
 const INTERRUPTED = 130;
 
 /** The exit code of a Job Session; a Job that did not start, or whose output broke off, says why on stderr. */
-function jobCode(io: CliIo, exit: JobExit): number {
+function jobCode(io: CliIo, exit: JobExit, shellHint?: string): number {
   if (exit.error === undefined) return exitCodeOf(exit);
-  io.err(`kitshn: the command failed: ${exit.error}`);
+  if (shellHint && MISSING_PROGRAM.test(exit.error)) io.err("kitshn: " + shellHint);
+  else io.err(`kitshn: the command failed: ${exit.error}`);
   return NOT_STARTED;
 }
 
@@ -419,8 +419,18 @@ export async function runJobSession(
   io: CliIo,
   session: Session,
   stdin: boolean | AsyncIterable<Uint8Array>,
+  timeoutMs: number | null = null,
+  shellHint?: string,
 ): Promise<number> {
   let interrupts = 0;
+  let timedOut = false;
+  const timer =
+    timeoutMs === null
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          session.close(SESSION_CLOSE.ended, "command timed out");
+        }, timeoutMs);
   const stop =
     io.onSignal?.((name: LocalSignal) => {
       if (name === "INT" && ++interrupts > 1)
@@ -434,11 +444,16 @@ export async function runJobSession(
       stderr: stderrOf(io),
       stdin: stdin === true ? (io.input?.() ?? null) : stdin === false ? null : stdin,
     });
-    return jobCode(io, exit);
+    return jobCode(io, exit, shellHint);
   } catch (error) {
+    if (timedOut && error instanceof SessionError)
+      return fail(
+        `Command timed out after ${timeoutMs! / 1000} s. Closed the Session. Check the Job before retrying.`,
+      );
     if (interrupts > 1 && error instanceof SessionError) return INTERRUPTED;
     throw error;
   } finally {
+    clearTimeout(timer);
     stop();
   }
 }
@@ -455,14 +470,21 @@ export interface RunFlags {
   readonly notify: boolean;
   /** Wait on kitshn for the end (`wait: true`), with no Session, and print the result as JSON. */
   readonly json: boolean;
-  /** How long kitshn waits for the end; it goes with `json` only. */
+  readonly sh: string | undefined;
+  /** The server limits a JSON wait. The CLI closes a streaming Session at the deadline. */
   readonly timeoutMs: number | null;
 }
 
-/** Refuses a flag that `exec.run` and `action.<name>` would ignore, before any call. */
-function checkRunFlags(flags: RunFlags) {
-  if (flags.timeoutMs !== null && (!flags.json || flags.detach))
-    usage("--timeout goes with --json, and not with --detach: it limits how long kitshn waits for the end.");
+const supportsSh = (machine: Place) => /^(linux|darwin)\b/.test(machine.os ?? "");
+
+/** Only --sh replaces argv. Use the remote OS, never the platform of this CLI. */
+export function runArgv(machine: Place, argv: readonly string[], sh: string | undefined) {
+  if (sh === undefined) return argv;
+  if (!supportsSh(machine))
+    return fail(
+      `--sh needs /bin/sh on Linux or macOS. This machine reports ${safeText(machine.os || "no OS")}. Use -- <program> [args...] instead.`,
+    );
+  return ["/bin/sh", "-c", "--", sh];
 }
 
 /** The input fields of `exec.run` and `action.<name>` besides the target, and the Session key when one opens. */
@@ -475,7 +497,7 @@ async function runInput(flags: RunFlags) {
     ...(flags.secrets.length === 0 ? {} : { secrets: flags.secrets }),
     stdin: session && flags.stdin,
     ...(flags.detach ? { detach: true } : flags.json ? { wait: true } : {}),
-    ...(flags.timeoutMs === null ? {} : { timeoutMs: flags.timeoutMs }),
+    ...(flags.json && flags.timeoutMs !== null ? { timeoutMs: flags.timeoutMs } : {}),
     ...(flags.notify ? { notify: true } : {}),
     ...(key === null ? {} : { key: key.thumbprint }),
   };
@@ -491,6 +513,7 @@ async function finishRun(
   key: SessionKey | null,
   route: SessionRoute | null,
   flags: RunFlags,
+  shellHint?: string,
 ): Promise<number> {
   const { io } = remote;
   if (!isRecord(data)) return fail(`${name} answered no result.`);
@@ -515,18 +538,37 @@ async function finishRun(
   const grant = grantOf(name, data);
   if (key === null || route === null)
     return fail(`${name} answered a Session that this call did not ask for.`);
-  return runJobSession(io, await openSession(remote, grant, key, route), flags.stdin);
+  return runJobSession(
+    io,
+    await openSession(remote, grant, key, route),
+    flags.stdin,
+    flags.timeoutMs,
+    shellHint,
+  );
 }
 
 /** `kitshn run <machine|card> -- <command...>`: `exec.run` on the place card. */
 export async function run(remote: Remote, target: string, argv: readonly string[], flags: RunFlags) {
-  if (argv.length === 0) return usage("run needs a command after --, such as kitshn run box -- uname -a.");
-  checkRunFlags(flags);
-  const cardId = await placeOf(remote.client, target);
+  const machine = await machineOf(remote.client, target);
+  const cardId = machine.placeId;
+  const command = runArgv(machine, argv, flags.sh);
   const route = flags.json || flags.detach ? null : await sessionRoute(remote);
   const { input, key } = await runInput(flags);
-  const data = await callData(remote.client, "exec.run", { cardId, argv, ...input });
-  return finishRun(remote, "exec.run", cardId, data, key, route, flags);
+  // A single word may be a valid executable path. Suggest a shell only after the actual spawn failed.
+  const line = command.length === 1 ? command[0] : undefined;
+  const hint =
+    line &&
+    supportsSh(machine) &&
+    /[\s;&|<>$`]/.test(line) &&
+    safeText(line) === line &&
+    safeText(target) === target
+      ? "For a shell command, use " + shellLine(["kitshn", "run", target, "--sh", line])
+      : undefined;
+  const answer = await remote.client.call("exec.run", { cardId, argv: command, ...input });
+  if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
+    return fail(hint);
+  const data = dataOf(remote.client, "exec.run", answer);
+  return finishRun(remote, "exec.run", cardId, data, key, route, flags, hint);
 }
 
 /** `kitshn do <card> <action> [name=value...]`: `action.<name>`, with the argv that the card body holds. */
@@ -541,7 +583,6 @@ export async function doAction(
   if (!ACTION_NAME.test(action)) return usage(`${action} is no Action name (${ACTION_NAME.source}).`);
   if (Object.keys(flags.env).length > 0)
     return usage("An Action takes no --env: it gets its environment from its --secrets stores only.");
-  checkRunFlags(flags);
   const params: Record<string, string> = {};
   for (const pair of pairs) {
     const equals = pair.indexOf("=");

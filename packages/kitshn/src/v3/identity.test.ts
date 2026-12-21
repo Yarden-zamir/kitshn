@@ -108,6 +108,14 @@ function fixture(...replies: (() => Response)[]) {
   };
 }
 
+it("names the same server on expiry without replaying the operation", async () => {
+  const f = fixture();
+  f.save({ ...tokens, identity: { ...identity, expiresAt: 1 } });
+  expect(await f.run(op)).toBe(1);
+  expect(f.err[0]?.split("\n")[0]).toContain("kitshn login --server " + origin);
+  expect(f.calls).toEqual([]);
+});
+
 it("negotiates HTTPS login without transferring a passkey and pins the verified Member", async () => {
   const f = fixture(
     () => Response.json(identity),
