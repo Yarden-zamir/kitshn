@@ -76,7 +76,7 @@ For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` fil
 
 - Replace a catch-all `200` rewrite with `spa: true` or a named HTML fallback. The CLI rejects unsupported rewrites when it can inspect the build output.
 - Match a path with at most one `*`. Redirect to a local path or an HTTPS URL. Use `:splat` once in the destination path for the matched text. Supported codes are 301, 302 (default), 303, 307 and 308.
-- Put header lines under a path. Use `Content-Disposition: attachment` for downloads. Public responses also accept `Cache-Control` and `Access-Control-Allow-Origin`. Private responses keep `private, no-store`.
+- Put header lines under a path. Use `Content-Disposition: attachment` for downloads. Public responses also accept `Cache-Control` and `Access-Control-Allow-Origin`. Private assets use `private, no-cache` so browsers must recheck access before reuse. Private redirects and errors keep `private, no-store`.
 
 ### Who may move a card
 
