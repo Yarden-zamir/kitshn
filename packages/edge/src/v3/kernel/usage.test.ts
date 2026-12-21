@@ -291,6 +291,30 @@ describe("thresholds", () => {
       expect.objectContaining({ metric: "r2Bytes", tier: 80 }),
     ]);
   });
+
+  it("keeps the account R2 figure across midnight: a failed first poll of the day does not push the tier again", () => {
+    const poll = (status: "ok" | "error", r2Bytes?: number): AnalyticsResult => ({
+      status,
+      message: status === "ok" ? null : "Cloudflare analytics failed: HTTP 500",
+      totals: r2Bytes === undefined ? {} : { r2Bytes },
+      zones: "unconfigured",
+      zonesMessage: null,
+      hosts: new Map(),
+    });
+    // The account holds 9.2 GB; the daily backup run measured only its own 6 GB.
+    const tickAt = (state: UsageState, now: number, analytics: AnalyticsResult) =>
+      usageTick({ state, pending: none, hostCards: noHosts, now, r2Bytes: 6e9, analytics });
+    const evening = tickAt(emptyUsage(DAY0), DAY0 + 23 * HOUR + 45 * 60_000, poll("ok", 9.2e9));
+    expect(evening.alerts).toEqual([expect.objectContaining({ metric: "r2Bytes", tier: 90 })]);
+    const midnight = tickAt(evening.state, DAY0 + 24 * HOUR, poll("error"));
+    expect(midnight.state.cloud).toEqual({ r2Bytes: 9.2e9 });
+    expect(midnight.state.tiers).toEqual({ r2Bytes: 90 });
+    const later = tickAt(midnight.state, DAY0 + 24 * HOUR + USAGE_TICK_MS, poll("ok", 9.2e9));
+    expect([...midnight.alerts, ...later.alerts]).toEqual([]);
+    expect(usageSummary(later.state, null, noHosts, DAY0 + 25 * HOUR, 6e9, true).quotas).toContainEqual(
+      expect.objectContaining({ key: "r2Bytes", used: 9.2e9, source: "cloudflare", tier: 90 }),
+    );
+  });
 });
 
 describe("anomalies", () => {

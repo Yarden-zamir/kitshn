@@ -347,7 +347,8 @@ export function decodeUsage(raw: string | null): UsageState | null {
 
 /**
  * A new UTC day: yesterday's totals join the history and every counter, daily tier and sample starts again. R2 storage
- * is a level, not a daily count, so its tier stays: it does not notify the same tier again each midnight.
+ * is a level, not a daily count, so its tier and its last account figure stay: it does not notify the same tier again
+ * after midnight, also when the first poll of the day fails and only the smaller backup figure would remain.
  */
 export function rollDay(state: UsageState, now: number, r2Bytes: number | null = null): UsageState {
   const day = utcDay(now);
@@ -361,6 +362,7 @@ export function rollDay(state: UsageState, now: number, r2Bytes: number | null =
     ...emptyUsage(now, state.analytics.status),
     analytics: state.analytics,
     flushedAt: state.flushedAt,
+    cloud: state.cloud?.r2Bytes === undefined ? null : { r2Bytes: state.cloud.r2Bytes },
     tiers: levels,
     history: [
       ...state.history,
@@ -453,27 +455,14 @@ export function totalsOf(
 const plainTotals = (totals: UsageTotals): UsageTotals =>
   Object.fromEntries(Object.entries(totals).filter(([key]) => key !== "sources")) as UsageTotals;
 
-const rowsOf = (
-  map: Readonly<Record<string, Tally>>,
-  pending: ReadonlyMap<string, Tally> | null,
-  limit: number,
-): UsageRow[] => {
-  const merged = new Map(Object.entries(map).map(([id, t]) => [id, [...t] as Tally]));
-  if (pending)
-    for (const [id, tally] of pending) {
-      if (id === OTHER) continue;
-      const slot = merged.get(id) ?? zero();
-      add(slot, tally);
-      merged.set(id, slot);
-    }
-  return Object.entries(top(merged, limit)).map(([id, t]) => ({
+const rowsOf = (map: Readonly<Record<string, Tally>>, limit: number): UsageRow[] =>
+  Object.entries(top(Object.entries(map), limit)).map(([id, t]) => ({
     id,
     hits: Math.round(t[0]),
     rowsRead: t[1],
     rowsWritten: t[2],
     httpRequests: t[3],
   }));
-};
 
 /** The anomalies of the state now (pure, so a read and the tick agree). */
 export function anomaliesOf(
@@ -519,8 +508,8 @@ export function usageSummary(
       source: totals.sources[quota.key] ?? "none",
     };
   });
-  const cards = rowsOf(merged.cards, null, STORED_CARDS);
-  const ops = rowsOf(merged.ops, null, STORED_OPS);
+  const cards = rowsOf(merged.cards, STORED_CARDS);
+  const ops = rowsOf(merged.ops, STORED_OPS);
   const analytics = analyticsConfigured
     ? merged.analytics
     : { ...merged.analytics, status: "unconfigured" as const, zones: "unconfigured" as const };
@@ -577,8 +566,8 @@ export function usageTick(input: {
     flushedAt: now,
     samples: [...state.samples, [now, plain, cloudMask(state.cloud)] as const].slice(-STORED_SAMPLES),
   };
-  const cards = rowsOf(state.cards, null, STORED_CARDS);
-  const ops = rowsOf(state.ops, null, STORED_OPS);
+  const cards = rowsOf(state.cards, STORED_CARDS);
+  const ops = rowsOf(state.ops, STORED_OPS);
   const alerts: UsageAlert[] = [];
   const tiers: Partial<Record<UsageMetric, UsageTier>> = { ...state.tiers };
   for (const quota of USAGE_QUOTAS) {

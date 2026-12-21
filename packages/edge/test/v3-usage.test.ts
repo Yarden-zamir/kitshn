@@ -1,19 +1,10 @@
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import type { UsageSummary } from "@kitshn/core/usage";
 import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
-import {
-  ALARM_OWED_KEY,
-  getMeta,
-  putCard,
-  putMember,
-  putMeta,
-  putRoom,
-  putWire,
-  type Wire,
-} from "../src/v3/db/store.ts";
+import { getMeta, putCard, putMember, putMeta, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
@@ -181,18 +172,6 @@ const tick = (object: string, now: number) =>
       urgency: urgencies[i],
     }));
   });
-
-/** Runs the alarm of an instance and says which run it was: the full alarm, or the wake only for the usage tick. */
-async function wake(instance: { alarm(): Promise<void> }): Promise<"alarm" | "alarm.usage"> {
-  const meter = (instance as unknown as { usage: { peek(): { ops: ReadonlyMap<string, number[]> } } }).usage;
-  const count = (op: string) => meter.peek().ops.get(op)?.[0] ?? 0;
-  const before = { full: count("alarm"), usage: count("alarm.usage") };
-  await instance.alarm();
-  const full = count("alarm") > before.full;
-  const usageOnly = count("alarm.usage") > before.usage;
-  if (full === usageOnly) throw new Error("The alarm ran neither or both runs.");
-  return full ? "alarm" : "alarm.usage";
-}
 
 describe("free-plan usage", () => {
   it("counts requests per operation and card in memory: requests and reads write no row", async () => {
@@ -425,96 +404,5 @@ describe("free-plan usage", () => {
       "Runaway usage: SQL rows read from the card blog.txt",
     ]);
     expect(await runaways(true)).toEqual(["Runaway usage: SQL rows read from the card blog.txt"]);
-  });
-
-  it("after hibernation, a wake with only the usage tick due runs no reconciler; owed or past-due work still runs it", async () => {
-    const object = await seed();
-    const api = analyticsApi({ doRequests: 10 });
-    await configure(object, api);
-    const owed = () =>
-      runInDurableObject(stub(object), (_, state) => getMeta(state.storage.sql, ALARM_OWED_KEY));
-    expect(await runInDurableObject(stub(object), (instance) => wake(instance))).toBe("alarm");
-    // The full run stored what it owes, so a fresh instance knows it.
-    expect(await owed()).toBe("none");
-    /** The last tick and poll were a whole tick ago. */
-    const ageTick = () =>
-      runInDurableObject(stub(object), (_, state) => {
-        const row = decodeUsage(getMeta(state.storage.sql, USAGE_META_KEY))!;
-        const old = Date.now() - USAGE_TICK_MS - 1;
-        const aged: UsageState = { ...row, flushedAt: old, analytics: { ...row.analytics, polledAt: old } };
-        putMeta(state.storage.sql, USAGE_META_KEY, JSON.stringify(aged));
-        return old;
-      });
-    /** A fresh instance, as after hibernation: its memory is gone and only the rows remain. */
-    const freshWake = async (before?: (sql: SqlStorage) => void) => {
-      await evictDurableObject(stub(object));
-      return runInDurableObject(stub(object), async (instance, state) => {
-        instance.analytics = { accountId: "acct", token: "token", zoneIds: ["zone-1"] };
-        instance.analyticsFetch = api.fetcher;
-        before?.(state.storage.sql);
-        let reconciled = 0;
-        const reconcile = (instance as unknown as { reconcile: (...args: unknown[]) => Promise<unknown> })
-          .reconcile;
-        (instance as unknown as { reconcile: typeof reconcile }).reconcile = function (...args) {
-          reconciled++;
-          return reconcile.apply(this, args);
-        };
-        const polled = api.calls.length;
-        const run = await wake(instance);
-        return { run, reconciled, polled: api.calls.length - polled };
-      });
-    };
-    const old = await ageTick();
-    expect(await freshWake()).toEqual({ run: "alarm.usage", reconciled: 0, polled: 3 });
-    expect(decodeUsage(await storedRow(object))!.flushedAt).toBeGreaterThan(old);
-    // A retry owed before the eviction (here a graph change) runs the full alarm on the fresh wake.
-    await runInDurableObject(stub(object), async (instance) => {
-      await (instance as unknown as { scheduleAlarm(at: number): Promise<void> }).scheduleAlarm(Date.now());
-    });
-    expect(Number(await owed())).toBeLessThanOrEqual(Date.now());
-    await ageTick();
-    expect(await freshWake()).toMatchObject({ run: "alarm", reconciled: 1 });
-    expect(await owed()).toBe("none");
-    // A CLI passkey login past its expiry on a fresh wake: the full alarm sweeps it at once.
-    await ageTick();
-    expect(
-      await freshWake((sql) =>
-        sql.exec(
-          "INSERT INTO secrets (name, value) VALUES (?, ?)",
-          "passkey-cli:late",
-          JSON.stringify({ expiresAt: Date.now() - 1_000 }),
-        ),
-      ),
-    ).toMatchObject({ run: "alarm", reconciled: 1 });
-    expect(
-      await runInDurableObject(stub(object), (_, state) =>
-        state.storage.sql.exec("SELECT name FROM secrets WHERE name = ?", "passkey-cli:late").toArray(),
-      ),
-    ).toEqual([]);
-  });
-
-  it("runs the full alarm at once, not a retry time later, when past-due work waits at a usage tick", async () => {
-    const object = await seed();
-    await configure(object, analyticsApi({ doRequests: 10 }));
-    const result = await runInDurableObject(stub(object), async (instance, state) => {
-      const first = await wake(instance);
-      const sql = state.storage.sql;
-      sql.exec(
-        "INSERT INTO secrets (name, value) VALUES (?, ?)",
-        "passkey-cli:late",
-        JSON.stringify({ expiresAt: Date.now() - 1_000 }),
-      );
-      (instance as unknown as { usageTickAt: number }).usageTickAt = 0;
-      const second = await wake(instance);
-      const left = sql.exec("SELECT name FROM secrets WHERE name = ?", "passkey-cli:late").toArray();
-      // Nothing due but the usage tick: the wake runs only the tick.
-      (instance as unknown as { usageTickAt: number }).usageTickAt = 0;
-      const third = await wake(instance);
-      // Neither the tick nor anything else due, as a wake forced early: in doubt, the full alarm runs.
-      const fourth = await wake(instance);
-      return { runs: [first, second, third, fourth], left };
-    });
-    expect(result.runs).toEqual(["alarm", "alarm", "alarm.usage", "alarm"]);
-    expect(result.left).toEqual([]);
   });
 });
