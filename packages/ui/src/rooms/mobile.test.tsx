@@ -204,6 +204,8 @@ describe("phone card drag", () => {
         expect.anything(),
       ),
     );
+    await within(machines).findByRole("button", { name: /^minecraft/ });
+    await settle();
     expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull();
   });
 
@@ -315,5 +317,7 @@ describe("phone card drag", () => {
         expect.anything(),
       ),
     );
+    await within(machines).findByRole("button", { name: /^minecraft/ });
+    await settle();
   });
 });
