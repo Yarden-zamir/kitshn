@@ -58,6 +58,8 @@ export function packRelease({ worker, assets, out, tarball }: Release): void {
   writeFileSync(join(out, "assets.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   const version = (process.env["KITSHN_SHA"] ?? process.env["GITHUB_SHA"])?.slice(0, 12) ?? "local";
   writeFileSync(join(out, "version"), `${version}\n`);
+  const daemon = process.env["KITSHN_DAEMON_VERSION"] ?? version;
+  writeFileSync(join(out, "daemon-version"), `${daemon}\n`);
   execFileSync("tar", ["-czf", tarball, "-C", out, "."]);
   const size = (statSync(tarball).size / 1024).toFixed(0);
   console.log(

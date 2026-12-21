@@ -107,8 +107,10 @@ export interface V3Env {
   readonly KITSHN_ZONE: string;
   /** K-1111, K-817: further Cloudflare zones as JSON `{"example.org":"zone-id"}`. */
   readonly KITSHN_ZONES?: string;
-  /** K-617: the release of this Worker. A daemon of another protocol updates to it (K-627). */
+  /** K-617: the release of this Worker. */
   readonly KITSHN_VERSION: string;
+  /** K-627: older installations use the Worker release for both downloads. */
+  readonly KITSHN_DAEMON_VERSION?: string;
   readonly ACCESS_TEAM_DOMAIN: string;
   readonly ACCESS_ADMIN_AUD: string;
   /** K-604: the Access application of `/connect` (machine service tokens). */
@@ -563,7 +565,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override createConnect(): ConnectConfig {
     return {
       hosts: adminHosts(this.env),
-      release: this.env.KITSHN_VERSION,
+      release: this.env.KITSHN_DAEMON_VERSION ?? this.env.KITSHN_VERSION,
+      workerVersion: this.env.KITSHN_VERSION,
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
       zone: this.env.KITSHN_ZONE,
@@ -1443,7 +1446,11 @@ export default {
       (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
       request.method === "GET"
     ) {
-      return new Response(`${env.KITSHN_VERSION}\n`, {
+      const version =
+        url.pathname === "/join/version"
+          ? (env.KITSHN_DAEMON_VERSION ?? env.KITSHN_VERSION)
+          : env.KITSHN_VERSION;
+      return new Response(`${version}\n`, {
         headers: {
           "content-type": "text/plain",
           "cache-control": "no-store",

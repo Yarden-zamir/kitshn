@@ -9,8 +9,8 @@ import {
 // 2. A daemon of this major protocol (`V3_PROTOCOL`) gets `accepted`, then `grants`, `access` and `reach` on accept
 //    and after each graph or reconciler change (K-706), its stored plugin `state`, and the machine plugin ops that
 //    passed the one rule. A daemon of another major gets the upgrade subset only (`UpgradeDaemonMessage`): `accepted`
-//    and one `update` job to the release of this Worker, so no machine is stranded (K-627, K-724).
-// 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
+//    and one `update` job to the selected daemon release, so no machine is stranded (K-627, K-724).
+// 3. A daemon of this major on another daemon release gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import { machineOps, RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
@@ -190,6 +190,8 @@ export interface ConnectConfig {
   readonly hosts: readonly string[];
   /** K-627: the release that a daemon on another release updates to. */
   readonly release: string;
+  /** A Worker update can change policy even when the daemon stays on the same release. */
+  readonly workerVersion?: string;
   /** K-627: false keeps every daemon on its release: none gets an `update` job. Missing counts as true. */
   readonly upgradeLegacy?: boolean;
   /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
@@ -1632,7 +1634,7 @@ export class ConnectBridge {
     const { release, hosts, zone, extraZones, reservedHosts, teamDomain, listAccessApps, hookClientIds } =
       this.config;
     return JSON.stringify([
-      release,
+      this.config.workerVersion ?? release,
       hosts,
       zone,
       extraZones,

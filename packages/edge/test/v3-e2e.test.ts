@@ -1367,6 +1367,18 @@ describe("K-627 v3 daemon update", () => {
     return daemon;
   }
 
+  it("keeps a current daemon through a Worker-only release and updates an older one", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease({ KITSHN_DAEMON_VERSION: OLD }), async () => {
+      const daemon = await v3Daemon(key);
+      await report(daemon, OLD, "current");
+      expect(jobsOf(daemon)).toHaveLength(0);
+      await report(daemon, "000000000000", "outdated");
+      expect((await daemon.next("job"))["command"]).toEqual({ kind: "update", version: OLD });
+      daemon.socket.close();
+    });
+  });
+
   it("sends one update job per release and socket, and none again after a roll-back", async () => {
     const key = await seedWithMachine();
     await withBridge(onRelease(), async () => {
@@ -2982,10 +2994,10 @@ describe("hosts of the production Worker", () => {
     expect(await joinVersion.text()).toBe("abc123def456\n");
     expect(joinVersion.headers.get("cache-control")).toBe("no-store");
 
-    const deployVersion = await worker.fetch(
-      new Request("https://kit.example.com/deploy/version"),
-      workerEnv,
-    );
+    const split = { ...workerEnv, KITSHN_DAEMON_VERSION: "111111111111" };
+    const join = await worker.fetch(new Request("https://kit.example.com/join/version"), split);
+    expect(await join.text()).toBe("111111111111\n");
+    const deployVersion = await worker.fetch(new Request("https://kit.example.com/deploy/version"), split);
     expect(deployVersion.status).toBe(200);
     expect(deployVersion.headers.get("x-kitshn-passive-state")).toBe("1");
     expect(deployVersion.headers.get("x-kitshn-passive-ops")).toBe(
