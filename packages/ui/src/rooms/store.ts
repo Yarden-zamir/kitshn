@@ -230,11 +230,34 @@ function undoAfter(
 }
 
 export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => void) {
-  const [snapshot, setSnapshot] = useState<RoomsSnapshot | null>(null);
-  const [load, setLoad] = useState<Load>({ status: "loading" });
-  const [undo, setUndo] = useState<readonly ChangeId[]>([]);
-  const [notice, setNotice] = useState<string | UploadNotice | null>(null);
-  const [live, setLive] = useState<LiveStatus>("connecting");
+  const [snapshot, rawSetSnapshot] = useState<RoomsSnapshot | null>(null);
+  const [load, rawSetLoad] = useState<Load>({ status: "loading" });
+  const [undo, rawSetUndo] = useState<readonly ChangeId[]>([]);
+  const [notice, rawSetNotice] = useState<string | UploadNotice | null>(null);
+  const [live, rawSetLive] = useState<LiveStatus>("connecting");
+  /**
+   * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
+   * settles after an unmount must not touch React state: `happy-dom` tears down `globalThis.window` as part of
+   * cleanup, so a state update that reaches React's scheduler then throws `ReferenceError: window is not defined`
+   * inside `resolveUpdatePriority` (K-1723 parallel-test fix). The ref defaults to `true` so the first render's
+   * synchronous `setSnapshot` paths still run.
+   */
+  const mounted = useRef(true);
+  const setSnapshot: typeof rawSetSnapshot = (value) => {
+    if (mounted.current) rawSetSnapshot(value);
+  };
+  const setLoad: typeof rawSetLoad = (value) => {
+    if (mounted.current) rawSetLoad(value);
+  };
+  const setUndo: typeof rawSetUndo = (value) => {
+    if (mounted.current) rawSetUndo(value);
+  };
+  const setNotice: typeof rawSetNotice = (value) => {
+    if (mounted.current) rawSetNotice(value);
+  };
+  const setLive: typeof rawSetLive = (value) => {
+    if (mounted.current) rawSetLive(value);
+  };
   const [view, addOptimistic] = useOptimistic(
     snapshot,
     (current: RoomsSnapshot | null, { call, batch, index }: Pending) => {
@@ -246,7 +269,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     },
   );
   /** The changes under way, which the map draws as pending. Each one clears independently when it ends. */
-  const [actions, setActions] = useState<readonly PendingAction[]>([]);
+  const [actions, rawSetActions] = useState<readonly PendingAction[]>([]);
+  const setActions: typeof rawSetActions = (value) => {
+    if (mounted.current) rawSetActions(value);
+  };
   /** The card moves of `actions`, which the map draws as pending moves. */
   const flights = useMemo(() => flightsOf(actions), [actions]);
   /** The last full snapshot that loaded, and its load sequence number. */
@@ -600,6 +626,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
     onEvent(event);
   });
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     seenChanges.current.clear();

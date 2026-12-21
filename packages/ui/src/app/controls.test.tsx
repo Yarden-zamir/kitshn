@@ -4,12 +4,15 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveEvent, RoomsSource } from "../rooms/source.ts";
-import { callOp, SESSION_EXPIRED } from "../lib/op.ts";
+import { callOp, resetPasskeySession, SESSION_EXPIRED } from "../lib/op.ts";
 import { App } from "./App.tsx";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   vi.restoreAllMocks();
+  // `bun test --parallel=4` shares one module registry per worker, so the module-level `passkeyLogin` state inside
+  // `op.ts` leaks into every later test file that reuses this worker (K-1723). Reset it so each file starts fresh.
+  resetPasskeySession();
   // A test that opens a view (`#inbox`) must not open it for the next one.
   window.history.replaceState(null, "", "/");
 });

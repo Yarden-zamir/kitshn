@@ -64,10 +64,16 @@ describe("an expired Access session", () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const { reloadPage } = renderLive({ load: expired("/api/state") });
     await screen.findByRole("button", { name: "Sign in again" });
+    // The Sign in again screen commits in the same render that flips `authExpired`, but the useEffect that registers
+    // `visibilitychange` is passive. Under `bun test --parallel=4` CPU contention `findByRole` can resolve on the DOM
+    // before React flushes that effect, so an immediate `dispatchEvent` fires with no listener attached. Flush any
+    // pending passive effects before the dispatch so the listener is there, and keep the assertion in `waitFor` so
+    // it also tolerates a late attach.
+    await act(async () => {});
     expect(reloadPage).not.toHaveBeenCalled();
     visibility.mockReturnValue("visible");
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
-    expect(reloadPage).toHaveBeenCalledOnce();
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledOnce());
   });
 
   it("clears the cooldown once the map loads", async () => {

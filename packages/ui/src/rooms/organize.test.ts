@@ -1,7 +1,15 @@
 import { type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
+
+// `bun test --parallel=4` shares one module registry per worker, so an un-restored `vi.spyOn(globalThis, "fetch")` or
+// `vi.spyOn(window, "open")` keeps its wrapped original and queued answers alive in any later file that reuses this
+// worker. Restoring every spy here is a safety net on top of each test's own cleanup.
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetPasskeySession();
+});
 import { httpRoomsSource } from "./source.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { useRooms } from "./store.ts";

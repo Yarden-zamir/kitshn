@@ -570,16 +570,19 @@ export async function deployExternal(
 
 /**
  * `deploy.start` (once more through the passkey app when the Wire needs it, K-1723), then the bundle on the stdin of its
- * Session: one JSON line with the env (a drop sends none), then the tar.gz.
+ * Session: one JSON line with the env (a drop sends none), then the tar.gz. `plugin` is overridable so a test can hand
+ * in a stub without replacing `op-passkey.ts` globally (`bun test --parallel=4` shares the module registry across the
+ * files of a worker, so a `vi.mock(".../op-passkey.ts")` would leak into unrelated tests).
  */
 export async function deployBundle(
   cardId: CardId,
   start: Readonly<Record<string, unknown>>,
   bundle: Blob,
   progress?: (text: string) => void,
+  plugin: typeof callPluginOpWithPasskey = callPluginOpWithPasskey,
 ): Promise<void> {
   const { thumbprint } = await sessionKey();
-  const answer = await callPluginOpWithPasskey("deploy.start", { cardId, key: thumbprint, ...start }, null);
+  const answer = await plugin("deploy.start", { cardId, key: thumbprint, ...start }, null);
   if (!answer.ok)
     throw new PluginOpRefused("error" in answer ? answer.error.message : "deploy.start was refused.");
   const grant = grantOf(answer.data);
