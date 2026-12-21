@@ -16,10 +16,15 @@ const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root");
 applyTheme(readTheme());
 
-const demo = new URLSearchParams(window.location.search).get("demo") === "1";
+const demoMap = new URLSearchParams(window.location.search).get("demo");
+const demo = demoMap === "1" || demoMap === "large";
 const start = async () => {
   // The demo graph loads only in demo mode, so the attached app does not ship it.
-  const source = demo ? (await import("./rooms/demo.ts")).demoRoomsSource() : httpRoomsSource;
+  const source = !demo
+    ? httpRoomsSource
+    : demoMap === "large"
+      ? (await import("./rooms/demo-large.ts")).largeDemoSource()
+      : (await import("./rooms/demo.ts")).demoRoomsSource();
   createRoot(root).render(
     <StrictMode>
       <App demo={demo} source={source} />
