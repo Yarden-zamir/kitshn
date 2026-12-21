@@ -267,7 +267,7 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
             changed: [],
             details: [],
             remaining: [],
-            endsAt: null,
+            endsAt: Date.now(),
             revoked: true,
           },
         },
