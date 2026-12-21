@@ -46,7 +46,15 @@ import {
 export type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
-  | { readonly status: "failed"; readonly message: string };
+  /** `auth` marks an expired Access session: only a top-level navigation signs the viewer in again. */
+  | { readonly status: "failed"; readonly message: string; readonly auth: boolean };
+
+/** What the map says when its read answers 401. */
+export const MAP_SESSION_EXPIRED = "Your session expired. Sign in again to continue.";
+
+/** A read or op that Access refused because the session expired. */
+export const isSessionExpired = (error: unknown): boolean =>
+  (error instanceof KernelReadError || error instanceof OpTransportError) && error.status === 401;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -345,7 +353,12 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     while (!initial && result.status === "stale" && latestLoad.current) result = await latestLoad.current;
     if (result.status === "stale") return;
     if (result.status === "error") {
-      if (initial) setLoad({ status: "failed", message: String(result.error) });
+      if (initial)
+        setLoad(
+          isSessionExpired(result.error)
+            ? { status: "failed", message: MAP_SESSION_EXPIRED, auth: true }
+            : { status: "failed", message: message(result.error), auth: false },
+        );
       else if (result.error instanceof KernelReadError && result.error.status === 401)
         return "login" as const;
       else setNotice("Could not refresh the agent status. Try again when the map reconnects.");

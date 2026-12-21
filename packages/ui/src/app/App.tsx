@@ -43,6 +43,7 @@ import {
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
+import { messageOf } from "../panels/load.tsx";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
 import type { AskView } from "../ask/model.ts";
@@ -51,6 +52,7 @@ import {
   AUTH_CHANNEL,
   PASSKEY_CHANNEL,
   PASSKEY_START_PATH,
+  SESSION_EXPIRED,
   promptPasskeyLogin,
   type PendingLogin,
 } from "../lib/op.ts";
@@ -109,7 +111,7 @@ import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { moveCards, useRooms } from "../rooms/store.ts";
+import { isSessionExpired, moveCards, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
@@ -296,7 +298,41 @@ function actionEntries(
   return entries;
 }
 
-export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
+/** When this tab last reloaded itself to sign in again; it guards against a reload loop. */
+export const AUTH_RELOAD_KEY = "kitshn:auth-reload-at";
+const AUTH_RELOAD_COOLDOWN_MS = 60_000;
+
+const readAuthReloadAt = (): number | null => {
+  try {
+    const value = Number(sessionStorage.getItem(AUTH_RELOAD_KEY));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeAuthReloadAt = (value: number | null) => {
+  try {
+    if (value === null) sessionStorage.removeItem(AUTH_RELOAD_KEY);
+    else sessionStorage.setItem(AUTH_RELOAD_KEY, String(value));
+  } catch {
+    // Restricted storage: the fallback screen still offers Sign in again.
+  }
+};
+
+const reloadWindow = () => window.location.reload();
+
+export function App({
+  demo,
+  source,
+  reloadPage: reloadOverride,
+}: {
+  readonly demo: boolean;
+  readonly source: RoomsSource;
+  /** A full page load, so Cloudflare Access can sign the viewer in again. */
+  readonly reloadPage?: () => void;
+}) {
+  const reloadPage = reloadOverride ?? reloadWindow;
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
@@ -420,7 +456,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     try {
       list = await source.inbox();
     } catch (error) {
-      store.setNotice(`Could not load the Inbox: ${String(error)}`);
+      // Until the map loads, its own screen explains an expired session, so the Inbox stays quiet.
+      if (isSessionExpired(error)) {
+        if (store.load.status === "ready") store.setNotice(SESSION_EXPIRED);
+      } else store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
       return;
     }
     setAsks(list);
@@ -453,6 +492,31 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     void loadInbox(null);
     // Loads once per source; later changes arrive as live events.
   }, [source]);
+
+  // A stale tab whose Access session expired reloads once, so Access signs the viewer in again. A second 401 within
+  // the cooldown keeps the Sign in again screen instead of looping.
+  const authExpired = !demo && store.load.status === "failed" && store.load.auth;
+  useEffect(() => {
+    if (store.load.status === "ready") writeAuthReloadAt(null);
+  }, [store.load.status]);
+  useEffect(() => {
+    if (!authExpired) return;
+    const attempt = () => {
+      if (document.visibilityState === "hidden") return false;
+      const last = readAuthReloadAt();
+      const now = Date.now();
+      if (last !== null && now - last < AUTH_RELOAD_COOLDOWN_MS) return true;
+      writeAuthReloadAt(now);
+      reloadPage();
+      return true;
+    };
+    if (attempt()) return;
+    const onVisible = () => {
+      if (attempt()) document.removeEventListener("visibilitychange", onVisible);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [authExpired, reloadPage]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1116,10 +1180,23 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
 
         {store.load.status === "failed" ? (
           <main className="map dots map-message">
-            <p>Could not load the map: {store.load.message}</p>
-            <div className="map-actions">
-              <Button onClick={() => void store.reload()}>Retry</Button>
-            </div>
+            {store.load.auth ? (
+              <>
+                <p>{store.load.message}</p>
+                <div className="map-actions">
+                  <Button variant="primary" onClick={reloadPage}>
+                    Sign in again
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>Could not load the map: {store.load.message}</p>
+                <div className="map-actions">
+                  <Button onClick={() => void store.reload()}>Retry</Button>
+                </div>
+              </>
+            )}
           </main>
         ) : graph instanceof GraphError ? (
           <main className="map dots map-message">
