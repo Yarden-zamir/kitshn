@@ -38,6 +38,13 @@
 .decision-who strong {
   font-weight: 800;
 }
+.decision-close {
+  flex: none;
+  align-self: flex-start;
+  min-width: 40px;
+  min-height: 40px;
+  margin-left: auto;
+}
 .decision-title {
   font-size: 1.3rem;
   line-height: 1.22;

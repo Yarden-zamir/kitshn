@@ -268,7 +268,7 @@ try {
         await page.getByText(/Waiting for the required responses/).waitFor();
         assert.equal(commits, 1);
         await capture("pending");
-        await click(/Review wire.set/);
+        await click(/Change access to/);
         await click("Verify");
         await click(/Cloudflare · valid passkey session/);
         await page.getByText(/Requirements met/).waitFor();

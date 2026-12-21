@@ -152,6 +152,14 @@
   min-height: 0;
   padding: 0;
 }
+.inbox-tabs {
+  flex: none;
+  margin: 10px 14px 0;
+}
+.inbox-tabs button {
+  min-height: 36px;
+  font-size: 0.85rem;
+}
 .inbox-pane {
   display: flex;
   flex-direction: column;
@@ -165,9 +173,18 @@
 .inbox-account {
   padding: 12px;
 }
-.inbox-pane .request-inbox .decision {
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-room);
+/* The panel is the frame of an open request. */
+.inbox-account:has(.decision) {
+  gap: 0;
+  padding: 0;
+}
+.inbox-account .request-inbox:has(.decision) {
+  gap: 0;
+}
+.inbox-account:has(.decision) .request-account {
+  padding: 10px 14px 0;
+  background: none;
+  border: 0;
 }
 @media (max-width: 720px) {
   .overlay.inbox-overlay:not(.enlarged) {

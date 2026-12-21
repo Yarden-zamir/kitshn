@@ -70,6 +70,8 @@ export interface DecisionProps {
     readonly from?: ReactNode;
     readonly open?: (() => void) | null;
   };
+  /** Goes back to where the person came from, without a decision. */
+  readonly onClose?: (() => void) | undefined;
   readonly title: ReactNode;
   readonly pills: ReactNode;
   readonly musts?: readonly Must[];
@@ -86,6 +88,8 @@ export interface DecisionProps {
   /** Why Approve cannot work yet. Details open on it. */
   readonly blocked?: string | null;
   readonly notice?: ReactNode;
+  /** What the person must enter before an action works. */
+  readonly field?: ReactNode;
   readonly actions: readonly DecisionAction[];
   /** Takes the place of the buttons: sent, decided, expired or changed. `key` names the state. */
   readonly outcome?: {
@@ -100,6 +104,7 @@ export function Decision(props: DecisionProps) {
   const musts = props.musts ?? [];
   const changes = props.changes ?? [];
   const body = useRef<HTMLDivElement>(null);
+  const note = useRef<HTMLDivElement>(null);
   const mustEnd = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const result = useRef<HTMLDivElement>(null);
@@ -113,7 +118,9 @@ export function Decision(props: DecisionProps) {
     if (!box) return;
     setScrolls(box.scrollHeight > box.clientHeight + 1);
     const end = mustEnd.current?.getBoundingClientRect().bottom ?? 0;
-    const all = end <= Math.min(box.getBoundingClientRect().bottom, window.innerHeight) + 1;
+    // The notice goes once all is read, and the text gets its place.
+    const room = note.current?.offsetHeight ?? 0;
+    const all = end <= Math.min(box.getBoundingClientRect().bottom, window.innerHeight) + room + 1;
     if (all) setRead(true);
     return all;
   };
@@ -126,11 +133,16 @@ export function Decision(props: DecisionProps) {
     }
     // It fits from the first paint, so these buttons replace nothing.
     if (measure()) setSettled((now) => (now === "read" ? "decide" : now));
-    if (typeof ResizeObserver === "undefined" || !body.current) return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(body.current);
-    for (const child of body.current.children) observer.observe(child);
-    return () => observer.disconnect();
+    // On a very small screen the page around the text scrolls too.
+    window.addEventListener("scroll", measure, true);
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    if (body.current) for (const box of [body.current, ...body.current.children]) observer?.observe(box);
+    return () => {
+      window.removeEventListener("scroll", measure, true);
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
   }, [mustKey]);
 
   // What the bar offers. Each new offer rests, so a tap meant for the last one does nothing.
@@ -163,7 +175,6 @@ export function Decision(props: DecisionProps) {
       <div
         ref={body}
         className="decision-body"
-        onScroll={measure}
         {...(scrolls && { tabIndex: 0, role: "region", "aria-label": "What you decide" })}
       >
         <div className="decision-who">
@@ -178,6 +189,11 @@ export function Decision(props: DecisionProps) {
             )}
             <small className="muted">{who.from ?? "asks"}</small>
           </div>
+          {props.onClose && (
+            <button type="button" className="decision-close" aria-label="Close" onClick={props.onClose}>
+              <Icon name="x" />
+            </button>
+          )}
         </div>
         <h2 ref={heading} tabIndex={-1} className="decision-title">
           {title}
@@ -262,7 +278,7 @@ export function Decision(props: DecisionProps) {
         ) : (
           <>
             {unread && (
-              <div className="decision-unread" role="note">
+              <div ref={note} className="decision-unread" role="note">
                 <span>
                   {lines > 1
                     ? `${lines} lines that you cannot take back do not fit here. Read them all to approve.`
@@ -270,7 +286,10 @@ export function Decision(props: DecisionProps) {
                 </span>
                 <Button
                   size="sm"
-                  onClick={() => body.current?.scrollBy({ top: body.current.clientHeight * 0.8 })}
+                  onClick={() => {
+                    body.current?.scrollIntoView({ block: "nearest" });
+                    body.current?.scrollBy({ top: body.current.clientHeight * 0.8 });
+                  }}
                 >
                   Read on
                   <Icon name="down" />
@@ -294,6 +313,7 @@ export function Decision(props: DecisionProps) {
                 )}
               </div>
             )}
+            {props.field}
             <div className="decision-actions">
               {props.actions.map((action, index) => (
                 <Button

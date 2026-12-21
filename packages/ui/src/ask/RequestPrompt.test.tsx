@@ -179,7 +179,7 @@ it("reconciles a lost reply without replaying a denial or leaking transport erro
     throw new Error("private diagnostic");
   });
   render(<RequestInbox source={source} />);
-  fireEvent.click(await screen.findByRole("button", { name: /Review/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /deploy on Blog/ }));
   // A request that opens after a tap rests first.
   await enabled("Approve once");
   click("Deny");
@@ -205,6 +205,32 @@ it("requires the verification callback and a new gesture after a code mismatch",
   click("Close");
   expect(approve()).toBeNull();
   expect(source.verify).toHaveBeenCalledOnce();
+});
+
+it("holds Verify until the host has the matching code, and can be closed without an answer", () => {
+  const onRespond = vi.fn(async () => {});
+  const onClose = vi.fn();
+  const verify = {
+    ...request,
+    rows: [{ ...approval, kind: "verification", actions: ["verify"] }],
+  } as RequestView;
+  const show = (ready: boolean) => (
+    <RequestPrompt
+      request={verify}
+      verification={{ field: <input aria-label="Code" />, ready }}
+      onRespond={onRespond}
+      onClose={onClose}
+    />
+  );
+  const { rerender } = render(show(false));
+  expect(screen.getByLabelText("Code")).toBeTruthy();
+  click("Verify");
+  expect(onRespond).not.toHaveBeenCalled();
+  click("Close");
+  expect(onClose).toHaveBeenCalledOnce();
+  rerender(show(true));
+  click("Verify");
+  expect(onRespond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "verify" });
 });
 
 it("refreshes on focus and retries reads without submitting", async () => {

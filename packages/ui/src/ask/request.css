@@ -71,6 +71,10 @@ details.request-account {
   text-align: left;
   overflow-wrap: anywhere;
 }
+.request-pick small {
+  display: block;
+  font-weight: 600;
+}
 @media (max-width: 360px) {
   .request-actions .btn {
     padding-inline: 5px;

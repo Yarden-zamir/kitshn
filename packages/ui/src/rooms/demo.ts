@@ -31,6 +31,7 @@ import {
   type SessionGrant,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
+import { demoRequests } from "../ask/demo-requests.ts";
 import {
   addDemoAsk,
   answerDemoAsk,
@@ -1113,7 +1114,7 @@ export function demoRoomsSource({
   };
   // A new demo map starts a new Ask queue, which `/ask/<askId>?demo=1` shares (demo-queue.ts).
   resetDemoQueue();
-  const askSource = demoSource({ moves: withMoves });
+  const askSource = { ...demoSource({ moves: withMoves }), requests: demoRequests() };
   const jobs = demoJobs(wait);
   /** What an approved Ask of this map runs, as the caller retries it once the Ask is approved. */
   const onApproved = new Map<string, () => void>();

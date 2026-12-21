@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Portrait } from "../primitives/Portrait.tsx";
 import { Gone } from "./Decision.tsx";
-import { RequestPrompt, RequestText, useRequestClock, validThrough } from "./RequestPrompt.tsx";
+import { RequestPrompt, RequestText, RequestTitle, useRequestClock, validThrough } from "./RequestPrompt.tsx";
 
 interface Account {
   readonly origin: string;
@@ -262,7 +262,10 @@ function Inbox({ source, opened, children }: Props) {
           >
             <Portrait id={item.caller} size={30} />
             <span>
-              Review <RequestText value={item.op} /> on <RequestText value={item.target} />
+              <RequestTitle request={item} />
+              <small className="muted">
+                <RequestText value={item.caller} /> asks
+              </small>
             </span>
           </Button>
         ))

@@ -49,25 +49,19 @@ export function InboxPanel({ asks, source, graph, onClose, identity, nav }: Inbo
   const count = (label: string, n: number) => (n ? `${label} (${n})` : label);
 
   return (
-    <OverlayPanel
-      heading="Inbox"
-      className="inbox-overlay"
-      onClose={onClose}
-      headerActions={
-        account &&
-        first && (
-          <Segmented
-            label="Requests"
-            options={[
-              { value: "asks", label: count("Approvals", waiting) },
-              { value: "account", label: count("Account", identity?.count ?? 0) },
-            ]}
-            value={tab}
-            onChange={pick}
-          />
-        )
-      }
-    >
+    <OverlayPanel heading="Inbox" className="inbox-overlay" onClose={onClose}>
+      {account && first && (
+        <Segmented
+          className="inbox-tabs"
+          label="Requests"
+          options={[
+            { value: "asks", label: count("Approvals", waiting) },
+            { value: "account", label: count("Account", identity?.count ?? 0) },
+          ]}
+          value={tab}
+          onChange={pick}
+        />
+      )}
       <div className="inbox-pane inbox-account" hidden={tab !== "account"}>
         <SharingReceipts />
         {identity ? (

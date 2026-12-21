@@ -7,6 +7,7 @@ import { demoGraph } from "../rooms/demo.ts";
 import { buildGraph, type AskId, type GraphInput } from "@kitshn/core/client";
 import type { StreamEnd, StreamHandlers, StreamLine, StreamSource } from "../lib/stream.ts";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
+import { demoRequests } from "../ask/demo-requests.ts";
 import { InboxPanel } from "./Inbox.tsx";
 import { SessionViewer } from "./SessionViewer.tsx";
 
@@ -307,6 +308,26 @@ describe("Inbox", () => {
     ]);
     // A caller, card or Room missing from the viewer's map stays plain text, so a click never opens the wrong thing.
     expect(await links(EMPTY_INPUT)).toEqual([[], []]);
+  });
+
+  it("keeps approvals and requests of the account apart, one decision screen at a time", async () => {
+    const asks = [makeAsk({ expiresAt: Date.now() + 600_000 })];
+    const source = { ...fakeSource(asks).source, requests: demoRequests() };
+    const props = { source, graph: EMPTY_GRAPH, complete: true, graphInput: EMPTY_INPUT, onClose: () => {} };
+    const { unmount } = render(<InboxPanel asks={asks} {...props} />);
+    const shown = () =>
+      [...document.querySelectorAll<HTMLElement>(".inbox-pane")].filter((pane) => !pane.hidden);
+    expect(await screen.findByRole("heading", { name: /riffle/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Account" }));
+    expect(shown()).toHaveLength(1);
+    await userEvent.click(await screen.findByRole("button", { name: /^Change access to Journal/ }));
+    expect(shown()[0]!.textContent).toContain("1 of 2 approved");
+    expect(shown()[0]!.textContent).not.toContain("riffle");
+    unmount();
+    // With no approval that waits, the account shows at once and there is nothing to switch.
+    render(<InboxPanel asks={[]} {...props} />);
+    expect(screen.queryByRole("button", { name: "Account" })).toBeNull();
+    expect(await screen.findByRole("button", { name: /^Change access to Journal/ })).toBeTruthy();
   });
 
   it("says when no Ask waits", () => {

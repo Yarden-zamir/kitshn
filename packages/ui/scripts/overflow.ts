@@ -152,6 +152,8 @@ async function firstScreen(page: Page) {
   );
   const look = () =>
     page.evaluate(() => {
+      const all = (selector: string) =>
+        [...document.querySelectorAll<HTMLButtonElement>(selector)].filter((el) => el.checkVisibility());
       const shows = (el: Element) => {
         const box = el.getBoundingClientRect();
         const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -163,17 +165,17 @@ async function firstScreen(page: Page) {
         ...document.querySelectorAll<HTMLButtonElement>(".decision-actions .btn.primary"),
       ].find((el) => /^(Approve|Verify|Sign)/.test(text(el)));
       return {
-        hiddenButtons: [...document.querySelectorAll(".decision-actions button")]
+        hiddenButtons: all(".decision-actions button")
           .filter((el) => !shows(el))
           .map(text),
-        hiddenLines: [...document.querySelectorAll(".must, .must li")]
+        hiddenLines: all(".must, .must li")
           .filter((el) => {
             const box = el.getBoundingClientRect();
             return box.top < body.top - 1 || box.bottom > Math.min(body.bottom, innerHeight) + 1;
           })
           .map(text),
         approve: approve ? (approve.disabled ? "off" : "on") : "none",
-        says: [...document.querySelectorAll(".decision-unread")].some(shows),
+        says: all(".decision-unread").some(shows),
       };
     });
   const now = await look();
@@ -337,6 +339,13 @@ const CHECKS: readonly Check[] = [
       await next.click();
       await page.waitForFunction((was) => document.querySelector(".ask-count")?.textContent !== was, place);
     }
+  }),
+  // The Inbox with approvals and requests of the account.
+  map("inbox-account", async (page) => {
+    await page.getByRole("button", { name: /^Inbox/ }).click();
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("button", { name: /^Change access to Journal/ }).click();
+    await firstScreen(page);
   }),
   map("pending-move", async (page) => {
     await page.getByRole("button", { name: /^docs waits to move into Home lab/ }).press("Enter");
