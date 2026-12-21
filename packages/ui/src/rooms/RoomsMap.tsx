@@ -89,7 +89,8 @@ import {
 import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, winHeadHeight } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
-import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
+import { lodStep, lodText, lodWords, resolveLiveZoom } from "./lod.ts";
+import { VIEW_TOP, firstView, readMapPlace, restoredView, saveMapPlace } from "./map-place.ts";
 import {
   aimFromRect,
   createBodyDriver,
@@ -147,6 +148,8 @@ import {
   directPublicTargetKeys,
   lanDoors,
   directWires,
+  arrangeRooms,
+  flowWidth,
   layoutRoomsFrom,
   litCardIds,
   memberReach,
@@ -323,11 +326,6 @@ const GHOST_BEHIND = 3;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
-/**
- * On a phone a room jump puts the room title near the top edge, below the zoom tools (`.map-tools`: 10px inset and
- * one 30px row of buttons), so `Fit` never covers the `⋯` of the Room. Change it with the height of `.map-tools`.
- */
-const PHONE_TOP = 48;
 /**
  * A lifted card or Folder. Its grip trails the pointer by about 20ms, it glides from its slot to rest right of and
  * above the pointer (so the drop slot under the pointer stays in view, like `.ghost` in rooms.css) in about 170ms,
@@ -549,10 +547,18 @@ const ghostFit = (span: Span) => Math.min(1, GHOST_MAX_W / spanPx(span.w, CELL_W
 /** The pointer that holds the ghost of a tile of `span`, which is lifted a little above its fitted size. */
 const liftAim = (pointer: Point, span: Span): Aim => ({ ...pointer, scale: ghostFit(span) * 1.05 });
 
+/** The size of the map in this window before it renders: the window without the topbar and the page margins. */
+const mapSize = () => ({ width: window.innerWidth - 16, height: window.innerHeight - 85 });
+
 const freezeRooms = (layout: Layout, boxes: readonly RoomBox[]): Layout => ({
   ...layout,
   rooms: Object.fromEntries(boxes.map((box) => [box.room.id, { x: box.x, y: box.y, cols: box.cols }])),
 });
+
+export interface Arranged {
+  readonly before: Layout;
+  readonly rooms: Layout["rooms"];
+}
 
 export interface RoomsMapProps {
   readonly graph: Graph;
@@ -600,6 +606,8 @@ export interface RoomsMapProps {
   readonly onOpenInbox?: () => void;
   /** Opens the New Room dialog, for the canvas menu. */
   readonly onNewRoom?: () => void;
+  /** Arrange moved every Room: the layout before it, for its Undo, and the new places. */
+  readonly onArranged?: (arranged: Arranged) => void;
   /** One passive read for store connectors and env badges. */
   readonly checkMany?: StoresSource["checkMany"];
   /** Opens the History on one card or Room ("View history" in their menus). */
@@ -621,6 +629,8 @@ const NO_ACTIONS: readonly PendingAction[] = [];
 /** What the command palette asks of the map. */
 export interface RoomsMapHandle {
   readonly fit: () => void;
+  /** Lays every Room out again for this screen. */
+  readonly arrange: () => void;
   /** Shows a Room; a Folder opens in its parent. */
   readonly focusRoom: (roomId: RoomId) => void;
   /** Highlights where a Member reaches. null clears it. */
@@ -671,6 +681,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onAsksChanged,
     onOpenInbox,
     onNewRoom,
+    onArranged,
     checkMany,
     onOpenHistory,
     onHighlightChange,
@@ -736,9 +747,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const listenersActiveRef = useRef(false);
   const justDragged = useRef(false);
   const fitted = useRef(false);
-  const [openFolder, setOpenFolder] = useState<RoomId | null>(null);
+  /** Where the viewer left the map. A card link opens its Room instead, with nothing over it. */
+  const [left] = useState(readMapPlace);
+  const [openFolder, setOpenFolder] = useState<RoomId | null>(props.passiveLink ? null : left.folder);
   /** The target of the floating Access Matrix: a Room, a Folder, or a card from its menu. */
-  const [matrix, setMatrix] = useState<Target | null>(null);
+  const [matrix, setMatrix] = useState<Target | null>(props.passiveLink ? null : left.matrix);
   const [cardMenu, setCardMenu] = useState<{ readonly cardId: CardId; readonly anchor: MenuAnchor } | null>(
     null,
   );
@@ -852,11 +865,9 @@ export function RoomsMap(props: RoomsMapProps) {
   const [mode, setMode] = useState<Mode>(() => readUiPrefs().defaultPanMode);
   const uiPrefs = useUiPrefs();
   const snapRoomsRef = useRef(uiPrefs.snapRoomsToGrid);
-  const lodPrefsRef = useRef({
-    overviewBelow: uiPrefs.overviewBelow,
-    livePreviewsAbove: uiPrefs.livePreviewsAbove,
-  });
-  const lodRef = useRef<LodState>(INITIAL_LOD);
+  const liveAboveRef = useRef(uiPrefs.livePreviewsAbove);
+  const lodRef = useRef(-1);
+  const liveZoomRef = useRef(false);
   const [liveZoom, setLiveZoom] = useState(false);
   /** Space is held: a left drag pans from anywhere. */
   const [space, setSpace] = useState(false);
@@ -905,6 +916,14 @@ export function RoomsMap(props: RoomsMapProps) {
   // A string key, so the clock tick that rebuilds `moves` does not lay the rooms out again.
   const ghostKey = JSON.stringify([...ghostCounts([...allMoves, ...actionPlan.arrivals])]);
   const ghostRoomsKey = JSON.stringify(actionPlan.rooms.map((ghost) => ghost.room));
+  /** The Rooms that nobody placed. The width of their flow holds until this list changes, so a new card moves no column. */
+  const unplaced = [...graph.rooms.values()]
+    .filter((room) => room.parentRoomId === null && !layout.rooms[room.id])
+    .map((room) => room.id)
+    .join("\0");
+  const chooseFlow = () => ({ unplaced, width: flowWidth(graph, layout, mapSize()) });
+  const [flow, setFlow] = useState(chooseFlow);
+  if (flow.unplaced !== unplaced) setFlow(chooseFlow());
   /** Every top-level box, the ghosts of new Rooms included: a ghost takes the place that its Room will take. */
   const laidOut = useMemo(
     () =>
@@ -914,8 +933,9 @@ export function RoomsMap(props: RoomsMapProps) {
         layout.slots,
         new Map(JSON.parse(ghostKey) as [RoomId, GhostNeed][]),
         JSON.parse(ghostRoomsKey) as Room[],
+        flow.width,
       ),
-    [graph, layout.rooms, layout.slots, ghostKey, ghostRoomsKey],
+    [graph, layout.rooms, layout.slots, ghostKey, ghostRoomsKey, flow.width],
   );
   const boxes = useMemo(() => laidOut.filter((box) => graph.rooms.has(box.room.id)), [laidOut, graph]);
   const pendingPlan = useMemo(() => {
@@ -1250,6 +1270,18 @@ export function RoomsMap(props: RoomsMapProps) {
     [syncMatrixDom],
   );
 
+  /**
+   * Sizes the text and drops the parts of the tiles for the zoom (lod.ts). This restyles every tile, so a wheel or pinch
+   * zoom does it once, when it ends and the map repaints sharp anyway.
+   */
+  const syncLod = useCallback(() => {
+    const step = lodStep(viewRef.current.s);
+    if (step === lodRef.current || !viewport.current || !worldRef.current) return;
+    lodRef.current = step;
+    viewport.current.dataset.lod = lodWords(step);
+    worldRef.current.style.setProperty("--text-min", lodText(step));
+  }, []);
+
   const syncViewDom = useCallback(
     (next: View) => {
       if (worldRef.current) {
@@ -1261,11 +1293,8 @@ export function RoomsMap(props: RoomsMapProps) {
         lastZoomPctRef.current = pct;
         zoomRef.current.textContent = `${pct}%`;
       }
-      const nextLod = resolveMapLod(next.s, lodPrefsRef.current, lodRef.current);
+      if (wheelTimer.current === null && dragRef.current?.kind !== "pinch") syncLod();
       if (viewport.current) {
-        if (viewport.current.dataset.lod !== nextLod.lod) {
-          viewport.current.dataset.lod = nextLod.lod;
-        }
         if (snapRoomsRef.current) {
           const step = snapGridStep(next.s);
           const pos = (origin: number) => (((Math.round(origin) - step / 2) % step) + step) % step;
@@ -1278,13 +1307,14 @@ export function RoomsMap(props: RoomsMapProps) {
           viewport.current.style.backgroundPosition = "";
         }
       }
-      if (nextLod.liveZoom !== lodRef.current.liveZoom) {
-        setLiveZoom(nextLod.liveZoom);
+      const live = resolveLiveZoom(next.s, liveAboveRef.current, liveZoomRef.current);
+      if (live !== liveZoomRef.current) {
+        liveZoomRef.current = live;
+        setLiveZoom(live);
       }
-      lodRef.current = nextLod;
       syncMatrixDom(next);
     },
-    [syncMatrixDom],
+    [syncMatrixDom, syncLod],
   );
 
   const applyView = useCallback(
@@ -1295,20 +1325,42 @@ export function RoomsMap(props: RoomsMapProps) {
     [syncViewDom],
   );
 
+  /** The first view, once the map has a size and a Room: where the viewer left it, else that of a first visit. */
+  const openView = useCallback(() => {
+    const rect = measureViewport();
+    const rooms = boxesRef.current;
+    if (fitted.current || rooms.length === 0 || !rect || rect.width <= 0 || rect.height <= 0) return;
+    fitted.current = true;
+    const restored = restoredView(left.view, rooms, rect);
+    applyView(restored ?? firstView(rooms, rect, phoneRef.current));
+    if (restored) setJump(rooms.findIndex((box) => box.room.id === left.view?.room));
+  }, [measureViewport, applyView, left]);
+
+  const savePlace = useEffectEvent(() => {
+    const rect = viewportRectRef.current;
+    if (!fitted.current || !rect) return;
+    saveMapPlace(viewRef.current, boxesRef.current, rect, { folder: openFolder, matrix });
+  });
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") savePlace();
+    };
+    const onLeave = () => savePlace();
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onLeave);
+    return () => {
+      savePlace();
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onLeave);
+    };
+  }, []);
+
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
     const update = () => {
-      const rect = measureViewport();
-      const first = boxesRef.current[0];
-      if (!fitted.current && first && rect && rect.width > 0 && rect.height > 0) {
-        fitted.current = true;
-        applyView(
-          phoneRef.current
-            ? mobileSnapView(first, rect.width, PHONE_TOP)
-            : fitView(boxesRef.current, rect.width, rect.height),
-        );
-      }
+      measureViewport();
+      openView();
     };
     update();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
@@ -1320,7 +1372,7 @@ export function RoomsMap(props: RoomsMapProps) {
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [measureViewport, applyView]);
+  }, [measureViewport, openView]);
 
   const stopMotion = useCallback(() => {
     if (coastFrame.current !== null) cancelAnimationFrame(coastFrame.current);
@@ -1333,7 +1385,8 @@ export function RoomsMap(props: RoomsMapProps) {
     promoteTimer.current = null;
     worldRef.current?.classList.remove("glide", "promoted");
     viewport.current?.classList.remove("pan-active", "wheeling");
-  }, []);
+    syncLod();
+  }, [syncLod]);
   useEffect(() => stopMotion, [stopMotion]);
   /** A jump: the world moves to `next` in one transition. */
   const glideTo = (next: View) => {
@@ -1356,11 +1409,20 @@ export function RoomsMap(props: RoomsMapProps) {
     const rect = measureViewport();
     if (rect) glideTo(fitView(boxes, rect.width, rect.height));
   };
+  /** Lays every Room out for the largest Fit on this screen, also those that somebody placed, and shows the result. */
+  const arrange = () => {
+    const rect = measureViewport();
+    if (!rect) return;
+    const { rooms, windows } = arrangeRooms(graph, layout, rect);
+    onLayout((current) => ({ ...current, rooms, windows }));
+    glideTo(fitView(layoutRoomsFrom(graph, rooms, layout.slots), rect.width, rect.height));
+    onArranged?.({ before: layout, rooms });
+  };
   /** Shows one room: on a phone at full width with its title at the top, on a desktop whole. */
   const focusRoom = (box: RoomBox) => {
     const rect = measureViewport();
     if (!rect) return;
-    glideTo(phone ? mobileSnapView(box, rect.width, PHONE_TOP) : fitView([box], rect.width, rect.height, 56));
+    glideTo(phone ? mobileSnapView(box, rect.width, VIEW_TOP) : fitView([box], rect.width, rect.height, 56));
     const index = boxes.findIndex((each) => each.room.id === box.room.id);
     if (index !== -1) setJump(index);
   };
@@ -1374,35 +1436,18 @@ export function RoomsMap(props: RoomsMapProps) {
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
     snapRoomsRef.current = uiPrefs.snapRoomsToGrid;
-    // Phones snap one Room to viewport width, which can dip below the overview threshold on wide Rooms; keep Full/Compact controls accessible.
-    lodPrefsRef.current = {
-      overviewBelow: phone ? 0 : uiPrefs.overviewBelow,
-      livePreviewsAbove: uiPrefs.livePreviewsAbove,
-    };
-    const first = boxes[0];
-    if (!fitted.current && first) {
-      const rect = measureViewport();
-      if (rect && rect.width > 0 && rect.height > 0) {
-        fitted.current = true;
-        // A phone opens on the first room at a readable size; a desktop opens on every room.
-        applyView(
-          phone ? mobileSnapView(first, rect.width, PHONE_TOP) : fitView(boxes, rect.width, rect.height),
-        );
-        return;
-      }
-    }
+    liveAboveRef.current = uiPrefs.livePreviewsAbove;
+    if (!fitted.current) openView();
     syncViewDom(viewRef.current);
   }, [
     boxes,
     phone,
     matrixAnchor,
     matrixKey,
-    uiPrefs.overviewBelow,
     uiPrefs.livePreviewsAbove,
     uiPrefs.snapRoomsToGrid,
-    applyView,
+    openView,
     syncViewDom,
-    measureViewport,
   ]);
 
   const jumpBox = boxes[Math.min(jump, boxes.length - 1)];
@@ -1477,6 +1522,13 @@ export function RoomsMap(props: RoomsMapProps) {
     if (!element || !rect) return;
     const zooming = event.ctrlKey || event.metaKey;
     const current = viewRef.current;
+    if (wheelTimer.current !== null) clearTimeout(wheelTimer.current);
+    wheelTimer.current = setTimeout(() => {
+      wheelTimer.current = null;
+      viewport.current?.classList.remove("wheeling");
+      syncLod();
+      retiltIcons();
+    }, 140);
     applyView(
       zooming
         ? zoomAt(current, Math.exp(-event.deltaY * 0.01), event.clientX - rect.left, event.clientY - rect.top)
@@ -1484,12 +1536,6 @@ export function RoomsMap(props: RoomsMapProps) {
     );
     element.classList.add("wheeling");
     promoteWorld(zooming ? ZOOM_LAYER_MS : PAN_LAYER_MS);
-    if (wheelTimer.current !== null) clearTimeout(wheelTimer.current);
-    wheelTimer.current = setTimeout(() => {
-      wheelTimer.current = null;
-      viewport.current?.classList.remove("wheeling");
-      retiltIcons();
-    }, 140);
   });
   useEffect(() => {
     const element = viewport.current;
@@ -1835,9 +1881,10 @@ export function RoomsMap(props: RoomsMapProps) {
     viewport.current?.classList.remove("pan-active", "drag-active", "room-dragging");
     clearRoomTilts(dragRef.current);
     commitDragState(null);
+    syncLod();
     undoDragLayout.current?.();
     undoDragLayout.current = null;
-  }, [clearRoomTilts, commitDragState, detachDragListeners]);
+  }, [clearRoomTilts, commitDragState, detachDragListeners, syncLod]);
 
   /** Starts a drag in `dragRef` without forcing a React render on press; visual drag state commits only once moved. */
   const beginDrag = (next: Drag) => {
@@ -1875,6 +1922,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
   useImperativeHandle(ref, () => ({
     fit,
+    arrange,
     focusRoom(roomId) {
       const room = graph.rooms.get(roomId);
       if (!room) return;
@@ -2509,6 +2557,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         return;
       case "pinch":
+        syncLod();
         promoteWorld(ZOOM_LAYER_MS);
         scheduleRetilt();
         return;
@@ -2872,6 +2921,7 @@ export function RoomsMap(props: RoomsMapProps) {
         activity={activity.get(card.id)}
         health={healthOf(cardHealth, card.id)}
         alerts={alertsOf(snapshot.cardAlerts, card.id)}
+        envBlocked={resolved.envTags.has(card.id)}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}
@@ -3190,6 +3240,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const canvasItems: MenuItem[] = [
     ...(onNewRoom ? [{ id: "room", label: "New Room", onSelect: onNewRoom }] : []),
     { id: "fit", label: "Fit to screen", onSelect: fit },
+    { id: "arrange", label: "Arrange Rooms", onSelect: arrange },
     { id: "in", label: "Zoom in", onSelect: () => zoomBy(1.2) },
     { id: "out", label: "Zoom out", onSelect: () => zoomBy(1 / 1.2) },
     ...(onInspectMember ? [{ id: "who", label: "Who", onSelect: () => onInspectMember(who) }] : []),

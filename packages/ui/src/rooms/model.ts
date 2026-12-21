@@ -40,7 +40,9 @@ import {
   HEAD,
   MAX_COLS,
   MIN_COLS,
+  MIN_ZOOM,
   ROOM_GAP,
+  fitZoom,
   packGrid,
   roomHeight,
   roomWidth,
@@ -306,8 +308,11 @@ export function roomColors(graph: Graph): ReadonlyMap<RoomId, string> {
   return colors;
 }
 
-/** Shelf width of the automatic room flow, in world units. */
-const SHELF = 1400;
+/** The width of the automatic room flow when nothing chose one (`flowWidth`), in world units. */
+const FLOW_WIDTH = 1400;
+/** The widths that `flowWidth` tries: the largest is wider than a large screen at `MIN_ZOOM`. */
+const FLOW_STEP = 40;
+const FLOW_MAX = 8000;
 
 /**
  * The ghost cards of pending moves into one top-level Room. `count`: ghosts that wait in new rows below the grid.
@@ -325,6 +330,108 @@ export const extraGhostRows = (need: GhostNeed | undefined, rows: number, cols: 
   return Math.max(0, start + Math.ceil(need.count / Math.max(1, cols)) - rows);
 };
 
+type SizedRoom = Omit<RoomBox, "x" | "y">;
+interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+
+function sizeRooms(
+  graph: Graph,
+  roomsLayout: Layout["rooms"],
+  slots: Layout["slots"],
+  ghosts?: ReadonlyMap<RoomId, GhostNeed>,
+  pendingRooms: readonly Room[] = [],
+): SizedRoom[] {
+  const rooms =
+    pendingRooms.length === 0 ? topRooms(graph) : [...topRooms(graph), ...pendingRooms].sort(topOrder);
+  return rooms.map((room) => {
+    const packed = packRoomSlots(graph, room, slots, roomsLayout[room.id]?.cols ?? null);
+    const ghostRows = extraGhostRows(ghosts?.get(room.id), packed.rows, packed.cols);
+    return {
+      room,
+      isPrivate: room.id === PRIVATE_ROOM_ID,
+      ...packed,
+      width: roomWidth(packed.cols),
+      height: roomHeight(packed.rows + ghostRows),
+    };
+  });
+}
+
+/** The saved places stay. The other Rooms flow below them in a band `width` wide. */
+function placeRooms(sized: readonly SizedRoom[], saved: Layout["rooms"], width: number): RoomBox[] {
+  const fixed = sized.flatMap((box) => {
+    const place = saved[box.room.id];
+    return place ? [{ ...box, x: place.x, y: place.y }] : [];
+  });
+  const origin = {
+    x: fixed.length === 0 ? 0 : Math.min(...fixed.map((box) => box.x)),
+    y: Math.max(HEAD, ...fixed.map((box) => box.y + box.height + ROOM_GAP)),
+  };
+  const flowed = flow(
+    sized.filter((box) => !saved[box.room.id]),
+    width,
+    origin,
+  );
+  const byId = new Map([...fixed, ...flowed].map((box) => [box.room.id, box]));
+  return settle(sized.map((box) => byId.get(box.room.id)!));
+}
+
+/**
+ * Places boxes in order, each at the highest free spot of a band `width` wide (the leftmost one on a tie), so a short
+ * Room leaves no gap beside a tall one.
+ */
+function flow<T extends Size>(
+  boxes: readonly T[],
+  width: number,
+  origin: Omit<Box, keyof Size>,
+): (T & Box)[] {
+  /** The lower edge of what is placed: from the `x` of a step to the next one, everything below `y` is free. */
+  let edge = [{ x: 0, y: 0 }];
+  return boxes.map((box) => {
+    const span = box.width + ROOM_GAP;
+    const topAt = (x: number) =>
+      Math.max(
+        ...edge
+          .filter((step, i) => step.x < x + span && (edge[i + 1]?.x ?? Infinity) > x)
+          .map((step) => step.y),
+      );
+    const spot = edge
+      .filter((step) => step.x === 0 || step.x + box.width <= width)
+      .map(({ x }) => ({ x, y: topAt(x) }))
+      .reduce((best, next) => (next.y < best.y ? next : best));
+    const right = spot.x + span;
+    const after = edge.findLast((step) => step.x <= right)!;
+    edge = [
+      ...edge.filter((step) => step.x < spot.x),
+      { x: spot.x, y: spot.y + box.height + ROOM_GAP },
+      { x: right, y: after.y },
+      ...edge.filter((step) => step.x > right),
+    ];
+    return { ...box, x: origin.x + spot.x, y: origin.y + spot.y };
+  });
+}
+
+/**
+ * The flow width that shows the whole map at the largest zoom on `screen`. When even that zoom is below `MIN_ZOOM` (a
+ * phone), the widest map that fits across the screen, so only a vertical pan is left.
+ */
+function bestWidth(sized: readonly SizedRoom[], saved: Layout["rooms"], screen: Size): number {
+  let best = { width: FLOW_WIDTH, zoom: 0 };
+  let across = FLOW_STEP;
+  for (let width = FLOW_STEP; width <= FLOW_MAX; width += FLOW_STEP) {
+    const boxes = placeRooms(sized, saved, width);
+    const zoom = fitZoom(boxes, screen.width, screen.height);
+    if (zoom > best.zoom) best = { width, zoom };
+    if (fitZoom(boxes, screen.width, Infinity) >= MIN_ZOOM) across = width;
+  }
+  return best.zoom < MIN_ZOOM ? across : best.width;
+}
+
+/** The width for the flow of `layoutRoomsFrom` that gives the largest Fit on `screen`. */
+export const flowWidth = (graph: Graph, layout: Layout, screen: Size): number =>
+  bestWidth(sizeRooms(graph, layout.rooms, layout.slots), layout.rooms, screen);
+
 /** Every top-level room on the canvas from `roomsLayout` and `slots` alone, ignoring window and display edits. */
 export function layoutRoomsFrom(
   graph: Graph,
@@ -337,46 +444,39 @@ export function layoutRoomsFrom(
    * new Room will take, so it lands where its ghost waited.
    */
   pendingRooms: readonly Room[] = [],
+  /** How wide the Rooms with no saved place flow (`flowWidth`). */
+  width = FLOW_WIDTH,
 ): RoomBox[] {
-  const rooms =
-    pendingRooms.length === 0 ? topRooms(graph) : [...topRooms(graph), ...pendingRooms].sort(topOrder);
-  const sized = rooms.map((room) => {
-    const saved = roomsLayout[room.id];
-    const packed = packRoomSlots(graph, room, slots, saved?.cols ?? null);
-    const ghostRows = extraGhostRows(ghosts?.get(room.id), packed.rows, packed.cols);
-    return {
-      room,
-      saved,
-      ...packed,
-      width: roomWidth(packed.cols),
-      height: roomHeight(packed.rows + ghostRows),
-    };
-  });
-  const savedBottom = sized.reduce(
-    (max, box) => (box.saved ? Math.max(max, box.saved.y + box.height + ROOM_GAP) : max),
-    0,
-  );
-  let x = 0;
-  let y = Math.max(HEAD, savedBottom);
-  let shelfHeight = 0;
-  const placed = sized.map(({ room, saved, ...box }): RoomBox => {
-    let place = saved;
-    if (!place) {
-      if (x > 0 && x + box.width > SHELF) {
-        x = 0;
-        y += shelfHeight + ROOM_GAP;
-        shelfHeight = 0;
-      }
-      place = { x, y, cols: box.cols };
-      x += box.width + ROOM_GAP;
-      shelfHeight = Math.max(shelfHeight, box.height);
-    }
-    return { room, isPrivate: room.id === PRIVATE_ROOM_ID, ...box, x: place.x, y: place.y };
-  });
-  return settle(placed);
+  return placeRooms(sizeRooms(graph, roomsLayout, slots, ghosts, pendingRooms), roomsLayout, width);
 }
 
-/** Every top-level room on the canvas. Private comes first; rooms with no saved place flow in shelves. */
+/**
+ * Places every Room as if nobody had placed any, for the largest Fit on `screen`. Each Room keeps its columns, and the
+ * saved window of a Folder moves along with its Room.
+ */
+export function arrangeRooms(graph: Graph, layout: Layout, screen: Size): Layout {
+  const sized = sizeRooms(graph, layout.rooms, layout.slots);
+  const boxes = placeRooms(sized, {}, bestWidth(sized, {}, screen));
+  const before = new Map(placeRooms(sized, layout.rooms, FLOW_WIDTH).map((box) => [box.room.id, box]));
+  const moved = new Map(
+    boxes.map(({ room, x, y }) => [
+      room.id,
+      { x: x - before.get(room.id)!.x, y: y - before.get(room.id)!.y },
+    ]),
+  );
+  return {
+    ...layout,
+    rooms: Object.fromEntries(boxes.map(({ room, x, y, cols }) => [room.id, { x, y, cols }])),
+    windows: Object.fromEntries(
+      Object.entries(layout.windows).map(([id, place]) => {
+        const by = moved.get(graph.rooms.get(id as RoomId)?.parentRoomId as RoomId);
+        return [id, by ? { ...place, x: place.x + by.x, y: place.y + by.y } : place];
+      }),
+    ),
+  };
+}
+
+/** Every top-level room on the canvas. Private comes first; rooms with no saved place flow below the placed ones. */
 export function layoutRooms(graph: Graph, layout: Layout): RoomBox[] {
   return layoutRoomsFrom(graph, layout.rooms, layout.slots);
 }

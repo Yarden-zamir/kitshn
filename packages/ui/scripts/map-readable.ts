@@ -78,20 +78,22 @@ async function open(browser: Browser, view: ViewName, theme: Theme, lens?: "link
 const zoomNow = (page: Page) =>
   page.evaluate(() => Number.parseInt(document.querySelector(".zoom")?.textContent ?? "0", 10));
 
-/** Zooms with the wheel toward the top left of the map until the zoom label shows `target` percent. */
+/** Zooms with the wheel around the first Room until the zoom label shows `target` percent. */
 async function zoomTo(page: Page, target: number) {
-  const box = (await page.locator(".map").boundingBox())!;
   for (let i = 0; i < 12; i += 1) {
     const now = await zoomNow(page);
     if (now === target) break;
     await page.evaluate(
-      ([x, y, delta]) =>
-        document
-          .querySelector(".map")!
-          .dispatchEvent(
-            new WheelEvent("wheel", { clientX: x, clientY: y, deltaY: delta, ctrlKey: true, cancelable: true }),
-          ),
-      [box.x + 30, box.y + 40, -Math.log(target / now) * 100] as const,
+      (delta) => {
+        const { left, top } = document.querySelector(".world .room")!.getBoundingClientRect();
+        const map = document.querySelector(".map")!;
+        const send = (init: WheelEventInit) =>
+          map.dispatchEvent(new WheelEvent("wheel", { cancelable: true, ...init }));
+        send({ clientX: left, clientY: top, deltaY: delta, ctrlKey: true });
+        const box = map.getBoundingClientRect();
+        send({ deltaX: left - box.left - 24, deltaY: top - box.top - 70 });
+      },
+      -Math.log(target / now) * 100,
     );
   }
   await page.waitForTimeout(500);
@@ -167,7 +169,10 @@ const wheel = (page: Page, steps: readonly (readonly [dx: number, dy: number, ct
   }, steps);
 
 const FRAMES = 60;
-const pan = Array.from({ length: FRAMES }, (_, i) => [i < FRAMES / 2 ? 14 : -14, i < 30 ? 8 : -8, false] as const);
+const pan = Array.from(
+  { length: FRAMES },
+  (_, i) => [i < FRAMES / 2 ? 14 : -14, i < 30 ? 8 : -8, false] as const,
+);
 const zoom = Array.from({ length: FRAMES }, (_, i) => [0, i < FRAMES / 2 ? 3.6 : -3.6, true] as const);
 
 async function timing(browser: Browser, lens?: "links") {
@@ -193,12 +198,11 @@ async function timing(browser: Browser, lens?: "links") {
 
 const browser = await chromium.launch();
 try {
-  if (values.only !== "timing")
-    await Promise.all(
-      (["light", "dark"] as const).map(async (theme) => {
-        for (const view of ["laptop", "phone"] as const) await shots(browser, view, theme);
-      }),
-    );
+  if (values.only !== "timing") {
+    const themes = ["light", "dark"] as const;
+    const views = ["laptop", "phone"] as const;
+    await Promise.all(themes.flatMap((theme) => views.map((view) => shots(browser, view, theme))));
+  }
   if (values.only !== "shots") {
     await timing(browser);
     await timing(browser, "links");

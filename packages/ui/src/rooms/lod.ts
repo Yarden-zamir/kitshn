@@ -1,38 +1,34 @@
-// Semantic zoom detail levels (LOD) for the Rooms map. Pure functions so RoomsMap updates `data-lod` imperatively
-// without re-rendering during continuous zoom, and only toggles live iframes when crossing the live-preview threshold.
-import type { UiPrefs } from "../lib/prefs.ts";
+// How much a tile shows at each zoom. Pure functions, so RoomsMap writes the step to the DOM with no render.
+import { MIN_ZOOM } from "./grid.ts";
 
-export type MapLod = "overview" | "compact" | "full";
+/** The smallest text of the map, in screen pixels. */
+export const TEXT_PX = 11;
 
-/** Deadband around each zoom threshold so hovering near a boundary never flickers between detail levels. */
-export const LOD_HYSTERESIS = 0.03;
+/**
+ * The lowest zoom of each step. Text grows in the world from step to step, so it stays at `TEXT_PX` or more on the
+ * screen, and a tile drops parts to make room for its name (`data-lod` in rooms.css). A few fixed steps restyle the
+ * tiles a few times over the whole zoom range, never on each frame.
+ */
+export const LOD_STEPS = [1, 0.85, 0.72, 0.6, 0.5, 0.42, 0.35, MIN_ZOOM] as const;
 
-export interface LodState {
-  readonly lod: MapLod;
-  /** True when the current zoom is high enough to mount live `<iframe>` previews on large tiles. */
-  readonly liveZoom: boolean;
+/** The lowest zoom at which every tile still shows its icon and its name on two lines: step 5. */
+export const READABLE_ZOOM = LOD_STEPS[5];
+
+export function lodStep(scale: number): number {
+  const step = LOD_STEPS.findIndex((lowest) => scale >= lowest - 1e-6);
+  return step === -1 ? LOD_STEPS.length - 1 : step;
 }
 
-export const INITIAL_LOD: LodState = { lod: "compact", liveZoom: false };
+/** The steps up to `step`, as a word list: `[data-lod~="3"]` in the CSS means "step 3 and every step further out". */
+export const lodWords = (step: number): string =>
+  Array.from({ length: step }, (_, index) => index + 1).join(" ");
 
-/** Resolves the active detail level and whether live tile iframes should mount at zoom scale `scale`. */
-export function resolveMapLod(
-  scale: number,
-  prefs: Pick<UiPrefs, "overviewBelow" | "livePreviewsAbove">,
-  current: LodState,
-): LodState {
-  const overview =
-    prefs.overviewBelow > 0 &&
-    (current.lod === "overview" ? scale < prefs.overviewBelow + LOD_HYSTERESIS : scale < prefs.overviewBelow);
+/** The world size of `TEXT_PX` on the screen at the lowest zoom of `step`. */
+export const lodText = (step: number): string => `${(TEXT_PX / LOD_STEPS[step]!).toFixed(2)}px`;
 
-  if (overview) return { lod: "overview", liveZoom: false };
+/** Deadband around the live-preview zoom, so hovering near it never loads and unloads the frames. */
+export const LIVE_HYSTERESIS = 0.03;
 
-  const liveZoom =
-    prefs.livePreviewsAbove === 0
-      ? true
-      : current.liveZoom
-        ? scale >= prefs.livePreviewsAbove - LOD_HYSTERESIS
-        : scale >= prefs.livePreviewsAbove;
-
-  return { lod: liveZoom ? "full" : "compact", liveZoom };
-}
+/** Whether large tiles mount live `<iframe>` previews at zoom `scale` (`above` 0: always). */
+export const resolveLiveZoom = (scale: number, above: number, live: boolean): boolean =>
+  above === 0 || scale >= (live ? above - LIVE_HYSTERESIS : above);

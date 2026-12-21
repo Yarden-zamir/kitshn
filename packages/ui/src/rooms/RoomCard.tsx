@@ -469,6 +469,24 @@ export function TileFace(props: TileFaceProps) {
   );
 }
 
+/** The most severe tag of a tile, which its LED shows once the map is too small for tags (rooms.css). */
+function severityOf({
+  card,
+  health,
+  alerts,
+  activity,
+  envBlocked,
+}: RoomCardProps): "coral" | "warning" | null {
+  const tones = [
+    health && HEALTH_BADGES[health.state]?.tone,
+    alerts && alertBadge(alerts).tone,
+    activity && activityTone(activity),
+    envBlocked && "coral",
+    configDriftOf(card) !== null && "warning",
+  ];
+  return tones.includes("coral") ? "coral" : tones.includes("warning") ? "warning" : null;
+}
+
 export interface RoomCardProps extends TileProps {
   readonly card: Card;
   readonly roomId: RoomId;
@@ -500,6 +518,8 @@ export interface RoomCardProps extends TileProps {
   readonly health?: CardHealth | undefined;
   /** The alerts of the keys and checks of the card (`cardAlerts` of the snapshot); undefined when it has none. */
   readonly alerts?: CardAlerts | undefined;
+  /** The env of this app stops its next deploy (the env tag of LensOverlay.tsx). */
+  readonly envBlocked?: boolean;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -581,6 +601,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   const detail = useMachineBadge(isMachineCard(card) ? card.id : null);
   const warning = usePlacementWarning(card);
   const dot = warning ? "unknown" : (detail?.dot ?? tileStatus(card, face, props.health));
+  const severity = severityOf(props);
   return (
     <>
       <div
@@ -609,6 +630,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           cardLook(card) === MACHINE_KIND && "machine",
           props.lit ? "lit" : "muted",
           (dot === "offline" || dot === "stopped") && "down",
+          severity !== null && `sev-${severity}`,
           props.selected && "selected",
           props.dim && "dim",
           props.lens?.tone === "dim-soft" && "lens-soft",

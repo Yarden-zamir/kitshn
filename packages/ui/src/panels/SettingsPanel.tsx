@@ -9,7 +9,6 @@ import type { Theme } from "../app/theme.ts";
 import {
   DEFAULT_UI_PREFS,
   LIVE_PREVIEW_ZOOM_OPTIONS,
-  OVERVIEW_ZOOM_OPTIONS,
   useUiPrefs,
   writeUiPrefs,
   type UiPrefs,
@@ -161,11 +160,6 @@ export function SettingsPanel(props: SettingsPanelProps) {
   );
 }
 
-const OVERVIEW_OPTIONS = OVERVIEW_ZOOM_OPTIONS.map((zoom) => ({
-  value: String(zoom),
-  label: zoom === 0 ? "Off" : `${Math.round(zoom * 100)}%`,
-}));
-
 const LIVE_ZOOM_OPTIONS = LIVE_PREVIEW_ZOOM_OPTIONS.map((zoom) => ({
   value: String(zoom),
   label: zoom === 0 ? "Always" : `${Math.round(zoom * 100)}%`,
@@ -201,18 +195,6 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
         checked={prefs.snapRoomsToGrid}
         onChange={(event) => change({ snapRoomsToGrid: event.target.checked })}
       />
-      <div className="settings-row">
-        <span>Overview mode below</span>
-        <Segmented
-          label="Overview mode below"
-          options={OVERVIEW_OPTIONS}
-          value={String(prefs.overviewBelow)}
-          onChange={(raw) => {
-            const match = OVERVIEW_ZOOM_OPTIONS.find((zoom) => String(zoom) === raw);
-            if (match !== undefined) change({ overviewBelow: match });
-          }}
-        />
-      </div>
       {prefs.livePreviews && (
         <div className="settings-row">
           <span>Live previews above</span>

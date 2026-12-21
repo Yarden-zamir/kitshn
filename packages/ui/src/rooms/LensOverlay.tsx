@@ -1,7 +1,7 @@
 // The world-space layer of a lens (lenses.ts): its edges, the pills of the focused edges, and the env tags of app
 // tiles. It sits inside `.world`, so pan and zoom move it on the compositor with no render. It never takes a pointer.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { cx } from "../primitives/cx.ts";
 import { cardFace } from "./face.ts";
 import type { Box } from "./grid.ts";
@@ -58,6 +58,20 @@ export function useFocusLens(prepared: PreparedLens, focus: EdgeEnd | null): Res
 
 /** The paint order of the edges: the focused ones last, so they cross over the rest. */
 const LAYER: Record<EdgeState, number> = { dim: 0, rest: 1, focus: 2 };
+
+/** How far an edge shows over each side of a tile: its dart and arch still read between close tiles, clear of the name. */
+const RIM = { top: 12, side: 4, bottom: 4 };
+/** The clip path of the edges: the whole map but the face of each tile, so an edge passes under the name of a card. */
+function offFaces(anchors: ReadonlyMap<EdgeEnd, Anchor>): string {
+  const faces = new Map<string, string>();
+  for (const { key, box } of anchors.values())
+    if (!key.startsWith("room:"))
+      faces.set(
+        key,
+        `M${box.x + RIM.side} ${box.y + RIM.top}h${box.width - RIM.side * 2}v${box.height - RIM.top - RIM.bottom}h${RIM.side * 2 - box.width}z`,
+      );
+  return `M-99999 -99999H99999V99999H-99999z${[...faces.values()].join("")}`;
+}
 
 export interface LensOverlayProps {
   readonly prepared?: PreparedLens;
@@ -122,6 +136,8 @@ export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayP
     }
     return layoutEdges(resolved.edges, anchors).sort((a, b) => LAYER[a.edge.state] - LAYER[b.edge.state]);
   }, [baseGeometry, resolved.edges, anchors]);
+  const clipId = useId();
+  const face = useMemo(() => offFaces(anchors), [anchors]);
   const tags = envTagsOf(resolved, anchors, graph);
   return (
     <>
@@ -129,16 +145,21 @@ export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayP
         <svg className="lens-edges" aria-hidden="true">
           {/* Each edge is one cable: a canvas halo, an ink casing and the colored core, from an origin dot on its source
               to a dart on its target. One group per edge, so a cable that crosses another cuts a clean gap in it. */}
-          {drawn.map(({ edge, path, start, head }) => (
-            <g key={edge.key} className={cx("lens-edge", edge.kind, edge.tone, edge.state)}>
-              <path d={path} className="lens-edge-halo" />
-              <path d={path} className="lens-edge-case" />
-              <path d={path} className="lens-edge-line" />
-              {edge.state === "focus" && <path d={path} className="lens-edge-flow" />}
-              <circle cx={start.x} cy={start.y} r={DOT_R} className="lens-edge-dot" />
-              {head !== null && <path d={head} className="lens-edge-head" />}
-            </g>
-          ))}
+          <clipPath id={clipId}>
+            <path d={face} clipRule="evenodd" />
+          </clipPath>
+          <g clipPath={`url(#${clipId})`}>
+            {drawn.map(({ edge, path, start, head }) => (
+              <g key={edge.key} className={cx("lens-edge", edge.kind, edge.tone, edge.state)}>
+                <path d={path} className="lens-edge-halo" />
+                <path d={path} className="lens-edge-case" />
+                <path d={path} className="lens-edge-line" />
+                {edge.state === "focus" && <path d={path} className="lens-edge-flow" />}
+                <circle cx={start.x} cy={start.y} r={DOT_R} className="lens-edge-dot" />
+                {head !== null && <path d={head} className="lens-edge-head" />}
+              </g>
+            ))}
+          </g>
         </svg>
       )}
       {drawn.map(({ edge, label }) =>
@@ -156,7 +177,7 @@ export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayP
       {tags.map((tag) => (
         <span
           key={`env ${tag.key}`}
-          className="lens-env-tag tag coral"
+          className={cx("lens-env-tag tag coral", tag.key.startsWith("folder:") && "on-folder")}
           style={{ left: tag.box.x + tag.box.width - 8, top: tag.box.y - 8 }}
           role="note"
           aria-label={envLabel(tag)}

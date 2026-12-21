@@ -196,7 +196,11 @@ const slug = (name: string) =>
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-|-$/g, "");
 
-const workload = (driver: string, more: JsonObject = {}): JsonObject => ({ driver, status: "online", ...more });
+const workload = (driver: string, more: JsonObject = {}): JsonObject => ({
+  driver,
+  status: "online",
+  ...more,
+});
 
 /** The capabilities and the place of a card from the marks after its name. */
 function specOf(marks: string) {
@@ -229,7 +233,9 @@ export function largeDemoGraph(now: number): GraphInput {
     const roomId = name === "Private" ? PRIVATE_ROOM_ID : (`large-${slug(name)}` as RoomId);
     if (name !== "Private") rooms.push({ id: roomId, parentRoomId: null, name });
     for (const line of lines) {
-      const [, folder, title, marks, store] = /^(?:(.+) \/ )?(.+?)((?: [@!$#*~^]\S*)*)(?: < (.+))?$/.exec(line)!;
+      const [, folder, title, marks, store] = /^(?:(.+) \/ )?(.+?)((?: [@!$#*~^]\S*)*)(?: < (.+))?$/.exec(
+        line,
+      )!;
       const folderId = folder === undefined ? null : (`${roomId}-${slug(folder)}` as RoomId);
       if (folderId !== null && !rooms.some((room) => room.id === folderId))
         rooms.push({ id: folderId, parentRoomId: roomId, name: folder! });
@@ -265,7 +271,9 @@ export function largeDemoGraph(now: number): GraphInput {
     wires: [
       wire("large-owner", "room", KITSHN_ROOM_ID),
       ...rooms
-        .filter((room) => room.parentRoomId === null && room.id !== PRIVATE_ROOM_ID && room.id !== KITSHN_ROOM_ID)
+        .filter(
+          (room) => room.parentRoomId === null && room.id !== PRIVATE_ROOM_ID && room.id !== KITSHN_ROOM_ID,
+        )
         .map((room) => wire(`large-${room.id}`, "room", room.id)),
       wire("large-blog", "card", "personal-blog", EVERYONE_MEMBER_ID),
       wire("large-status", "card", "uptime-kuma", EVERYONE_MEMBER_ID),
@@ -296,7 +304,13 @@ export function largeDemoSource(): RoomsSource {
       layout: LAYOUT,
       cardHealth: {
         "node-red": { state: "unhealthy", since: now - 720_000, service: "web", restarts: 0, exitCode: null },
-        prometheus: { state: "oom-killed", since: now - 3_600_000, service: "web", restarts: 2, exitCode: 137 },
+        prometheus: {
+          state: "oom-killed",
+          since: now - 3_600_000,
+          service: "web",
+          restarts: 2,
+          exitCode: 137,
+        },
         loki: { state: "crash-loop", since: now - 60_000, service: "loki", restarts: 9, exitCode: 1 },
       },
       cardAlerts: { "bank-tokens": { expiring: 1, expired: 0, failing: 0 } },

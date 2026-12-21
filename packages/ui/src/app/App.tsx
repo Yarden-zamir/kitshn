@@ -88,6 +88,7 @@ import { CardOps } from "../rooms/AppOps.tsx";
 import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
+import { readPlace, writePlace } from "../lib/place.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
@@ -108,7 +109,7 @@ import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
 import { cardOpGate, publicGate, kernelGate } from "../rooms/impact.ts";
-import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
+import { RoomsMap, type Arranged, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
@@ -342,6 +343,33 @@ const writeAuthReloadAt = (value: number | null): boolean => {
 
 const reloadWindow = () => window.location.reload();
 
+/** What was open over the map when the viewer left (lib/place.ts). */
+interface PanelPlace {
+  readonly panel: PanelName | null;
+  readonly history: HistoryFilterInit | null;
+  readonly card: CardId | null;
+  readonly cards: readonly CardId[];
+}
+const PANEL_PLACE = "panel";
+
+/** The panel to open again. A link in the address wins: it opens with nothing else over the map. */
+function readPanelPlace(): PanelPlace {
+  const { view, cardId } = routeOfHash(window.location.hash);
+  const place = (view === "map" && cardId === null ? readPlace(PANEL_PLACE) : {}) as Partial<PanelPlace>;
+  return {
+    panel: PANEL_NAMES.find((name) => name === place.panel) ?? null,
+    history: place.history ?? null,
+    card: place.card ?? null,
+    cards: Array.isArray(place.cards) ? place.cards : [],
+  };
+}
+
+/** Whether every Room still stands where Arrange put it. */
+const standsAt = (layout: Layout, rooms: Layout["rooms"]) =>
+  Object.entries(rooms).every(
+    ([id, place]) => layout.rooms[id]?.x === place.x && layout.rooms[id].y === place.y,
+  );
+
 export function App({
   demo,
   source,
@@ -362,9 +390,10 @@ export function App({
   // One selection can need separate approvals to stage and apply. Retry the exact image reference.
   const stagedIcons = useRef(new Map<string, string>());
   const [iconTarget, setIconTarget] = useState<CardId | null>(null);
-  const [openCard, setOpenCard] = useState<CardId | null>(null);
+  const [left] = useState(readPanelPlace);
+  const [openCard, setOpenCard] = useState<CardId | null>(left.card);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
-  const [picked, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
+  const [picked, setSelection] = useState<ReadonlySet<CardId>>(() => new Set(left.cards));
   const [newRoom, setNewRoom] = useState(false);
   const [newCard, setNewCard] = useState(false);
   /** The join dialog of a new machine, from `+`, the palette or the Machines panel. */
@@ -385,9 +414,9 @@ export function App({
   const [mapWho, setMapWho] = useState<MemberId | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [actionSelection, setActionSelection] = useState<ActionSelection | null>(null);
-  const [panel, setPanel] = useState<PanelName | null>(null);
+  const [panel, setPanel] = useState<PanelName | null>(left.panel);
   /** Where a deep link opened the History (a card, Room or Member); null from the Panels menu. */
-  const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(null);
+  const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(left.history);
   /** Counts the live events that may add History entries, so an open History can refresh. */
   const [liveTick, setLiveTick] = useState(0);
   const [systemTick, setSystemTick] = useState(0);
@@ -409,6 +438,10 @@ export function App({
   /** The view that covers the map, from the address hash (`#releases/riffle`), so a link or a reload lands on it. */
   const [route, setRoute] = useState<ViewRoute>(() => routeOfHash(window.location.hash));
   const inboxOpen = route.view === "inbox";
+  useEffect(
+    () => writePlace(PANEL_PLACE, { panel, history: historyInit, card: openCard, cards: [...picked] }),
+    [panel, historyInit, openCard, picked],
+  );
   useEffect(() => {
     const onHash = () => {
       const next = routeOfHash(window.location.hash);
@@ -511,6 +544,14 @@ export function App({
     store.snapshot?.admin === true ? source.saveLayout : null,
     store.setNotice,
   );
+
+  /** The last Arrange, while its Undo is still possible: until somebody moves a Room. */
+  const [lastArrange, setLastArrange] = useState<Arranged | null>(null);
+  const arranged = lastArrange !== null && standsAt(layout, lastArrange.rooms) ? lastArrange : null;
+  const undoArrange = ({ before: { rooms, windows } }: Arranged) => {
+    setLayout((current) => ({ ...current, rooms, windows }));
+    setLastArrange(null);
+  };
 
   useEffect(() => {
     void loadInbox(null);
@@ -700,7 +741,10 @@ export function App({
   const pauseMode = snapshot?.pauseMode ?? "off";
   /** An Undo or a pause change under way: keep progress visible even after closing the menu. */
   const topPending = topbarPending(store.actions);
-  const showUndo = store.canUndo || topPending.undo !== null;
+  /** The Arrange toast shows: the Undo of the topbar takes that back first. */
+  const undoesArrange = arranged !== null && store.notice === null && topPending.undo === null;
+  const undoLast = () => (undoesArrange ? undoArrange(arranged) : store.undo());
+  const showUndo = undoesArrange || store.canUndo || topPending.undo !== null;
   const undoLabel = topPending.undo ? "Undoing…" : "Undo";
   const undoIcon = topPending.undo ? (topPending.undo.passkey ? "key" : "clock") : "undo";
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
@@ -968,7 +1012,7 @@ export function App({
       keywords: "pair phone app",
       run: () => setWizard({ initialKind: "device" }),
     },
-    ...(store.canUndo && !topPending.undo
+    ...(undoesArrange || (store.canUndo && !topPending.undo)
       ? [
           {
             id: "undo",
@@ -976,7 +1020,7 @@ export function App({
             label: "Undo",
             icon: <Icon name="undo" />,
             keywords: "revert last change",
-            run: store.undo,
+            run: undoLast,
           } satisfies PaletteEntry,
         ]
       : []),
@@ -994,6 +1038,14 @@ export function App({
       label: "Fit map",
       icon: <Icon name="fit" />,
       run: () => map.current?.fit(),
+    },
+    {
+      id: "arrange",
+      group: "Action",
+      label: "Arrange Rooms",
+      icon: <Icon name="fit" />,
+      keywords: "tidy layout order columns",
+      run: () => map.current?.arrange(),
     },
     ...BASE_LENS_IDS.map((id, index): PaletteEntry => ({
       id: `lens:${id}`,
@@ -1166,12 +1218,12 @@ export function App({
                 icon
                 className="top-undo"
                 aria-label={undoLabel}
-                disabled={!store.canUndo || topPending.undo !== null}
+                disabled={!undoesArrange && (!store.canUndo || topPending.undo !== null)}
                 aria-busy={topPending.undo !== null}
                 onClick={(event) => {
                   // Keyboard activation disables this button and can remove it entirely.
                   if (event.detail === 0) panelButton.current?.focus();
-                  store.undo();
+                  undoLast();
                 }}
               >
                 <Icon name={undoIcon} />
@@ -1272,6 +1324,7 @@ export function App({
                 onAsksChanged={() => void loadInbox(null)}
                 onOpenInbox={openInbox}
                 onNewRoom={() => setNewRoom(true)}
+                onArranged={setLastArrange}
                 onOpenHistory={openHistory}
                 onHighlightChange={setMapWho}
                 onInspectMember={inspectMember}
@@ -1772,6 +1825,16 @@ export function App({
         {linkedId && !linked && ready && store.load.status === "ready" && (
           <ToastRegion>
             <Toast onDismiss={toMap}>This card is unavailable.</Toast>
+          </ToastRegion>
+        )}
+        {undoesArrange && (
+          <ToastRegion>
+            <Toast
+              action={{ label: "Undo", onClick: () => undoArrange(arranged) }}
+              onDismiss={() => setLastArrange(null)}
+            >
+              Arranged {Object.keys(arranged.rooms).length} Rooms.
+            </Toast>
           </ToastRegion>
         )}
         {store.notice !== null && (

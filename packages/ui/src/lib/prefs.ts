@@ -4,9 +4,6 @@ import { useSyncExternalStore } from "react";
 
 export const PAN_MODES = ["select", "hand"] as const;
 export type PanMode = (typeof PAN_MODES)[number];
-/** Zoom level below which the map switches to simplified Overview tiles (`0` = Off). */
-export const OVERVIEW_ZOOM_OPTIONS = [0, 0.45, 0.55, 0.65] as const;
-export type OverviewZoom = (typeof OVERVIEW_ZOOM_OPTIONS)[number];
 /** Zoom level at or above which large tiles mount live site iframes (`0` = Always). */
 export const LIVE_PREVIEW_ZOOM_OPTIONS = [0, 0.65, 0.85, 1] as const;
 export type LivePreviewZoom = (typeof LIVE_PREVIEW_ZOOM_OPTIONS)[number];
@@ -21,8 +18,6 @@ export interface UiPrefs {
   readonly snapRoomsToGrid: boolean;
   /** What a left drag on empty canvas does when the map opens. */
   readonly defaultPanMode: PanMode;
-  /** Switch tiles and room headers into Overview mode below this zoom factor (`0` = Off). */
-  readonly overviewBelow: OverviewZoom;
   /** Mount live `<iframe>` previews only at or above this zoom factor (`0` = Always). */
   readonly livePreviewsAbove: LivePreviewZoom;
   /** The map draws pending moves: ghost cards, connectors and the pending stickers on their origins. */
@@ -38,7 +33,6 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   tooltips: true,
   snapRoomsToGrid: false,
   defaultPanMode: "select",
-  overviewBelow: 0.65,
   livePreviewsAbove: 0.65,
   pendingOnMap: true,
   envAlerts: true,
@@ -75,8 +69,6 @@ export function decodeUiPrefs(raw: string | null): UiPrefs {
     snapRoomsToGrid: flag(value.snapRoomsToGrid, DEFAULT_UI_PREFS.snapRoomsToGrid),
     defaultPanMode:
       PAN_MODES.find((mode) => mode === value.defaultPanMode) ?? DEFAULT_UI_PREFS.defaultPanMode,
-    overviewBelow:
-      OVERVIEW_ZOOM_OPTIONS.find((zoom) => zoom === value.overviewBelow) ?? DEFAULT_UI_PREFS.overviewBelow,
     livePreviewsAbove:
       LIVE_PREVIEW_ZOOM_OPTIONS.find((zoom) => zoom === value.livePreviewsAbove) ??
       DEFAULT_UI_PREFS.livePreviewsAbove,
