@@ -333,6 +333,19 @@ export interface TileSite {
 
 const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
 
+/** A name in words, so a zoomed-out tile (rooms.css) can cut a long word and still show the next one. */
+const words = (name: string): ReactNode[] =>
+  (name.match(/\s+|[^\s-]+-*|-+/g) ?? []).map((part, index) =>
+    part.trim() === "" ? (
+      " "
+    ) : (
+      // oxlint-disable-next-line react/no-array-index-key -- the words of a name have no other identity
+      <span key={index} className="word">
+        {part}
+      </span>
+    ),
+  );
+
 /** The inside of a card tile by footprint: `1×1`, one row high (`2×1`, `3×1`), or larger. The drag ghost shows the same face. */
 export function TileFace(props: TileFaceProps) {
   const { card, face: givenFace, w, h, activity, marks, tips } = props;
@@ -341,7 +354,7 @@ export function TileFace(props: TileFaceProps) {
   const kind = lookName(lookOf(card));
   const name = (
     <span className={cx("tile-name", w > 1 && "clip")} data-rename-card={card.id}>
-      {face.title}
+      {words(face.title)}
     </span>
   );
   const { look, meta } = site;
@@ -762,12 +775,15 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
         <span className="tile-badges">{count}</span>
         {folderMini(cards, siteMeta)}
         <span className="tile-name" data-rename-room={room.id}>
-          {room.name}
+          {words(room.name)}
         </span>
       </>
     );
-  const columns = folderSlots(w);
-  const capacity = columns * folderSlots(h);
+  // Up to four cards share a 2×2 grid, which leaves room for their names.
+  const few = cards.length <= 4 && w > 1 && h > 1;
+  const columns = few ? 2 : folderSlots(w);
+  const rows = few ? 2 : folderSlots(h);
+  const capacity = columns * rows;
   const shown = cards.length > capacity ? cards.slice(0, capacity - 1) : cards;
   const rest = cards.slice(shown.length);
   return (
@@ -775,8 +791,8 @@ export function FolderFace({ room, cards, w, h, siteMeta, marks, liftedCard, onC
       {/* Pointer only, like the pending sticker: a control inside the tile button would be a nested control. Enter
           opens the Folder window, where every card is a focus stop. */}
       <span
-        className="folder-slots"
-        style={{ "--fc": columns, "--fr": folderSlots(h) } as CSSProperties}
+        className={cx("folder-slots", !few && "dense")}
+        style={{ "--fc": columns, "--fr": rows } as CSSProperties}
         aria-hidden="true"
       >
         {shown.map((card) => {

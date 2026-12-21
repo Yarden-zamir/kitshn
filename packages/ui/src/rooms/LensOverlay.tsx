@@ -60,7 +60,7 @@ export function useFocusLens(prepared: PreparedLens, focus: EdgeEnd | null): Res
 const LAYER: Record<EdgeState, number> = { dim: 0, rest: 1, focus: 2 };
 
 /** How far an edge shows over each side of a tile: its dart and arch still read between close tiles, clear of the name. */
-const RIM = { top: 12, side: 4, bottom: 4 };
+const RIM = { top: 5, side: 4, bottom: 4 };
 /** The clip path of the edges: the whole map but the face of each tile, so an edge passes under the name of a card. */
 function offFaces(anchors: ReadonlyMap<EdgeEnd, Anchor>): string {
   const faces = new Map<string, string>();

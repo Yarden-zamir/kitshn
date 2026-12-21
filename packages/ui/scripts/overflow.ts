@@ -183,10 +183,9 @@ function tileOverlaps(): string[] {
   const found: string[] = [];
   for (const tile of document.querySelectorAll(".world .tile.s1x1, .world .tile.s2x1, .world .tile.s3x1")) {
     const edge = tile.getBoundingClientRect();
-    const inner = {
-      top: edge.top + tile.clientTop,
-      bottom: edge.top + tile.clientTop + tile.clientHeight,
-    };
+    const scale = edge.height / (tile as HTMLElement).offsetHeight;
+    const top = edge.top + tile.clientTop * scale;
+    const inner = { top, bottom: top + tile.clientHeight * scale };
     for (const el of tile.querySelectorAll(PARTS)) {
       const r = el.getBoundingClientRect();
       if (
@@ -223,10 +222,45 @@ async function tilesApart(page: Page) {
   if (found.length > 0) throw new Error(`tile parts overlap: ${found.join("; ")}`);
 }
 
+/**
+ * Runs in the page. The text of the map that shows smaller than 11px on the screen. The world is scaled, so the size of
+ * a font is not the size that a person sees.
+ */
+function smallText(): string[] {
+  const world = document.querySelector<HTMLElement>(".world")!;
+  const scale = new DOMMatrix(getComputedStyle(world).transform).a;
+  const found = new Set<string>();
+  const walker = document.createTreeWalker(world, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const el = node.parentElement!;
+    if (node.textContent?.trim() === "" || el.closest(".sr-only") || !el.checkVisibility()) continue;
+    const size = Number.parseFloat(getComputedStyle(el).fontSize) * scale;
+    if (size > 0 && size < 10.9) found.add(`.${[...el.classList].join(".")} shows at ${size.toFixed(1)}px`);
+  }
+  return [...found];
+}
+
+/** Zooms the map out step by step. Fails when a text is too small to read, or when a part of a tile covers another. */
+async function readableAtEveryZoom(page: Page) {
+  const out = page.getByRole("button", { name: "Zoom out" });
+  await page.locator(".world .tile").first().waitFor();
+  const zoom = async () => Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
+  while ((await zoom()) < 100) await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.waitForTimeout(250);
+  for (let last = Infinity, now = await zoom(); now < last; last = now, now = await zoom()) {
+    const found = [...(await page.evaluate(smallText)), ...(await page.evaluate(tileOverlaps))];
+    if (found.length > 0) throw new Error(`at ${now}%: ${found.slice(0, 12).join("; ")}`);
+    await out.click();
+    await page.waitForTimeout(250);
+  }
+}
+
 const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=1", open });
 
 const CHECKS: readonly Check[] = [
   map("map", tilesApart),
+  map("map-zoom", readableAtEveryZoom),
+  { name: "map-zoom-large", path: "?demo=large", open: readableAtEveryZoom },
   map("folder-preview", async (page) => {
     await page.evaluate(() => {
       localStorage.setItem(
@@ -242,10 +276,11 @@ const CHECKS: readonly Check[] = [
     }
     const folder = page.locator('.world [data-folder="previews"].s3x1');
     await folder.focus();
-    // Focus restores the full labels even in Overview. The title bar must leave a whole line for each.
+    // The title bar must leave a whole line for each label. Far out a label is a line with no text.
     await folder.evaluate((tile) => {
       const bottom = tile.querySelector(".tile-titlebar")!.getBoundingClientRect().top;
       for (const label of tile.querySelectorAll<HTMLElement>(".folder-slot-name")) {
+        if (getComputedStyle(label).color === "rgba(0, 0, 0, 0)") continue;
         if (
           label.clientHeight < Math.round(parseFloat(getComputedStyle(label).lineHeight)) ||
           label.getBoundingClientRect().bottom > bottom

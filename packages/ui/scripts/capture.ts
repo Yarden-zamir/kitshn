@@ -237,12 +237,15 @@ mkdirSync(out, { recursive: true });
 /** Only these shots, when `--shots` names some. */
 const only = values.shots === undefined ? null : new Set(values.shots.split(","));
 
+/** The zoom, in percent, that `zoomTo` passes: far out a tile shows its icon and name only, near it shows every part. */
+const LOD_ZOOM = { overview: 48, full: 100 } as const satisfies Record<Lod, number>;
+
 /** Clicks a zoom button until the map shows `lod`; each click zooms by 1.2 around the centre. */
 async function zoomTo(page: Page, lod: Lod) {
-  const map = page.locator(".map[data-lod]");
   const button = page.getByRole("button", { name: lod === "overview" ? "Zoom out" : "Zoom in" });
   for (let clicks = 0; clicks < 20; clicks++) {
-    if ((await map.getAttribute("data-lod")) === lod) return;
+    const zoom = Number.parseInt((await page.locator(".zoom").textContent()) ?? "", 10);
+    if (lod === "overview" ? zoom <= LOD_ZOOM[lod] : zoom >= LOD_ZOOM[lod]) return;
     await button.click();
   }
   throw new Error(`The map did not reach the ${lod} detail level after 20 zoom clicks.`);

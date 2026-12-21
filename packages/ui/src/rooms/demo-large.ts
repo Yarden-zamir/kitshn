@@ -5,7 +5,6 @@ import {
   PLACE_EDGE_ID,
   type Card,
   type CardId,
-  type CardLink,
   type GraphInput,
   type JsonObject,
   type Room,
@@ -55,7 +54,7 @@ const ROOMS: readonly (readonly [name: string, ...cards: string[]])[] = [
     "Mosquitto broker",
     "Node-RED @flows.example.com < Home secrets",
     "Home secrets $",
-    "Frigate cameras @cameras.example.com",
+    "Frigate cameras @cameras.example.com < Media secrets",
     "ESPHome",
     "Doorbell bridge !stopped",
     "Energy dashboard @energy.example.com",
@@ -106,7 +105,7 @@ const ROOMS: readonly (readonly [name: string, ...cards: string[]])[] = [
   [
     "Developer tools",
     "Gitea @git.example.com < Developer secrets",
-    "Package registry @packages.example.com",
+    "Package registry @packages.example.com < Developer secrets",
     "Developer secrets $",
     "example/dotfiles #",
     "example/website #",
@@ -118,8 +117,8 @@ const ROOMS: readonly (readonly [name: string, ...cards: string[]])[] = [
   ],
   [
     "Websites",
-    "Personal blog @blog.example.com",
-    "Portfolio @portfolio.example.com",
+    "Personal blog @blog.example.com < Website values",
+    "Portfolio @portfolio.example.com < Website values",
     "Documentation @docs.example.com",
     "Link shortener @go.example.com < Website values",
     "Website values $",
@@ -133,7 +132,7 @@ const ROOMS: readonly (readonly [name: string, ...cards: string[]])[] = [
     "Whisper transcriber",
     "Embedding service",
     "Prompt library ~",
-    "Agent playground @agents.example.com",
+    "Agent playground @agents.example.com < Developer secrets",
     "Vector database",
   ],
   [
@@ -149,8 +148,8 @@ const ROOMS: readonly (readonly [name: string, ...cards: string[]])[] = [
     "Backups",
     "Backup server @backups.example.com < Backup keys",
     "Backup keys $",
-    "Offsite copy",
-    "Database dumps",
+    "Offsite copy < Backup keys",
+    "Database dumps < Backup keys",
     "Restore drill ~",
     "Snapshot browser",
   ],
@@ -175,7 +174,7 @@ const ROOMS: readonly (readonly [name: string, ...cards: string[]])[] = [
     "Finance",
     "Budget planner @budget.example.com < Bank tokens",
     "Bank tokens $",
-    "Invoice generator",
+    "Invoice generator < Bank tokens",
     "Subscriptions ~",
     "Exchange rates",
   ],
@@ -183,7 +182,7 @@ const ROOMS: readonly (readonly [name: string, ...cards: string[]])[] = [
   ["Networking", "WireGuard", "AdGuard Home @dns.example.com", "Reverse proxy"],
   ["Learning", "Flashcards @cards.example.com", "Course videos", "Study plan ~"],
   ["Kitchen", "Recipe book @recipes.example.com", "Meal planner"],
-  ["Travel", "Trip journal @trips.example.com", "Flight watcher"],
+  ["Travel", "Trip journal @trips.example.com < Media secrets", "Flight watcher"],
   ["Office", "Printer queue", "Document scanner @scans.example.com"],
   ["Fitness", "Workout log", "Running routes"],
   ["Experiments", "Generative art gallery ~"],
@@ -203,7 +202,7 @@ const workload = (driver: string, more: JsonObject = {}): JsonObject => ({
 });
 
 /** The capabilities and the place of a card from the marks after its name. */
-function specOf(marks: string) {
+function specOf(marks: string, store: string | undefined) {
   const host = /@(\S+)/.exec(marks)?.[1];
   if (marks.includes("$")) return { capabilities: { values_meta: {} } };
   if (marks.includes("*")) return { capabilities: { place: { kind: "machine", status: "online" } } };
@@ -217,6 +216,7 @@ function specOf(marks: string) {
       workload: workload("compose", {
         ...(host === undefined ? {} : { address: host }),
         ...(marks.includes("!stopped") ? { status: "stopped" } : {}),
+        ...(store === undefined ? {} : { envBindings: { stores: [slug(store)] } }),
       }),
     },
   };
@@ -239,15 +239,12 @@ export function largeDemoGraph(now: number): GraphInput {
       const folderId = folder === undefined ? null : (`${roomId}-${slug(folder)}` as RoomId);
       if (folderId !== null && !rooms.some((room) => room.id === folderId))
         rooms.push({ id: folderId, parentRoomId: roomId, name: folder! });
-      const uses: CardLink[] =
-        store === undefined ? [] : [{ relation: "uses", toCardId: slug(store) as CardId, config: {} }];
       cards.push(
         capabilityCard({
           id: marks!.includes("^") ? PLACE_EDGE_ID : slug(title!),
           roomId: folderId ?? roomId,
           name: title!,
-          links: uses,
-          ...specOf(marks!),
+          ...specOf(marks!, store),
         }),
       );
     }
@@ -293,6 +290,8 @@ const LAYOUT: Layout = {
     "card:personal-blog": { col: 0, row: 0, w: 2, h: 2 },
     "room:large-home-automation-sensors": { col: 0, row: 0, w: 2, h: 2 },
   },
+  // The addresses of this demo lead nowhere, so a live frame would stay blank.
+  display: { "card:grafana": { livePreview: "off" } },
 };
 
 export function largeDemoSource(): RoomsSource {
