@@ -79,14 +79,6 @@ export function localhostPlugin({ data, probe = probeLoopback }: LocalhostOption
         },
       },
     },
-    /** The status of each shared card, for `card-status`. The daemon probes on its own clock; the Worker never polls. */
-    statuses: () =>
-      Promise.all(
-        shared().map(
-          async (entry) =>
-            ({ cardId: entry.cardId, status: (await probe(entry.port)) ? "online" : "offline" }) as const,
-        ),
-      ),
-  } satisfies MachinePlugin & { statuses: unknown };
+  } satisfies MachinePlugin;
   return plugin;
 }

@@ -127,8 +127,6 @@ export interface DaemonOptions {
   readonly update: (version: string, sessions: UpdateSessions) => Promise<{ ok: boolean; output: string }>;
   readonly log: (text: string) => void;
   readonly runner?: Runner;
-  /** How often the daemon probes shared localhost ports. Local only: the Worker never polls. */
-  readonly probeMs?: number;
   /** The plugin socket: `plugins.sock` in `data`, or the `kitshn-plugins` pipe on Windows (main.ts). */
   readonly pluginSocket: string;
   /** Who may open the plugin socket (`socketAccess`). Missing: the daemon user only. */
@@ -852,17 +850,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   };
   await syncMesh();
 
-  const lastStatus = new Map<CardId, "online" | "offline">();
-  const probe = setInterval(() => {
-    void localhost.statuses().then((statuses) => {
-      for (const { cardId, status } of statuses) {
-        if (lastStatus.get(cardId) === status) continue;
-        lastStatus.set(cardId, status);
-        current?.cardStatus(cardId, status);
-      }
-    });
-  }, options.probeMs ?? 15_000);
-
   // Placement facts (`place:docker`, `place:gpu`): probed in the background, so a slow `docker info` never holds the
   // start; a change sends `status` again.
   let facts: Facts | null = null;
@@ -1052,8 +1039,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       current = connection;
       if (connection !== null) return;
       localEvents.offline();
-      // A new connection hears every status again.
-      lastStatus.clear();
       if (accepted) options.onDropped?.();
       accepted = false;
     },
@@ -1063,7 +1048,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     stopping.abort();
     gateway?.stop();
     current?.close();
-    clearInterval(probe);
     clearInterval(factsTimer);
     placeWatch.stop();
     localEvents.stop();

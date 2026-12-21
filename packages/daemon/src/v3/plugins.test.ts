@@ -496,7 +496,9 @@ describe("localhost plugin", () => {
       { kind: "tunnel", cardId: "dev", hostname: "dev.example.com", service: { kind: "port", port: 5173 } },
     ]);
     listening = false;
-    expect(await plugin.statuses()).toEqual([{ cardId: "dev", status: "offline" }]);
+    expect(
+      await host.call("localhost.share", at("dev", { hostname: "dev.example.com", port: 5173 })),
+    ).toEqual({ online: false });
     await host.call("localhost.stop", at("dev", null));
     expect(host.exposures()).toEqual([]);
     await expect(host.call("localhost.stop", at("dev", null))).rejects.toThrow("not shared");

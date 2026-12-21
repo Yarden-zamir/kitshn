@@ -263,10 +263,7 @@ function appliedRules(sql: SqlStorage, tunnelId: string): CloudflaredRule[] | nu
  * keeps. Known limit: it can be older than the tunnel. Revisit when the v2 tables go.
  */
 function v2Rules(sql: SqlStorage, machineId: string): CloudflaredRule[] | null {
-  const table = sql
-    .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tunnel_objects'")
-    .toArray();
-  if (table.length === 0) return null;
+  if (!store.hasTable(sql, "tunnel_objects")) return null;
   const [row] = sql
     .exec<{ applied: string }>("SELECT applied FROM tunnel_objects WHERE machine_id = ?", machineId)
     .toArray();

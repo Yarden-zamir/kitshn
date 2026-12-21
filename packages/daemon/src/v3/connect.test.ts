@@ -324,6 +324,20 @@ describe("/connect handshake (K-1704)", () => {
 });
 
 describe("/connect after accepted", () => {
+  it("budget/socket-quiet omits link-audit and card-status frames on an accepted socket", async () => {
+    const { worker, connection } = await setup();
+    await handshake(worker);
+    connection().linkAudit(C("shop"), "read", 200);
+    connection().cardStatus(C("shop"), "offline");
+    connection().cardStatus(C("shop"), "online");
+    // A later frame on the same socket proves the preceding sends have arrived.
+    connection().cardHealth(C("shop"), null);
+    await worker.next("card-health");
+    const types = worker.texts.map((message) => message.type);
+    expect(types).not.toContain("link-audit");
+    expect(types).not.toContain("card-status");
+  });
+
   it("syncs the grant table and the plugin state", async () => {
     const { worker, grants, states } = await setup();
     await handshake(worker);
