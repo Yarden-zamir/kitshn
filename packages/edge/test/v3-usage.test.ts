@@ -232,18 +232,17 @@ describe("free-plan usage", () => {
         await sqlScope.run(scope, () => instance.usageTickNow(now, true));
         return scope.cursors.reduce((sum, cursor) => sum + cursor.rowsWritten, 0);
       });
-    // A fixed noon: ticks ahead of the real clock reach the next UTC day after 23:30, and its counters start at zero.
-    const noon = Date.parse("2026-12-21T12:00:00Z");
-    // The first tick inserts the row and its primary key; every later tick updates one row.
-    expect(await written(noon)).toBeLessThanOrEqual(2);
+    // Forced ticks need no time travel. Advancing 30 minutes at 23:30 UTC resets the daily rows.
+    const now = Date.now();
+    expect(await written(now)).toBeLessThanOrEqual(2);
     await request(object, "ana", "/api/state");
-    expect(await written(noon + USAGE_TICK_MS)).toBe(1);
-    expect(await written(noon + 2 * USAGE_TICK_MS)).toBe(1);
+    expect(await written(now)).toBe(1);
+    expect(await written(now)).toBe(1);
     const stored = decodeUsage(await storedRow(object))!;
     expect(stored.ops["state.read"]?.[0]).toBe(2);
     await request(object, "ana", "/api/state");
     const read = await runInDurableObject(stub(object), (instance) =>
-      instance.usageRead(noon + 2 * USAGE_TICK_MS),
+      instance.usageRead(now),
     );
     expect(read.ops.find((row) => row.id === "state.read")?.hits).toBe(3);
   });

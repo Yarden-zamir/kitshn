@@ -95,7 +95,7 @@ export const USAGE_CALLERS = {
   cli: "CLI and agents",
   machine: "Machines",
   visitor: "Site visitors",
-  alarm: "Scheduled work",
+  alarm: "kitshn",
 } as const;
 export type UsageCaller = keyof typeof USAGE_CALLERS;
 
@@ -119,6 +119,7 @@ const activities: Readonly<Record<string, string>> = {
   activeSite: "use active sites",
   alarm: "run maintenance",
   "alarm.usage": "check usage",
+  "alarm.start": "start the control plane",
   "usage.read": "check usage",
   "diagnostics.read": "inspect health",
 };

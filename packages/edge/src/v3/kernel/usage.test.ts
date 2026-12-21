@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ANOMALY_COOLDOWN_MS, type UsageTotals } from "@kitshn/core/usage";
 import { sqlScope } from "../db/cost.ts";
 import {
@@ -77,6 +77,26 @@ describe("UsageMeter", () => {
     expect(pending.cards.get("vault")).toEqual([1, 6, 2, 0]);
     expect(pending.hosts.get("app.example.com")).toEqual([1, 0, 0, 0]);
     expect(meter.take().total).toEqual([0, 0, 0, 0]);
+  });
+
+  it("ranks five causes by quota share and starts a fresh count at midnight", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(DAY0 - 1);
+    try {
+      const meter = new UsageMeter();
+      meter.run("content", null, () => sqlScope.getStore()!.cursors.push(fakeCursor(999_999, 0)));
+      clock.mockReturnValue(DAY0);
+      meter.run("alarm.start", null, () => sqlScope.getStore()!.cursors.push(fakeCursor(500, 0)), 0);
+      expect(meter.dirty).toBe(false);
+      for (const op of ["content", "ws.message", "alarm", "drops", "join"])
+        meter.run(op, null, () => sqlScope.getStore()!.cursors.push(fakeCursor(1, op === "drops" ? 11 : 0)));
+      const summary = usageSummary(emptyUsage(DAY0 - 1), meter.peek(), noHosts, DAY0, null, false);
+      expect(summary.causes).toHaveLength(5);
+      expect(summary.causes[0]?.id).toBe("machine:drops");
+      expect(summary.causes[1]).toMatchObject({ id: "alarm:alarm.start", rowsRead: 500, hits: 0 });
+      expect(meter.take().total).toEqual([5, 505, 11, 0]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("counts a run that throws, and marks nothing for a quiet alarm", () => {
@@ -159,7 +179,7 @@ describe("the stored row", () => {
         [i, i * 100, i, 0] as [number, number, number, number],
       ]),
     );
-    let state = mergePending(emptyUsage(DAY0), { ...none, cards, ops }, noHosts);
+    let state = mergePending(emptyUsage(DAY0), { ...none, cards, ops, causes: ops }, noHosts);
     for (let i = 0; i < 6; i++)
       state = usageTick({
         state,
