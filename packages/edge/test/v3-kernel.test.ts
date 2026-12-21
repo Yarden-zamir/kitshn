@@ -7138,6 +7138,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "plugins",
       "state",
       "diagnostics",
+      "identity",
       "deploy",
       "release",
       "device",
@@ -7146,6 +7147,10 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "clipboard",
       "actions",
       "backup",
+    ]);
+    expect(byName.get("identity")?.ops).toEqual([
+      { name: "identity.status", level: "view", mode: "call" },
+      { name: "identity.set", level: "control", mode: "call" },
     ]);
     expect(byName.get("proxy")).toMatchObject({
       enabled: true,
