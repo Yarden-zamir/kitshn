@@ -65,6 +65,8 @@ export const BUILT_IN_ISSUE_KINDS = [
   "reconcile_off",
   "edge_plugin_off",
   "daemon_legacy",
+  "usage_quota",
+  "usage_anomaly",
 ] as const;
 export type BuiltInIssueKind = (typeof BUILT_IN_ISSUE_KINDS)[number];
 

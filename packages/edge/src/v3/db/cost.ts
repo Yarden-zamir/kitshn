@@ -1,7 +1,47 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 // SQLite counts rows as a cursor is consumed. Inspect it at the end of the synchronous operation.
 // Sampling wrappers share the underlying storage's identity for all per-object caches.
 const sources = new WeakMap<SqlStorage, SqlStorage>();
 export const storageKey = (sql: SqlStorage) => sources.get(sql) ?? sql;
+
+/** The cursors of one metered request (`UsageMeter.run` of usage.ts). Their rows count when the request ends. */
+export interface SqlScope {
+  readonly cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[];
+}
+/** The request whose statements run now, across its awaits. Outside a request, statements count for no one. */
+export const sqlScope = new AsyncLocalStorage<SqlScope>();
+
+/**
+ * Makes `storage.sql` the one metered copy of itself for the life of the object: every statement adds its cursor to
+ * the request that runs it (`sqlScope`), in memory only. Per-object caches still key on the original
+ * (`storageKey`). Returns false where the storage takes no own property, and then nothing is metered.
+ */
+export function meterStorageSql(storage: DurableObjectStorage): boolean {
+  const raw = storage.sql;
+  if (sources.has(raw)) return true;
+  const metered = new Proxy(raw, {
+    get(target, key) {
+      if (key !== "exec") {
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      }
+      return (statement: string, ...args: SqlStorageValue[]) => {
+        const cursor = target.exec(statement, ...args);
+        sqlScope.getStore()?.cursors.push(cursor);
+        return cursor;
+      };
+    },
+  });
+  try {
+    Object.defineProperty(storage, "sql", { value: metered, configurable: true, enumerable: true });
+  } catch {
+    return false;
+  }
+  if (storage.sql !== metered) return false;
+  sources.set(metered, raw);
+  return true;
+}
 
 export function trackSql(sql: SqlStorage) {
   const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];

@@ -1,0 +1,265 @@
+// The Cloudflare free-plan quotas that one kitshn spends, the tiers that warn about them and the rules that flag
+// unusual usage. Pure: the Worker measures and stores (packages/edge/src/v3/kernel/usage.ts), the map shows the summary
+// (`GET /api/usage`). Each daily quota resets at 00:00 UTC, as Cloudflare counts it.
+
+/** A metric with a free-plan limit. */
+export type UsageMetric =
+  "workerRequests" | "doRequests" | "sqlRowsRead" | "sqlRowsWritten" | "doGbSeconds" | "r2Bytes";
+
+export interface UsageQuota {
+  readonly key: UsageMetric;
+  readonly label: string;
+  readonly limit: number;
+  readonly unit: "requests" | "rows" | "GB-s" | "bytes";
+  /** A daily quota resets at 00:00 UTC; R2 storage is a level that never resets. */
+  readonly daily: boolean;
+}
+
+/** Cloudflare's Workers Free plan. R2 counts 10 GB as 10^9 bytes each, so a warning comes early rather than late. */
+export const USAGE_QUOTAS: readonly UsageQuota[] = [
+  { key: "workerRequests", label: "Worker requests", limit: 100_000, unit: "requests", daily: true },
+  { key: "doRequests", label: "Durable Object requests", limit: 100_000, unit: "requests", daily: true },
+  { key: "sqlRowsRead", label: "SQL rows read", limit: 5_000_000, unit: "rows", daily: true },
+  { key: "sqlRowsWritten", label: "SQL rows written", limit: 100_000, unit: "rows", daily: true },
+  { key: "doGbSeconds", label: "Durable Object duration", limit: 13_000, unit: "GB-s", daily: true },
+  { key: "r2Bytes", label: "R2 storage", limit: 10_000_000_000, unit: "bytes", daily: false },
+];
+
+export const quotaOf = (metric: UsageMetric): UsageQuota =>
+  USAGE_QUOTAS.find((quota) => quota.key === metric)!;
+
+/** The highest warning tier that a quota reached today. */
+export type UsageTier = 0 | 80 | 90 | 100;
+export const USAGE_TIERS: readonly Exclude<UsageTier, 0>[] = [80, 90, 100];
+
+export const tierOf = (used: number, limit: number): UsageTier => {
+  const percent = (used / limit) * 100;
+  return percent >= 100 ? 100 : percent >= 90 ? 90 : percent >= 80 ? 80 : 0;
+};
+
+/**
+ * The tier to notify now: the highest tier that `used` reached above the one that already notified today, or null.
+ * A jump from nothing to 95% notifies 90% once, not 80% and then 90%.
+ */
+export const tierToNotify = (notified: UsageTier, used: number, limit: number): UsageTier | null => {
+  const reached = tierOf(used, limit);
+  return reached > notified ? reached : null;
+};
+
+/** The day of a time, as Cloudflare resets its daily quotas: `2026-12-21`. */
+export const utcDay = (at: number): string => new Date(at).toISOString().slice(0, 10);
+
+/** What a card or an operation spent today in the kitshn Durable Object, plus its HTTP requests on its hostnames. */
+export interface UsageRow {
+  /** A card id or an operation name such as `state.read`. */
+  readonly id: string;
+  /** Requests to the kitshn Durable Object. */
+  readonly hits: number;
+  readonly rowsRead: number;
+  readonly rowsWritten: number;
+  /** HTTP requests on the card's hostnames (Cloudflare zone analytics). 0 for an operation. */
+  readonly httpRequests: number;
+}
+
+export type UsageCulprit = { readonly kind: "card" | "op"; readonly id: string };
+
+export interface UsageAnomaly {
+  /** `<kind>:<metric>:<culprit>`: the cooldown key of its push. */
+  readonly id: string;
+  readonly kind: "spike" | "runaway";
+  readonly metric: UsageMetric;
+  readonly culprit: UsageCulprit | null;
+  /** One sentence with the numbers. */
+  readonly reason: string;
+}
+
+/** `ok`: the last poll answered. `missing-permission`: the token cannot read analytics, so it is not polled again soon. */
+export type AnalyticsStatus = "ok" | "unconfigured" | "pending" | "missing-permission" | "error";
+
+export interface UsageQuotaView {
+  readonly key: UsageMetric;
+  readonly label: string;
+  readonly unit: UsageQuota["unit"];
+  readonly limit: number;
+  /** null: nothing measured it (no analytics, and kitshn cannot count it itself). */
+  readonly used: number | null;
+  readonly percent: number | null;
+  readonly tier: UsageTier;
+  /** `cloudflare`: the account analytics. `local`: what the kitshn Durable Object counted itself, a lower bound. */
+  readonly source: "cloudflare" | "local" | "none";
+  readonly daily: boolean;
+}
+
+/** The read of `GET /api/usage`. */
+export interface UsageSummary {
+  readonly day: string;
+  readonly now: number;
+  /** When the counters last reached the stored row. */
+  readonly flushedAt: number | null;
+  readonly analytics: {
+    readonly status: AnalyticsStatus;
+    readonly message: string | null;
+    readonly polledAt: number | null;
+    /** The zone analytics that map hostnames to cards; a token may read the account and not the zones. */
+    readonly zones: AnalyticsStatus;
+  };
+  readonly quotas: readonly UsageQuotaView[];
+  readonly anomalies: readonly UsageAnomaly[];
+  /** The busiest cards and operations today, by Durable Object requests then rows read. */
+  readonly cards: readonly UsageRow[];
+  readonly ops: readonly UsageRow[];
+}
+
+export type UsageTotals = Partial<Record<UsageMetric, number>>;
+
+/** The metrics that the rate rules watch: those that grow with traffic. */
+export const RATE_METRICS = ["workerRequests", "doRequests", "sqlRowsRead", "sqlRowsWritten"] as const;
+
+export const SPIKE_FACTOR = 3;
+/** A spike counts only when it also matters: 10% of the daily quota in an hour, or a pace to half of it in a day. */
+export const SPIKE_HOUR_SHARE = 0.1;
+export const SPIKE_DAY_SHARE = 0.5;
+/** A runaway card or operation holds more than this share of today's total. */
+export const RUNAWAY_SHARE = 0.4;
+/** ...and at least this much, so a quiet map flags nothing. */
+export const RUNAWAY_FLOOR: Readonly<Partial<Record<UsageMetric, number>>> = {
+  doRequests: 2_000,
+  workerRequests: 2_000,
+  sqlRowsRead: 200_000,
+};
+/** One `(metric, culprit)` pushes at most once in this time. */
+export const ANOMALY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+const HOUR = 60 * 60 * 1000;
+/** A rate needs at least this much time between two samples. */
+export const RATE_MIN_SPAN_MS = 30 * 60 * 1000;
+
+export interface AnomalyInput {
+  /** Today's totals at each poll, oldest first, all of the same UTC day. */
+  readonly samples: readonly (readonly [at: number, totals: UsageTotals])[];
+  /** The totals of up to the last 7 whole days. */
+  readonly history: readonly UsageTotals[];
+  /** Today's totals now, to share the runaway rule against. */
+  readonly totals: UsageTotals;
+  readonly cards: readonly UsageRow[];
+  readonly ops: readonly UsageRow[];
+}
+
+const fmt = (value: number) => Math.round(value).toLocaleString("en-US");
+
+/** The rate of a metric per hour over the latest hour of samples (at least `RATE_MIN_SPAN_MS`), or null. */
+export function hourlyRate(samples: AnomalyInput["samples"], metric: UsageMetric): number | null {
+  const last = samples.at(-1);
+  if (last === undefined || last[1][metric] === undefined) return null;
+  // The newest sample that is at least an hour old, else the oldest one.
+  const base =
+    [...samples].reverse().find(([at, totals]) => last[0] - at >= HOUR && totals[metric] !== undefined) ??
+    samples.find(([, totals]) => totals[metric] !== undefined);
+  if (base === undefined) return null;
+  const span = last[0] - base[0];
+  if (span < RATE_MIN_SPAN_MS) return null;
+  return ((last[1][metric]! - base[1][metric]!) / span) * HOUR;
+}
+
+/** The average per hour of the days of `history` that measured the metric, or null. */
+export function baselineHourly(history: readonly UsageTotals[], metric: UsageMetric): number | null {
+  const days = history.flatMap((day) => (day[metric] === undefined ? [] : [day[metric]]));
+  return days.length === 0 ? null : days.reduce((sum, value) => sum + value, 0) / days.length / 24;
+}
+
+const field = (metric: UsageMetric): keyof UsageRow | null =>
+  metric === "doRequests"
+    ? "hits"
+    : metric === "workerRequests"
+      ? "httpRequests"
+      : metric === "sqlRowsRead"
+        ? "rowsRead"
+        : metric === "sqlRowsWritten"
+          ? "rowsWritten"
+          : null;
+
+/** The card, else the operation, that spent the most of a metric today. */
+export function topCulprit(
+  cards: readonly UsageRow[],
+  ops: readonly UsageRow[],
+  metric: UsageMetric,
+): UsageCulprit | null {
+  const key = field(metric);
+  if (key === null) return null;
+  const value = (row: UsageRow) => row[key] as number;
+  const best = (rows: readonly UsageRow[]) =>
+    rows.reduce<UsageRow | null>(
+      (top, row) => (value(row) > 0 && (top === null || value(row) > value(top)) ? row : top),
+      null,
+    );
+  const card = best(cards);
+  if (card !== null) return { kind: "card", id: card.id };
+  const op = best(ops);
+  return op === null ? null : { kind: "op", id: op.id };
+}
+
+const culpritKey = (culprit: UsageCulprit | null) =>
+  culprit === null ? "none" : `${culprit.kind}:${culprit.id}`;
+
+/**
+ * The anomalies now. A spike: the latest hourly rate is above `SPIKE_FACTOR` times the 7-day hourly average and also
+ * spends 10% of the daily quota in an hour or paces to half of it in a day. A runaway: one card or operation holds
+ * more than `RUNAWAY_SHARE` of today's total of a metric, above `RUNAWAY_FLOOR`.
+ */
+export function detectAnomalies(input: AnomalyInput): UsageAnomaly[] {
+  const found: UsageAnomaly[] = [];
+  for (const metric of RATE_METRICS) {
+    const rate = hourlyRate(input.samples, metric);
+    const baseline = baselineHourly(input.history, metric);
+    if (rate === null || baseline === null) continue;
+    const { limit, label } = quotaOf(metric);
+    if (rate <= SPIKE_FACTOR * baseline) continue;
+    if (rate <= SPIKE_HOUR_SHARE * limit && rate * 24 <= SPIKE_DAY_SHARE * limit) continue;
+    const culprit = topCulprit(input.cards, input.ops, metric);
+    found.push({
+      id: `spike:${metric}:${culpritKey(culprit)}`,
+      kind: "spike",
+      metric,
+      culprit,
+      reason: `${label} run at ${fmt(rate)}/h, ${baseline === 0 ? "from nothing" : `${(rate / baseline).toFixed(1)}× the 7-day average of ${fmt(baseline)}/h`}, a pace of ${fmt(rate * 24)} of ${fmt(limit)} a day.`,
+    });
+  }
+  for (const [metric, floor] of Object.entries(RUNAWAY_FLOOR) as [UsageMetric, number][]) {
+    const key = field(metric)!;
+    const total = input.totals[metric];
+    if (total === undefined || total <= 0) continue;
+    const { label } = quotaOf(metric);
+    for (const [kind, rows] of [
+      ["card", input.cards],
+      ["op", input.ops],
+    ] as const) {
+      for (const row of rows) {
+        const value = row[key] as number;
+        if (value < floor || value / total <= RUNAWAY_SHARE) continue;
+        const culprit = { kind, id: row.id };
+        found.push({
+          id: `runaway:${metric}:${culpritKey(culprit)}`,
+          kind: "runaway",
+          metric,
+          culprit,
+          reason: `${Math.round((value / total) * 100)}% of today's ${label.toLowerCase()} (${fmt(value)} of ${fmt(total)}).`,
+        });
+      }
+    }
+  }
+  return found;
+}
+
+/** The anomalies whose cooldown ended at `now`, and the cooldowns after their pushes. Old cooldowns go. */
+export function anomaliesToNotify(
+  anomalies: readonly UsageAnomaly[],
+  cooldowns: Readonly<Record<string, number>>,
+  now: number,
+): { readonly notify: UsageAnomaly[]; readonly cooldowns: Record<string, number> } {
+  const kept: Record<string, number> = Object.fromEntries(
+    Object.entries(cooldowns).filter(([, at]) => now - at < ANOMALY_COOLDOWN_MS),
+  );
+  const notify = anomalies.filter((anomaly) => kept[anomaly.id] === undefined);
+  for (const anomaly of notify) kept[anomaly.id] = now;
+  return { notify, cooldowns: kept };
+}

@@ -79,6 +79,11 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 /** Stays with the local values table across state restores. */
 export const STORES_REVISION_KEY = "stores_revision";
+/**
+ * The free-plan usage row (kernel/usage.ts). It stays with the installation across state restores: another account's
+ * counters, tiers and cooldowns would be stale, so a restore starts counting afresh.
+ */
+export const USAGE_META_KEY = "usage_state";
 
 /**
  * budget/schema-probe: whether a table exists. `sqlite_master` has no index, so a lookup there reads every table,
@@ -1480,10 +1485,20 @@ export type StateRows = Readonly<
 
 const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 
+/** The `meta` keys that belong to this object alone. A restore must not carry them to another one. */
+const LOCAL_META_KEYS = [
+  PROJECTION_DRAIN_KEY,
+  SHARING_SYNC_KEY,
+  STORES_REVISION_KEY,
+  USAGE_META_KEY,
+  GRAPH_SNAPSHOT_KEY,
+  "graph_revision",
+];
+
 // An ordinary restore must not recreate a delegated identity (OAuth or proxy token) or its grants, even after
 // its connection disappears. Keep unrelated sets (NULL verifier) and ordinary Wires.
 const exportFilter: Partial<Record<ExportedTable, string>> = {
-  meta: `WHERE key NOT IN ('${PROJECTION_DRAIN_KEY}','${SHARING_SYNC_KEY}','${STORES_REVISION_KEY}','${GRAPH_SNAPSHOT_KEY}','graph_revision')`,
+  meta: `WHERE key NOT IN (${LOCAL_META_KEYS.map((key) => `'${key}'`).join(",")})`,
   members: "WHERE verifier IS NULL OR verifier NOT IN ('oauth', 'proxy_token')",
   wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token'))
     AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token')))`,
