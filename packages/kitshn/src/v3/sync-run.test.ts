@@ -212,6 +212,25 @@ describe("kitshn run --sync", () => {
     expect(scratchLeft()).toEqual([]);
   });
 
+  it("opens no Session, sends no files and runs no cleanup when exec.run fails offline", async () => {
+    writeFileSync(join(dir, "a.txt"), "a");
+    const machine = processMachine();
+    const code = await cli(
+      ["run", "box", "--sync", "--out", "dist/out.txt", "--", "cat", "a.txt"],
+      answers(machine, () => ({
+        status: 503,
+        json: { ok: false, error: { code: "offline", message: "The machine place-1 is offline." } },
+      })),
+      machine,
+    );
+    expect(code).toBe(EXIT.remote);
+    expect(lines.join("\n")).toContain("offline");
+    expect(lines.join("\n")).not.toContain("sending");
+    expect(machine.sessions).toEqual([]);
+    expect(execRuns()).toHaveLength(1);
+    expect(scratchLeft()).toEqual([]);
+  });
+
   it("opens no Session until approval, then retries the same command once and cleans up", async () => {
     writeFileSync(join(dir, "a.txt"), "a");
     const machine = processMachine();

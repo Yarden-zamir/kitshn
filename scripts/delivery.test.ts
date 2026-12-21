@@ -420,6 +420,7 @@ test("the Windows builder job runs no code of the commit and fails over on any e
   const build = job.steps.find((step) => step.id === "build")!;
   for (const step of [cli, build]) expect(step["continue-on-error"]).toBe(true);
   expect(build.if).toBe("steps.cli.outcome == 'success'");
+  expect(build.run).not.toContain('kitshn.mjs" connection ');
   expect(job.steps.find((step) => step.id === "upload")!.if).toBe("steps.build.outcome == 'success'");
   const out = "packages/daemon/dist/release/kitshn-windows-x64.exe.gz";
   sandbox("exit 1", (dir) => {
@@ -427,9 +428,9 @@ test("the Windows builder job runs no code of the commit and fails over on any e
       join(dir, "node"),
       `#!/bin/bash
 printf '%s\\n' "$@" >> "$WORK/args"
-[[ "$FAKE" == offline && "$2" == connection ]] && exit 1
+[[ "$FAKE" == offline && "$2" == run ]] && exit 255
 [[ "$FAKE" == fail && "$2" == run ]] && exit 3
-[[ "$2" == run ]] || exit 0
+[[ "$2" == run ]] || exit 1
 mkdir -p "$(dirname "${out}")"
 if [[ "$FAKE" == corrupt ]]; then echo bad > "${out}"; else echo daemon | gzip > "${out}"; fi
 `,
@@ -451,12 +452,6 @@ if [[ "$FAKE" == corrupt ]]; then echo bad > "${out}"; else echo daemon | gzip >
     expect(ok.status, ok.output).toBe(0);
     expect(readFileSync(join(dir, "args"), "utf8").split("\n")).toEqual([
       "/runner/kitshn.mjs",
-      "connection",
-      "builder-1",
-      "--server",
-      "https://kitshn.example.org",
-      "--json",
-      "/runner/kitshn.mjs",
       "run",
       "builder-1",
       "--server",
@@ -471,11 +466,9 @@ if [[ "$FAKE" == corrupt ]]; then echo bad > "${out}"; else echo daemon | gzip >
       sha,
       "",
     ]);
-    // An offline builder sends nothing. An Ask (exit 3), a corrupt result or an unsafe name also fails over.
-    const offline = run({ FAKE: "offline" });
-    expect(offline.status).not.toBe(0);
-    expect(readFileSync(join(dir, "args"), "utf8")).not.toContain("--sync");
+    // An offline builder (exit 255), an Ask (exit 3), a corrupt result or an unsafe name fails over.
     for (const env of [
+      { FAKE: "offline" },
       { FAKE: "fail" },
       { FAKE: "corrupt" },
       { BUILDER: "a b" },

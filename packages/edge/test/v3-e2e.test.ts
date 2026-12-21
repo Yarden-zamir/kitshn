@@ -4772,7 +4772,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("refuses exec.run on a machine for GitHub OIDC pull-request and feature-branch previews even with an exec.run Wire (H4)", async () => {
+  it("refuses preview exec.run and route checks for an exec.run-only GitHub OIDC Wire while authorizing main Sessions and offline refusal (H4)", async () => {
     const daemon = await execDaemon();
     const dispatched: string[] = [];
     daemon.onRequest((message) => {
@@ -4789,8 +4789,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       throw Error("Unexpected request outside the signing key fixture");
     });
     const oidcEnv = { ...v3Env, DEPLOY_OWNER_IDS: "7" };
-    const call = async (event_name: string, ref: string) => {
-      const token = await new SignJWT({
+    const signToken = (event_name: string, ref: string) =>
+      new SignJWT({
         repository: "acme/kitshn",
         repository_id: "99",
         repository_owner: "acme",
@@ -4809,26 +4809,36 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         .setIssuedAt()
         .setExpirationTime("5m")
         .sign(keys.privateKey);
+    const callOp = async (event_name: string, ref: string, opName: string, body: Record<string, unknown>) => {
+      const token = await signToken(event_name, ref);
       return worker.fetch(
-        new Request("https://" + HOST + "/deploy/op/exec.run", {
+        new Request("https://" + HOST + "/deploy/op/" + opName, {
           method: "POST",
           headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-          body: JSON.stringify({ cardId: "vps-1", argv: ["echo", "built"], wait: true }),
+          body: JSON.stringify(body),
         }),
         oidcEnv,
       );
     };
+    const call = (event_name: string, ref: string) =>
+      callOp(event_name, ref, "exec.run", { cardId: "vps-1", argv: ["echo", "built"], wait: true });
     try {
       // First trusted call registers the repo Member; then grant control limited to exec.run on vps-1.
       expect((await call("push", "refs/heads/main")).status).toBe(403);
-      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
-        putWire(durable.storage.sql, {
+      await inObject(async (sql) => {
+        putWire(sql, {
           ...shareWire("vps-1"),
           id: "builder-exec",
           who: "repo:acme/kitshn",
           level: "control",
           ops: ["exec.run"],
         });
+        await writeSecret(
+          sql,
+          await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
+          "session-relay-token",
+          JSON.stringify({ id: "st-relay", clientId: "relay.access", clientSecret: "relay-secret" }),
+        );
       });
       const pr = await call("pull_request", "refs/pull/42/merge");
       expect(pr.status).toBe(403);
@@ -4837,13 +4847,88 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(feature.status).toBe(403);
       expect(await feature.json()).toMatchObject({ ok: false, error: { code: "refused" } });
       expect(dispatched).toEqual([]);
+      // An exec.run-only Wire reveals the machine in state.read, denies route checks (machines/route-evidence),
+      // and still authorizes Session Passes on /deploy/session for `kitshn run --sync`.
+      const stateRes = await callOp("push", "refs/heads/main", "state.read", { _passive: true });
+      expect(stateRes.status).toBe(200);
+      expect(await stateRes.json()).toMatchObject({
+        ok: true,
+        data: {
+          places: expect.arrayContaining([
+            expect.objectContaining({
+              placeId: "vps-1",
+              connected: true,
+              checkAllowed: false,
+            }),
+          ]),
+        },
+      });
+      const mainToken = await signToken("push", "refs/heads/main");
+      const checkRes = await worker.fetch(
+        new Request("https://" + HOST + "/deploy/session?check=vps-1", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + mainToken,
+            "x-kitshn-viewer": "repo:acme/kitshn",
+            "x-kitshn-generation": "g",
+          },
+        }),
+        oidcEnv,
+      );
+      expect(checkRes.status).toBe(200);
+      expect(await checkRes.json()).toEqual({ outcome: "refused" });
       const main = await call("push", "refs/heads/main");
       expect(main.status).toBe(200);
       expect(await main.json()).toMatchObject({ ok: true, data: { exitCode: 0, stdout: "built\n" } });
       expect(dispatched).toEqual(["job-start"]);
+      const { thumbprint } = await sessionKey();
+      const sessionRes = await callOp("push", "refs/heads/main", "exec.run", {
+        cardId: "vps-1",
+        argv: ["sh", "-c", "true"],
+        stdin: true,
+        key: thumbprint,
+      });
+      expect(sessionRes.status).toBe(200);
+      const sessionBody = (await sessionRes.json()) as { ok: true; data: { kind: string; pass: string } };
+      expect(sessionBody.data).toMatchObject({ kind: "session", pass: expect.any(String) });
+      const relayProbe = await worker.fetch(
+        new Request("https://" + HOST + "/deploy/session?pass=" + encodeURIComponent(sessionBody.data.pass), {
+          headers: { authorization: "Bearer " + mainToken },
+        }),
+        oidcEnv,
+      );
+      expect(relayProbe.status).toBe(426);
+      // When the builder disconnects, exec.run fails with 503 offline before any Session or sync transfer starts.
+      daemon.socket.close();
+      let disconnected = false;
+      for (let i = 0; i < 100 && !disconnected; i++) {
+        const probe = (await (
+          await callOp("push", "refs/heads/main", "state.read", { _passive: true })
+        ).json()) as {
+          ok: true;
+          data: { places: { placeId: string; connected: boolean }[] };
+        };
+        disconnected = probe.data.places.find((p) => p.placeId === "vps-1")?.connected === false;
+        if (!disconnected) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(disconnected).toBe(true);
+      const offlineRes = await callOp("push", "refs/heads/main", "exec.run", {
+        cardId: "vps-1",
+        argv: ["sh", "-c", "true"],
+        stdin: true,
+        key: thumbprint,
+      });
+      expect(offlineRes.status).toBe(503);
+      expect(await offlineRes.json()).toMatchObject({ ok: false, error: { code: "offline" } });
     } finally {
       fetchKeys.mockRestore();
       daemon.socket.close();
+      await inObject((sql) => {
+        sql.exec("DELETE FROM passes WHERE caller = 'repo:acme/kitshn'");
+        sql.exec("DELETE FROM jobs WHERE caller = 'repo:acme/kitshn'");
+        sql.exec("DELETE FROM wires WHERE id = 'builder-exec'");
+        sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'");
+      });
     }
   });
 
