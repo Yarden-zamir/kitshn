@@ -22,7 +22,7 @@ import {
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";
-import { approvedWires, Writer } from "./changes.ts";
+import { approvedWires, lostApprovals, Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, loadGraph, madeByInvite, serviceTokenIdOf } from "./graph.ts";
@@ -287,6 +287,12 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               });
             }
             writer.member(leafId, null);
+            const lost = lostApprovals(sql, graph, loadGraph(sql));
+            if (lost.length > 0)
+              throw new PluginError(
+                "invalid",
+                `Without ${leaf.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
+              );
             if (deletes) forgetServiceToken(writer, leafId);
             return commit(
               sql,

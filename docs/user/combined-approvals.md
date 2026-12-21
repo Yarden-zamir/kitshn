@@ -37,7 +37,9 @@ You can still pause kitshn and turn combined approvals off meanwhile.
 
 ## Remove a person or device
 
-kitshn refuses to remove a person or device while a share needs their approval. Change the approvers of that share first.
+kitshn refuses to remove a person or device while a share needs their approval. The same applies when too few people would remain to give every approval, also after you edit a group. Change the approvers of that share first.
+
+If you delete a Room, a Card or a person that has access through combined approvals, Undo brings the share back with all its approvals.
 
 ## Use the CLI
 

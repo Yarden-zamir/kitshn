@@ -152,6 +152,7 @@ import {
   approvedWires,
   encodePatch,
   hasDependents,
+  lostApprovals,
   readChange,
   restoreConflict,
   touchedLater,
@@ -3694,6 +3695,11 @@ function memberSet(
         : { id: memberId, kind: input.kind, body },
     memberIds: childrenOf(next),
   });
+  const lost = lostApprovals(sql, graph, loadGraph(sql));
+  if (lost.length > 0)
+    throw invalid(
+      `With this change, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
+    );
   return { memberId, changeId: done(`member.set ${memberId}`) };
 }
 
@@ -3772,16 +3778,10 @@ function memberDelete(
     });
   }
   writer.member(memberId, null);
-  // A Wire whose approver set loses its last leaf asks nobody, so it could never run.
-  const after = loadGraph(sql);
-  const orphaned = approvedWires(sql, after).filter((wire) =>
-    wire.approvers.some(
-      (approver) => (graph.leavesOf.get(approver)?.size ?? 0) > 0 && leavesOf(after, approver).size === 0,
-    ),
-  );
-  if (orphaned.length > 0)
+  const lost = lostApprovals(sql, graph, loadGraph(sql));
+  if (lost.length > 0)
     throw invalid(
-      `Without ${member.name}, nobody approves the Wires ${orphaned.map((wire) => wire.id).join(", ")}. Change their approver first.`,
+      `Without ${member.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
     );
   return { changeId: done(`member.delete ${memberId} ${member.name}`) };
 }

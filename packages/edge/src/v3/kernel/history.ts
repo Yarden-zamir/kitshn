@@ -668,6 +668,12 @@ export function history(request: Request, source: HistoryContext): Response {
 
 // ── GET /api/changes/<id> ───────────────────────────────────────────────────
 
+/** With combined requirements, which `toWire` leaves out. */
+const wireRow = ({ requirements, ...wire }: store.Wire & { readonly requirements?: readonly unknown[] }) => ({
+  ...toWire(wire),
+  ...(requirements === undefined ? {} : { requirements }),
+});
+
 /** The live row of a patch entry, in the shape of the graph. */
 function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
   switch (entry.table) {
@@ -684,8 +690,8 @@ function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
     case "card_capabilities":
       return store.getCapability(sql, entry.cardId, entry.capability as CapabilityKey);
     case "wires": {
-      const row = store.getWire(sql, entry.id);
-      return row === null ? null : toWire(row);
+      const row = store.recordedWire(sql, entry.id);
+      return row === null ? null : wireRow(row);
     }
     case "members": {
       const row = store.getMember(sql, entry.id);
@@ -707,7 +713,7 @@ function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
     case "card_capabilities":
       return entry.before;
     case "wires":
-      return toWire(entry.before);
+      return wireRow(entry.before);
     case "members":
       return toMember(entry.before.member as store.Member, entry.before.memberIds);
   }

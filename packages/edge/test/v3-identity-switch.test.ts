@@ -16,6 +16,7 @@ import {
   putWire,
   recentChanges,
   stateRows,
+  type StoredPolicyWire,
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
@@ -152,7 +153,21 @@ async function fixture(state: DurableObjectState) {
     if (!answer.ok) throw new Error(JSON.stringify(answer));
     return answer.data;
   };
+  /** A reviewed sharing change. */
+  const share = (...wires: NonNullable<IdentityChange["wires"]>) =>
+    changeIdentity(
+      state.storage,
+      { revision: identitySnapshot(sql).revision, wires },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
   return {
+    share,
+    shares: () => identitySnapshot(sql).wires.filter((wire) => "requirements" in wire),
+    turnOn: async () => {
+      expect(await op("identity.set", { enabled: true })).toMatchObject({ ok: true });
+      offset += DRAIN_MS;
+      await map.alarm();
+    },
     live,
     machines,
     map,
@@ -168,6 +183,19 @@ async function fixture(state: DurableObjectState) {
     history: () => recentChanges(sql, 20).map((change) => change.summary),
   };
 }
+/** A Wire that needs an approval of each approver. */
+const combined = (approvers: string[], rest: Partial<StoredPolicyWire> = {}) =>
+  ({
+    id: "all",
+    targetKind: "room",
+    targetId: "garden",
+    who: "bot",
+    level: "view",
+    ops: null,
+    endsAt: null,
+    ...rest,
+    requirements: approvers.map((id) => ({ kind: "approval", memberId: id as MemberId })),
+  }) as StoredPolicyWire;
 const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
   it(name, () =>
     runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
@@ -384,27 +412,7 @@ scenario("a person or device that a combined Wire asks stays until the Wire asks
     .data;
   putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
   addMemberEdge(f.sql, "crew", "sam");
-  const change = (wires: NonNullable<IdentityChange["wires"]>) =>
-    changeIdentity(
-      f.storage,
-      { revision: identitySnapshot(f.sql).revision, wires },
-      { extendedWrites: true, supported: () => true, authorize: () => true },
-    );
-  change([
-    {
-      id: "all",
-      targetKind: "room",
-      targetId: "garden",
-      who: "owner",
-      level: "view",
-      ops: null,
-      endsAt: null,
-      requirements: [alice, "crew", "bot"].map((id) => ({
-        kind: "approval" as const,
-        memberId: id as MemberId,
-      })),
-    },
-  ]);
+  f.share(combined([alice, "crew", "bot"], { who: "owner" }));
   const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/Wires all\./) } };
   const drop = (memberId: string) => f.op("member.delete", { memberId });
   expect(await drop(alice)).toMatchObject(held);
@@ -412,12 +420,120 @@ scenario("a person or device that a combined Wire asks stays until the Wire asks
   expect(await drop("sam")).toMatchObject(held);
   expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject(held);
   expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: false });
-  expect(identitySnapshot(f.sql).wires.map(({ id }) => id)).toContain("all");
+  expect(f.shares()).toHaveLength(1);
 
-  change([{ id: "all", delete: true }]);
+  f.share({ id: "all", delete: true });
   expect(await drop("sam")).toMatchObject({ ok: true });
   expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject({ ok: true });
   expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
+});
+
+scenario("a change of people never leaves a combined Wire that nobody can approve", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "leaf", id: "pad", verifier: "token", externalId: "pad-client", body: {} });
+  const group = (memberId: string, memberIds: string[]) =>
+    f.op("member.set", { kind: "set", memberId, name: memberId, memberIds });
+  for (const [id, ids] of [
+    ["crew", ["sam", "alice"]],
+    ["pads", ["pad"]],
+  ] as const) {
+    putMember(f.sql, { kind: "set", id, body: { name: id } });
+    for (const each of ids) addMemberEdge(f.sql, id, each);
+  }
+  f.share(combined(["sam", "crew"]), combined(["pads"], { id: "pads" }));
+  const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
+  // Sam alone would have to give both approvals.
+  expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject(held);
+  expect(await group("crew", ["sam"])).toMatchObject(held);
+  expect(
+    await f.op("member.set", {
+      kind: "identity",
+      memberId: null,
+      name: "One person",
+      leafIds: ["sam", "alice"],
+    }),
+  ).toMatchObject(held);
+  expect(await f.op("device.revoke", { memberId: "pad" })).toMatchObject(held);
+  expect(f.shares()).toHaveLength(2);
+  // Another person can take the place.
+  expect(await group("crew", ["sam", "alice", "bob"])).toMatchObject({ ok: true });
+  expect(await f.op("member.delete", { memberId: "alice" })).toMatchObject({ ok: true });
+});
+
+scenario("Undo brings a deleted Room, Card or person back with their combined Wires", async (f) => {
+  await f.turnOn();
+  const changeOf = (answer: Answer) => {
+    expect(answer).toMatchObject({ ok: true });
+    return (answer as unknown as { data: { changeId: string } }).data.changeId;
+  };
+  const undo = (changeId: string) => f.op("change.undo", { changeId });
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putRoom(f.sql, { id: "yard", name: "Yard", parentRoomId: null });
+  putCard(f.sql, card("shed", { roomId: "yard" }));
+  const wires = [
+    // Only combined approvals can enforce this one. The ordinary rules enforce the other two.
+    combined(["owner", "sam"]),
+    combined(["owner"], { id: "card", targetKind: "card", targetId: "shed", ops: ["card.read"] }),
+    combined(["owner"], { id: "person", targetId: "yard", who: "alice", endsAt: Date.now() + 3_600_000 }),
+  ];
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "alice",
+    verifier: "person",
+    externalId: "alice@example.com",
+    body: { name: "Alice" },
+  });
+  f.share(...wires);
+  const before = f.shares();
+  for (const [name, input] of [
+    ["room.delete", { roomId: "garden" }],
+    ["card.delete", { cardId: "shed" }],
+    ["member.delete", { memberId: "alice" }],
+  ] as const) {
+    const changeId = changeOf(await f.op(name, input));
+    expect(f.shares()).toHaveLength(2);
+    const detail = await (
+      await f.fetchAs("owner", `/api/changes/${changeId}`)
+    ).json<{ undoBlockedReason: string | null; entries: { table: string; before: object }[] }>();
+    expect(detail.undoBlockedReason).toBeNull();
+    expect(detail.entries.find(({ table }) => table === "wires")?.before).toHaveProperty("requirements");
+    changeOf(await undo(changeId));
+    expect(f.shares()).toEqual(before);
+  }
+
+  // A Wire whose approver left cannot come back.
+  const changeId = changeOf(await f.op("room.delete", { roomId: "garden" }));
+  f.share({ id: "card", delete: true }, { id: "person", delete: true });
+  expect(await f.op("member.delete", { memberId: "sam" })).toMatchObject({ ok: true });
+  expect(await undo(changeId)).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/approver sam of Wire all is gone/) },
+  });
+});
+
+scenario("Undo of an earlier edit never removes combined requirements that came later", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const set = (await f.op("wire.set", {
+    wireId: null,
+    targetKind: "room",
+    targetId: "garden",
+    who: "sam",
+    level: "view",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  })) as unknown as { data: { wireId: string; changeId: string } };
+  f.share(combined(["owner", "sam"], { id: set.data.wireId as StoredPolicyWire["id"], who: "sam" }));
+  expect(await f.op("change.undo", { changeId: set.data.changeId })).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/combined requirements now/) },
+  });
+  expect(f.shares()).toHaveLength(1);
 });
 
 scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {

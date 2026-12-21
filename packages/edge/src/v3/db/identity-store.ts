@@ -22,6 +22,7 @@ import {
   putWire,
   deleteMeta,
   identityEnabled,
+  insertExtendedWire,
   policyGraphRows,
   type StoredPolicyWire,
 } from "./store.ts";
@@ -190,23 +191,7 @@ export function changeIdentity(
         putWire(sql, { ...scope, asks: null, needsPasskey: false });
         continue;
       }
-      sql.exec(
-        "INSERT INTO wire_requirements VALUES (?,?,?)",
-        next.id,
-        next.ops === null ? null : JSON.stringify(next.ops),
-        JSON.stringify(rows),
-      );
-      sql.exec(
-        `INSERT INTO wires(id,target_kind,target_id,who,level,ops,needs_passkey,asks,ends_at,requirements_id)
-        VALUES (?,?,?,?,?,'[]',0,NULL,?,?)`,
-        next.id,
-        next.targetKind,
-        next.targetId,
-        next.who,
-        next.level,
-        next.endsAt,
-        next.id,
-      );
+      insertExtendedWire(sql, next, rows);
     }
     if (change.trust) {
       validate(change.trust);

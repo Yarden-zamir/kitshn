@@ -1,10 +1,10 @@
 import {
   CARD_TAGS,
   INITIAL_VERIFICATION_AGE_MS,
-  normalizeWireRequirements,
   ordinaryConditions,
   parseWireRequirements,
   type WireConditions,
+  type WireRequirement,
   type MemberId,
   DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
@@ -727,6 +727,25 @@ export const isExtendedWire = (sql: SqlStorage, id: string): boolean =>
   identityEnabled(sql) &&
   sql.exec("SELECT 1 FROM wires WHERE id=? AND requirements_id IS NOT NULL", id).toArray().length > 0;
 
+/** A Wire for History: with combined requirements it keeps them all, and `asks` and `needsPasskey` only describe them. */
+export type RecordedWire = Wire & { readonly requirements?: readonly WireRequirement[] };
+
+function recorded(row: PolicyRow): RecordedWire {
+  const wire = policyWire(row);
+  if (!("requirements" in wire) || wire.requirements === undefined) return wire;
+  return {
+    ...wire,
+    asks: wire.requirements.find((each) => each.kind === "approval")?.memberId ?? null,
+    needsPasskey: wire.requirements.some((each) => each.kind === "verification"),
+  };
+}
+
+export const recordedWire = (sql: SqlStorage, id: string): RecordedWire | null => {
+  if (!identityEnabled(sql)) return getWire(sql, id);
+  const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
+  return row === null ? null : recorded(row);
+};
+
 /** The Wires with combined requirements. The ordinary graph leaves out those that it cannot enforce. */
 export const extendedWires = (sql: SqlStorage) =>
   identityEnabled(sql)
@@ -734,13 +753,38 @@ export const extendedWires = (sql: SqlStorage) =>
         .exec<PolicyRow>(`${EXTENDED_WIRES} WHERE w.requirements_id IS NOT NULL ORDER BY w.id`)
         .toArray()
         .map((row) => {
-          const wire = policyWire(row);
-          const approvers = normalizeWireRequirements(wire).flatMap((each) =>
+          const wire = recorded(row);
+          const approvers = (wire.requirements ?? []).flatMap((each) =>
             each.kind === "approval" ? [each.memberId] : [],
           );
           return { ...wire, approvers };
         })
     : [];
+
+/** Adds a Wire with combined requirements, which must be reviewed or come from History. */
+export function insertExtendedWire(
+  sql: SqlStorage,
+  wire: Omit<Wire, "needsPasskey" | "asks">,
+  requirements: readonly WireRequirement[],
+): void {
+  sql.exec(
+    "INSERT INTO wire_requirements VALUES (?,?,?)",
+    wire.id,
+    wire.ops === null ? null : JSON.stringify(wire.ops),
+    JSON.stringify(requirements),
+  );
+  sql.exec(
+    `INSERT INTO wires(id,target_kind,target_id,who,level,ops,needs_passkey,asks,ends_at,requirements_id)
+    VALUES (?,?,?,?,?,'[]',0,NULL,?,?)`,
+    wire.id,
+    wire.targetKind,
+    wire.targetId,
+    wire.who,
+    wire.level,
+    wire.endsAt,
+    wire.id,
+  );
+}
 
 /** Only for the deletion of its target or holder, which lowers access. The trigger removes the requirements. */
 export const dropExtendedWire = (sql: SqlStorage, id: string): void => {

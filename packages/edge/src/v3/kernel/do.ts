@@ -4455,7 +4455,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const hint = path.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
     const { verifier, externalId } = forwardedCaller;
-    const leaf = store.leafIdOf(sql, verifier, externalId);
+    const leaf = findLeaf(graph, verifier, externalId);
     const caller: Caller = {
       memberId,
       current: () =>
