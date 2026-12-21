@@ -111,7 +111,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
     return { recipe, appKey: app.key, env: app.env, check };
   });
   const loaded = checked.state;
-  const stored = useLoad(async (call) => {
+  const readStores = async (call: ReadCall) => {
     let locked = false;
     const entries = await Promise.all(
       storeCards(graph).map(async (each) => {
@@ -125,7 +125,8 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       }),
     );
     return { locked, lists: new Map(entries.filter((entry) => entry !== null)) };
-  });
+  };
+  const stored = useLoad(readStores, "", 0, (data) => data.locked);
   const lists: ReadonlyMap<string, StoreList> =
     stored.state.status === "ready" ? stored.state.data.lists : new Map();
   const [mode, setMode] = useState<EnvMode>("prod");

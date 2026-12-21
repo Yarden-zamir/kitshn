@@ -68,9 +68,14 @@ export function usePanelRead(
 /**
  * Keep the old data on screen until a reload lands. The page starts each read, so `read` passes its `call` on to the op
  * and never prompts. `unlock` is for the click of a person: it reads through the passkey, and every other locked read of
- * the page then loads too.
+ * the page then loads too. `partly`: whether data that did load leaves out some that needs a passkey.
  */
-export function useLoad<T>(read: (call: ReadCall) => Promise<T>, key = "", liveTick = 0) {
+export function useLoad<T>(
+  read: (call: ReadCall) => Promise<T>,
+  key = "",
+  liveTick = 0,
+  partly: (data: T) => boolean = () => false,
+) {
   const [state, setState] = useState<Load<T>>({ status: "loading" });
   const unlocking = useRef(false);
   const reload = usePanelRead(
@@ -87,7 +92,8 @@ export function useLoad<T>(read: (call: ReadCall) => Promise<T>, key = "", liveT
     liveTick,
   );
   const locked = state.status === "failed" && state.locked;
-  useEffect(() => (locked ? onUnlock(() => unlocking.current || reload()) : undefined), [locked]);
+  const waits = locked || (state.status === "ready" && partly(state.data));
+  useEffect(() => (waits ? onUnlock(() => unlocking.current || reload()) : undefined), [waits]);
   const unlock = () => {
     unlocking.current = true;
     reload();

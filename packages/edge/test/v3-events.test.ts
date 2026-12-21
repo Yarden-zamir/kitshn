@@ -1457,10 +1457,10 @@ describe("subscription versions and executions", () => {
         if (!result.ok) throw Error("unexpected refusal");
         return result.data;
       };
-      expect(await run("subscriptions.list", {}, false)).toEqual({ subscriptions: [], needsPasskey: true });
+      expect(await run("subscriptions.list", {}, false)).toEqual({ subscriptions: [], locked: ["app"] });
       const shown = await run("subscriptions.list", {}, true);
       expect(shown).toMatchObject({ subscriptions: [{ id: "erin-sub" }] });
-      expect(shown).not.toHaveProperty("needsPasskey");
+      expect(shown).not.toHaveProperty("locked");
 
       store.putMember(world.sql, {
         id: "stranger",

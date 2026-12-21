@@ -503,10 +503,14 @@ function run(
         showsSubscription(graph, caller.memberId, sub, now, passkey);
       const all = engine.allSubscriptions();
       const shown = all.filter((sub) => shows(sub, caller.passkey));
+      const locked = caller.passkey
+        ? []
+        : all.filter((sub) => !shown.includes(sub) && shows(sub, true)).map((sub) => sub.spec.where.subject);
       return plain({
         subscriptions: shown.map((sub) => viewFor(caller, sub)),
-        ...(!caller.passkey &&
-          all.some((sub) => !shown.includes(sub) && shows(sub, true)) && { needsPasskey: true }),
+        ...(locked.length > 0 && {
+          locked: [...new Map(locked.map((subject) => [JSON.stringify(subject), subject])).values()],
+        }),
       });
     }
     case "deliveries.list": {

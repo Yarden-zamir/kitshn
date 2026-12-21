@@ -1,12 +1,17 @@
 // The map for an owner whose access needs a passkey: `/op/<op>` refuses each op, and `/op/passkey/<op>` runs it once the
 // passkey login finished. The screens use their real HTTP sources.
-import { buildGraph, type CardId, type JobId, type MemberId } from "@kitshn/core/client";
+import {
+  buildGraph,
+  type CardId,
+  type JobId,
+  type MemberId,
+  type SubscriptionView,
+} from "@kitshn/core/client";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
-import { UNLOCK } from "../lib/plugin-op.ts";
 import { httpStats } from "../panels/source.ts";
 import { httpEndpoints } from "../viewers/endpoint.ts";
 import { httpRecipes } from "../viewers/recipes.ts";
@@ -144,26 +149,6 @@ describe("a call that a person starts", () => {
 });
 
 describe("a read that the page starts", () => {
-  it("locks the events when the Worker says that a passkey shows more of them", async () => {
-    const plain = {
-      "subscriptions.list": { subscriptions: [], needsPasskey: true },
-      "deliveries.list": { deliveries: [] },
-    };
-    const worker = fetch;
-    vi.stubGlobal("fetch", async (url: string) =>
-      url.startsWith("/op/passkey/")
-        ? worker(url)
-        : Response.json({ ok: true, data: plain[url.slice("/op/".length) as keyof typeof plain] }),
-    );
-    await expect(httpEvents.list()).rejects.toMatchObject({ locked: true });
-    expect(popups).toBe(0);
-    expect(await httpEvents.list(UNLOCK)).toEqual({
-      subscriptions: (answers["subscriptions.list"] as { subscriptions: unknown }).subscriptions,
-      deliveries: (answers["deliveries.list"] as { deliveries: unknown }).deliveries,
-    });
-    expect(popups).toBe(1);
-  });
-
   const reads: Record<string, () => Promise<unknown>> = {
     "actions.schedules": () => httpActionSchedules(RIFFLE),
     "diagnostics.read": () => httpAppOps.diagnostics(RIFFLE),
@@ -263,6 +248,81 @@ describe("the card panel", () => {
     await unlock();
     expect(await screen.findByRole("list", { name: "Subscriptions" })).toBeTruthy();
     expect(screen.queryByText("Locked")).toBeNull();
+  });
+});
+
+describe("events that only a passkey shows in part", () => {
+  const show = (id: string) =>
+    render(
+      <div data-testid={id}>
+        <CardEvents
+          card={graph.cards.get(id as CardId)!}
+          graph={graph}
+          viewer={YOU}
+          source={httpEvents}
+          refreshKey=""
+        />
+      </div>,
+    );
+  const rows = (id: string) =>
+    within(screen.getByTestId(id)).queryAllByRole("button", { name: "Delete" }).length;
+  const locks = (id: string) => within(screen.getByTestId(id)).queryAllByText("Locked").length;
+
+  // `trek-site`: visible. `docs`: locked. `riffle`: one of each. `studio`: none.
+  beforeEach(() => {
+    const base = (answers["subscriptions.list"] as { subscriptions: SubscriptionView[] }).subscriptions[0]!;
+    const about = (id: string, subject: SubscriptionView["spec"]["where"]["subject"]) => ({
+      ...base,
+      id,
+      spec: { ...base.spec, where: { subject } },
+    });
+    const open = [about("s-open", "trek-site" as CardId), about("s-mixed", "riffle" as CardId)];
+    const closed = [about("s-docs", "docs" as CardId), about("s-mixed-2", "riffle" as CardId)];
+    answers["subscriptions.list"] = { subscriptions: [...open, ...closed] };
+    answers["deliveries.list"] = { deliveries: [] };
+    const worker = fetch;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/op/subscriptions.list")
+        return Response.json({
+          ok: true,
+          data: { subscriptions: open, locked: closed.map((each) => each.spec.where.subject) },
+        });
+      if (url === "/op/deliveries.list") return Response.json({ ok: true, data: { deliveries: [] } });
+      return worker(url);
+    });
+  });
+  const state = () =>
+    ["trek-site", "docs", "riffle", "studio"].map((id) => [id, rows(id), locks(id)] as const);
+  const before = [
+    ["trek-site", 1, 0],
+    ["docs", 0, 1],
+    ["riffle", 1, 1],
+    ["studio", 0, 0],
+  ];
+
+  it("locks only the cards that they are about, beside what is visible, and one Unlock opens them all", async () => {
+    for (const id of ["trek-site", "docs", "riffle", "studio"]) show(id);
+    await waitFor(() => expect(state()).toEqual(before));
+    expect(popups).toBe(0);
+    await userEvent.click(within(screen.getByTestId("docs")).getByRole("button", { name: /Unlock/ }));
+    await waitFor(() =>
+      expect(state()).toEqual([
+        ["trek-site", 1, 0],
+        ["docs", 1, 0],
+        ["riffle", 2, 0],
+        ["studio", 0, 0],
+      ]),
+    );
+    expect(popups).toBe(1);
+  });
+
+  it("keeps what is visible when the person closes the prompt", async () => {
+    confirms = false;
+    for (const id of ["trek-site", "docs", "riffle", "studio"]) show(id);
+    await waitFor(() => expect(state()).toEqual(before));
+    await userEvent.click(within(screen.getByTestId("riffle")).getByRole("button", { name: /Unlock/ }));
+    await waitFor(() => expect([popups, prompt]).toEqual([1, null]));
+    expect(state()).toEqual(before);
   });
 });
 

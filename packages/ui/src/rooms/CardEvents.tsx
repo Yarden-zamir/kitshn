@@ -38,7 +38,12 @@ const SHOWN_DELIVERIES = 20;
 /** Events: nothing for a card that no subscription the viewer sees is about. */
 export function CardEvents(props: CardEventsProps) {
   const { card, graph, viewer, source, refreshKey } = props;
-  const loaded = useLoad((call) => source.list(call), `${card.id} ${refreshKey}`);
+  const loaded = useLoad(
+    (call) => source.list(call),
+    `${card.id} ${refreshKey}`,
+    0,
+    (data) => !!data.locked,
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   /** The subscription whose Delete waits for its confirm. */
@@ -47,8 +52,10 @@ export function CardEvents(props: CardEventsProps) {
   if (loaded.locked) return <Locked what="the events of this card" onUnlock={loaded.unlock} />;
   if (loaded.state.status === "failed")
     return <p className="muted card-ops-hint">Events are hidden: {loaded.state.message}</p>;
-  const { subscriptions, deliveries } = cardEvents(graph, card, loaded.state.data);
+  const { subscriptions, deliveries, locked } = cardEvents(graph, card, loaded.state.data);
   // The last Delete leaves a short notice, so the section does not vanish under the pointer with no word.
+  if (subscriptions.length === 0 && locked)
+    return <Locked what="the events of this card" onUnlock={loaded.unlock} />;
   if (subscriptions.length === 0)
     return notice === null ? null : (
       <section className="card-ops card-events" aria-label="Events">
@@ -76,6 +83,7 @@ export function CardEvents(props: CardEventsProps) {
   return (
     <section className="card-ops card-events" aria-label="Events">
       <div className="label">Events</div>
+      {locked && <Locked what="the other events of this card" onUnlock={loaded.unlock} />}
       <ul className="ops-list" aria-label="Subscriptions">
         {subscriptions.map((subscription) => (
           <SubscriptionRow

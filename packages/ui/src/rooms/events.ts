@@ -17,12 +17,18 @@ import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plug
 import type { TagTone } from "../primitives/Tag.tsx";
 import { cardFace } from "./face.ts";
 
+type Subject = SubscriptionView["spec"]["where"]["subject"];
+
+export interface EventsRead {
+  readonly subscriptions: readonly SubscriptionView[];
+  readonly deliveries: readonly DeliveryView[];
+  /** What the subscriptions are about that only a passkey shows. */
+  readonly locked?: readonly Subject[] | undefined;
+}
+
 export interface EventsSource {
   /** `subscriptions.list` and `deliveries.list`. A refusal throws `PluginOpRefused` with its text. */
-  readonly list: (call?: ReadCall) => Promise<{
-    readonly subscriptions: readonly SubscriptionView[];
-    readonly deliveries: readonly DeliveryView[];
-  }>;
+  readonly list: (call?: ReadCall) => Promise<EventsRead>;
   readonly deleteSubscription: (subscriptionId: string) => Promise<PluginOpResult>;
   readonly replay: (deliveryId: string) => Promise<PluginOpResult>;
   readonly cancel: (deliveryId: string) => Promise<PluginOpResult>;
@@ -31,28 +37,30 @@ export interface EventsSource {
 /** The deliveries that the panel reads at once: the newest of every subscription that the viewer sees. */
 export const DELIVERIES_READ = 200;
 
+async function readEvents(call: ReadCall): Promise<EventsRead> {
+  const [subscriptions, deliveries] = await Promise.all([
+    callPluginOp("subscriptions.list", {}, null, call),
+    callPluginOp("deliveries.list", { limit: DELIVERIES_READ }, null, call),
+  ]);
+  return {
+    ...(pluginData(subscriptions) as EventOpOutput<"subscriptions.list">),
+    ...(pluginData(deliveries) as EventOpOutput<"deliveries.list">),
+  };
+}
+
 export const httpEvents: EventsSource = {
   async list(call = BACKGROUND) {
-    const [listed, deliveries] = await Promise.all([
-      callPluginOp("subscriptions.list", {}, null, call),
-      callPluginOp("deliveries.list", { limit: DELIVERIES_READ }, null, call),
-    ]);
-    const { subscriptions, needsPasskey } = pluginData(listed) as EventOpOutput<"subscriptions.list">;
-    // The Worker left out what only a passkey shows: read both through the passkey route, or show the lock.
-    if (needsPasskey && !call.passkey) return httpEvents.list({ ...call, passkey: true });
-    return {
-      subscriptions,
-      deliveries: (pluginData(deliveries) as EventOpOutput<"deliveries.list">).deliveries,
-    };
+    const plain = await readEvents({ ...call, passkey: false });
+    // The passkey route shows the rest. Without it, what needs no passkey stays on screen beside the lock.
+    return plain.locked ? readEvents({ ...call, passkey: true }).catch(() => plain) : plain;
   },
   deleteSubscription: (subscriptionId) => callPluginOp("subscriptions.delete", { subscriptionId }),
   replay: (deliveryId) => callPluginOp("deliveries.replay", { deliveryId }),
   cancel: (deliveryId) => callPluginOp("deliveries.cancel", { deliveryId }),
 };
 
-/** Whether a subscription is about the card: the card itself, or its Room or the Room of its Folder. */
-export function aboutCard(graph: Graph, card: Card, subscription: SubscriptionView): boolean {
-  const subject = subscription.spec.where.subject;
+/** Whether a subject covers the card: the card itself, or its Room or the Room of its Folder. */
+function aboutCard(graph: Graph, card: Card, subject: Subject): boolean {
   if (typeof subject === "string") return subject === card.id;
   return (
     card.roomId === subject.room || graph.rooms.get(card.roomId)?.parentRoomId === (subject.room as RoomId)
@@ -61,19 +69,20 @@ export function aboutCard(graph: Graph, card: Card, subscription: SubscriptionVi
 
 /**
  * The subscriptions about the card and their deliveries of events of this card, newest first. A subscription of a Room
- * shows here with only the events of this card.
+ * shows here with only the events of this card. `locked`: a passkey shows more subscriptions about this card.
  */
 export function cardEvents(
   graph: Graph,
   card: Card,
-  data: { readonly subscriptions: readonly SubscriptionView[]; readonly deliveries: readonly DeliveryView[] },
-): { readonly subscriptions: readonly SubscriptionView[]; readonly deliveries: readonly DeliveryView[] } {
-  const subscriptions = data.subscriptions.filter((each) => aboutCard(graph, card, each));
+  data: EventsRead,
+): Omit<EventsRead, "locked"> & { readonly locked: boolean } {
+  const subscriptions = data.subscriptions.filter((each) => aboutCard(graph, card, each.spec.where.subject));
   const ids = new Set(subscriptions.map((each) => each.id));
   const deliveries = data.deliveries
     .filter((each) => ids.has(each.subscriptionId) && each.event.subject === card.id)
     .toSorted((a, b) => b.createdAt - a.createdAt);
-  return { subscriptions, deliveries };
+  const locked = data.locked?.some((subject) => aboutCard(graph, card, subject)) ?? false;
+  return { subscriptions, deliveries, locked };
 }
 
 // The client import of the core is type-only, so the states of `REPLAYABLE` (edge pubsub.ts) and

@@ -98,13 +98,15 @@ export type SubscriptionNotify = (typeof SUBSCRIPTION_NOTIFY)[number];
 /** The vault cards whose keys a machine handler gets as variables. */
 export const MAX_SUBSCRIPTION_SECRETS = 10;
 
+/** What a subscription is about: one card, or every card of a Room and its Folders. */
+const SubjectSchema = Schema.Union([CardId, Schema.Struct({ room: RoomId })]);
+
 const RecipeSource = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 /** What a subscription reacts to and how its deliveries run. */
 export const SubscriptionSpecSchema = Schema.Struct({
   on: EventTypeSchema,
   where: Schema.Struct({
-    /** One card, or every card of a Room and its Folders. */
-    subject: Schema.Union([CardId, Schema.Struct({ room: RoomId })]),
+    subject: SubjectSchema,
     /** Each named payload field must equal its value. */
     match: Schema.optionalKey(Match),
   }),
@@ -366,8 +368,8 @@ export const eventOps = {
     input: Schema.Struct({}),
     output: Schema.Struct({
       subscriptions: Schema.Array(SubscriptionView),
-      /** The caller sees more of them with a passkey. Absent when a passkey shows nothing more. */
-      needsPasskey: Schema.optionalKey(Schema.Literal(true)),
+      /** What the subscriptions are about that only a passkey shows, each subject once. Absent when there are none. */
+      locked: Schema.optionalKey(Schema.Array(SubjectSchema)),
     }),
     description: "List your subscriptions and those about the cards and Rooms that you control.",
     read: true,
