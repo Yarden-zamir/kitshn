@@ -8,6 +8,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,7 +17,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
-import { insidePath, syncFiles } from "./sync-run.ts";
+import { UNPACK_AND_RUN, insidePath, syncFiles } from "./sync-run.ts";
 import {
   ask,
   fakeMachine,
@@ -261,6 +262,78 @@ describe("kitshn run --sync", () => {
     } finally {
       rmSync(linkDir, { force: true });
     }
+  });
+
+  it("creates 0700 scratch directories without mkdir -m (Git for Windows MSYS2 compatibility) and preserves child umask", async () => {
+    expect(UNPACK_AND_RUN).not.toContain("mkdir -m");
+    writeFileSync(join(dir, "a.txt"), "a");
+    const machine = processMachine();
+    const code = await cli(
+      [
+        "run",
+        "box",
+        "--sync",
+        "--out",
+        "out.txt",
+        "--",
+        "sh",
+        "-c",
+        'pwd > out.txt; umask >> out.txt; dirname "$(pwd)" >> out.txt',
+      ],
+      answers(machine),
+      machine,
+    );
+    expect(code).toBe(EXIT.ok);
+    const [scratchDir, childUmask, baseDir] = readFileSync(join(dir, "out.txt"), "utf8").trim().split("\n");
+    expect(scratchDir).toBeDefined();
+    expect(baseDir).toBeDefined();
+    // Child runs with the default process umask, not 0077 from the mkdir subshell.
+    expect(childUmask).not.toBe("0077");
+    // Verify mode 0700 directly on a fresh run while the scratch directory exists.
+    let baseMode = 0;
+    let dirMode = 0;
+    const inspectMachine = fakeMachine((input) => {
+      const argv = input["argv"] as string[];
+      const child = spawn(argv[0]!, argv.slice(1), {
+        env: { ...process.env, TMPDIR: remoteTmp },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      child.stdin.on("error", () => {});
+      return {
+        ready(session) {
+          child.stdout.on("data", (bytes: Buffer) => {
+            const text = bytes.toString().trim();
+            if (text.startsWith("LIVE:")) {
+              const liveDir = text.slice("LIVE:".length);
+              dirMode = statSync(liveDir).mode & 0o777;
+              baseMode = statSync(join(liveDir, "..")).mode & 0o777;
+            }
+            session.send({ channel: "stdout", stream: 0, bytes });
+          });
+          child.stderr.on("data", (bytes: Buffer) => session.send({ channel: "stderr", stream: 0, bytes }));
+          child.on("close", (c, s) => {
+            session.send({ channel: "exit", stream: 0, code: c, signal: s === null ? null : "INT" });
+            session.close(1000);
+          });
+        },
+        frame(session, frame) {
+          if (frame.channel === "stdin") {
+            child.stdin.write(frame.bytes);
+            session.send({ channel: "credit", stream: 0, bytes: frame.bytes.byteLength });
+          }
+          if (frame.channel === "close") child.stdin.end();
+        },
+      };
+    });
+    await server?.close();
+    const code2 = await cli(
+      ["run", "box", "--sync", "--out", "a.txt", "--", "sh", "-c", 'printf "LIVE:%s\\n" "$(pwd)"'],
+      answers(inspectMachine),
+      inspectMachine,
+    );
+    expect(code2).toBe(EXIT.ok);
+    expect(baseMode).toBe(0o700);
+    expect(dirMode).toBe(0o700);
   });
 
   it("exits with the code of the command and deletes the scratch folder when it fails", async () => {
