@@ -4,6 +4,7 @@
 // and the session hosts; the passkey token comes from a browser approval that kitshn hands to the CLI
 // (`passkeyCliLogin` in remote.ts). Known limit: cloudflared keeps its own copy of each of its tokens in ~/.cloudflared
 // (0600). Revisit with a native Access transfer flow if that copy matters.
+import { expiredLoginMessage } from "./help.ts";
 import type { IdentityLogin } from "./identity.ts";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -348,11 +349,10 @@ export function openBrowser(url: string): void {
 /** The tokens of `origin` for a call, or a `CliError` that says how to sign in. */
 export async function loginTokens(store: LoginStore, origin: string): Promise<LoginTokens> {
   const tokens = await store.read(origin);
-  if (tokens === null || liveToken(tokens.kitshn) === null)
+  if (tokens === null)
     return fail(
-      tokens === null
-        ? `not signed in to ${origin}. Sign in as yourself:\n  kitshn login\n(Scripts and CI: set KITSHN_TOKEN=<client id>:<secret> instead.)`
-        : `your kitshn login to ${origin} ended. Sign in again:\n  kitshn login`,
+      `not signed in to ${origin}. Sign in as yourself:\n  kitshn login\n(Scripts and CI: set KITSHN_TOKEN=<client id>:<secret> instead.)`,
     );
+  if (liveToken(tokens.kitshn) === null) return fail(expiredLoginMessage(origin));
   return tokens;
 }

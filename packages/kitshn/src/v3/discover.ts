@@ -111,12 +111,17 @@ export async function discover(
     return EXIT.ok;
   }
   const [text = "", action] = args;
-  const kind = flags.kind ?? (action === undefined ? undefined : "card");
-  const page = findTargets(state, {
-    text,
-    cursor: Number(flags.cursor ?? 0),
-    ...(kind === "card" || kind === "room" || kind === "action" || kind === "member" ? { kind } : {}),
-  });
+  // state.read lists machine cards in places and excludes the edge. Filter before resolving or paging.
+  const machines = flags.kind === "machine" ? new Set(state.places.map((p) => p.placeId)) : null;
+  const kind = machines || action !== undefined ? "card" : flags.kind;
+  const visible = machines ? { ...state, cards: state.cards.filter((card) => machines.has(card.id)) } : state;
+  const search = (text: string) =>
+    findTargets(visible, {
+      text,
+      cursor: Number(flags.cursor ?? 0),
+      ...(kind === "card" || kind === "room" || kind === "action" || kind === "member" ? { kind } : {}),
+    });
+  const page = search(text);
   if (command === "ls") {
     if (flags.json) json(page);
     else {
@@ -127,7 +132,13 @@ export async function discover(
     }
     return EXIT.ok;
   }
-  const match = page.exact;
+  let match = page.exact;
+  // Accept the complete "name (id)" printed by ls, but only if both still identify the same visible target.
+  const printed = / \(([^()]+)\)$/.exec(text);
+  if (page.resolution === "none" && printed) {
+    const candidate = search(printed[1]!).exact;
+    if (candidate && nameWithId(candidate.label, candidate.id) === text) match = candidate;
+  }
   if (!match) {
     if (!flags.json) for (const item of page.matches) io.err(summary(item));
     return fail(

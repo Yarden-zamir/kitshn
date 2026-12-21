@@ -3305,7 +3305,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const discover = async (status: number) => {
       const args = { _passive: true };
       const before = await inDurable((sql) => getMeta(sql, "graph_revision"));
-      expect((await call("machine", "state.read", args, headers)).status).toBe(status);
+      const response = await call("machine", "state.read", args, headers);
+      expect(response.status).toBe(status);
+      if (status === 403) expect(response.body.error?.message).toContain("kitshn op state.read");
       const mcp = await send("machine", "/mcp", {
         method: "POST",
         headers: { ...headers, "content-type": "application/json" },

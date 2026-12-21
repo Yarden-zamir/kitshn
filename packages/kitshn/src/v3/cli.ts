@@ -901,7 +901,10 @@ async function waitForExactApproval(target: remote.Remote, name: string, askId: 
   const signal = AbortSignal.timeout(approvalMs);
   const { state, data } = await remote.pollAsk(target, askId, approvalMs, signal);
   if (signal.aborted || state === "pending")
-    throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
+    throw new AskedError(
+      `${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`,
+      askId,
+    );
   if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
   if (approvalDecision(data, askId, name) !== "retryExact")
     return fail(`${name} has no usable one-time approval. Check the Ask and any Job before trying again.`);
@@ -1186,6 +1189,7 @@ async function deployApp(
                 : "The asset session needs approval before upload.";
             throw new AskedError(
               `${name} waits for approval: ${link}${warning}\n${note} Run the deploy with --wait-for-approval 120 and choose Once at each link it prints.`,
+              askId,
             );
           }
           return dataOf(client, name, answer);
@@ -1197,6 +1201,7 @@ async function deployApp(
           throw new AskedError(
             `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}` +
               (retry.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+            retry.identityRequest ? undefined : retry.askId,
           );
         return dataOf(client, name, retry);
       };
@@ -1803,6 +1808,7 @@ async function share(
       throw new AskedError(
         `files.publish still needs approval after one retry: ${askLink(client.server, answer.askId)}. Check this Ask before trying again.` +
           (answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+        answer.identityRequest ? undefined : answer.askId,
       );
   }
   const data = dataOf(client, "files.publish", answer);

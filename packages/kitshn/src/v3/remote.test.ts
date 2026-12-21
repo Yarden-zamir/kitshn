@@ -1463,7 +1463,7 @@ describe("kitshn login", () => {
     expect(await headers()).toEqual({ "cf-access-token": live });
     await expect(headers({ passkey: true })).rejects.toThrow("kitshn login --passkey");
     store.tokens.set(origin, { kitshn: jwt({ exp: 1 }), sessions: null, passkey: null });
-    await expect(headers()).rejects.toThrow("ended. Sign in again:\n  kitshn login");
+    await expect(headers()).rejects.toThrow("Run kitshn login --server https://kit.example.com");
   });
 });
 

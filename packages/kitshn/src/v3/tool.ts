@@ -153,6 +153,7 @@ export async function toolCall(
     throw new AskedError(
       `${name} waits for approval. Approve it here: ${url}` +
         (structured["requestRecovery"] === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
+      structured["askId"],
     );
   }
   if (result["isError"] === true) {

@@ -83,6 +83,7 @@ kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
 
 ~~~text
 kitshn ls groceries
+kitshn ls --kind machine
 kitshn ls --kind action --json
 ~~~
 

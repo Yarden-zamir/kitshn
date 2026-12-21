@@ -39,7 +39,11 @@ export const missing = (text: string): never => {
 };
 
 /** An op that waits for an Ask. Read the decision before considering another call. */
-export class AskedError extends CliError {}
+export class AskedError extends CliError {
+  constructor(message: string, askId?: string) {
+    super(askId ? `Run kitshn asks wait ${shellQuote(safeText(askId))}\n${message}` : message);
+  }
+}
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -59,10 +63,11 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
         `${name} waits for approval. Review the request at ${askLink(client.server, answer.askId)}?request=1\n${scope}Check the decision before repeating the call.`,
       );
     throw new AskedError(
-      `Run kitshn asks wait ${shellQuote(safeText(answer.askId))}\n${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
+      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
         scope +
         (answer.requestRecovery === "unavailable" ? ASK_RECOVERY_LIMIT + "\n" : "") +
         `Check the decision before repeating the call. Approval can start a Job.`,
+      answer.askId,
     );
   }
   const hint =

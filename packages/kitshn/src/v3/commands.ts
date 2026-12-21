@@ -176,8 +176,8 @@ const DAEMON_SERVER: FlagSpec = {
 const TARGET_KIND: FlagSpec = {
   name: "kind",
   value: "kind",
-  completes: { values: ["card", "action", "room", "member"] },
-  about: "limit to card, action, room or member",
+  completes: { values: ["card", "action", "room", "member", "machine"] },
+  about: "limit to card, action, room, member or machine",
 };
 const WIRE_FLAGS: readonly FlagSpec[] = [
   {
@@ -229,7 +229,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "cursor", value: "number", about: "continue from the previous list" },
       JSON_FLAG,
     ],
-    examples: ["kitshn ls groceries", "kitshn ls --kind action --json"],
+    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind action --json"],
     notes: ["Search reads your visible map. A match does not grant access."],
   },
   {

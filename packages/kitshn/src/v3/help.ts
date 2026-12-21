@@ -41,6 +41,9 @@ export const shellQuote = (word: string): string =>
 /** A command line that a POSIX shell runs with exactly these words. */
 export const shellLine = (words: readonly string[]): string => words.map(shellQuote).join(" ");
 
+export const expiredLoginMessage = (origin: string) =>
+  `Run kitshn login --server ${shellQuote(origin)} to renew your login. Check any pending request before repeating a change.`;
+
 const FOOTER = "Run kitshn <command> --help for flags and examples.";
 
 /** `kitshn --help`: the commands of a binary in their groups, one line each. */
