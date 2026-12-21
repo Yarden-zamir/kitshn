@@ -1,6 +1,8 @@
 import type { RequestResponse, RequestView } from "@kitshn/core/client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
+import { Portrait } from "../primitives/Portrait.tsx";
+import { Gone } from "./Decision.tsx";
 import { RequestPrompt, RequestText, useRequestClock, validThrough } from "./RequestPrompt.tsx";
 
 interface Account {
@@ -23,6 +25,8 @@ export interface RequestSource extends Account {
 interface Props {
   readonly source: RequestSource;
   readonly opened?: string;
+  /** The controls of this account. They fold under its name, so an open request keeps the screen. */
+  readonly children?: ReactNode;
 }
 
 function trusted(source: RequestSource) {
@@ -35,23 +39,38 @@ function trusted(source: RequestSource) {
   );
 }
 
-export function RequestInbox({ source, opened }: Props) {
+export function RequestInbox({ source, opened, children }: Props) {
   if (!trusted(source)) return <p role="alert">Connect to a verified Kitshn account to review requests.</p>;
   return (
     <Inbox
       key={JSON.stringify([source.origin, source.member, source.installation, opened])}
       source={source}
       {...(opened && { opened })}
-    />
+    >
+      {children}
+    </Inbox>
   );
 }
 
 type Snapshot = "loading" | "offline" | "mismatch" | readonly RequestView[];
 
-function Inbox({ source, opened }: Props) {
-  const [selected, select] = useState(opened);
+function Inbox({ source, opened, children }: Props) {
+  const [selected, setSelected] = useState(opened);
+  /** The request as the person read it. Another version of it takes no answer until they look again. */
+  const [seen, see] = useState<string | null>(null);
+  /** The screen follows a tap here, so its buttons rest first. */
+  const [moved, setMoved] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>("loading");
   const [notice, setNotice] = useState("");
+  const select = (id: string | undefined) => {
+    setSelected(id);
+    see(null);
+    setMoved(true);
+    setNotice("");
+  };
+  /** null: the controls of the account show by themselves when no request waits. */
+  const [account, setAccount] = useState<boolean | null>(null);
+  const [quiet, setQuiet] = useState(false);
   const [sending, setSending] = useState(false);
   const generation = useRef(0);
   // Focus can return from a device challenge before its answer reaches the server.
@@ -76,6 +95,7 @@ function Inbox({ source, opened }: Props) {
         return;
       }
       setSnapshot(data.requests);
+      setQuiet(!data.requests.some((item) => item.state === "pending"));
       return data.requests;
     } catch {
       if (token === generation.current) setSnapshot("offline");
@@ -114,6 +134,10 @@ function Inbox({ source, opened }: Props) {
   const list = typeof snapshot === "string" ? [] : snapshot;
   const review = list.find((item) => item.id === selected);
   const pending = list.filter((item) => item.state === "pending" && now < item.expiresAt);
+  const text = review && JSON.stringify(review);
+  if (text && seen === null) see(text);
+  const others = pending.filter((item) => item.id !== selected);
+  const next = others[0] && { count: others.length, go: () => select(others[0]!.id) };
   const needsRefresh = pending.some((item) => now >= validThrough(item));
   useEffect(() => {
     if (needsRefresh) void read(++generation.current);
@@ -129,10 +153,9 @@ function Inbox({ source, opened }: Props) {
       const latest = await read(token);
       if (!latest || generation.current !== token) return;
       const current = latest.find((item) => item.id === request.id);
-      if (JSON.stringify(current) !== JSON.stringify(request) || !(Date.now() < validThrough(request))) {
-        setNotice("The request changed. Review it again.");
+      // The screen shows what is new and takes no answer until they look again.
+      if (JSON.stringify(current) !== JSON.stringify(request) || !(Date.now() < validThrough(request)))
         return;
-      }
       attempted = true;
       const result =
         response.action === "verify" ? await source.verify(response) : await source.respond(response);
@@ -141,6 +164,9 @@ function Inbox({ source, opened }: Props) {
           ? "Verification recorded. Review the request again before answering."
           : "Response sent.",
       );
+      // Our own answer changed it, and the notice says so.
+      see(null);
+      setMoved(true);
     } catch {
       setNotice("Response unconfirmed. Review the latest status before trying again.");
     } finally {
@@ -149,15 +175,33 @@ function Inbox({ source, opened }: Props) {
     }
   }
 
+  const who = (
+    <span className="request-who">
+      <span className="muted">Signed in as</span>
+      <strong>
+        <RequestText value={source.member} />
+      </strong>
+      <span className="mono">{source.origin}</span>
+    </span>
+  );
   return (
     <section className="request-inbox" aria-label="Requests">
-      <div className="request-account">
-        <span className="label">Signed in as</span>
-        <strong>
-          <RequestText value={source.member} />
-        </strong>
-        <span className="mono">{source.origin}</span>
-      </div>
+      {children ? (
+        <details
+          className="request-account"
+          open={account ?? (quiet && !selected)}
+          onToggle={(event) => {
+            const { open } = event.currentTarget;
+            if (event.target === event.currentTarget && open !== (account ?? (quiet && !selected)))
+              setAccount(open);
+          }}
+        >
+          <summary>{who}</summary>
+          {children}
+        </details>
+      ) : (
+        <div className="request-account">{who}</div>
+      )}
       {notice && <div role="status">{notice}</div>}
       {snapshot === "offline" || snapshot === "mismatch" ? (
         <>
@@ -175,37 +219,51 @@ function Inbox({ source, opened }: Props) {
         <div role="status">{sending ? "Checking your response…" : "Refreshing requests…"}</div>
       ) : selected ? (
         <>
-          {review && review.state === "pending" && now < review.expiresAt ? (
+          {review ? (
             <RequestPrompt
               request={review}
-              onClose={() => {
-                select(undefined);
-                setNotice("");
-              }}
+              arriving={moved}
+              next={next ?? null}
+              onLookAgain={
+                seen === null || seen === text
+                  ? undefined
+                  : () => {
+                      see(null);
+                      setMoved(true);
+                    }
+              }
+              onClose={() => select(undefined)}
               onRespond={(response) => answer(review, response)}
             />
           ) : (
-            <>
-              <div role="status">
-                {review && now >= review.expiresAt && review.state === "pending"
-                  ? "Request expired."
-                  : "This request is no longer pending for this account."}
-              </div>
-              <Button onClick={() => select(undefined)}>Back to inbox</Button>
-            </>
+            <Gone
+              text="This request is no longer pending for this account."
+              actions={
+                next ? (
+                  <Button variant="primary" onClick={next.go}>
+                    Next ({next.count})
+                  </Button>
+                ) : (
+                  <Button onClick={() => select(undefined)}>Back to inbox</Button>
+                )
+              }
+            />
           )}
         </>
       ) : pending.length ? (
         pending.map((item) => (
           <Button
             key={item.id}
+            className="request-pick"
             onClick={() => {
               select(item.id);
-              setNotice("");
               refresh();
             }}
           >
-            Review <RequestText value={item.op} /> on <RequestText value={item.target} />
+            <Portrait id={item.caller} size={30} />
+            <span>
+              Review <RequestText value={item.op} /> on <RequestText value={item.target} />
+            </span>
           </Button>
         ))
       ) : (

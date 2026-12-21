@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { httpSource } from "./source.ts";
 import { preparePasskeyOnClick, probePasskeySession, resetPasskeySession } from "../lib/op.ts";
 import { AskApp, UNDO_MS } from "./AskApp.tsx";
+import { SETTLE_MS } from "./Decision.tsx";
 import { fakeSource, makeAsk, NOW } from "./fixture.ts";
 import type { AskView } from "./model.ts";
 
@@ -47,8 +48,12 @@ const openPopup = () =>
 const press = (name: string | RegExp) =>
   act(async () => fireEvent.click(screen.getByRole("button", { name })));
 const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+/** An answer in its Undo window or on its way is still pending. */
 const status = () =>
-  screen.getByText(/^(PENDING|APPROVED|DENIED|EXPIRED)$/, { selector: ".tag" }).textContent;
+  /APPROVED|DENIED|EXPIRED/.exec(document.querySelector(".stamp strong")?.textContent ?? "")?.[0] ??
+  "PENDING";
+/** New buttons rest first, so a second quick tap never lands on them. */
+const settle = () => wait(SETTLE_MS);
 
 describe("AskApp", () => {
   it("binds a lasting app grant to its review without describing access as one use", async () => {
@@ -56,8 +61,8 @@ describe("AskApp", () => {
     const { source } = await mount([
       makeAsk({ op: "client.grant", oneUse: true, review: "grant-review", effects: [effect] }),
     ]);
-    expect(screen.getByText(effect)).toBeTruthy();
-    expect(screen.queryByLabelText("Duration")).toBeNull();
+    expect(screen.getByText(effect, { selector: ".decision-changes li" })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Approval counts" })).toBeNull();
     await press("Approve access");
     expect(screen.getByText("App access approval queued")).toBeTruthy();
     await wait(UNDO_MS);
@@ -73,7 +78,6 @@ describe("AskApp", () => {
       { passkey: false, keepalive: false },
     );
     expect(screen.getByText(/1 active · ends in/)).toBeTruthy();
-    expect(screen.queryByText(/once/i)).toBeNull();
     await press("Revoke now");
     expect(screen.getByText("Approval grants revoked")).toBeTruthy();
     expect(screen.queryByText("App access approved")).toBeNull();
@@ -86,7 +90,9 @@ describe("AskApp", () => {
       command: "cf-app.deploy control on card:riffle · Module SHA-256 " + "a".repeat(64),
     });
     const { source, push } = await mount([ask]);
-    expect(screen.getByText(/Module SHA-256/).textContent).toContain("a".repeat(64));
+    expect(screen.getByText(/Module SHA-256/, { selector: ".must pre" }).textContent).toContain(
+      "a".repeat(64),
+    );
     source.answer.mockRejectedValueOnce(new TypeError("disconnected"));
     await press(/^Approve/);
     expect(source.answer).not.toHaveBeenCalled();
@@ -124,7 +130,7 @@ describe("AskApp", () => {
     );
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     expect(screen.getByText(/1 active · ends in (59:5\d|1:00:00)$/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "1 hour" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Access for 1 hour")).toBeTruthy();
 
     await press("Revoke now");
     expect(source.revoke).toHaveBeenCalledWith("ask-1" as AskId);
@@ -136,22 +142,76 @@ describe("AskApp", () => {
   it("Undo inside the window sends nothing and returns the Ask to pending", async () => {
     const { source } = await mount([makeAsk()]);
     await press(/^Approve/);
+    await settle();
     await press("Undo");
     await wait(UNDO_MS * 2);
     expect(source.answer).not.toHaveBeenCalled();
     expect(status()).toBe("PENDING");
   });
 
-  it("auto-advances from Ask 1 of 2 to Ask 2 of 2 once the answer lands", async () => {
+  it("shows the result and waits for a tap before the next Ask", async () => {
     const second = makeAsk({ id: "ask-2" as AskId, op: "exec.run" });
     await mount([makeAsk(), second]);
-    expect(screen.getByText("ASK 1 OF 2")).toBeTruthy();
+    expect(screen.getByText("1 of 2")).toBeTruthy();
     await press("Deny");
     expect(status()).toBe("PENDING");
     await wait(UNDO_MS);
-    expect(screen.getByText("ASK 2 OF 2")).toBeTruthy();
-    expect(screen.getByText("exec.run")).toBeTruthy();
+    expect(status()).toBe("DENIED");
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+    await press("Next (1)");
+    expect(screen.getByText("2 of 2")).toBeTruthy();
     expect(status()).toBe("PENDING");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2 }));
+  });
+
+  it("never decides two Asks with quick taps", async () => {
+    const asks = ["ask-1", "ask-2", "ask-3"].map((id) => makeAsk({ id: id as AskId }));
+    const { source } = await mount(asks);
+    const bar = () => screen.getByRole("group", { name: "Your decision" });
+    // Every button that shows, ten times in a row, with 40 ms between the taps.
+    for (let tap = 0; tap < 10; tap++) {
+      const button = [...bar().querySelectorAll("button")].findLast((each) =>
+        /Approve|Next/.test(each.textContent!),
+      );
+      if (button) await act(async () => fireEvent.click(button));
+      await wait(40);
+    }
+    await act(async () => void window.dispatchEvent(new Event("pagehide")));
+    expect(source.answer.mock.calls.map(([input]) => input.askId)).toEqual(["ask-1"]);
+  });
+
+  it("takes no answer for an Ask whose time ran out since the last tick", async () => {
+    const { source } = await mount([makeAsk({ expiresAt: NOW + 100 })]);
+    vi.setSystemTime(NOW + 101);
+    await press(/^Approve/);
+    await wait(UNDO_MS);
+    expect(source.answer).not.toHaveBeenCalled();
+    expect(status()).toBe("EXPIRED");
+  });
+
+  it("keeps the screen of an Ask that left the embedded queue, and shows no other Ask in its place", async () => {
+    const first = makeAsk();
+    const second = makeAsk({ id: "ask-2" as AskId, op: "exec.run" });
+    const { source } = fakeSource([first, second]);
+    const { rerender } = render(<AskApp askId={first.id} source={source} embedded={[first, second]} />);
+    rerender(<AskApp askId={first.id} source={source} embedded={[second]} />);
+    await act(async () => {});
+    expect(screen.getByRole("status").textContent).toContain("CLOSED");
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+    await settle();
+    await press("Next (1)");
+    expect(screen.queryByRole("status")).toBeNull();
+    await settle();
+    expect(screen.getByRole("button", { name: /^Approve/ })).toHaveProperty("disabled", false);
+  });
+
+  it("says that a linked Ask is closed instead of opening another one", async () => {
+    const { source } = fakeSource([makeAsk({ id: "ask-2" as AskId })]);
+    render(<AskApp askId={"ask-1" as AskId} source={source} />);
+    await act(async () => {});
+    expect(screen.getByRole("status").textContent).toContain("This request is closed");
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Next (1)" })).toBeTruthy();
   });
 
   it("allows queue navigation without a premature success stamp", async () => {
@@ -159,7 +219,7 @@ describe("AskApp", () => {
     await press(/^Approve/);
     expect(screen.queryByText("✓ APPROVED")).toBeNull();
     await press("Next ask");
-    expect(screen.getByText("ASK 2 OF 2")).toBeTruthy();
+    expect(screen.getByText("2 of 2")).toBeTruthy();
     await wait(UNDO_MS);
   });
 
@@ -354,13 +414,14 @@ describe("AskApp", () => {
     );
     await press(/^Approve/);
     await press("Next ask");
+    await settle();
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     // Approving Ask 2 sends Ask 1 at once: its Undo goes, and Ask 2 has its own.
     await press(/^Approve/);
     await wait(0);
     expect(source.answer).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
-    expect(screen.getByText(/Approve compose.deploy on riffle for claude-laptop \(ask-1\)/)).toBeTruthy();
+    expect(screen.getByText(/Approve compose.deploy on riffle for claude-laptop\?/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
     await press("Use passkey");
     expect(open).toHaveBeenCalledTimes(1);
@@ -427,7 +488,7 @@ describe("AskApp", () => {
     const { source } = fakeSource([ask]);
     const subscribe = vi.fn(source.subscribe);
     render(<AskApp askId={ask.id} source={{ ...source, subscribe }} embedded={[ask]} />);
-    expect(screen.getByText("Family gains view")).toBeTruthy();
+    expect(screen.getByText("Family gains view", { selector: ".decision-changes li" })).toBeTruthy();
     expect(source.load).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
   });

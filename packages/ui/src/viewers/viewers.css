@@ -145,20 +145,34 @@
   border-radius: var(--r-ctl);
 }
 
-/* The Inbox embeds the /ask Approval flow inside an overlay panel instead of a full phone screen. */
-.inbox .ask {
+/* The Inbox embeds the /ask screen. The panel itself does not scroll while a request is open: only its text does. */
+.overlay.inbox-overlay > .panel-body {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
-  max-width: none;
   padding: 0;
 }
-.inbox .ask-map {
+.inbox-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+.inbox-pane[hidden] {
   display: none;
 }
-.inbox .ask-bar {
-  position: static;
-  margin: 0;
-  padding: 10px 0 0;
-  background: none;
+.inbox-account {
+  padding: 12px;
+}
+.inbox-pane .request-inbox .decision {
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+}
+@media (max-width: 720px) {
+  .overlay.inbox-overlay:not(.enlarged) {
+    max-height: calc(100% - 12px);
+  }
 }
 
 .ask-toasts {

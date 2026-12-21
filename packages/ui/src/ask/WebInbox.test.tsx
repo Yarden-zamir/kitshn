@@ -154,7 +154,8 @@ it("requires a fresh approval gesture after Access proof and never retries a los
       response: { action: "approve", requestId: "one", rowId: "review", nonce: "private" },
     },
   ]);
-  fireEvent.click(await screen.findByText("Approve once"));
+  await waitFor(() => expect(screen.getByText("Approve once")).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByText("Approve once"));
   await screen.findByText(/Response unconfirmed/);
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
@@ -167,7 +168,7 @@ it("drops a disconnected session and never replays a delayed answer after closin
   const pending = Promise.withResolvers<unknown>();
   const calls = routes({ "/api/identity/requirements": () => pending.promise });
   const view = render(<MobileInbox opened="one" />);
-  fireEvent.click(await screen.findByText("Deny request"));
+  fireEvent.click(await screen.findByText("Deny"));
   await waitFor(() => expect(calls.mock.calls.some(([path]) => path.endsWith("requirements"))).toBe(true));
   view.unmount();
   await act(async () => pending.resolve({ requirements: [] }));
@@ -239,7 +240,7 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
     },
   });
   render(<MobileInbox opened="one" />);
-  fireEvent.click(await screen.findByText("Deny request"));
+  fireEvent.click(await screen.findByText("Deny"));
   await screen.findByText(/no longer pending/);
   const replies = calls.mock.calls.filter(([path]) => path.endsWith("/respond"));
   expect(replies).toHaveLength(1);

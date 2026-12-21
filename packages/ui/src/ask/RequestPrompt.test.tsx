@@ -1,5 +1,5 @@
 import type { RequestView } from "@kitshn/core/client";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import { RequestPrompt } from "./RequestPrompt.tsx";
@@ -30,6 +30,9 @@ const request: RequestView = {
 const response = { requestId: "one", rowId: "review", nonce: "private", action: "approve" };
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const approve = () => screen.queryByRole("button", { name: "Approve once" });
+/** New buttons rest before they work. */
+const enabled = (name: string) =>
+  waitFor(() => expect(screen.getByRole("button", { name }).matches(":disabled, :disabled *")).toBe(false));
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -59,11 +62,17 @@ it("isolates caller text, hides the nonce and locks every row until reconciliati
   expect(container.querySelector("img")).toBeNull();
   expect(screen.getByText("<img src=x>�admin")).toBeTruthy();
   expect(container.textContent).not.toContain("private");
-  click("Approve once");
-  click("Deny request");
+  const [first, deny] = [approve()!, screen.getByRole("button", { name: "Deny" })];
+  act(() => {
+    first.click();
+    first.click();
+    deny.click();
+  });
+  expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
   expect(onRespond).toHaveBeenCalledExactlyOnceWith(response);
   await act(async () => result.resolve());
   expect(approve()).toBeNull();
+  await enabled("Close");
   click("Close");
   expect(onClose).toHaveBeenCalledOnce();
 });
@@ -119,6 +128,10 @@ it("discards changed effects or proof attempts before sending", async () => {
       click("Approve once");
     });
     expect(screen.getByText(/request changed/i)).toBeTruthy();
+    expect(approve()).toBeNull();
+    await enabled("Look again");
+    click("Look again");
+    await enabled("Approve once");
   }
   expect(source.respond).not.toHaveBeenCalled();
 });
@@ -166,9 +179,10 @@ it("reconciles a lost reply without replaying a denial or leaking transport erro
     throw new Error("private diagnostic");
   });
   render(<RequestInbox source={source} />);
-  click((await screen.findByRole("button", { name: /Review/ })).textContent!);
-  await screen.findByText("Approve once");
-  click("Deny request");
+  fireEvent.click(await screen.findByRole("button", { name: /Review/ }));
+  // A request that opens after a tap rests first.
+  await enabled("Approve once");
+  click("Deny");
   await screen.findByText(/no longer pending/);
   expect(source.respond).toHaveBeenCalledExactlyOnceWith({ ...response, action: "deny" });
   expect(screen.queryByText(/private/)).toBeNull();
@@ -254,4 +268,21 @@ it("blocks a response after a proof lapses and refreshes without submitting", as
   expect(approve()).toBeNull();
   expect(source.respond).not.toHaveBeenCalled();
   expect(source.load).toHaveBeenCalledTimes(2);
+});
+
+it("shows the way to the next request only after this one has a result", async () => {
+  const { source, refresh } = fixture();
+  const second = { ...request, id: "two", target: "Wiki" };
+  source.load.mockResolvedValue({ ...account, requests: [request, second] });
+  render(<RequestInbox source={source} opened="one" />);
+  await screen.findByText("Approve once");
+  expect(screen.queryByRole("button", { name: /^Next/ })).toBeNull();
+  // Someone else answered it: the second request never takes its place by itself.
+  source.load.mockResolvedValue({ ...account, requests: [second] });
+  await refresh();
+  expect(approve()).toBeNull();
+  click("Next (1)");
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("deploy on Wiki");
+  expect(approve()).toHaveProperty("disabled", true);
+  await enabled("Approve once");
 });

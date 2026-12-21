@@ -3,10 +3,12 @@ import { startTransition, useEffect, useReducer, useRef, useState, useTransition
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
 import { isPasskeyRefusal, OpTransportError } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
-import { Toast, ToastRegion } from "../primitives/Toast.tsx";
+import { Toast } from "../primitives/Toast.tsx";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
+import { revisionOf } from "./consequences.ts";
+import { Gone } from "./Decision.tsx";
 import { DURATIONS, statusAt, targetName, type AskAnswer, type AskState, type AskView } from "./model.ts";
-import { EMPTY_QUEUE, queueReducer } from "./queue.ts";
+import { EMPTY_QUEUE, nextPending, queueReducer } from "./queue.ts";
 import type { AskSource } from "./source.ts";
 
 export const UNDO_MS = 5_000;
@@ -14,12 +16,14 @@ export const UNDO_MS = 5_000;
 type Decision = "undo" | "commit" | "flush";
 type UndoWindow = {
   readonly askId: AskId;
+  /** What the approver read (`revisionOf`): the answer is for nothing else. */
+  readonly revision: string;
   readonly decide: (decision: Decision) => void;
   readonly setPaused: (paused: boolean) => void;
 };
-/** The open Undo window's toast. A notice never replaces it, so a failure of one Ask keeps the Undo of another. */
+/** The answer in its open Undo window. A notice never replaces it, so a failure of one Ask keeps the Undo of another. */
 type UndoToast = { readonly text: string; readonly askId: AskId } | null;
-type Notice = { readonly text: string } | { readonly retry: AskAnswer } | null;
+type Notice = { readonly text: string } | { readonly retry: AskAnswer; readonly revision: string } | null;
 type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
@@ -76,6 +80,8 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
   const asks = queue.asks;
   const [sending, setSending] = useState<readonly AskId[]>([]);
   const undo = useRef<UndoWindow | null>(null);
+  /** The approver moved to another Ask on this screen, so its buttons rest first. */
+  const [moved, setMoved] = useState(false);
   const now = useNow(1000);
   const loginPrompt = useLoginPrompt();
 
@@ -89,10 +95,23 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
       (error: unknown) => setLoad({ status: "failed", message: String(error) }),
     );
   };
+  /** Drops a queued answer when its Ask is not what the approver read any more. */
+  const recheck = (latest: AskView | null | undefined) => {
+    const waiting = undo.current;
+    if (waiting === null || latest === null) return;
+    const text =
+      latest?.state.status === "pending"
+        ? revisionOf(latest) === waiting.revision
+          ? null
+          : "The request changed, so nothing was sent. Look at it again."
+        : "Someone else answered this ask first.";
+    if (text === null) return;
+    waiting.decide("undo");
+    setNotice({ text });
+  };
   useEffect(() => {
     if (embedded === undefined) return reload();
-    const waiting = undo.current;
-    if (waiting && !embedded.some((a) => a.id === waiting.askId)) waiting.decide("undo");
+    recheck(undo.current && embedded.find((each) => each.id === undo.current?.askId));
     dispatch({ type: "embedded", asks: embedded });
     setLoad({ status: "ready" });
   }, [askId, source, embedded]);
@@ -103,10 +122,7 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
         ? undefined
         : source.subscribe((ask) => {
             dispatch({ type: "live", ask });
-            if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
-              undo.current.decide("undo");
-              setNotice({ text: "Someone else answered this ask first." });
-            }
+            if (undo.current?.askId === ask.id) recheck(ask);
           }, askId),
     [source, askId, embedded !== undefined],
   );
@@ -128,26 +144,28 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
           : `Could not confirm the ${what}. Refresh before retrying.`,
     });
 
-  const send = async (input: AskAnswer, passkey: boolean, keepalive: boolean) => {
+  const track = (askId: AskId) => setSending((list) => [...list, askId]);
+  const untrack = (askId: AskId) => setSending((list) => list.filter((id) => id !== askId));
+
+  const send = async (input: AskAnswer, revision: string, passkey: boolean, keepalive: boolean) => {
     try {
-      setSending((list) => [...list, input.askId]);
+      track(input.askId);
       const result = await source.answer(input, { passkey, keepalive });
       // Undo can expire on a timer or another Ask's click. Neither authorizes a passkey retry.
       if (!passkey && !keepalive && isPasskeyRefusal(result)) {
-        setNotice({ retry: input });
+        setNotice({ retry: input, revision });
         return;
       }
       const message = failure(result);
       if (result.ok) {
-        const state = answerState(input, result.data);
-        dispatch({ type: "answered", id: input.askId, state, now: Date.now() });
+        dispatch({ type: "answered", id: input.askId, state: answerState(input, result.data) });
         return;
       }
       setNotice({ text: message! });
     } catch (error) {
       unreached(error, "answer");
     } finally {
-      setSending((list) => list.filter((id) => id !== input.askId));
+      untrack(input.askId);
     }
   };
 
@@ -156,27 +174,32 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
    * it on the stack of the click: when the page knows the passkey login is missing, it opens the popup at once, so one
    * click logs in and approves (a browser blocks a popup that opens after an `await`).
    */
-  const answerWithPasskey = (input: AskAnswer) => {
+  const answerWithPasskey = (input: AskAnswer, revision: string) => {
     const login = source.preparePasskey?.() ?? null;
     setNotice(null);
+    track(input.askId);
     startBusy(async () => {
       try {
         await login;
       } catch (error) {
+        untrack(input.askId);
         unreached(error, "answer");
         return;
       }
-      await send(input, true, false);
+      await send(input, revision, true, false);
     });
   };
 
   const onAnswer = (input: AskAnswer, ask: AskView) => {
+    // The clock on screen steps once a second and stops in a background tab.
+    if (statusAt(ask, Date.now()) !== "pending") return;
+    const revision = revisionOf(ask);
     undo.current?.decide("commit");
     // The Undo of the earlier answer is gone now, also while its send still waits (on a login, say).
     setUndoToast(null);
     setNotice(null);
     if (input.answer === "approve" && ask.needsPasskey) {
-      answerWithPasskey(input);
+      answerWithPasskey(input, revision);
       return;
     }
     // Outside the transition: an update inside an async action waits for the action to end.
@@ -207,6 +230,7 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
         };
         undo.current = {
           askId: input.askId,
+          revision,
           decide: finish,
           setPaused: (next) => {
             if (done || paused === next) return;
@@ -225,7 +249,7 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
       if (undo.current?.askId === input.askId) undo.current = null;
       // Not a transition: one would wait for the send below, and keep a dead Undo next to a login prompt.
       setUndoToast((current) => (current?.askId === input.askId ? null : current));
-      if (decision !== "undo") await send(input, false, decision === "flush");
+      if (decision !== "undo") await send(input, revision, false, decision === "flush");
     })();
   };
 
@@ -251,7 +275,20 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
   const shownUndo = loginPrompt === null ? undoToast : null;
   const ask = asks[queue.index];
   const retry = notice && "retry" in notice && notice.retry;
-  const original = retry && asks.find((item) => item.id === retry.askId && statusAt(item, now) === "pending");
+  const original =
+    retry &&
+    asks.find(
+      (item) =>
+        item.id === retry.askId && statusAt(item, now) === "pending" && revisionOf(item) === notice.revision,
+    );
+  const go = (index: number) => {
+    setMoved(true);
+    dispatch({ type: "go", index });
+  };
+  const following = nextPending(asks, queue.index, now);
+  const waiting = asks.filter((item, at) => at !== queue.index && statusAt(item, now) === "pending").length;
+  const next = waiting > 0 ? { count: waiting, go: () => go(following) } : null;
+  const queued = ask !== undefined && undoToast?.askId === ask.id;
   const busyRef = useRef(false);
   busyRef.current = busy;
   // Check the passkey login before the click, and again on tab return, so one click opens the popup when it must.
@@ -272,66 +309,86 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [wantsPasskey, source]);
-  const body =
-    load.status === "loading" ? (
-      <p className="ask-note">Loading the ask…</p>
-    ) : load.status === "failed" ? (
+  const notices = (
+    <>
+      {loginPrompt && (
+        <Toast
+          action={
+            loginPrompt.status === "ready"
+              ? { label: loginPromptAction(loginPrompt), onClick: loginPrompt.open }
+              : undefined
+          }
+          onDismiss={loginPrompt.cancel}
+        >
+          {loginPromptText(loginPrompt)}
+        </Toast>
+      )}
+      {notice && "text" in notice && <Toast onDismiss={() => setNotice(null)}>{notice.text}</Toast>}
+      {retry && original && !loginPrompt && (
+        <Toast
+          action={{ label: "Use passkey", onClick: () => answerWithPasskey(retry, notice.revision) }}
+          onDismiss={() => setNotice(null)}
+        >
+          {retry.answer === "approve" ? "Approve" : "Deny"} {original.op} on {targetName(original)} for{" "}
+          {original.caller.name}?
+        </Toast>
+      )}
+      {shownUndo && !queued && (
+        <Toast action={{ label: "Undo", onClick: () => undo.current?.decide("undo") }}>
+          {asks.filter((item) => item.id === shownUndo.askId).map(targetName)} · {shownUndo.text}
+        </Toast>
+      )}
+    </>
+  );
+  if (load.status === "loading") return <p className="ask-note">Loading the ask…</p>;
+  if (load.status === "failed")
+    return (
       <div className="ask-note">
         <p>Could not load this ask: {load.message}</p>
         <Button onClick={reload}>Retry</Button>
       </div>
-    ) : !ask ? (
+    );
+  if (!ask)
+    return asks.length === 0 ? (
       <p className="ask-note">No asks wait for you.</p>
     ) : (
-      <ApprovalCard
-        key={ask.id}
-        ask={ask}
-        position={queue.index}
-        total={asks.length}
-        now={now}
-        busy={busy || sending.includes(ask.id) || undoToast?.askId === ask.id}
-        onAnswer={(input) => onAnswer(input, ask)}
-        onRevoke={() => onRevoke(ask)}
-        onGo={(index) => dispatch({ type: "go", index })}
-        nav={nav}
-        {...(deployOf === undefined ? {} : { deployOf })}
+      <Gone
+        text="This request is closed. It was decided, or the caller canceled it."
+        actions={
+          next && (
+            <Button variant="primary" onClick={next.go}>
+              Next ({next.count})
+            </Button>
+          )
+        }
       />
     );
-
   return (
-    <>
-      {body}
-      {(loginPrompt || notice || shownUndo) && (
-        <ToastRegion>
-          {loginPrompt && (
-            <Toast
-              action={
-                loginPrompt.status === "ready"
-                  ? { label: loginPromptAction(loginPrompt), onClick: loginPrompt.open }
-                  : undefined
-              }
-              onDismiss={loginPrompt.cancel}
-            >
-              {loginPromptText(loginPrompt)}
-            </Toast>
-          )}
-          {notice && "text" in notice && <Toast onDismiss={() => setNotice(null)}>{notice.text}</Toast>}
-          {retry && original && !loginPrompt && (
-            <Toast
-              action={{ label: "Use passkey", onClick: () => answerWithPasskey(retry) }}
-              onDismiss={() => setNotice(null)}
-            >
-              {retry.answer === "approve" ? "Approve" : "Deny"} {original.op} on {targetName(original)} for{" "}
-              {original.caller.name} ({original.id})?
-            </Toast>
-          )}
-          {shownUndo && (
-            <Toast action={{ label: "Undo", onClick: () => undo.current?.decide("undo") }}>
-              {shownUndo.text}
-            </Toast>
-          )}
-        </ToastRegion>
-      )}
-    </>
+    <ApprovalCard
+      key={ask.id}
+      ask={ask}
+      position={queue.index}
+      total={asks.length}
+      now={now}
+      busy={busy}
+      sent={
+        queued
+          ? {
+              text: undoToast.text,
+              undo: shownUndo ? () => undo.current?.decide("undo") : undefined,
+            }
+          : sending.includes(ask.id)
+            ? { text: "Pending…" }
+            : null
+      }
+      arriving={moved}
+      next={next}
+      notice={notices}
+      onAnswer={(input) => onAnswer(input, ask)}
+      onRevoke={() => onRevoke(ask)}
+      onGo={go}
+      nav={nav}
+      {...(deployOf === undefined ? {} : { deployOf })}
+    />
   );
 }

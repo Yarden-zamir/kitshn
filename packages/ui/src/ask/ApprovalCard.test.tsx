@@ -1,5 +1,5 @@
 import { KITSHN_ROOM_ID } from "@kitshn/core/client";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
 import { makeAsk, NOW } from "./fixture.ts";
@@ -16,11 +16,12 @@ const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice =>
 });
 const approveButton = () => screen.getByRole("button", { name: /^Approve/ });
 
-it("keeps public exposure and the proposed grant in the decision bar for a named caller", () => {
+it("shows public exposure and the proposed grant for a named caller", () => {
   const effect = "Crew gains full use on Journal permanently.";
   renderCard(makeAsk({ op: "wire.set", oneUse: true, publicWire: true, effects: [effect] }));
-  expect(screen.queryByLabelText("Duration")).toBeNull();
-  expect(screen.getByText("Public").closest("footer")?.textContent).toContain(effect);
+  expect(screen.queryByRole("group", { name: "Approval counts" })).toBeNull();
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(effect);
+  expect(screen.getByText("Public").closest(".pill")).toBeTruthy();
 });
 
 function renderCard(ask: AskView, props: Partial<ApprovalCardProps> = {}) {
@@ -72,15 +73,14 @@ describe("ApprovalCard", () => {
     expect(screen.getByRole("region", { name: "Who and where" }).textContent).toContain("claude-laptop");
   });
 
-  it("keeps who gets what in the sticky bar, and marks a public caller", () => {
+  it("marks a public caller, and says that nobody signed in", () => {
     renderCard(
       makeAsk({
         caller: { id: "everyone" as AskView["caller"]["id"], name: "everyone", verifier: "everyone" },
       }),
     );
-    const sum = screen.getByRole("contentinfo").querySelector(".ask-sum");
-    expect(sum?.textContent).toContain("Public");
-    expect(sum?.textContent).toContain(preview() ?? "");
+    expect(screen.getByText("Public")).toBeTruthy();
+    expect(screen.getByText("Someone who did not sign in asks for this.")).toBeTruthy();
   });
 
   it("omits the note when there is no caller text", () => {
@@ -91,8 +91,8 @@ describe("ApprovalCard", () => {
   it("pre-selects the requested duration and upgrades Once to a Wire in the preview", () => {
     renderCard(makeAsk({ requested: "once" }));
     expect(screen.getByRole("button", { name: "Once" }).getAttribute("aria-pressed")).toBe("true");
-    expect(preview()).toBe("Approves this call once.");
-    expect(screen.getByRole("button", { name: "Whole Room" })).toHaveProperty("disabled", true);
+    expect(screen.queryByTestId("wire-preview")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Whole Room" })).toBeNull();
 
     press("1 hour");
     expect(preview()).toBe("claude-laptop gets compose.deploy on riffle for 1h");
@@ -120,55 +120,100 @@ describe("ApprovalCard", () => {
     });
   });
 
-  it("shows the approved choice again on an approved Ask", () => {
+  it("shows what an approved Ask gave", () => {
     const choice = { duration: "24h", targetScope: "room", opScope: "level" } as const;
     renderCard(
       makeAsk({ state: { status: "approved", by: "you", byYou: true, choice, wire: { kind: "none" } } }),
     );
-    const pressed = screen.getAllByRole("button").filter((b) => b.getAttribute("aria-pressed") === "true");
-    expect(pressed.map((b) => b.textContent)).toEqual(["24h", "Whole Room", "Full level"]);
-  });
-
-  it("offers Next → beside an answered Ask when another one follows, and not on a pending Ask", () => {
-    const onGo = vi.fn();
-    const denied = makeAsk({ state: { status: "denied", by: "you", byYou: true } });
-    const { unmount } = render(
-      <ApprovalCard
-        ask={denied}
-        position={0}
-        total={2}
-        now={NOW}
-        busy={false}
-        onAnswer={() => {}}
-        onRevoke={() => {}}
-        onGo={onGo}
-      />,
+    expect(screen.getByRole("status").textContent).toContain(
+      "claude-laptop gets full use on Room Home lab for 24h",
     );
-    press("Next →");
-    expect(onGo).toHaveBeenCalledWith(1);
-    unmount();
-    renderCard(makeAsk(), { total: 2 });
-    expect(screen.queryByRole("button", { name: "Next →" })).toBeNull();
+    expect(screen.getByText("Access for 24 hours")).toBeTruthy();
   });
 
-  it("shows the passkey badge on Approve when the approval needs one", () => {
+  it("offers the next Ask only once this one has a result", () => {
+    const go = vi.fn();
+    const next = { count: 3, go };
+    renderCard(makeAsk(), { next });
+    expect(screen.queryByRole("button", { name: "Next (3)" })).toBeNull();
+    cleanup();
+    renderCard(makeAsk({ state: { status: "denied", by: "you", byYou: true } }), { next });
+    press("Next (3)");
+    expect(go).toHaveBeenCalledOnce();
+  });
+
+  it("shows the passkey badge beside the buttons when the approval needs one", () => {
     renderCard(makeAsk({ needsPasskey: true }));
-    expect(screen.getByRole("button", { name: /^Approve/ }).textContent).toContain("Passkey");
+    expect(screen.getByRole("group", { name: "Your decision" }).textContent).toContain("Passkey");
   });
 
-  it("disables every control on an expired Ask", () => {
+  it("says that an Ask expired where the buttons were", () => {
     renderCard(makeAsk({ expiresAt: NOW - 1 }));
-    expect(screen.getByText("EXPIRED", { selector: ".tag" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("EXPIRED");
     for (const name of [/^Approve/, "Deny", "1 hour"])
-      expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
+      expect(screen.queryByRole("button", { name })).toBeNull();
   });
 
   it("names the other approver on an Ask answered elsewhere and offers no revoke", () => {
     renderCard(makeAsk({ state: { status: "denied", by: "dana@example.com", byYou: false } }));
-    expect(screen.getByText("DENIED", { selector: ".tag" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("DENIED");
     expect(screen.getByText("Answered by dana@example.com")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Approve/ })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Revoke now" })).toBeNull();
+  });
+
+  it("keeps how long the approval counts apart from how long the access lasts", () => {
+    // One use of the approval, a Wire that never ends.
+    renderCard(
+      makeAsk({
+        op: "wire.set",
+        oneUse: true,
+        command: "Give Family use on riffle, until (none) (Wire wire-1)",
+        effects: ["Family gains full use on riffle permanently."],
+      }),
+    );
+    expect(screen.getByText("Access forever")).toBeTruthy();
+    expect(screen.getByText("Approval counts").parentElement?.textContent).toBe("Approval countsonce");
+    cleanup();
+    // The same call approved for an hour: both facts move together, each with its own words.
+    renderCard(makeAsk({ requested: "1h" }));
+    expect(screen.getByText("Access for 1 hour")).toBeTruthy();
+    expect(
+      screen.getByRole("group", { name: "Approval counts" }).querySelector('[aria-pressed="true"]')
+        ?.textContent,
+    ).toBe("1h");
+  });
+
+  it("takes no answer for an Ask that changed under the approver", () => {
+    const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
+    const onAnswer = vi.fn();
+    const ask = makeAsk();
+    const { rerender } = render(<ApprovalCard ask={ask} onAnswer={onAnswer} {...props} />);
+    rerender(<ApprovalCard ask={{ ...ask, review: "another" }} onAnswer={onAnswer} {...props} />);
+    expect(screen.getByRole("status").textContent).toContain("This request changed");
+    for (const name of [/^Approve/, "Deny"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    // The buttons are gone, so focus is on what replaced them.
+    expect(document.activeElement).toBe(screen.getByRole("status"));
+  });
+
+  it("holds Approve, not Deny, until every line that cannot be undone was on screen", () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    rect.mockImplementation(function (this: HTMLElement) {
+      return { bottom: this.classList.contains("must") ? mustEnd : 500 } as DOMRect;
+    });
+    let mustEnd = 1400;
+    const onAnswer = renderCard(
+      makeAsk({ op: "member.delete", effects: ["Delete Sam. Undo cannot restore requests."] }),
+    );
+    expect(screen.getByText(/Read it all to approve/)).toBeTruthy();
+    expect(approveButton()).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+    fireEvent.click(approveButton());
+    expect(onAnswer).not.toHaveBeenCalled();
+    mustEnd = 480;
+    fireEvent.scroll(document.querySelector(".decision-body")!);
+    expect(screen.queryByText(/Read it all to approve/)).toBeNull();
+    rect.mockRestore();
   });
 
   describe("machine picker", () => {
@@ -213,14 +258,16 @@ describe("ApprovalCard", () => {
 
     it("names the sets to add a machine to and blocks Approve when no machine matches", () => {
       renderCard(makeAsk({ placeRunsOn: "Docker and arm64", choices: [] }));
-      const note = screen.getByRole("note");
+      const note = screen.getByText(/No machine matches yet/);
+      // Details open on what stops the approval.
+      expect(note.closest("details")?.open).toBe(true);
       expect(note.textContent).toContain("Deploy machines");
       expect(note.textContent).toContain("Docker and arm64");
       expect(screen.queryByRole("radiogroup")).toBeNull();
       expect(approveButton()).toHaveProperty("disabled", true);
     });
 
-    it("picks a machine again when the live choices change under the card", () => {
+    it("picks a machine again when the live choices change, and asks for another look first", async () => {
       const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
       const onAnswer = vi.fn();
       const ask = makeAsk({ placeRunsOn: "Docker", choices: [] });
@@ -234,6 +281,14 @@ describe("ApprovalCard", () => {
       // The picked machine leaves a set: the pick moves to one that is still there.
       fireEvent.click(screen.getByRole("radio", { name: /studio/ }));
       rerender(<ApprovalCard ask={{ ...ask, choices: [place("nas")] }} onAnswer={onAnswer} {...props} />);
+      expect(screen.getByRole("status").textContent).toContain("This request changed");
+      expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Look again" }).closest("fieldset")?.disabled).toBe(false),
+      );
+      press("Look again");
+      expect(approveButton()).toHaveProperty("disabled", true);
+      await waitFor(() => expect(approveButton()).toHaveProperty("disabled", false));
       fireEvent.click(approveButton());
       expect(onAnswer.mock.calls[0]?.[0]).toMatchObject({ choice: "nas" });
     });
@@ -241,8 +296,6 @@ describe("ApprovalCard", () => {
     it("names the picked machine in the Wire preview", () => {
       renderCard(makeAsk({ requested: "1h", placeRunsOn: null, choices: [place("oracle-vps")] }));
       expect(preview()).toBe("claude-laptop gets compose.deploy on riffle and oracle-vps for 1h");
-      press("Once");
-      expect(preview()).toBe("Approves this call once.");
     });
 
     it("sends no choice on an Ask that picks no machine", () => {
@@ -256,7 +309,7 @@ describe("ApprovalCard", () => {
 
 describe("caller and target links", () => {
   const routeLinks = () =>
-    [...document.querySelectorAll(".ask-route .ask-entity-link")].map((each) => each.textContent);
+    [...document.querySelectorAll(".decision .ask-entity-link")].map((each) => each.textContent);
   /** The Inbox nav over a viewer's map that holds `seen`. */
   const inboxNav = (seen: readonly string[] = ["claude-laptop", "riffle", "home-lab"]) => ({
     onOpenMember: vi.fn(),
@@ -270,11 +323,8 @@ describe("caller and target links", () => {
   it("keeps plain names on the standalone page, which has no map", () => {
     renderCard(makeAsk());
     expect(routeLinks()).toEqual([]);
-    const route = document.querySelector(".ask-route")!;
-    expect([...route.querySelectorAll("strong")].map((each) => each.textContent)).toEqual([
-      "claude-laptop",
-      "riffle",
-    ]);
+    expect(screen.getAllByText("claude-laptop").length).toBeGreaterThan(0);
+    expect(screen.getByText("riffle", { selector: ".pill span" })).toBeTruthy();
   });
 
   it("opens the caller in Who and the target card on the map from the Inbox", () => {
@@ -326,12 +376,11 @@ describe("caller and target links", () => {
       />,
     );
     expect(routeLinks()).toEqual([]);
-    expect(screen.getByText("claude-laptop").tagName).toBe("STRONG");
-    expect(screen.getByText("riffle").tagName).toBe("STRONG");
+    expect(screen.queryByRole("button", { name: "claude-laptop" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "riffle" })).toBeNull();
     unmount();
     renderCard(makeAsk({ card: null }), { nav });
     expect(routeLinks()).toEqual([]);
-    expect(screen.getByText("Room Home lab").tagName).toBe("STRONG");
     expect(nav.onOpenMember).not.toHaveBeenCalled();
   });
 });

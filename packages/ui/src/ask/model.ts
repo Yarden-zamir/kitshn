@@ -54,6 +54,8 @@ export type AskState =
     })
   | (Answerer & { readonly status: "denied" })
   | { readonly status: "canceled" }
+  /** It left the queue while it was on screen: answered elsewhere, or canceled. Only the Worker knows which. */
+  | { readonly status: "gone" }
   | { readonly status: "expired" };
 
 export type AskStatus = AskState["status"];

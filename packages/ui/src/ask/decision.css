@@ -1,0 +1,273 @@
+/* The one decision screen (Decision.tsx): the text scrolls, the bar with the buttons never does. */
+.decision {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+.decision-body {
+  display: grid;
+  flex: 0 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  /* On a very small screen the page around it scrolls instead. */
+  min-height: 7rem;
+  padding: 14px;
+  overflow: hidden auto;
+  overflow-wrap: anywhere;
+}
+.decision-body:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
+}
+.decision-who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.decision-who > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+  min-width: 0;
+}
+.decision-who strong {
+  font-weight: 800;
+}
+.decision-title {
+  font-size: 1.3rem;
+  line-height: 1.22;
+  text-wrap: pretty;
+}
+.decision-title:focus-visible,
+.decision-outcome:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.decision-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pill,
+.pill.ask-entity-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 1.6rem;
+  padding: 1px 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: left;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.pill > span {
+  min-width: 0;
+}
+.pill:is(.green, .coral, .warning, .info, .violet) {
+  color: #19191b;
+}
+.pill.ask-entity-link {
+  background: var(--surface);
+}
+.pill.green {
+  background: var(--green);
+}
+.pill.coral {
+  background: var(--coral);
+}
+.pill.warning {
+  background: var(--warning);
+}
+.pill.info {
+  background: var(--info);
+}
+.pill.violet {
+  background: var(--violet);
+}
+
+.must {
+  --must: var(--stone);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 9px 11px;
+  background: color-mix(in srgb, var(--must) 16%, var(--surface));
+  border: var(--bw) solid var(--border);
+  border-left: 6px solid var(--must);
+  border-radius: var(--r-card);
+}
+.must.coral {
+  --must: var(--coral);
+}
+.must.warning {
+  --must: var(--warning);
+}
+.must h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.95rem;
+}
+.must ul,
+.decision-changes {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding-left: 1.15em;
+  font-size: 0.9rem;
+  line-height: 1.35;
+}
+.must pre {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.decision-more {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.decision-details {
+  border-top: var(--bw) solid var(--hairline);
+}
+.decision-details > summary {
+  min-height: 36px;
+  padding-top: 9px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.decision-more-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding-top: 6px;
+}
+.decision-note {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.decision-bar {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 14px calc(12px + env(safe-area-inset-bottom));
+  background: var(--raised);
+  border-top: var(--bw) solid var(--border);
+  border-radius: 0 0 var(--r-room) var(--r-room);
+}
+.decision-notices {
+  display: grid;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+.decision-notices:empty {
+  display: none;
+}
+.decision-notices .toast {
+  width: auto;
+  max-width: none;
+}
+.decision-outcome {
+  font-size: 0.95rem;
+}
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.decision-actions .btn {
+  flex: 1 1 5.5rem;
+  min-width: 0;
+  min-height: 3rem;
+  font-size: 1rem;
+  white-space: normal;
+}
+.decision-actions .btn.primary {
+  flex: 1.6 1 9rem;
+}
+.decision-unread {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #19191b;
+  background: var(--warning);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.decision-unread .btn {
+  flex: none;
+  min-height: 36px;
+}
+.decision-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+/* A strip takes the row under the facts. */
+.decision-counts .seg {
+  order: 1;
+  flex: 1 1 100%;
+}
+.decision-counts .seg button {
+  min-height: 36px;
+  font-size: 0.85rem;
+}
+.decision-gone {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: 30rem;
+  margin: 0 auto;
+  padding: 24px 16px;
+  font-weight: 700;
+}
+.decision-gone p {
+  margin: 0;
+}
+
+/* The map shows it in a dialog, which then has no scroll box of its own. */
+.dialog.decision-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.decision-dialog > .panel-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+@media (max-width: 720px) {
+  .dialog.decision-dialog[open] {
+    width: calc(100vw - 12px);
+    max-width: none;
+    max-height: calc(100dvh - 12px);
+  }
+}

@@ -50,7 +50,7 @@ const start = async () => {
           askId={askId}
           source={source}
           deployOf={(props) => (
-            <Suspense fallback={<div className="ask-body">{props.intro}</div>}>
+            <Suspense fallback={props.screen({ approve: "Approve", onApprove: null })}>
               <DeployAsk {...props} />
             </Suspense>
           )}

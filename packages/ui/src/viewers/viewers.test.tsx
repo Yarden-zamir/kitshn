@@ -257,7 +257,8 @@ const EMPTY_GRAPH = buildGraph(EMPTY_INPUT);
 
 describe("Inbox", () => {
   it("embeds the Approval card for the queue", async () => {
-    const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId })];
+    const expiresAt = Date.now() + 600_000;
+    const asks = [makeAsk({ expiresAt }), makeAsk({ id: "ask-2" as AskId, expiresAt })];
     const { source } = fakeSource(asks);
     render(
       <InboxPanel
@@ -270,7 +271,7 @@ describe("Inbox", () => {
       />,
     );
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
-    expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
+    expect(await screen.findByText("1 of 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
   });
 
@@ -290,12 +291,12 @@ describe("Inbox", () => {
           nav={nav}
         />,
       );
-      await screen.findByText("ASK 1 OF 2");
+      await screen.findByText("1 of 2");
       const names = () =>
-        [...document.querySelectorAll(".ask-route .ask-entity-link")].map((each) => each.textContent);
+        [...document.querySelectorAll(".decision .ask-entity-link")].map((each) => each.textContent);
       const first = names();
       await userEvent.click(screen.getByRole("button", { name: "Next ask" }));
-      await screen.findByText("ASK 2 OF 2");
+      await screen.findByText("2 of 2");
       const second = names();
       view.unmount();
       return [first, second];

@@ -28,7 +28,12 @@ function renderDeploy(ask: AskView) {
 }
 
 const [missingRoom, existingRoom, moveToSite] = demoDeployAsks(NOW) as [AskView, AskView, AskView];
-const summary = () => screen.getByTestId("deploy-summary").textContent;
+const title = () => screen.getByRole("heading", { level: 2 }).textContent;
+/** Who gets access, on the first screen. */
+const gets = () =>
+  [...screen.getByRole("list", { name: "Who gets access" }).children].map(
+    (row) => row.querySelector("strong")?.textContent ?? row.textContent,
+  );
 const wire = (label: string) =>
   within(screen.getByRole("list", { name: "Wires of the new card" }))
     .getByText(label)
@@ -53,8 +58,10 @@ describe("first-deploy Ask", () => {
   it("defaults a missing suggested Room to Create, keeps each Wire apart, and has no Duration strip", async () => {
     renderDeploy(missingRoom);
     expect(screen.getByRole("button", { name: "Room: Create new Room Homelab" })).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "Duration" })).toBeNull();
-    expect(summary()).toBe("pantry → new Room Homelab · studio · 4 Wires · 2 new Members");
+    expect(screen.queryByRole("group", { name: "Approval counts" })).toBeNull();
+    expect(title()).toBe("Create pantry in the new Room Homelab");
+    expect(screen.getByText("studio", { selector: ".pill span" })).toBeTruthy();
+    expect(gets()).toEqual(["everyone", "alice@example.com", "t3 on studio", "example/other-app"]);
     expect(within(wire("ops-team")).getByText("skipped")).toBeTruthy();
     expect((within(wire("ops-team")).getByRole("switch") as HTMLInputElement).disabled).toBe(true);
     // The access diff of the new card: the kept Wires gain access.
@@ -128,7 +135,7 @@ describe("first-deploy Ask", () => {
     await userEvent.click(within(adding).getByRole("button", { name: "email" }));
     await userEvent.type(within(adding).getByLabelText(/Email/), "bob@example.com");
     await userEvent.click(within(adding).getByRole("button", { name: "Add Wire" }));
-    expect(summary()).toBe("pantry → new Room Homelab · studio · 3 Wires · 2 new Members");
+    expect(gets()).toEqual(["t3 on studio", "example/other-app", "bob@example.com"]);
     await userEvent.click(screen.getByRole("button", { name: /^Approve/ }));
     const common = { ops: null, needsPasskey: false, asks: null, expiresIn: null };
     expect(onAnswer).toHaveBeenCalledWith({
@@ -211,8 +218,11 @@ describe("first-deploy Ask", () => {
   it("starts at the existing suggested Room and warns when everyone gets more than a view", async () => {
     renderDeploy(existingRoom);
     expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();
-    expect(await screen.findByText(/Anyone on the internet gets USE/)).toBeTruthy();
-    expect(summary()).toBe("riffle-api → Sites · 2 Wires");
+    expect(screen.getByRole("region", { name: "Open to the internet" }).textContent).toContain(
+      "Anyone on the internet gets USE",
+    );
+    expect(title()).toBe("Create riffle-api in Sites");
+    expect(gets()).toEqual(["everyone", "family"]);
   });
 });
 
@@ -229,14 +239,12 @@ describe("move-to-site Ask", () => {
           deployOf={(props) => <DeployAsk {...props} />}
         />,
       );
-      const toggle = await screen.findByText("Command and permissions");
+      const toggle = await screen.findByText("Details");
       expect(toggle.closest("details")?.open).toBe(false);
-      expect(screen.getByRole("heading", { name: "Move blog" })).toBeTruthy();
-      expect(screen.getByText("blog-prod")).toBeTruthy();
+      expect(title()).toBe("Move blog to a Site");
       for (const line of ["Replace Active Site config", "Use api", "Read secret TOKEN from blog (blog-prod)"])
         expect(screen.getByText(line).closest("details")).toBeNull();
-      expect(screen.getByText("cannot be undone").closest("details")).toBeNull();
-      expect(screen.getByText("control on blog · secrets.read.TOKEN").closest("details")?.open).toBe(false);
+      expect(screen.getByRole("region", { name: "Cannot be undone" }).closest("details")).toBeNull();
     },
   );
 
@@ -257,39 +265,34 @@ describe("move-to-site Ask", () => {
       },
     });
     expect(screen.getByText("Compose app")).toBeTruthy();
-    expect(screen.getByText(/Wires, keys, volumes/)).toBeTruthy();
+    expect(screen.getByText(/its Wires and its keys, and the volumes/)).toBeTruthy();
     expect(screen.getByText("No hostname")).toBeTruthy();
-    expect(screen.queryByTestId("deploy-deletes")).toBeNull();
+    expect(screen.getByRole("region", { name: "Cannot be undone" }).textContent).toBe(
+      "Cannot be undoneRetire Compose app blog",
+    );
     expect(screen.queryByText("Replace Active Site config")).toBeNull();
   });
 
   it("shows the driver and place before and after, what kitshn retires and the hostnames, and approves once", async () => {
     const onAnswer = renderDeploy(moveToSite);
-    expect(screen.getByRole("heading", { name: "Move blog" })).toBeTruthy();
     const move = within(screen.getByTestId("deploy-move"));
     expect(move.getByText("Worker")).toBeTruthy();
     expect(move.getByText("Site")).toBeTruthy();
     expect(move.getAllByText("place-edge")).toHaveLength(2);
-    expect(screen.getByText("Worker script kitshn-blog")).toBeTruthy();
     expect(screen.getByRole("link", { name: "blog.example.com" }).getAttribute("href")).toBe(
       "https://blog.example.com/",
     );
-    const toggle = screen.getByText("Command and permissions");
-    expect(toggle.closest("details")?.open).toBe(false);
-    expect(screen.getByTestId("deploy-deletes").closest("details")).toBeNull();
-    await userEvent.click(toggle);
-    expect(toggle.closest("details")?.open).toBe(true);
-    expect(screen.getByText(moveToSite.command)).toBeTruthy();
-    expect(screen.getByText("control on Sites · release.deploy")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Approve · Move.*Passkey/ })).toBeTruthy();
-    // The data that the move deletes for good, named before the approval.
-    const deletes = screen.getByTestId("deploy-deletes").textContent;
-    expect(deletes).toContain("cannot be undone");
-    expect(deletes).toContain("KV namespace CACHE");
-    expect(deletes).toContain("any Durable Object data of the Worker");
+    // What the move retires and deletes for good, named before the approval.
+    const final = screen.getByRole("region", { name: "Cannot be undone" });
+    expect([...final.querySelectorAll("li")].map((line) => line.textContent)).toEqual([
+      "Retire Worker script kitshn-blog",
+      "Delete KV namespace CACHE",
+      "Delete any Durable Object data of the Worker",
+    ]);
+    expect(screen.getByText(moveToSite.command).closest("details")?.open).toBe(false);
     // Nothing to pick: no Room menu, no Wires, no Duration strip.
     expect(screen.queryByRole("button", { name: /^Room:/ })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Duration" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Approval counts" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /^Approve · Move/ }));
     expect(onAnswer).toHaveBeenCalledWith({
       askId: "ask-move-to-site",

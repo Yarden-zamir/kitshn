@@ -1,21 +1,52 @@
-/* The standalone /ask/<askId> route: one phone screen, controls in the thumb zone. */
+/* The standalone /ask/<askId> route: one phone screen. Only the text of the request scrolls, never the buttons. */
 body {
   min-height: 100dvh;
 }
 .ask {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+#root > .ask {
   gap: 10px;
-  min-height: 100dvh;
+  height: 100dvh;
   max-width: 30rem;
   margin: 0 auto;
-  padding: 10px 12px 0;
+  padding: 10px 12px;
+  overflow: auto;
 }
+#root > .ask .decision {
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  box-shadow: var(--shadow);
+}
+#root > .ask .decision-body {
+  border-radius: var(--r-room) var(--r-room) 0 0;
+}
+/* On a phone the bar sits in the thumb zone. */
+@media (max-width: 720px) {
+  #root > .ask :is(.request-inbox:has(.decision), .decision, .decision-body) {
+    flex-grow: 1;
+  }
+  #root > .ask > .decision {
+    flex-grow: 1;
+  }
+}
+/* In the Inbox and the map dialog the frame around it is the panel. */
 .ask-head {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  padding: 10px 14px 0;
+}
+:not(#root) > .ask > .ask-head > .ask-map,
+:not(#root) > .ask > .ask-head:not(:has(> :not(.ask-map))) {
+  display: none;
+}
+#root > .ask > .ask-head {
   padding: 5px 7px;
   background: var(--surface);
   border: var(--bw) solid var(--border);
@@ -29,18 +60,6 @@ body {
 }
 .ask-map {
   margin-left: auto;
-}
-.ask-body {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow);
 }
 /* Does, They say, Who and where (AskParts.tsx). */
 .ask-part {
@@ -72,24 +91,6 @@ body {
 }
 .ask-caller-details summary {
   cursor: pointer;
-}
-.ask-route {
-  display: flex;
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-  align-items: center;
-  gap: 6px;
-  font-size: 1rem;
-  min-width: 0;
-}
-.ask-route strong {
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  min-width: 0;
-}
-.ask-room {
-  overflow-wrap: anywhere;
-  font-size: 0.82rem;
 }
 .ask-op-line {
   flex-wrap: wrap;
@@ -126,11 +127,6 @@ body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, auto));
   gap: 6px;
-}
-.ask-hint {
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 600;
 }
 .ask-preview {
   display: flex;
@@ -220,18 +216,6 @@ body {
   border: var(--bw) dashed var(--border);
   border-radius: var(--r-ctl);
 }
-.ask-answered {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.ask-answered .stamp {
-  flex: 1;
-  min-width: 0;
-}
-.ask-next {
-  flex: none;
-}
 .stamp {
   display: flex;
   flex-wrap: wrap;
@@ -261,52 +245,11 @@ body {
   color: var(--ink);
   background: var(--stone);
 }
-.ask-bar {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 -12px;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
-  background: var(--canvas);
-  border-top: var(--bw) solid var(--hairline);
-}
-.ask-bar .btn {
-  min-height: 3.1rem;
-  font-size: 1rem;
-}
-.ask-sum {
-  display: flex;
-  flex: 1 0 100%;
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
-  margin: 0;
-  font-size: 0.8rem;
-}
-.ask-grant {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
 /* Phone hit targets of at least 36px: the queue arrows and the scope chips. */
 .ask-head .btn.icon,
 .ask-scope .seg button {
   min-width: 36px;
   min-height: 36px;
-}
-.ask-deny {
-  flex: 35 1 0;
-}
-.ask-approve {
-  flex: 65 1 0;
-  flex-wrap: wrap;
-}
-.ask-revoke {
-  flex: 1;
 }
 .ask-note {
   max-width: 30rem;
@@ -337,7 +280,6 @@ body.ask-page .toasts {
 ul.ask-effects {
   padding-left: 24px;
 }
-.ask-answered .stamp,
 .ask-preview {
   overflow-wrap: anywhere;
 }

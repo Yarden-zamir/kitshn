@@ -27,11 +27,9 @@ describe("pending move dialog", () => {
         complete
         viewer={"you" as MemberId}
         now={NOW}
-        onApprove={vi.fn()}
-        onDeny={vi.fn()}
+        onAnswer={vi.fn()}
         onCancel={vi.fn()}
         canAnswer
-        onOpenInbox={vi.fn()}
         onClose={vi.fn()}
       />,
     );
