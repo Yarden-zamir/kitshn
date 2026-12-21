@@ -1,0 +1,154 @@
+// The Asks of `?demo=1` that the other demo files leave out: one per kind of effect, with the exact texts of the
+// Worker (proposedEffects, requestedWireEffects and memberReview of packages/edge/src/v3/kernel/asks.ts, and the
+// `client.grant` text of client-grants.ts) and with the longest texts that a live map has.
+import type { AskId, CardId, MemberId, RoomId } from "@kitshn/core/client";
+import type { AskView } from "./model.ts";
+import { demoDeployAsks } from "./demo-deploy.ts";
+
+const MINUTE = 60_000;
+const SCRIPT = [
+  "set -euo pipefail",
+  "cd /srv/riffle",
+  "docker compose exec -T db pg_dump --clean --if-exists riffle > /srv/backups/riffle-before-upgrade.sql",
+  "docker compose down --remove-orphans",
+  "docker volume rm riffle_search-index riffle_thumbnails",
+  "docker compose pull",
+  "docker compose up --detach --wait",
+  "docker compose exec -T web bin/migrate --yes --drop-legacy-tables",
+  "docker image prune --all --force --filter until=168h",
+].join("\\n");
+
+export function demoKindAsks(now: number): AskView[] {
+  const base = {
+    approver: "you",
+    level: "control",
+    intent: null,
+    requested: "once",
+    needsPasskey: false,
+    expiresAt: now + 35 * MINUTE,
+    state: { status: "pending" },
+    placeRunsOn: null,
+    choices: null,
+    chosenPlaceId: null,
+    deploy: null,
+  } as const;
+  const agent = { id: "claude-laptop" as MemberId, name: "claude-laptop", verifier: "token" } as const;
+  const journal = { id: "journal" as CardId, name: "Journal" };
+  const homeLab = { id: "home-lab" as RoomId, name: "Home lab" };
+  const site = demoDeployAsks(now).find((ask) => ask.id === "ask-move-to-site")!;
+  const deletes = [
+    "KV namespace CACHE",
+    "KV namespace SESSIONS",
+    "KV namespace FEATURE_FLAGS",
+    "D1 database blog-comments-production",
+    "D1 database blog-search-index",
+    "R2 bucket blog-uploads-originals",
+    "R2 bucket blog-uploads-thumbnails",
+    "Queue blog-outgoing-newsletter",
+    "Queue blog-image-resizer",
+    "Durable Object namespace LiveReaders",
+    "Durable Object namespace CommentThreads",
+    "any Durable Object data of the Worker",
+  ];
+  return [
+    {
+      ...base,
+      id: "ask-wire" as AskId,
+      caller: agent,
+      card: journal,
+      room: homeLab,
+      op: "wire.set",
+      oneUse: true,
+      publicWire: true,
+      review: "demo-wire",
+      command:
+        'give everyone use on the card journal: ops (none), asks (none), passkey false, until (none) (Wire "wire-7c1e")',
+      intent: "The readers of the newsletter need to leave comments without an account.",
+      effects: [
+        "Everyone gains full use on Journal permanently.",
+        "This Wire includes Everyone. Anyone on the internet receives this access.",
+        "Approval permits one creation of this Wire.",
+      ],
+    },
+    {
+      ...base,
+      id: "ask-client" as AskId,
+      caller: { id: "dana" as MemberId, name: "dana@example.com", verifier: "person" },
+      card: journal,
+      room: homeLab,
+      op: "client.grant",
+      level: "use",
+      oneUse: true,
+      review: "demo-client",
+      command: `Connect "Orbit Calendar Assistant" (assistant.orbit.example) via "Agent gateway" until ${new Date(
+        now + 7 * 24 * 60 * MINUTE,
+      )
+        .toISOString()
+        .slice(0, 16)
+        .replace("T", " ")} UTC.`,
+      effects: [
+        "Read · use limited to mcp.read. Read the content of the selected cards.",
+        "Give this connection access to Journal.",
+        'Give this connection access to "Family calendar".',
+      ],
+    },
+    {
+      ...base,
+      id: "ask-job" as AskId,
+      caller: {
+        id: "t3-studio" as MemberId,
+        name: "Upgrade riffle and clean up the disk · T3 on studio",
+        verifier: "place",
+      },
+      card: { id: "studio" as CardId, name: "studio" },
+      room: { id: "machines" as RoomId, name: "Machines" },
+      op: "exec.start",
+      needsPasskey: true,
+      review: "demo-job",
+      command: `run bash -c "${SCRIPT}" in /srv/riffle on studio, with the stores riffle-secrets`,
+      intent:
+        "riffle is three releases behind and the disk of studio is at 94%. This takes a dump first, then upgrades, runs the migrations and removes images older than a week. I checked that nobody is using riffle at the moment. The search index and the thumbnails are rebuilt on the first start, which takes about ten minutes.",
+      effects: ["Start a detached Job immediately. Approval cannot undo its effects."],
+    },
+    {
+      ...base,
+      id: "ask-member" as AskId,
+      caller: agent,
+      card: null,
+      room: { id: "kitshn" as RoomId, name: "kitshn" },
+      op: "member.delete",
+      needsPasskey: true,
+      review: "demo-member",
+      command: "delete the Member sam",
+      intent: "Sam left the project.",
+      effects: [
+        "Remove sam@example.com from Family",
+        "Delete Sam and its direct Wires and requests. Undo cannot restore requests.",
+        "person sam@example.com loses use on Journal via Sam",
+        'person sam@example.com loses view on "Home lab" via Family',
+        'person sam@example.com loses control with passkey on "Trek planning" via Sam',
+        "person sam@example.com loses approval duty for claude-laptop · use on riffle via Family",
+      ],
+    },
+    {
+      ...base,
+      id: "ask-delete-secret" as AskId,
+      caller: { id: "trek-site" as MemberId, name: "example/trek-site", verifier: "repo" },
+      card: { id: "trek-secrets" as CardId, name: "trek-secrets" },
+      room: { id: "sites" as RoomId, name: "Sites" },
+      op: "secrets.delete",
+      review: "demo-secret",
+      command: "delete the secret MAP_TOKEN of trek-secrets (only its preview value: false)",
+      effects: [],
+    },
+    {
+      ...site,
+      id: "ask-move-many" as AskId,
+      caller: agent,
+      review: "demo-many",
+      intent: "Move the blog to a Site, so that it no longer needs the Worker and its stores.",
+      effects: ["Retire Worker script kitshn-blog", ...deletes.map((item) => `Permanently delete ${item}`)],
+      deploy: { ...site.deploy!, transition: { ...site.deploy!.transition!, deletes } },
+    },
+  ];
+}

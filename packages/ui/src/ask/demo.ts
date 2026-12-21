@@ -3,6 +3,7 @@
 import type { AskId, CardId, MemberId, RoomId, WireId } from "@kitshn/core/client";
 import { DURATIONS, type AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
+import { demoKindAsks } from "./demo-kinds.ts";
 import { answerDemoAsk, readDemoQueue, unanswered } from "./demo-queue.ts";
 import type { AskSource } from "./source.ts";
 
@@ -111,7 +112,7 @@ function moveAsk(
   approver: string,
   cardRef: { readonly id: string; readonly name: string },
   from: { readonly id: string; readonly name: string },
-  toRoomId: string,
+  to: { readonly id: string; readonly name: string },
   intent: string | null,
   expiresAt: number,
 ): AskView {
@@ -122,9 +123,9 @@ function moveAsk(
     card: { id: cardRef.id as CardId, name: cardRef.name },
     room: { id: from.id as RoomId, name: from.name },
     op: "card.move",
-    effects: [`${from.name} → ${toRoomId}`],
+    effects: [`${cardRef.name} → ${JSON.stringify(to.name).replace(/^"(\w+)"$/, "$1")}`],
     level: "control",
-    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId })}`,
+    command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId: to.id })}`,
     intent,
     requested: "once",
     needsPasskey: false,
@@ -147,7 +148,7 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
         "you",
         { id: "docs", name: "docs" },
         { id: "sites", name: "Sites" },
-        "home-lab",
+        { id: "home-lab", name: "Home lab" },
         "Serve the docs next to riffle on the home lab.",
         now + 40 * MINUTE,
       ),
@@ -159,7 +160,7 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
         "dana",
         { id: "minecraft", name: "minecraft" },
         { id: "games", name: "Games" },
-        "sites",
+        { id: "sites", name: "Sites" },
         null,
         now + 55 * MINUTE,
       ),
@@ -170,7 +171,7 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
           "dana",
           { id: "previews", name: "Previews" },
           { id: "sites", name: "Sites" },
-          "games",
+          { id: "games", name: "Games" },
           null,
           now + 50 * MINUTE,
         ),
@@ -201,6 +202,7 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
           ...demoAsks(now),
           ...(moves ? demoMoveAsks(now).toAnswer : []),
           ...demoDeployAsks(now),
+          ...demoKindAsks(now),
           ...queue.made,
         ],
         queue,

@@ -17,6 +17,7 @@ const fromPath = window.location.pathname.split("/")[2];
 
 const DeployAsk = lazy(() => import("./ask/DeployAsk.tsx"));
 const MobileInbox = lazy(() => import("./ask/WebInbox.tsx"));
+const RequestInbox = lazy(async () => ({ default: (await import("./ask/RequestInbox.tsx")).RequestInbox }));
 
 const start = async () => {
   if (fromPath?.startsWith("client-")) {
@@ -32,6 +33,7 @@ const start = async () => {
     return;
   }
   const source: AskSource = demo ? (await import("./ask/demo.ts")).demoSource() : httpSource;
+  const requests = demo ? (await import("./ask/demo-requests.ts")).demoRequests() : null;
   const askId = (fromPath ? decodeURIComponent(fromPath) : demo ? "ask-deploy" : null) as AskId | null;
   createRoot(root).render(
     <StrictMode>
@@ -40,11 +42,7 @@ const start = async () => {
       ) : new URLSearchParams(location.search).get("request") === "1" ? (
         <main className="ask">
           <Suspense fallback={<p className="ask-note">Loading request…</p>}>
-            {!demo ? (
-              <MobileInbox opened={askId} />
-            ) : (
-              <p className="ask-note">Request review is unavailable on this installation.</p>
-            )}
+            {requests ? <RequestInbox source={requests} opened={askId} /> : <MobileInbox opened={askId} />}
           </Suspense>
         </main>
       ) : (
