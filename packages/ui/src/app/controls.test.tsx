@@ -779,7 +779,8 @@ describe("topbar menu", () => {
       act(() => onStatus(state));
       expect(within(brand).getByRole("img", { name: label })).toBeTruthy();
       expect(document.getElementById(brand.getAttribute("aria-describedby")!)?.textContent).toContain(label);
-      expect(menu.getByText(label)).toBeTruthy();
+      expect(menu.getByText(label).querySelector(".dot")?.getAttribute("aria-hidden")).toBe("true");
+      expect(menu.queryByRole("img", { name: label })).toBeNull();
     }
   });
 
@@ -791,15 +792,46 @@ describe("topbar menu", () => {
     await userEvent.click(trigger);
     const menu = within(screen.getByRole("menu", { name: "Panels" }));
     expect(menu.getByText("Demo")).toBeTruthy();
+    const workspace = within(menu.getByRole("group", { name: "Workspace" }));
+    const system = within(menu.getByRole("group", { name: "System" }));
+    expect(system.getByRole("menuitem", { name: "Settings" })).toBeTruthy();
     expect(menu.queryByRole("menuitem", { name: "Undo" })).toBeNull();
     expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Command palette" }));
     await userEvent.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Who" }));
+    expect(document.activeElement).toBe(workspace.getByRole("menuitem", { name: "Who" }));
     await userEvent.keyboard("{End}");
     expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Pause or lock down…" }));
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("returns to Menu after opening the palette over a menu item", async () => {
+    renderApp();
+    await room("Games");
+    const trigger = screen.getByRole("button", { name: "Menu" });
+    await userEvent.click(trigger);
+    await userEvent.keyboard("{ArrowDown}");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    await dialog("Command palette");
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("keeps keyboard focus on Menu when Undo disappears", async () => {
+    renderApp();
+    await room("Games");
+    await openCreate("New Room");
+    const form = await dialog("New Room");
+    await userEvent.type(within(form).getByLabelText("Name"), "Garden");
+    await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
+    await room("Garden");
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    act(() => undo.focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(undo.isConnected).toBe(false));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Menu" }));
   });
 });
 
@@ -891,9 +923,11 @@ describe("⌘K palette", () => {
 });
 
 describe("live jobs and passkey toasts", () => {
-  it("shows a job.updated badge on its card, and a card-less job in the topbar", async () => {
+  it("shows a badge on the card and announces a card-less job in a persistent live region", async () => {
     const { push } = renderApp();
     await room("Games");
+    const progress = screen.getByRole("status", { name: "Background activity" });
+    expect(progress.textContent).toBe("");
     push({
       type: "job.updated",
       jobId: "j1",
@@ -924,7 +958,17 @@ describe("live jobs and passkey toasts", () => {
       kind: "exec.run",
       progress: null,
     });
-    expect(screen.getByText("1 job running")).toBeTruthy();
+    expect(within(progress).getByText("1 job running")).toBeTruthy();
+    push({
+      type: "job.updated",
+      jobId: "j2",
+      state: "succeeded",
+      cardId: null,
+      kind: "exec.run",
+      progress: null,
+    });
+    expect(screen.getByRole("status", { name: "Background activity" })).toBe(progress);
+    expect(progress.textContent).toBe("");
   });
 
   it("offers a Confirm passkey toast action that handles both a blocked popup and a completed handshake", async () => {

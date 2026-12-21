@@ -84,17 +84,13 @@ body,
 .lens-slot {
   display: contents;
 }
-.top-search-box,
-.top-progress {
+.top-search-box {
   order: 1;
   flex-basis: 100%;
   display: flex;
   gap: 8px;
   align-items: center;
   min-width: 0;
-}
-.top-progress {
-  flex-wrap: wrap;
 }
 .top-search {
   flex: 1;
@@ -126,6 +122,26 @@ body,
   min-height: 0;
   position: relative;
   display: flex;
+}
+/* Keep the live region mounted. Its tags float clear of the zoom tools without resizing the map. */
+.top-progress {
+  position: absolute;
+  z-index: 41;
+  top: 12px;
+  left: 12px;
+  max-width: min(42%, 18rem);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  pointer-events: none;
+}
+.top-progress .tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.stage:has(.view) .top-progress {
+  left: auto;
+  right: 12px;
 }
 .stage > .map,
 .map-host > .map {

@@ -397,6 +397,7 @@ const CHECKS: readonly Check[] = [
   }),
   // The topbar keeps every control inside the window, and the hamburger menu opens from its right end inside it.
   map("topbar-menu", async (page) => {
+    if (page.viewportSize()?.width === 360) await page.setViewportSize({ width: 360, height: 640 });
     await inWindow(page, ".topbar");
     await page.locator(".view-tab .badge").nth(1).waitFor();
     await page.locator(".view-tab .badge").evaluateAll((badges) => {
@@ -409,6 +410,14 @@ const CHECKS: readonly Check[] = [
     });
     await page.locator(".topbar").getByRole("button", { name: "Menu", exact: true }).click();
     await inWindow(page, ".menu");
+    // Check before clicking or focusing the footer, since either can scroll it into view.
+    const footer = page.getByRole("menuitem", { name: "Pause or lock down…" });
+    const inside = await footer.evaluate((button) => {
+      const action = button.getBoundingClientRect();
+      const menu = button.closest('[role="menu"]')!.getBoundingClientRect();
+      return action.top >= menu.top && action.bottom <= menu.bottom;
+    });
+    if (!inside) throw new Error("Pause is outside the visible menu.");
   }),
   // Each lens with its popover open below the topbar Eye button.
   map("lens-links", async (page) => {

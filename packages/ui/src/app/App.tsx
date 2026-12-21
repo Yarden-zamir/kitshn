@@ -543,6 +543,9 @@ export function App({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (actionSelection) return;
+        // The palette remembers the focused element. A menu item disappears as the dialog opens.
+        if (panelMenu) panelButton.current?.focus();
+        else if (createMenu) createButton.current?.focus();
         setPanelMenu(null);
         setCreateMenu(null);
         setPaletteOpen((open) => !open);
@@ -550,7 +553,7 @@ export function App({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actionSelection]);
+  }, [actionSelection, panelMenu, createMenu]);
 
   const changeTheme = (next: Theme) => {
     applyTheme(next);
@@ -1156,7 +1159,11 @@ export function App({
                 aria-label={undoLabel}
                 disabled={!store.canUndo || topPending.undo !== null}
                 aria-busy={topPending.undo !== null}
-                onClick={store.undo}
+                onClick={(event) => {
+                  // Keyboard activation disables this button and can remove it entirely.
+                  if (event.detail === 0) panelButton.current?.focus();
+                  store.undo();
+                }}
               >
                 <Icon name={undoIcon} />
               </Button>
@@ -1179,25 +1186,6 @@ export function App({
               <Icon name="menu" />
             </Button>
           </Tooltip>
-          {(looseJobs > 0 || topPending.pause || topPending.undo) && (
-            <div className="top-progress" role="status">
-              {looseJobs > 0 && (
-                <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
-              )}
-              {topPending.undo && (
-                <Tag tone="info">
-                  {topPending.undo.passkey ? "Confirm Undo with your passkey" : undoLabel}
-                </Tag>
-              )}
-              {topPending.pause && (
-                <Tag tone="warning">
-                  {topPending.pause.passkey
-                    ? "Confirm with your passkey"
-                    : PAUSE_PROGRESS[topPending.pause.mode]}
-                </Tag>
-              )}
-            </div>
-          )}
         </header>
         {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
@@ -1231,6 +1219,23 @@ export function App({
           </main>
         ) : (
           <main className="stage">
+            <div className="top-progress" role="status" aria-label="Background activity">
+              {looseJobs > 0 && (
+                <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
+              )}
+              {topPending.undo && (
+                <Tag tone="info">
+                  {topPending.undo.passkey ? "Confirm Undo with your passkey" : undoLabel}
+                </Tag>
+              )}
+              {topPending.pause && (
+                <Tag tone="warning">
+                  {topPending.pause.passkey
+                    ? "Confirm with your passkey"
+                    : PAUSE_PROGRESS[topPending.pause.mode]}
+                </Tag>
+              )}
+            </div>
             {/* A view covers the map but keeps it mounted, so its place and zoom survive; inert takes it out of focus. */}
             <div className="map-host" inert={route.view !== "map" && !inboxOpen}>
               <RoomsMap
