@@ -6,7 +6,7 @@ import { mkdirSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { CardGrants, type PolicyView } from "./protocol.ts";
 import { configuredGateway } from "./gateway.ts";
-import { C, tempFolder } from "./testkit.ts";
+import { C, tempFolder, until } from "./testkit.ts";
 import { GrantTable, AccessTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
 import { appSocketFolder, APP_SOCKET } from "./apphost.ts";
@@ -126,6 +126,34 @@ async function fixture(offline = true, provider = "nginx") {
 }
 
 describe("gateway lease", () => {
+  it.each([
+    [10000, 20000],
+    [30000, 20000],
+  ])("applies a lease change from %i to %i during reload", async (initial, latest) => {
+    const { config, file, marker, path } = await fixture();
+    const reload = ["/bin/sh", "-c", 'touch "$1"; while test -f "$1"; do sleep 0.01; done', "reload", marker];
+    writeFileSync(file, JSON.stringify({ ...config, reload }));
+    let now = 0;
+    const gateway = configuredGateway(file, machine, "", () => now, () => null)!;
+    onTestFinished(() => gateway.stop());
+    const first = gateway.apply(view(initial, true), initial);
+    await until(() => existsSync(marker), "reload to start");
+    const next = gateway.apply(view(latest + 5000, true), latest);
+    unlinkSync(marker);
+    await Promise.all([first, next]);
+
+    now = latest - 1;
+    gateway.expire();
+    await open(path());
+    await open(path("stream"), "tcp");
+    now = latest;
+    gateway.expire();
+    expect(existsSync(path("stream"))).toBe(false);
+    await open(path());
+    now = latest + 5000;
+    gateway.expire();
+    expect(existsSync(path())).toBe(false);
+  });
   it("routes HTTP and TCP separately and kills existing streams before a failed reload", async () => {
     const { apply, path, marker } = await fixture();
     expect(await apply(view(null, true))).toBe(true);
