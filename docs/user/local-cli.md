@@ -17,6 +17,12 @@ kitshn login
 
 `kitshn skill show` prints the short agent guide. Add a task name, for example `kitshn skill show machines`. These public reads need no login. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
 
+### Check the free plan
+
+If you control the top Room, open **Health → Free plan usage** or run `kitshn usage`. The top five activities show who made the requests and how many rows they read and wrote today (UTC). Each activity ranks by its largest share of a daily allowance. Use `kitshn usage --json` for the full report. Local estimates can miss calls before hibernation. Account totals can include other services.
+
+If the service reports a daily limit, wait until the displayed local reset time (00:00 UTC). Machines reconnect automatically. Local apps can keep running, but expired access stays closed. Verify any outstanding change before repeating it. A generic 1101 error alone does not identify a daily limit.
+
 ### Find the browser login helper
 
 `kitshn login` runs `cloudflared` for the browser sign-in. It finds it on `PATH`, in the data folder of a joined machine (the daemon downloads its own copy there), or in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. To use another copy, set `KITSHN_CLOUDFLARED=/path/to/cloudflared`.

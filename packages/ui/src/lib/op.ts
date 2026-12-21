@@ -1,3 +1,4 @@
+import { planMessage, planReset } from "@kitshn/core/usage";
 import { mapRequestWatcher } from "./map-requests.ts";
 // The typed op client (docs/v3/architecture.md section 6.1). The core client entry has no `effect`, so the client
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
@@ -44,6 +45,18 @@ export class OpTransportError extends Error {
     this.status = status;
     if (popupBlocked) this.popupBlocked = true;
   }
+}
+
+// The map replaces the entire live tree on exhaustion, including its subscriptions.
+let showLimit: ((reset: number) => void) | undefined;
+export function onPlanLimit(show: (reset: number) => void) {
+  showLimit = show;
+}
+export function checkPlan(response: Response) {
+  const reset = planReset(response);
+  if (reset === null) return;
+  showLimit?.(reset);
+  throw new OpTransportError(response.status, planMessage(reset));
 }
 
 export const opPath = (name: string, passkey = false) => (passkey ? `/op/passkey/${name}` : `/op/${name}`);
@@ -389,6 +402,7 @@ export async function fetchWithAuthRedirect(
   const prepared = automatic && passkeyLogin === "missing" && listeners.size > 0;
   if (prepared) await waitForLogin("passkey", init.signal, "auto");
   const first = await fetch(url, requestInit);
+  checkPlan(first);
   if (passkey) recordPasskey(isRedirectResponse(first) ? "missing" : "fresh");
   if (!isRedirectResponse(first)) return first;
   if (prepared) throw new OpTransportError(401, "Passkey confirmation did not finish. Try again.");
@@ -409,6 +423,7 @@ export async function fetchWithAuthRedirect(
   if (!signedIn)
     await waitForLogin(passkey ? "passkey" : "session", requestInit.signal, automatic ? "auto" : "manual");
   const second = await fetch(url, requestInit);
+  checkPlan(second);
   if (passkey) recordPasskey(isRedirectResponse(second) ? "missing" : "fresh");
   if (isRedirectResponse(second)) {
     if (signedIn) throw new OpTransportError(502, "The request was redirected again. Try again.");

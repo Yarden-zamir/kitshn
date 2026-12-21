@@ -32,6 +32,7 @@ import { showSkill, skillText } from "../skill.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
   askLink,
+  checkPlan,
   credentials,
   hasOidc,
   serviceToken,
@@ -2087,6 +2088,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           redirect: "error",
           credentials: "omit",
         });
+        checkPlan(response);
         if (response.status === 403) return fail("Reading usage requires control of the top Room.");
         if (!response.ok) return fail(`Cannot read usage (HTTP ${response.status}).`);
         const report = (await response.json()) as UsageSummary;

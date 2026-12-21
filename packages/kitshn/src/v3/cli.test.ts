@@ -28,6 +28,30 @@ afterEach(async () => {
   await server?.close();
 });
 
+it.each([["usage"], ["op", "state.read"], ["tool", "list"]])(
+  "shows the daily reset for %s on one local line",
+  async (...args) => {
+    const resetAt = "2027-01-01T00:00:00.000Z";
+    const code = await cli(args, () => ({
+      status: 503,
+      headers: args[0] === "usage" ? { "x-kitshn-plan-reset": resetAt } : {},
+      json: { ok: false, error: { code: "daily-limit", message: "raw upstream error", resetAt } },
+    }));
+    expect(code).toBe(EXIT.failed);
+    expect(err).toHaveLength(1);
+    expect(err[0]).toContain(
+      new Date(resetAt).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }),
+    );
+    expect(err[0]).not.toMatch(/\n|raw upstream/);
+  },
+);
+
 it("shows usage by caller to owners", async () => {
   const causes = [{ id: "browser:stores.check", hits: 62000, rowsRead: 2100000, rowsWritten: 0 }];
   expect(await cli(["usage"], () => ({ json: { day: "2026-12-21", causes } }))).toBe(EXIT.ok);

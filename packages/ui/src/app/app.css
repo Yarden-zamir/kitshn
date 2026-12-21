@@ -3,6 +3,29 @@ body,
 #root {
   height: 100%;
 }
+.plan-limit {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 1rem;
+}
+.plan-limit section {
+  max-width: 26rem;
+  padding: 1.25rem;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.plan-limit h1 {
+  margin: 0.4rem 0 0;
+  font-size: 1.55rem;
+  letter-spacing: -0.02em;
+}
+.plan-limit p {
+  margin: 0.75rem 0 1rem;
+  line-height: 1.45;
+}
 .shell {
   height: 100%;
   display: flex;

@@ -11,6 +11,7 @@ import {
   type OpName,
   type OpOutput,
 } from "@kitshn/core/client";
+import { planMessage, planReset } from "@kitshn/core/usage";
 import { CliError, fail } from "../cli-error.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore, type LoginTokens } from "./login.ts";
 
@@ -51,6 +52,14 @@ export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
 /** kitshn, or something in front of it such as Access, answered HTTP with no op result. */
 export class HttpAnswerError extends CliError {}
 export class TransientHttpError extends HttpAnswerError {}
+
+class DailyLimitError extends HttpAnswerError {}
+
+/** A daemon-forwarded answer retains status and body but only the content-type header. */
+export function checkPlan(response: Response, body?: unknown) {
+  const reset = planReset(response, isRecord(body) ? body["error"] : null);
+  if (reset !== null) throw new DailyLimitError(planMessage(reset));
+}
 
 /** A write reached the transport and receipt recovery could not confirm its outcome. */
 export class UnconfirmedCommandError extends HttpAnswerError {}
@@ -201,6 +210,7 @@ export function opClient(
             transportFailure(error);
           return null;
         });
+        checkPlan(response, raw);
         if (isRecord(raw) && ("identityRequest" in raw || ("code" in raw && "askId" in raw))) {
           if (
             parent ||
@@ -252,7 +262,8 @@ export function opClient(
             return fail("Lost reply. Check kitshn requests before acting again.");
           return recovered;
         }
-        throw new UnconfirmedCommandError(recovered, { cause: error });
+        const reason = error instanceof DailyLimitError ? error.message + " " : "";
+        throw new UnconfirmedCommandError(reason + recovered, { cause: error });
       }
     }
     return send();

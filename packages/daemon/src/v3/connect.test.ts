@@ -852,6 +852,56 @@ describe("/connect offline drops (protocol 4.2)", () => {
 });
 
 describe("connectLoop retry delays", () => {
+  it("paces failed upgrades until the reset without revoking the machine", async () => {
+    const { deps, connection, closed } = await setup();
+    connection().close();
+    await closed;
+    const stop = new AbortController();
+    const refused = vi.fn();
+    const log = vi.fn();
+    const reset = Date.parse("2027-01-01T00:00:00Z");
+    let attempts = 0;
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(reset - 16 * 60_000);
+      vi.stubGlobal(
+        "fetch",
+        async () =>
+          new Response(null, {
+            status: 503,
+            headers: { "x-kitshn-plan-reset": new Date(reset).toISOString() },
+          }),
+      );
+      vi.stubGlobal(
+        "WebSocket",
+        class extends EventTarget {
+          constructor() {
+            super();
+            if (++attempts === 3) {
+              stop.abort();
+              throw new Error("test complete");
+            }
+            queueMicrotask(() => this.dispatchEvent(new CloseEvent("close", { code: 1006 })));
+          }
+        },
+      );
+      const loop = connectLoop({ ...deps, refused, log }, stop.signal, () => {});
+      await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(attempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await loop;
+      expect(attempts).toBe(3);
+      expect(refused).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("daily free-plan limit"));
+    } finally {
+      stop.abort();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("retries when the WebSocket constructor fails synchronously", async () => {
     const { deps, connection, closed } = await setup();
     connection().close();

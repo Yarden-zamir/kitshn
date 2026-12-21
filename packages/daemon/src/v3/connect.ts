@@ -7,6 +7,7 @@
 //    one means a dead link, such as the half-open socket that a Worker deploy can leave: the daemon drops the socket
 //    and connects again.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
+import { planMessage, planReset } from "@kitshn/core/usage";
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
 import type {
   CardHealth,
@@ -289,6 +290,7 @@ export interface ConnectionDeps {
   readonly deliveries?: { wake(): void; accepted(): void };
   /** `/connect` was refused with this status (`refusedUpgrade`): kitshn or Access refuses this machine itself. */
   readonly refused?: (status: number) => void;
+  readonly limited?: (resetAt: number) => void;
   readonly log: (text: string) => void;
   /**
    * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
@@ -960,13 +962,20 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
   const handshakeMs = deps.handshakeMs ?? HANDSHAKE_MS;
   return new Promise((resolve) => {
     let done = false;
-    const finish = (code: number) => {
+    const finish = (code: number, probe = false) => {
       if (done) return;
       done = true;
       clearInterval(keepalive);
       clearTimeout(handshake);
       connection.closed();
-      resolve(code);
+      if (!probe) return resolve(code);
+      // Finish the existing diagnostic before scheduling a retry. A late refusal must never
+      // clear the policy of a newer, accepted connection.
+      void refusedUpgrade(deps.identity).then((result) => {
+        if (typeof result === "number") deps.refused?.(result);
+        else if (result) deps.limited?.(result.resetAt);
+        resolve(code);
+      });
     };
     /** A half-open socket never finishes a close handshake, so the daemon drops it and does not wait. */
     const drop = (reason: string) => {
@@ -998,12 +1007,7 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
     });
     ws.addEventListener("close", (event) => {
       // A WebSocket hides the status of a refused upgrade, so one plain request asks for it.
-      const { refused } = deps;
-      if (!opened && refused !== undefined)
-        void refusedUpgrade(deps.identity).then((status) => {
-          if (status !== null) refused(status);
-        });
-      finish(event.code);
+      finish(event.code, !opened && (deps.refused !== undefined || deps.limited !== undefined));
     });
   });
 }
@@ -1020,12 +1024,12 @@ const REFUSALS: ReadonlySet<number> = new Set([401, 403, 404]);
 
 /**
  * The status of a plain request to `/connect` with this machine's token when kitshn or Access refuses the machine
- * (`REFUSALS`); null for any other answer (a known machine gets 426, an outage 5xx) and when kitshn is unreachable.
+ * (`REFUSALS`), or the daily reset for a known limit. Null for any other answer (a known machine gets 426, an outage 5xx) and when kitshn is unreachable.
  */
 export async function refusedUpgrade(
   identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">,
   fetcher: typeof fetch = fetch,
-): Promise<number | null> {
+): Promise<number | { resetAt: number } | null> {
   try {
     const response = await fetcher(new URL("/connect", identity.server), {
       headers: {
@@ -1036,6 +1040,8 @@ export async function refusedUpgrade(
       signal: AbortSignal.timeout(10_000),
     });
     await response.body?.cancel();
+    const resetAt = planReset(response);
+    if (resetAt !== null) return { resetAt };
     return REFUSALS.has(response.status) ? response.status : null;
   } catch {
     return null;
@@ -1083,8 +1089,13 @@ export async function connectLoop(
 ): Promise<void> {
   let acceptedAt: number | undefined;
   let offlineSince: number | undefined;
+  let resetAt = 0;
   const loopDeps: ConnectionDeps = {
     ...deps,
+    limited: (at) => {
+      resetAt = at;
+      deps.log(planMessage(at));
+    },
     jobHub: deps.jobHub ?? new JobHub(),
     onAccepted: (handshake) => {
       acceptedAt = Date.now();
@@ -1110,10 +1121,24 @@ export async function connectLoop(
     offlineSince ??= now;
     const held = acceptedAt === undefined ? 0 : Math.max(0, now - acceptedAt);
     if (acceptedAt !== undefined) fastUntil = now + FAST_RETRY_WINDOW_MS;
-    delay = nextConnectDelay(delay, held, fastUntil - now);
+    // Check occasionally in case the owner upgrades. Never extend a lease or treat a
+    // daily limit as a revoked machine. An ordinary failure after reset resumes normal backoff.
+    delay =
+      resetAt > now
+        ? Math.min(15 * 60_000, Math.max(1000, resetAt - now))
+        : nextConnectDelay(delay, held, fastUntil - now);
+    resetAt = 0;
     const phase = acceptedAt === undefined ? "before acceptance" : `after ${held} ms online`;
     deps.log(`the connection to kitshn closed (${code}) ${phase}. Retrying in ${delay} ms`);
     acceptedAt = undefined;
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, delay);
+      signal.addEventListener("abort", wake, { once: true });
+    });
   }
 }

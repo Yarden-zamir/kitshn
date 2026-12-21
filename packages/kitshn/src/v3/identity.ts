@@ -3,7 +3,7 @@ import { REQUEST_ID } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { expiredLoginMessage } from "./help.ts";
 import { fail } from "../cli-error.ts";
-import { askLink, personalHeaders, type Credentials, type Fetch } from "./client.ts";
+import { askLink, checkPlan, personalHeaders, type Credentials, type Fetch } from "./client.ts";
 import { isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, type LoginStore, type LoginTokens } from "./login.ts";
 
@@ -65,6 +65,7 @@ async function post(
     headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify(body),
   }).catch(() => fail("No identity reply. Check the request before acting again."));
+  checkPlan(response);
   if ((response.status === 404 || response.status === 405) && route === "capabilities") return null;
   if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json"))
     return fail(`Kitshn identity ${route} failed (HTTP ${response.status}). Check your login and request.`);
