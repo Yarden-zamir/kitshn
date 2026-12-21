@@ -1,0 +1,198 @@
+# Run a command and check its Job
+
+Name the machine or use its card ID. The caller needs `control` for `exec.run`. The command runs as the daemon’s OS user. On Unix, check with `kitshn run box -- id -un` before you inspect account-specific settings. `--as-machine` changes the caller identity in kitshn. It cannot select another OS account.
+
+```sh
+kitshn run box -- uptime
+kitshn run box --json --timeout 30 -- uname -s
+kitshn run box --cwd /srv/app --detach --notify -- make build
+kitshn jobs box
+kitshn jobs logs box job-123 --follow
+kitshn jobs attach box job-123
+kitshn jobs stop box job-123
+```
+
+`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. Use `kitshn run box --timeout 60 -- uptime` to limit the Session to 60 seconds. The same limit works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Omit `--timeout` with `--detach`, which returns a Job ID. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments. Check the Job after a disconnect or a stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
+
+| Task | Example |
+| --- | --- |
+| Check the Session route without executing a command | `kitshn connection box --json` |
+| Build a local folder remotely and copy back the result | `kitshn run box --sync --out dist -- make build` |
+| Open an SSH session with a short-lived certificate | `kitshn ssh box` |
+| Forward a loopback port or connect to a TCP card | `kitshn forward box 8080:8888` or `kitshn connect game` |
+| Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
+| Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
+| Publish a file on an existing card | `kitshn share report.pdf --card report` |
+| Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
+| Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
+| Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
+
+## Replace a file at its existing address
+
+Use `kitshn share report.pdf --card <card-id>` for one file. To keep a local command open during an exact-file review, run `kitshn share report.pdf --card report --wait-for-approval 300`. The CLI checks the file again and retries once only for an unused approval of the same upload. A timeout or another Ask exits 3. GitHub Actions and older servers without verified uploads return an Ask immediately when one is required. The Card controls the file name, address and access. Omit `--hostname`. The `--public` flag belongs to temporary port shares.
+
+1. Reuse the Card ID if creation succeeded but a later step failed. An approval of `card.create` covers only that step.
+2. For a first upload to an empty single-file Site or a replacement of an imported library file, the CLI binds the request to the file revision, access, size and SHA-256 digest. If the upload needs approval, wait for the decision. Repeat the exact command with the same file only on `retryExact`. Changed bytes or a changed destination require a new review. Imported pages cannot use this path.
+3. A raw `files.publish` call without a binding requires direct access. For an ordinary file that already has content or an older server without a binding, ask a controller to review temporary `control` limited to `files.publish` on this Card. If you can propose that grant, use `kitshn access grant report <member-id> --level control --op files.publish --until <expiry> --preview` with the exact ID from `kitshn whoami` and a future timestamp with timezone. Check existing Wires before submitting. A direct grant allows multiple uploads until expiry.
+4. Verify the file before requesting public access. Only if requested, preview `kitshn access grant report everyone --level view --until <expiry> --preview`. Choose the intended lifetime and follow the preview’s confirmation instructions. Check the resulting access and download the file signed out before sharing its address. A missing address or interrupted reply needs verification before a retry.
+
+Check the Card in `kitshn op state.read` before creating one. A single-file Site already has `capabilities.workload.config.driver` set to `site` and a `file` name. Reuse it. A new download needs that workload, for example `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}`. Without a hostname or an existing library address, granting view access alone creates no download URL. Check inherited Wires before uploading.
+
+Verify the exact returned HTTPS address without credentials. Replace the example URL and source file. Expect HTTP 200 and identical bytes. A redirect to sign-in or an HTML login page fails this check.
+
+~~~sh
+(
+download=$(mktemp) || exit 1
+code=$(curl -q -sS -o "$download" -w '%{http_code}' https://report.example.com/report.pdf) &&
+  test "$code" = 200 && cmp report.pdf "$download"
+result=$?
+rm -f "$download"
+exit "$result"
+)
+~~~
+
+## Run a build on another machine: `kitshn run --sync`
+
+```sh
+kitshn run gpu-box --sync --out dist -- make build
+kitshn run gpu-box --sync --dir ./model --cwd train --out checkpoints -- python train.py
+```
+
+It sends a copy of the folder (default: the current one) to a new scratch folder on the machine, runs the command there with its output streamed to you, copies each `--out` path back, and deletes the scratch folder, also after a failure or Ctrl-C. In a git repo it sends the files that git shows, without the ignored ones; elsewhere it sends every file but `.git` and `node_modules`. The command gets no stdin, and the machine needs `sh` and `tar`.
+
+Without `--out`, a run is one `exec.run` call; with `--out`, it is two. Each run of the same command makes the same calls, so after you approve an Ask `once`, run the command again and it goes through.
+
+## Log in to a machine: `kitshn ssh`
+
+```sh
+kitshn ssh gpu-box
+kitshn ssh gpu-box -- uptime
+```
+
+Omit the username. kitshn issues a short-lived certificate only for the daemon’s non-root OS account. Both `user@machine` and `--user` must match that account. A different user or `root` fails before approval. To check another account’s login, use an authorized session for that account.
+
+SSH is optional. `kitshn run` and `kitshn cp` work without it. For a shell you need `control` for `exec.ssh` on the machine card.
+
+1. Install the OpenSSH client (`ssh` and `ssh-keygen`) on your computer.
+2. On the target, check `kitshn status`. The OpenSSH server must accept connections on `127.0.0.1:22`. The tunnel needs no public SSH port.
+3. As the daemon user, run the setup command from the map or status output with administrator privileges. This makes the system SSH server trust kitshn’s SSH certificate authority. Repeat the step if that authority changes.
+   - If a separate administrator performs setup, use a trusted kitshn binary and run `kitshn ssh install --data "<daemon-data-folder>"` with administrator privileges. Use the absolute path to the daemon user’s [data folder](machines.md#what-stays-on-the-machine) that contains `ssh-user-ca.pub`. On Linux, the default is `/home/<daemon-user>/.local/share/kitshn`.
+4. Run `kitshn ssh gpu-box -- whoami` from your computer. A matching certificate authority file alone cannot confirm that the server accepts a login.
+
+## Run a named command of a card: `kitshn do`
+
+```sh
+kitshn do nas backup
+kitshn do riffle migrate step=14 --detach
+```
+
+An Action is a command that a recipe or `actions.configure` gave a card, such as a machine or a Compose app. You run it by name with typed params, and never send the command itself. An Action can also run on a UTC cron schedule. See [Card Actions](actions.md).
+
+## Resume a regular file with `kitshn cp`
+
+Repeat the same command after an interruption, for example `kitshn cp archive.zip box:/srv/backups`. The destination is a folder. Use a current daemon on each machine. Each attempt checks access again.
+
+The receiver keeps partial files in a private `.kitshn-cp-v1` folder beside the destination. The sender checks the partial file’s SHA-256 against the same bytes in the source. A matching prefix saves sending those bytes again. A changed file or damaged prefix starts a fresh copy. The receiver checks the full length and SHA-256 before replacing the destination atomically. If the final reply was lost, repeating the command verifies an already complete file.
+
+Each new staged copy clears inactive partials older than 24 hours and keeps at most 15 previous partials. Folders and symbolic links still use tar and start over.
+
+## Send a file to a machine: `kitshn send`
+
+```sh
+kitshn send ./photo.jpg laptop
+kitshn send ./report.pdf laptop --name q3-report.pdf
+```
+
+The file goes into `~/Downloads/kitshn-inbox` on the machine, and the machine shows a desktop notification. Without `--offline`, the machine must be online: the bytes go straight to it over a Session and are never stored on the way. A file with a taken name gets `-1`, `-2`, and so on, so no file is overwritten. The machine checks the size and the SHA-256 of the file and drops a file that does not match.
+
+`kitshn send` calls the op `beam.send` on the machine's place card. It runs no shell and writes only into the inbox. To let a friend send you files and do nothing else, give them a Wire to your machine with `ops: ["beam.send"]`. To use another inbox folder, set `KITSHN_INBOX_DIR` for the daemon of the machine.
+
+### Send to a machine that is offline: `--offline`
+
+```sh
+kitshn send ./slides.pdf laptop --offline            # waits in kitshn for 7 days
+kitshn send ./build.zip laptop --offline --ttl 1d    # 1h to 14d
+```
+
+kitshn keeps the file in its R2 bucket until the daemon of the machine connects. If the machine is online, it takes the file at once. The daemon checks the size and the SHA-256, puts the file into the same inbox with the same notification, and only then tells kitshn to delete its copy. A file that the machine does not take before `--ttl` ends is deleted.
+
+A file is at most 100 MiB. A machine holds at most 32 waiting files and 500 MiB in total.
+
+`--offline` calls another op, `files.drop_offline`, also at `use` on the place card. So a Wire with `ops: ["beam.send"]` sends only to a machine that is online, and never stores a file in R2. To let a friend also send while you are offline, use `ops: ["beam.send", "files.drop_offline"]`.
+
+## Copy text between your devices: `kitshn clip` and `kitshn paste`
+
+```sh
+printf %s "$TOKEN" | kitshn clip --once   # on the laptop: stdin, gone after the first paste
+kitshn paste | gh auth login --with-token # on the VPS
+
+kitshn clip                               # no stdin: the clipboard of this computer
+kitshn paste --copy                       # print the text and put it on this computer's clipboard too
+```
+
+The text stays only in the memory of kitshn, never on a disk, in History, in a log or on an `/ask` page. It is gone after `--ttl` (default `2m`, from `5s` to `15m`), when kitshn restarts, or after the first paste with `--once`. `clip` never prints the text. `paste` prints its exact bytes with no newline, and exits `1` when the clipboard is empty or expired. The text is at most 256 KiB.
+
+- Without a machine, the clipboard is your own: every device that you log in on reads it, and nobody else does. It needs no Wire.
+- `kitshn clip --to <machine>` and `kitshn paste --from <machine>` use the clipboard of that machine (`--card <id>` names its place card). It needs `use` on the place card, so a Wire with `ops`, an Ask or a passkey gates it like any op.
+- `kitshn clip --clear` deletes the text now. `kitshn paste --clear` deletes it after the read.
+- `--json` prints the op answer instead.
+
+During a Pause, `clip` and `paste` are refused, but `clip --clear` still runs. A local clipboard needs `pbcopy`/`pbpaste` on macOS, PowerShell on Windows, and `wl-copy`/`wl-paste`, `xclip` or `xsel` on Linux. A pipe needs none of them.
+
+## Sign with SSH keys of another machine: `kitshn ssh-agent`
+
+A VPS or a scratch machine can log in with SSH and sign git commits with a key that stays on your home machine. The VPS holds no private key.
+
+On the home machine, make a key that its daemon signs with, or point the daemon at an agent that you trust:
+
+```sh
+kitshn ssh-agent init                 # prints the public key line and its SHA256 fingerprint
+# or, for the daemon service: KITSHN_SSH_AGENT_UPSTREAM=/path/to/agent.sock
+# and, to offer only some keys: KITSHN_SSH_AGENT_ALLOW=SHA256:abc...,SHA256:def...
+```
+
+The daemon never reads the `SSH_AUTH_SOCK` of your desktop on its own. Add the public key line to `authorized_keys` of the servers, or to GitHub as a signing key.
+
+On the VPS, run a command with the agent, or keep one running for a shell:
+
+```sh
+# One-time git setup on the VPS for signed commits:
+git config --global gpg.format ssh
+git config --global user.signingkey "$(kitshn ssh-agent list --target home --json | ...)" # or paste the ssh-ed25519 line
+
+kitshn ssh-agent --target home -- git commit -S -m "fix"
+kitshn ssh-agent --target home -- ssh deploy@server
+kitshn ssh-agent --target home --socket ~/.ssh/kitshn.sock --env   # prints SSH_AUTH_SOCK=...; serves until Ctrl-C
+kitshn ssh-agent list --target home                                # the keys that home offers
+```
+
+Each signature is the op `ssh-agent.sign` on the place card of `home`, at level `control` (so broad `use` Wires never gain SSH signing by surprise). For a VPS that should sign with approval and have no shell access, give it two narrow Wires to `home`: `view` with `ops: ["ssh-agent.identities"]` (silent key listing) and `control` with `ops: ["ssh-agent.sign"]` plus an approver (and optional passkey).
+
+When a signature asks for approval, the agent prints the `/ask` link and a short `#digest` tag and waits (`--ask-timeout`, default 120 seconds); if the client disconnects or times out, the pending Ask is cancelled. The approver reads what the bytes sign—such as `SSH login as deploy on host SHA256:... (#a1b2c3d4)` or `SSHSIG git (#a1b2c3d4)`—and can match the `#digest` tag against the terminal. Approving **Once** binds that exact payload; timed approvals (`10m`, `forever`, etc.) grant `ssh-agent.sign` for any payload during that window. Blind/raw payloads are refused unless the signer daemon sets `KITSHN_SSH_AGENT_ALLOW_RAW=1`. The daemon re-parses the bytes and refuses any mismatch. The agent never adds, removes, or locks keys. The socket is `0600`, in a folder that only you can enter; it requires a Unix socket (Linux and macOS, not Windows).
+
+## Reach your cards from local tools: `kitshn mesh`
+
+On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. For a card on another machine, the daemon adds the machine's token. A card on this same machine gets the request straight on its local port or socket, with no token and no Cloudflare.
+
+Use `kitshn mesh --socket <path>` to select a daemon. The command reads its socket and rejects `--config`. The mesh is on by default, on port 4783. On a machine shared by several OS users, any of them can use the machine's access through the local port. To turn it off, or to move it, set `KITSHN_MESH_PORT` in the daemon's service environment:
+
+```sh
+# Linux (systemd)
+systemctl --user edit kitshn        # add the two lines below, then save
+#   [Service]
+#   Environment=KITSHN_MESH_PORT=off
+systemctl --user restart kitshn
+
+# macOS (until you log out)
+launchctl setenv KITSHN_MESH_PORT off
+launchctl kickstart -k gui/$(id -u)/com.kitshn.daemon
+```
+
+`off` turns it off; a number picks another port. List the addresses:
+
+```sh
+kitshn mesh
+curl http://photos.kitshn.localhost:4783/
+```
+
+Each card is at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of its hostname (or its card id, when two cards share that label). A [proxy card](proxies.md) has no hostname: its name is its slug, such as `anthropic-api-7f3a1b`, so a local SDK calls an outside API with no key on your disk. Every `*.localhost` name points to your own machine with no DNS or hosts file. The mesh listens on `127.0.0.1` and `::1` only, checks the Wires on each request, enforces Linux peer-UID checks when available, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites. You can also turn the loopback mesh off remotely per machine with `place.set_mesh` (`off`). A Compose container does not use this port: it calls its linked proxy cards through its per-card bridge (`$KITSHN_MESH_PROXY_<ALIAS>`, `$KITSHN_MESH_PROXY_URL`, or `$KITSHN_MESH_SOCKET` — see [proxy cards](proxies.md#call-it-from-a-compose-container)).

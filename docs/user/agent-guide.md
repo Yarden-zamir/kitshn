@@ -1,16 +1,52 @@
 # Choose the next action
 
-Identify the caller, target Card, environment, intended audience and result the user needs. Keep the supplied identity. Check inherited Wires and shared settings before making a change. A switch for all Compose backups affects every app.
+Keep the caller, environment and audience the user chose. Before changing anything, identify the target and how you will verify the result with the intended permissions. A shared setting can affect several apps.
 
-- **Show the steps.** If the chat renders HTML and CSS, use Kitshn’s style for setup steps and progress. Use warm white cards, dark outlines, small offset shadows and yellow primary buttons. Keep commands selectable. In text-only chat, use a short checklist. Never put credentials in the display.
-- **Find a target.** Check `kitshn whoami`, then `kitshn ls <query>` and `kitshn show <card> <action>` when needed. Use an exact ID for a change. A visible Action still needs authorization. With MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on `state.read` before requesting `{"_passive":true}`. If support is absent, use known IDs or ask for a selection.
-- **Check readiness.** Use [kitshn ready](local-cli.md#check-an-operation) for a proposed Wire, static Site upload, Session or release activation. With ordinary MCP, require the passive marker on `state.readiness` itself. Send `_passive: true` and only the listed fields. Check the exact Wire terms. Read the JSON decision before acting. Stop on unknown evidence or a confirmed result. Only a separate, explicit route check contacts the machine. For a staged Site, inspect the original release before continuing. Request approval or proof only for an action the user wants. A ready answer expires with the conditions it checked. Execute once under the same identity, with a request ID where supported. Verify the effect.
-- **Unexpected manual step.** Trace the workflow from the affected person’s starting point. Check whether Kitshn can send the request or resume the operation. Preserve the person’s consent. If a product you maintain forces routine users through an avoidable workaround, fix the cause within scope. Otherwise record the failing step, intended experience, owner and decision needed.
-- **Publish a file or folder.** Check for a Card from an earlier attempt, including one that already claims the hostname. A `card.create` Ask covers creation. Its duration does not authorize an upload or public access. Keep the returned Card ID. If a publishing tool fails after creation, resume on that Card. For one file use `kitshn share report.pdf --card report --wait-for-approval 300` and pass the printed Ask link to the approver while the command waits. For a built folder use a Site recipe with the existing Site Card ID and `kitshn deploy`. Verify the uploaded content before requesting any change to its audience. If public access was requested, check the existing audience, propose only the missing `everyone` view grant, then verify a signed-out download.
-- **Multiple access changes.** Complete and verify one change before submitting the next on the same Card, Room or group. Each decision covers the audience at review time. A change for one recipient can invalidate another recipient’s pending Ask. Refresh access and request only what is still missing.
-- **Missing access.** Check the effective Wires and the actual response. A refusal without an Ask leaves no pending approval. For a new grant to another Member, check for duplicates and specify the recipient, Card, rights and lifetime. If your Wire requires approval for `wire.set`, you can [propose the grant](local-cli.md#call-ops-and-handle-approvals) with `wireId: null` even beyond your own access. The approver must hold those rights. Replacing an existing Wire requires you to hold them yourself.
-- **Pending Ask.** Share the actual review link and name the operation it covers. Run `kitshn asks wait <ask-id> --timeout 300 --json` once and keep its exit status. Exit 3 means still pending. Avoid repeated scheduled checks or duplicate requests. Read `ask.read.nextAction`. On `followJob`, check that card and Job. On `verify` or missing guidance, inspect the target without resubmitting. Only the original client can continue on `retryExact` with the same input and artifact. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
-- **Machine connectivity.** Use `kitshn connection <machine> --json` to check the Session endpoint from the intended client. Treat stale results as unknown. A connected agent or successful stats read proves only the control link. Retry a route check without repeating the original command or transfer.
-- **Lost reply.** Check the [command receipt](local-cli.md#call-ops-and-handle-approvals), Job or release and the target. A write can succeed before the response is lost. Verify the effect before retrying.
-- **Interrupted Site deployment.** Use `release.inspect` with the original identity, `cardId` and `requestId`. Follow the matching revision before consulting its Ask. Approval can remain unused until activation. Without a release, follow `ask.read` and repeat the exact call only on `retryExact`. For staged edge files, `release.missing` returns up to 100 paths and their digests. Send only matching files. After activation, resume routing or cleanup with `release.activate` on the same revision. Keep repository runs in their workflow.
-- **Verify the outcome.** Exercise the original action with the intended permissions. For an [external app](machines.md#connect-an-external-app), Kitshn enforces routing and grants. T3 handles OAuth. Check that a fresh connection finishes and the requested action works on the selected destination. Discovery and saved grants alone cannot establish that.
+## Find the right Card
+
+- Check `kitshn whoami` for the server and Member. Preserve any supplied attestation. Use `--as-machine` only with explicit authority to act as the whole machine.
+- Search with `kitshn ls <query>`. Inspect `kitshn show <card>` or `kitshn show <card> <action>`. Use exact IDs for writes. For workload, hostname and inherited access, check `kitshn op state.read`. A visible Action still needs authorization.
+- For a proposed Wire, Site upload, Session or release activation, run `kitshn ready` to find the check. Check the exact terms with `--json`. Stop on unknown evidence or an already confirmed result. A ready answer expires when conditions change. Execute once under the same identity, with a request ID where supported.
+- On ordinary MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on each of `state.read` and `state.readiness` before using it for discovery. Send `_passive: true` and only listed fields. If unsupported, use known IDs or request a selection.
+- Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`. For login, passive checks or calling an op, use `kitshn skill show local-cli`.
+
+## Run on a machine
+
+For a named Action, inspect its inputs and use `kitshn do <card> <action>`. For a shell command, use `kitshn run <machine> -- <command> [args...]`. Keep remote flags after `--`. The caller needs control for `exec.run`. The process runs as the daemon’s OS user. On Unix check `kitshn run box -- id -un` before inspecting account settings.
+
+- For long work, use `kitshn run box --detach -- make build`. Keep the Job ID. Follow `kitshn jobs logs box <job> --follow` and check `kitshn jobs box <job>` for the result. After a disconnect, inspect the Job before starting another.
+- For route trouble, use `kitshn connection <machine> --json` from the intended client. Stale results are unknown. A connected daemon proves only the control link. Repeat the route check separately from any command or transfer.
+- For file transfer, SSH or remote builds use `kitshn skill show remote`. For joining or recovering a machine use `kitshn skill show machines`.
+
+## Publish a page or file
+
+Check for an existing Card, including one that already claims the hostname. Check the Card and Room Wires before uploading. Keep the Card ID even if a later step fails. Approval for `card.create` covers creation alone.
+
+- **Web page or folder.** Put the page at `dist/index.html` with its assets. For a local deploy to an existing Site, use this `kitshn.recipe.ts` with the real Card ID. Run `kitshn check`, then `kitshn deploy`. For a new Site from a repository, follow `kitshn skill show deploy-app`. For an imported folder or a choice between edge and machine, use `kitshn skill show places`.
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(site({ card: "docs-card", output: "dist" }));
+```
+
+- **Single download.** On a single-file Site use `kitshn share report.pdf --card report --wait-for-approval 300`. Share the printed review link while the command waits. Keep the file unchanged. For replacement limits use `kitshn skill show remote`.
+- **Audience.** Verify the uploaded content at the returned address. Only if public access was requested and is missing, preview `kitshn access grant <card> everyone --level view --until <expiry> --preview` with the intended expiry. Review inherited access and follow the confirmation instructions. Verify the expected page or bytes signed out. A login redirect fails this check.
+
+## Deploy an app
+
+Inspect the existing recipe and workflow first. Use `kitshn skill show deploy-app` to choose between a Site, Worker, Compose or service and supply values. For Site data and hooks use `kitshn skill show active-sites`. For an app that verifies visitor identity use `kitshn skill show app-identity`.
+
+Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. For one local app with a target Card use `kitshn deploy --app <key>`. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user. A successful process start alone cannot confirm the endpoint.
+
+## Use a secret
+
+Check key names with `kitshn vault list <store>`. For one key, pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. To write one, pipe the value to `kitshn vault set <store> <key>`. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
+
+Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. If an app only needs to call an API, check `kitshn skill show proxies` before giving it the credential.
+
+## Recover without repeating a write
+
+- **Refusal without an Ask.** Nothing is waiting for approval. Check the actual error, caller and effective Wires. For bad arguments (exit 2), check command help. For missing access, identify the recipient, Card, operation and lifetime. Use `kitshn skill show cards` for inherited access. Check duplicates. If your Wire requires approval for `wire.set`, you can propose a new grant with `wireId: null` beyond your own access. The approver must hold those rights. Replacing a Wire requires you to hold them. Verify one change before requesting another on the same Card, Room or group.
+- **Ask link (exit 3).** Share the actual review link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means still pending. Stop on denial or expiry. Approval can start work automatically. Read `ask.read.nextAction`. On `followJob`, check the named Card and Job. On `verify` or missing guidance, inspect the target. Only on `retryExact` may the original client repeat the unchanged call with the same artifact. One-time consent can create a lasting Wire.
+- **Lost reply.** Check the receipt, Job or release and the target before retrying. For an interrupted Site deployment, use `release.inspect` with the original identity, `cardId` and `requestId`. Follow a matching revision before consulting its Ask. For staged edge files, send only matching files from `release.missing`. Resume routing or cleanup with `release.activate` on that revision. Without a release, follow the Ask guidance above.

@@ -1,0 +1,173 @@
+# React to events: `subscribe`
+
+An event is a fact about a card: a machine booted, a person logged in, a service crashed, a commit was pushed. A subscription runs something each time an event of one card, or of every card of a Room, happens. The rules are in [docs/internals/events.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/internals/events.md).
+
+## Events
+
+| Event | About | Level you need | Fires |
+| --- | --- | --- | --- |
+| `place.boot` | a machine | `control` | once per boot of the machine |
+| `place.login` | a machine | `control` | once per desktop login on the machine |
+| `place.wake` | a machine | `control` | when the machine wakes from sleep |
+| `service.crashed` | a service card | `view` | when its process ends on its own |
+| `job.ended` | any card | `view` | when a Job of the card ends |
+| `github.pushed` | a repo card | `view` | when commits are pushed to a branch |
+| `github.tagged` | a repo card | `view` | when a tag is pushed |
+| `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
+| `site.submitted` | an Active Site | `use` | when a visitor adds a row |
+| `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](events.md#signals-from-a-compose-app)) |
+| `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
+| `action.recovered` | any card | `control` | when such an Action passes again |
+| `value.expiring` | any card | `control` | when a key with an `expiresAt` enters its warning time, and again with 24 hours left ([key details](cards.md#key-details-expiry-and-tests)) |
+| `value.expired` | any card | `control` | when a key reaches its `expiresAt` |
+
+You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one. `value.expiring` and `value.expired` name a key, so you also need `secrets.list` on the card, or the read of that key (`secrets.read.<KEY>` or `values.read.<KEY>`) with `where.match.key` set to it; kitshn refuses the subscription otherwise. Someone who manages the subscriptions of the card but may not name the key sees neither its deliveries nor a subscription that matches it.
+
+## What runs
+
+- **A command** on a machine: a shell command line. The event is in `$KITSHN_EVENT_JSON`, with `$KITSHN_DELIVERY_ID`, `$KITSHN_ATTEMPT` and `$KITSHN_CHECKPOINT`. Exit 0 is done; any other exit runs it again later.
+- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the linked repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. The repo card must be linked (`github.link_repo`).
+- **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
+
+A command or a function runs on a machine of `runOn` where you hold `exec.run`. `secrets` names vault cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
+
+## In a recipe
+
+```ts
+import { ack, defineApp, service, subscribe } from "kitshn";
+
+export default defineApp(
+  service({
+    command: ["bun", "server.ts"],
+    subscriptions: {
+      // Each time I log in to my Mac, also while kitshn is unreachable.
+      mail: subscribe({
+        on: "place.login",
+        where: { subject: "mac-1" },
+        runOn: "mac-1",
+        offline: true,
+        run: "open -a Mail",
+      }),
+      // A function of this repo, on a machine with Docker, at most one per branch.
+      build: subscribe({
+        on: "github.pushed",
+        where: { subject: "repo-1", match: { ref: "refs/heads/main" } },
+        runOn: "place:docker",
+        debounce: { key: "ref", period: "30s" },
+        secrets: ["registry"],
+        run: async (event, ctx) => {
+          await ctx.heartbeat({ sha: event.data.sha });
+          return ack();
+        },
+      }),
+      // An op with no machine: run the restart Action of the web card when this service crashes.
+      restart: subscribe({
+        on: "service.crashed",
+        run: { op: "action.run", input: { cardId: "web", action: "restart", detach: true } },
+      }),
+    },
+  }),
+);
+```
+
+Both `kitshn deploy` and `kitshn apply` update your recipe subscriptions in one change. If a subscription fails validation or another deploy changes the set, the entire update fails. The CLI keeps subscriptions of skipped apps. Each edit cancels pending deliveries and asks active handlers of the previous version to stop. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
+
+The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (keep one run while every machine is offline), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
+
+## GitHub events
+
+The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo that a repo card links (`github.link_repo`). kitshn matches the repo by its numeric id, so a renamed repo, or a new repo with an old name, reaches no card.
+
+- `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`.
+- `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the repo card, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when both its author and the owner of the fork are the repo owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
+- A subscription to `github.pr_synced` skips an untrusted pull request (`trustedAuthorsOnly`, default `true`). Only an op may say `trustedAuthorsOnly: false`: the code of a pull request from an untrusted fork never runs on your machines.
+
+`fallback` runs one op in kitshn instead of the handler, as the subscriber and under the rules of an op handler:
+
+- `when: "untrusted-fork"`: for a `github.pr_synced` that is not trusted.
+- `when: "all-offline"`: when every machine of `runOn` that you may run on is offline. It does not go with `catchUp`.
+
+```ts
+ci: subscribe({
+  on: "github.pr_synced",
+  where: { subject: "repo-1" },
+  runOn: "place:docker",
+  run: async (event, ctx) => ack(),
+  // A fork from a stranger builds in a dedicated secretless workflow (permissions: {}) on GitHub's machines.
+  // Never check out an untrusted {event.headSha} inside a workflow that has repository secrets or write tokens.
+  fallback: {
+    when: "untrusted-fork",
+    op: "github.dispatch",
+    input: { cardId: "repo-1", workflow: "pr-untrusted.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } },
+  },
+}),
+```
+
+A string of an op input or a fallback input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only bounded scalar/identifier fields qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `collection` and `rowId` (never free-form fields like `headRef` or `author`). Treat event-supplied identifiers such as `headSha`, `baseRef` and Active Site `rowId` as untrusted data: do not pass `headSha` into a workflow that holds secrets, and guard `rowId` (e.g. `--`) if passed to a command.
+
+Two ops of the repo card close the loop with GitHub. Each needs `control` on it, as a write token does: a Check Run can pass a required check, and a workflow runs with the repo's secrets. A Wire with `ops: ["github.dispatch"]` gives only that one.
+
+- `github.set_check_run` creates (no `checkRunId`) or updates a Check Run on a commit: `status` (`queued`, `in_progress`, `completed` with a `conclusion`), `title`, a Markdown `summary`, up to 64 KB of Markdown `text` such as a log, up to 50 `annotations` on lines of the diff (`path`, `startLine`, `endLine`, `level`, `message`), and `detailsUrl` (default: your kitshn map).
+- `github.dispatch` starts a workflow with a `workflow_dispatch` trigger: `workflow` (its file in `.github/workflows`, or its id), `ref` (default: the default branch) and string `inputs`.
+
+```sh
+kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":"<sha>","status":"completed","conclusion":"failure","text":"## Log\n...","annotations":[{"path":"src/a.ts","startLine":3,"endLine":3,"level":"failure","message":"boom"}]}'
+kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","inputs":{"pr":"7"}}'
+```
+
+The App needs the permissions Checks (write) and Actions (write) for these ops, and its webhook set to `https://<your kitshn host>/join/hooks/github` with the events Push and Pull requests and a secret. Give that secret to the install script as `KITSHN_GITHUB_WEBHOOK_SECRET`. Without it, kitshn takes no GitHub webhook.
+
+## Kernel events
+
+kitshn publishes `job.ended` when a Job of a card ends, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site on the edge. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
+
+## Signals from a Compose app
+
+A Compose app tells kitshn that something happened, such as "a new item is in the inbox", with no key and no polling: it POSTs to its own mesh socket, `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock` in every container, see [proxy cards](proxies.md#call-it-from-a-compose-container)).
+
+```sh
+curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/_kitshn/event \
+  -H "content-type: application/json" -d '{"name":"inbox.ready","data":{"items":3}}'
+```
+
+kitshn publishes it as `app.event` about the app's card, with `cardId`, `name` and `data`. The socket names the card, so an app never speaks for another card, and a `cardId` in the body is refused.
+
+- `name`: 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`. `data`: an optional JSON object of at most 4096 characters. Never put a secret in it: every subscriber with `view` on the card reads it.
+- The answer is `202` with `deliveries`, the number of subscriptions that took it. `400`, `405`, `413` and `415` refuse a bad request, `429` (with `Retry-After`) a card that sends more than 20 signals at once and more than 1 a minute after that, `503` while kitshn is unreachable or paused. kitshn keeps no signal to send later: send it again, or let the next one say the same thing.
+- Only the card's own socket takes a signal. The loopback mesh port (`4783`) never does, because any user of the machine can call it.
+
+Subscribe with `match` on the name. In the recipe of the app, `where.subject` is the app's card:
+
+```ts
+export default defineApp(
+  compose({
+    subscriptions: {
+      // An op with no machine: run the sync Action of the app each time its inbox is ready.
+      sync: subscribe({
+        on: "app.event",
+        where: { match: { name: "inbox.ready" } },
+        run: { op: "action.run", input: { cardId: "groceries", action: "sync", detach: true } },
+      }),
+    },
+  }),
+);
+```
+
+## In the map
+
+The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. You can cancel open work. The subscriber can replay a failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
+
+Use `kitshn op deliveries.list` to see earlier versions and retired deliveries for seven days. Each execution lists its attempt, owner, target, times and outcome. A canceled delivery accepts no more work. An execution with state `stopping` still awaits confirmation. When the row budget runs out, kitshn resumes due work at midnight UTC.
+
+## Offline
+
+`offline: true` works for a command on `place.boot`, `place.login` or `place.wake`, with no `secrets`. kitshn sends the machine these subscriptions, which it keeps in `triggers.json`, each until the Wires that give it end. When kitshn does not answer within 30 s of the event, the machine runs the command itself and keeps a record; when it connects again, it reports the run first, so the same subscription does not run twice.
+
+## From the CLI or an agent
+
+```sh
+kitshn op subscriptions.create '{"on":"place.wake","where":{"subject":"mac-1"},"runOn":"mac-1","handler":{"kind":"command","run":"say hello"}}'
+kitshn op subscriptions.list
+kitshn op deliveries.list '{"state":"failed"}'
+kitshn op deliveries.replay '{"deliveryId":"<id>"}'
+```
