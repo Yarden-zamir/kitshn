@@ -36,10 +36,12 @@ function Browser({ origin, request }: { origin: string; request?: string | undef
 
 function Connection({
   initial,
+  report,
   remove,
   Prompt,
 }: {
   initial: Account;
+  report: (id: string, count: number | null) => void;
   remove: () => void;
   Prompt: Prompt | undefined;
 }) {
@@ -163,13 +165,15 @@ function Connection({
     if (!review) setCode("");
   }, [review]);
   const pending = snapshot ? visible(snapshot, Date.now()) : [];
+  const count = snapshot ? pending.length : null;
+  useEffect(() => report(initial.id, count), [report, initial.id, count]);
   const fp = account.fingerprint;
   const registered = snapshot?.devices.some((d) => d.id === fp);
   return (
     <section className="account" ref={connection} aria-label={account.email} aria-busy={busy}>
       <div className="identity">
         <span className="initial">{account.email[0]?.toUpperCase()}</span>
-        <div>
+        <div className={review ? "review-identity" : "saved-identity"}>
           <strong>{account.email}</strong>
           <div className="mono muted">{account.origin}</div>
         </div>
@@ -372,6 +376,12 @@ function Connection({
 }
 
 export function Desktop({ Prompt }: { Prompt?: Prompt }) {
+  const [counts, setCounts] = useState<Record<string, number | null>>({});
+  const report = useCallback(
+    (id: string, count: number | null) =>
+      setCounts((old) => (old[id] === count ? old : { ...old, [id]: count })),
+    [],
+  );
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [site, setSite] = useState("");
@@ -388,6 +398,7 @@ export function Desktop({ Prompt }: { Prompt?: Prompt }) {
       .finally(() => setLoading(false));
   }, []);
   const remove = useCallback((id: string) => setAccounts((list) => list.filter((a) => a.id !== id)), []);
+  const total = accounts.reduce((sum, a) => sum + (counts[a.id] ?? 0), 0);
   return (
     <main className={accounts.length === 1 ? "single" : ""}>
       <IllustratedHeader
@@ -400,7 +411,15 @@ export function Desktop({ Prompt }: { Prompt?: Prompt }) {
       >
         {" "}
         <span className="inbox-count">
-          {loading ? "Checking…" : accounts.length === 1 ? "Requests" : accounts.length + " accounts"}
+          {loading || accounts.some((a) => counts[a.id] === undefined)
+            ? "Checking…"
+            : total
+              ? total + " pending"
+              : accounts.some((a) => counts[a.id] === null)
+                ? "Check connection"
+                : accounts.length
+                  ? "Up to date"
+                  : "Welcome"}
         </span>
       </IllustratedHeader>
       {unavailable > 0 && (
@@ -409,7 +428,7 @@ export function Desktop({ Prompt }: { Prompt?: Prompt }) {
         </p>
       )}
       {accounts.map((a) => (
-        <Saved key={a.id} account={a} remove={remove} Prompt={Prompt} />
+        <Saved report={report} key={a.id} account={a} remove={remove} Prompt={Prompt} />
       ))}
       <details className="connect" open={!accounts.length && !loading}>
         <summary>{accounts.length ? "Connect another Kitshn" : "Connect a Kitshn"}</summary>
@@ -455,14 +474,16 @@ export function Desktop({ Prompt }: { Prompt?: Prompt }) {
 }
 
 function Saved({
+  report,
   account,
   remove,
   Prompt,
 }: {
   account: Account;
+  report: (id: string, count: number | null) => void;
   remove: (id: string) => void;
   Prompt: Prompt | undefined;
 }) {
   const close = useCallback(() => remove(account.id), [account.id, remove]);
-  return <Connection initial={account} remove={close} Prompt={Prompt} />;
+  return <Connection report={report} initial={account} remove={close} Prompt={Prompt} />;
 }

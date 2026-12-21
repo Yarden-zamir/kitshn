@@ -339,3 +339,31 @@ main .illustrated {
     gap: 6px;
   }
 }
+
+.single .saved-identity {
+  display: none;
+}
+.single .identity .caught {
+  margin-left: 0;
+}
+.single .review-identity {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 0.76rem;
+}
+.single .review-identity .mono {
+  font-size: 0.68rem;
+}
+.single .account:has(.tools) .saved-identity {
+  display: block;
+}
+@media (min-height: 720px) {
+  .review .request-review {
+    gap: 14px;
+  }
+  .review .request-review h2 {
+    font-size: 1.65rem;
+  }
+}

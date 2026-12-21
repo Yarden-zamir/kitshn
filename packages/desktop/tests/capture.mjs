@@ -21,16 +21,18 @@ try {
       return route.fulfill({ path: resolve("dist", url.pathname.slice(1) || "index.html") });
     });
     await page.addInitScript(() => {
-      const people = ["studio", "home"].map((installation, i) => ({
-        installation,
-        id: installation,
-        email: i ? "sam@example.org" : "lee@example.org",
-        origin: "https://" + installation + ".example.org",
-        member: "demo",
-        version: "1",
-        fingerprint: null,
-        expiresAt: Date.now() + 7200000,
-      }));
+      const people = (location.search === "?single" ? ["studio"] : ["studio", "home"]).map(
+        (installation, i) => ({
+          installation,
+          id: installation,
+          email: i ? "sam@example.org" : "lee@example.org",
+          origin: "https://" + installation + ".example.org",
+          member: "demo",
+          version: "1",
+          fingerprint: null,
+          expiresAt: Date.now() + 7200000,
+        }),
+      );
       window.sent = 0;
       const deadline = Date.now() + 180000;
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -114,6 +116,10 @@ try {
         },
       };
     });
+    await page.goto("https://desktop.invalid/?single");
+    await page.getByText("Approve once").waitFor();
+    assert.equal(await page.locator(".initial").isVisible(), false);
+    await page.screenshot({ path: out + "/single-" + colorScheme + ".png" });
     await page.goto("https://desktop.invalid/");
     const first = page.getByRole("region", { name: "lee@example.org" });
     await first.getByText("Publish the garden notes").waitFor();
