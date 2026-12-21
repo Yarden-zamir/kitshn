@@ -176,8 +176,9 @@ const gate = { level: "control" as const, gate: "handler" as const, requires: ()
 const OP = "release.deploy";
 
 /** The manifest of a page: only files, and its addresses or none to keep them. Anything else is a recipe. */
-const isPage = ({ hostnames: _, ...rest }: Manifest) =>
-  canonicalJson(rest) === canonicalJson({ key: "site", move: false, files: rest.files });
+const isPage = (manifest: Manifest) =>
+  canonicalJson({ ...manifest, files: [], hostnames: [] }) ===
+  canonicalJson({ key: "site", move: false, files: [], hostnames: [] });
 
 function validateFiles(files: Manifest["files"]) {
   const problem = fileProblem(files);
