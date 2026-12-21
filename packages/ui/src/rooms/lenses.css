@@ -453,23 +453,6 @@
     display: none;
   }
 }
-/* The `×` beside an active lens has a fixed 28px width and overlaps the Eye by `--bw`, so subtracting `28px - --bw`
-   from `.top-search`'s min-width keeps the total topbar width identical on Clean <-> lens (zero wrap/jump). */
-.topbar:has(.lens-clear) .top-search {
-  min-width: calc(8rem - 28px + var(--bw));
-}
-@media (max-width: 720px) {
-  .topbar:has(.lens-clear) .top-search {
-    min-width: calc(6rem - 28px + var(--bw));
-  }
-}
-/* Below 400px, a narrower search keeps both Clean and active lenses on two topbar rows instead of jumping 3 <-> 2. */
-@media (max-width: 399px) {
-  .topbar .top-search,
-  .topbar:has(.lens-clear) .top-search {
-    min-width: 4rem;
-  }
-}
 /* Phone: the popover spans the screen below the topbar. */
 @media (max-width: 720px) {
   .lens-pop {

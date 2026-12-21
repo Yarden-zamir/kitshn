@@ -28,6 +28,11 @@ const scale = () => {
 };
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
 const tile = (name: RegExp) => screen.getByRole("button", { name });
+/** Opens the card filter of the topbar, which starts as a search icon, and returns its field. */
+async function openSearch() {
+  await userEvent.click(screen.getByRole("button", { name: "Search cards" }));
+  return screen.getByRole("searchbox", { name: "Search cards" });
+}
 /** A tile on the map, while a panel that names the same cards is open. */
 const mapTile = (name: RegExp) =>
   within(screen.getByRole("application", { name: "Rooms map" })).getByRole("button", { name });
@@ -349,7 +354,7 @@ describe("Rooms map", () => {
   it("refuses every change while paused, and says so", async () => {
     renderApp();
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "■ Pause…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Pause…" }));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
     expect(await screen.findByText("PAUSED")).toBeTruthy();
@@ -723,10 +728,43 @@ describe("Who panel on the map", () => {
     expect(await within(tier(matrix, "view")).findByRole("button", { name: /^Everyone/ })).toBeTruthy();
   });
 
+  it("opens the search from its icon, keeps it open while it filters, and folds it back on Escape or when left empty", async () => {
+    renderApp();
+    await room("Games");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    let field = await openSearch();
+    expect(document.activeElement).toBe(field);
+    await userEvent.type(field, "example.com");
+    // A filter in force stays on screen when the focus leaves it.
+    await userEvent.click(document.body);
+    expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "Search cards" }).value).toBe(
+      "example.com",
+    );
+    expect(tile(/^secrets/).classList.contains("dim")).toBe(true);
+    // Escape clears the filter, folds the field and hands the focus back to the icon.
+    field = screen.getByRole("searchbox", { name: "Search cards" });
+    act(() => field.focus());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Search cards" }));
+    expect(tile(/^secrets/).classList.contains("dim")).toBe(false);
+    // An empty field that loses the focus folds back too.
+    await openSearch();
+    // Tab moves to its close button, still inside the search, so it stays open.
+    await userEvent.tab();
+    expect(screen.queryByRole("searchbox")).not.toBeNull();
+    act(() => screen.getByRole("button", { name: "Find" }).focus());
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    // Its close button clears it the same way.
+    await userEvent.type(await openSearch(), "trek");
+    await userEvent.click(screen.getByRole("button", { name: "Close search" }));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
   it("highlights search matches the same way", async () => {
     renderApp();
     await room("Games");
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "example.com");
+    await userEvent.type(await openSearch(), "example.com");
     expect(tile(/^riffle/).classList.contains("dim")).toBe(false);
     expect(tile(/^secrets/).classList.contains("dim")).toBe(true);
   });
@@ -1224,7 +1262,7 @@ describe("canvas lenses", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: "sam" }));
     const before = pill()?.getAttribute("aria-label");
     expect(before).toMatch(/^sam, \d+ rooms?: open in Who$/);
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "trek");
+    await userEvent.type(await openSearch(), "trek");
     expect(pill()?.getAttribute("aria-label")).toBe(before);
     expect(mapTile(/^minecraft/).querySelector(".lens-pips")).toBeNull();
   });
@@ -1266,7 +1304,7 @@ describe("canvas lenses", () => {
     await userEvent.keyboard("{Shift>}E{/Shift}");
     expect(env().checked).toBe(!envOn);
     // Focus that leaves the popover closes it, so its Escape can never reach the map behind it.
-    act(() => screen.getByRole("searchbox", { name: "Search cards" }).focus());
+    act(() => screen.getByRole("button", { name: "Search cards" }).focus());
     expect(screen.queryByRole("dialog", { name: "Lenses" })).toBeNull();
     lenses = await openLenses();
     await userEvent.keyboard("{Meta>}k{/Meta}");
@@ -1277,7 +1315,7 @@ describe("canvas lenses", () => {
   it("ignores lens keys typed into a field", async () => {
     renderApp();
     await room("Games");
-    await userEvent.type(screen.getByRole("searchbox", { name: "Search cards" }), "3");
+    await userEvent.type(await openSearch(), "3");
     expect(currentLens()).toBe("Clean");
   });
 });

@@ -21,23 +21,24 @@ body,
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow);
 }
+/* The logo alone: its tooltip and aria-label name it. */
 .brand {
   padding: 0;
   border: 0;
   background: none;
   color: inherit;
-  font: inherit;
   cursor: pointer;
   display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-right: 4px;
-  font-weight: 800;
-  font-size: 1.12rem;
-  letter-spacing: -0.02em;
+  border-radius: var(--r-ctl);
 }
-.brand:hover {
-  text-decoration: underline;
+.brand .logo {
+  transition: transform 150ms var(--spring);
+}
+.brand:hover .logo {
+  transform: translate(-1px, -1px);
+}
+.brand:active .logo {
+  transform: translate(1px, 1px);
 }
 .panel-title-edit {
   min-width: 0;
@@ -48,13 +49,14 @@ body,
   height: 1.65rem;
   flex: none;
 }
+/* The connection LED, with a control-sized hit area so hover and focus show its tooltip. */
 .live {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--muted);
+  justify-content: center;
+  width: 1.2rem;
+  height: 1.68rem;
+  border-radius: var(--r-ctl);
 }
 .grow {
   flex: 1;
@@ -67,10 +69,23 @@ body,
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
 }
+/* The open card filter (TopSearch in App.tsx): the field and its close button. */
+.top-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 9rem;
+  min-width: 0;
+  max-width: 18rem;
+}
 .top-search {
   flex: 1;
-  min-width: 8rem;
-  max-width: 18rem;
+  min-width: 0;
+  min-height: 1.68rem;
+  padding-block: 2px;
+}
+.top-search::-webkit-search-cancel-button {
+  display: none;
 }
 .badge {
   min-width: 1.2rem;
@@ -126,16 +141,20 @@ body,
     gap: 6px;
   }
   .topbar {
-    gap: 5px;
+    gap: 4px;
     padding: 5px 7px;
   }
-  .top-search {
-    min-width: 6rem;
-    max-width: none;
-    padding-inline: 5px;
+  .live {
+    width: 1rem;
   }
-  .top-search:placeholder-shown::-webkit-search-cancel-button {
-    display: none;
+  /* The open search takes its own row between the controls and the views, so no control moves. */
+  .top-search-box {
+    order: 98;
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .top-search {
+    padding-inline: 5px;
   }
   .topbar > .grow {
     display: none;
@@ -143,6 +162,19 @@ body,
   /* A phone shows the icon of a topbar button that has one; its aria-label keeps the name. */
   .top-label {
     display: none;
+  }
+  /* …and keeps the square of an icon button, so the controls and an active lens's `×` share one row at 360px. */
+  .topbar .btn.sm:has(> .top-label) {
+    width: 1.68rem;
+    padding: 0;
+  }
+}
+
+/* A 360px phone keeps the controls on one row above the views. */
+@media (max-width: 399px) {
+  .topbar {
+    gap: 3px;
+    padding-inline: 6px;
   }
 }
 
