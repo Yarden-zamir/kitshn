@@ -98,7 +98,7 @@ function quietFor(blank: boolean): number {
 function decide(fresh = false) {
   clearTimeout(idle);
   if (need === null || holds.size > 0) return;
-  if (asked) return load();
+  if (asked) return reloadAnyway();
   if (tried(need)) return;
   // The login page needs a person.
   if (tabHidden() && need.reason === "login") return;
@@ -185,8 +185,14 @@ export function cancelReload() {
   emit();
 }
 
-/** Reloads although a workflow loses something. Only a press of the person may call it. */
-export const reloadAnyway = () => load();
+/**
+ * Reloads although a workflow loses something. Only a press of the person may call it. The press uses up the automatic
+ * reload, so a stale cache cannot load the page twice.
+ */
+export function reloadAnyway() {
+  if (need) markTried(need);
+  load();
+}
 
 /** Keeps the page from reloading itself until the returned function runs, or for at most `forMs`. */
 export function holdPage(forMs?: number): () => void {

@@ -5,6 +5,7 @@ import { Button } from "../primitives/Button.tsx";
 import { SharingClient, type Receipt } from "./sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
+import { ASK_HOLD_MS, useHold } from "../lib/reload.ts";
 import { whenVisible } from "../lib/visible.ts";
 
 const empty: Receipt[] = [];
@@ -32,6 +33,11 @@ export function useMapSharing(
       item.state !== "stale" &&
       (!item.parent || !connection?.pending.includes(item.parent)),
   ).length;
+  // Only this page knows the matching code. A receipt that is ready needs it no more.
+  useHold(
+    receipts.some((item) => item.code !== undefined && item.state !== "ready"),
+    ASK_HOLD_MS,
+  );
   useEffect(() => {
     if (!client || !(login instanceof Identity)) return;
     const stop = login.subscribe(client.recover);

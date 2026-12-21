@@ -296,10 +296,8 @@ const MAP: typeof BOTH = {
       .first()
       .waitFor();
     await pass(LOGIN_COOLDOWN_MS / 2);
-    assert.ok(loads() <= 3, `The tab loaded ${loads()} times`);
-    const after = loads();
     await pass(LOGIN_COOLDOWN_MS / 4);
-    assert.equal(loads(), after);
+    assert.equal(loads(), 2);
   },
 };
 

@@ -3,6 +3,7 @@ import type { AskId } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requestUrl, EXPIRES_AT, askBody, routeFetch } from "../lib/kernel-fixture.ts";
 import { decodeAsk } from "../lib/kernel.ts";
+import { reloadView } from "../lib/reload.ts";
 import { httpSource, pendingAskViews, toAskView } from "./source.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -202,6 +203,28 @@ describe("httpSource.subscribe", () => {
     await vi.waitFor(() => expect(onAsk).toHaveBeenCalled());
     expect(onAsk.mock.calls.map(([ask]) => [ask.id, ask.choices])).toEqual([["ask-1", [studio]]]);
     expect(paths()).toEqual(["/api/asks/pending"]);
+    unsubscribe();
+  });
+
+  it("asks for a new login when a re-read says that it expired, and takes that back when a read works", async () => {
+    const routes: Record<string, unknown> = { "/api/asks/pending": { asks: [askBody()] } };
+    const read = routeFetch(routes);
+    let login = false;
+    vi.stubGlobal("fetch", (url: string) =>
+      login ? read(url) : Promise.resolve(new Response(null, { status: 401 })),
+    );
+    vi.stubGlobal("window", { location: { protocol: "https:", host: "kit.example.com" } });
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const unsubscribe = httpSource.subscribe(vi.fn());
+    for (const event of [{ type: "graph.changed" }, { type: "ask.answered", askId: "ask-1" }]) {
+      login = false;
+      FakeSocket.last?.send(event);
+      await vi.waitFor(() => expect(reloadView().reason).toBe("login"));
+      login = true;
+      FakeSocket.last?.send({ type: "graph.changed" });
+      await vi.waitFor(() => expect(reloadView().reason).toBeNull());
+    }
     unsubscribe();
   });
 

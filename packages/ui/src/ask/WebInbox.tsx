@@ -6,6 +6,7 @@ import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { isRecord } from "../lib/kernel.ts";
 import { identityLogin } from "../lib/op.ts";
+import { holdWhile } from "../lib/reload.ts";
 import { RequestInbox, type RequestSource } from "./RequestInbox.tsx";
 import "../styles/controls.css";
 import { RequestText, validThrough } from "./RequestPrompt.tsx";
@@ -303,7 +304,7 @@ function Connected({
     setAdding(true);
     message("");
     try {
-      await enroll(client, controller.signal);
+      await holdWhile(enroll(client, controller.signal));
       message("Passkey enrolled.");
     } catch {
       message("Enrollment unconfirmed. Check your devices before trying again.");

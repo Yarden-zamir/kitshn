@@ -2,6 +2,7 @@ import type { HistoryResponse } from "@kitshn/core/history";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
+import type { LiveStatus } from "../lib/ws.ts";
 import type { LiveEvent } from "../rooms/source.ts";
 import { App } from "./App.tsx";
 
@@ -37,7 +38,7 @@ async function openView(hash: string) {
   const load = vi.spyOn(source, "load");
   render(<App demo source={source} />);
   await screen.findByRole("region", { name: "Room Games" });
-  const send = subscribe.mock.calls[0]![0];
+  const [send, status] = subscribe.mock.calls[0]!;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   return {
     snapshot,
@@ -48,6 +49,7 @@ async function openView(hash: string) {
     inbox,
     load,
     push: (event: LiveEvent) => act(async () => send(event)),
+    status: (next: LiveStatus) => act(async () => status!(next)),
   };
 }
 
@@ -209,5 +211,32 @@ it.each(["activity", "health", "releases/riffle"])(
     await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
     await advance(1_000);
     expect(counts().map((count, index) => count - before[index]!)).toEqual(extra);
+  },
+);
+
+it.each([
+  ["activity", ["history"]],
+  ["health", ["history", "diagnostics"]],
+  ["releases/riffle", ["history", "jobs"]],
+] as const)(
+  "reads everything once after the socket dropped, when the tab is visible (%s)",
+  async (hash, views) => {
+    const view = await openView(hash);
+    const reads = ["load", "inbox", ...views] as const;
+    const counts = () => reads.map((name) => view[name].mock.calls.length);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const before = counts();
+    await view.status("closed");
+    await view.status("connecting");
+    await view.status("open");
+    await advance(1_000);
+    expect(counts()).toEqual(before);
+    visibility.mockReturnValue("visible");
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await advance(1_000);
+    expect(counts()).toEqual(before.map((count) => count + 1));
+    await view.status("open");
+    await advance(1_000);
+    expect(counts()).toEqual(before.map((count) => count + 1));
   },
 );

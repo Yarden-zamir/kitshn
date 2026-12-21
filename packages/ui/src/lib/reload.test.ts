@@ -1,6 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { RequestView } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mapRequestWatcher, watchMapRequests } from "./map-requests.ts";
+import type { PluginOpResult } from "./op.ts";
 import {
   ASK_HOLD_MS,
   askReload,
@@ -12,6 +15,7 @@ import {
   loginExpired,
   loginWorks,
   reloadView,
+  resetReload,
   RETURN_MS,
   SETTLE_MS,
   watchPage,
@@ -54,6 +58,7 @@ beforeEach(() => {
 /** A page load: the tab forgets everything except its sessionStorage. */
 function open() {
   stop();
+  resetReload();
   stop = watchPage(reload);
   touch();
 }
@@ -147,6 +152,44 @@ describe("a newer version", () => {
     expect(reload).not.toHaveBeenCalled();
     upload();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["visible", "hidden"] as const)(
+    "sends an approved change to its end before a %s tab reloads, also after the button",
+    async (visibility) => {
+      const answer = Promise.withResolvers<PluginOpResult>();
+      const retry = vi.fn(() => answer.promise);
+      const watcher = watchMapRequests("sam", vi.fn(), vi.fn());
+      mapRequestWatcher()!("one", { op: "room.rename", retry });
+      await checkVersion();
+      if (visibility === "visible") askReload();
+      await show(visibility);
+      const ready = {
+        id: "one",
+        op: "room.rename",
+        caller: "sam",
+        state: "ready",
+        expiresAt: Date.now() + 60_000,
+      };
+      watcher.update([ready as RequestView]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(retry).toHaveBeenCalledOnce();
+      expect(reload).not.toHaveBeenCalled();
+      answer.resolve({ ok: true, data: {} });
+      await flush();
+      expect(reload).toHaveBeenCalledOnce();
+      watcher.close();
+    },
+  );
+
+  it("loads once for one press, also when a stale cache serves the old page again", async () => {
+    await checkVersion();
+    askReload();
+    open();
+    await checkVersion();
+    await show("hidden");
+    expect(reload).toHaveBeenCalledOnce();
+    expect(reloadView().reason).toBe("version");
   });
 
   it("lets a page go that waited for an answer it never heard", async () => {

@@ -183,7 +183,7 @@ export function ApprovalCard({
   // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
   const choice = ask.state.status === "approved" ? ask.state.choice : effectiveChoice(ask, picked);
   const status = statusAt(ask, now);
-  useDraftHold(picked, status === "pending" ? initialChoice(ask) : picked);
+  useDraftHold(picked, status === "pending" ? undefined : picked);
   const open = status === "pending" && !busy;
   const once = choice.duration === "once";
   const state = ask.state;

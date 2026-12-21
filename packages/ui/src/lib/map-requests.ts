@@ -33,25 +33,29 @@ export function watchMapRequests(member: string, refresh: () => void, finish: (m
           view && view.op === operation.op && view.caller === member && view.expiresAt > Date.now();
         if (exact && view.state === "pending") continue;
         mine.delete(id);
-        operation.release();
         if (!exact || view.state !== "ready") {
+          operation.release();
           finish("The request closed. Check the map before trying again.");
           continue;
         }
         // Remove before the first await. A second socket hint cannot retry twice.
-        void operation.retry().then(
-          (result) => {
-            if (watch === register)
-              finish(
-                result.ok
-                  ? "Change applied."
-                  : "The change wasn’t confirmed. Check the map before trying again.",
-              );
-          },
-          () => {
-            if (watch === register) finish("No reply. Check the map before trying again.");
-          },
-        );
+        // The hold ends with the answer: a reload before it would lose the approved change.
+        void operation
+          .retry()
+          .then(
+            (result) => {
+              if (watch === register)
+                finish(
+                  result.ok
+                    ? "Change applied."
+                    : "The change wasn’t confirmed. Check the map before trying again.",
+                );
+            },
+            () => {
+              if (watch === register) finish("No reply. Check the map before trying again.");
+            },
+          )
+          .finally(operation.release);
       }
     },
     close() {

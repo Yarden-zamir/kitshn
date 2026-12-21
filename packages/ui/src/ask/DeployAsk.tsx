@@ -592,8 +592,7 @@ function FirstDeployAsk(props: DeployAskProps) {
     readonly level: Level;
   } | null>(null);
   const draft = [roomState, wires, adding];
-  const [offered] = useState(draft);
-  useDraftHold(draft, open ? offered : draft);
+  useDraftHold(draft, open ? undefined : draft);
   const update = (key: string, patch: Partial<WireDraft>) =>
     setWires((current) => current.map((wire) => (wire.key === key ? { ...wire, ...patch } : wire)));
   const pickRoom = deploy.rooms.find((each) => room.kind === "pick" && each.id === room.roomId);

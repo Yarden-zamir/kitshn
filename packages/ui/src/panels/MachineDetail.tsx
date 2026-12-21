@@ -14,6 +14,7 @@ import { usePlacementWarning } from "../rooms/placement.ts";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import { PlaceStats } from "../viewers/PlaceStats.tsx";
+import { useHold } from "../lib/reload.ts";
 import { Loaded, messageOf, useLoad, when, type Load } from "./load.tsx";
 import {
   type Machine,
@@ -67,6 +68,8 @@ export function MachineDetail({
   onRemove,
 }: MachineDetailProps) {
   const [confirm, setConfirm] = useState<Confirm>({ status: "idle" });
+  // The Worker shows the rekey command once, and the machine is cut off until somebody runs it.
+  useHold(confirm.status === "sending" || confirm.status === "shown");
   const room = graph?.rooms.get(machine.roomId as RoomId);
   const hosted = hostedCards(graph, machine.id);
   const resetKey = async () => {

@@ -18,6 +18,7 @@ import {
   type Choice,
   type AskView,
 } from "./model.ts";
+import { loginExpired, loginWorks } from "../lib/reload.ts";
 import { tabHidden, whenVisible } from "../lib/visible.ts";
 
 export interface AnswerOptions {
@@ -187,6 +188,10 @@ export const httpSource: AskSource = {
       const ask = answerable ? (await readPending()).find((each) => each.id === askId) : await readAsk(askId);
       if (ask) onAsk(toAskView(ask));
     };
+    const failed = (error: unknown) => {
+      if (error instanceof KernelReadError && error.status === 401) loginExpired(false);
+      console.warn("Could not re-read the Asks", error);
+    };
     // One re-read at a time; events during it start one more, so the last read starts after the last change.
     let reading = false;
     let again = false;
@@ -198,12 +203,13 @@ export const httpSource: AskSource = {
       reading = true;
       readPending()
         .then(async (asks) => {
+          loginWorks();
           asks.forEach((ask) => onAsk(toAskView(ask)));
           const pending = new Set(asks.map((ask) => ask.id));
           for (const askId of new Set([...(opened ? [opened] : []), ...(shown?.() ?? [])]))
             if (!pending.has(askId)) await push(askId, false);
         })
-        .catch((error: unknown) => console.warn("Could not re-read the Asks", error))
+        .catch(failed)
         .finally(() => {
           reading = false;
           if (again) {
@@ -235,7 +241,7 @@ export const httpSource: AskSource = {
             : message.type === "ask.answered"
               ? push(askId, false)
               : null;
-        read?.catch((error: unknown) => console.warn(`Could not read Ask ${askId}`, error));
+        read?.catch(failed);
       },
     });
     return () => {

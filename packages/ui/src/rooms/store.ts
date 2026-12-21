@@ -409,12 +409,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
   // An approval allows one retry of this exact command, including its request id.
   const waiting = useRef(new Map<string, { call: Call; options: BatchOptions; release: () => void }>());
-  /** Takes the command that waited for `askId`, and lets the page go. */
-  const takeWaiting = (askId: string) => {
+  /** Ends the wait of the command for `askId`, and sends it when `approved`. */
+  const endWaiting = (askId: string, approved = false) => {
     const pending = waiting.current.get(askId);
+    if (pending === undefined) return;
     waiting.current.delete(askId);
-    pending?.release();
-    return pending;
+    // The batch holds the page itself, from its start to its answer. A gap before it would lose the approved change.
+    if (approved) void runBatch([pending.call], { ...pending.options, click: false });
+    pending.release();
   };
   /** Reads the state again for a change that this tab only heard of. A hidden tab reads once, when it is visible. */
   const reread = useRef<VisibleWork | null>(null);
@@ -574,12 +576,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     });
 
   const handle = useEffectEvent((event: LiveEvent) => {
-    if (event.type === "ask.used") takeWaiting(event.askId);
-    if (event.type === "ask.answered") {
-      const pending = takeWaiting(event.askId);
-      if (pending && event.state === "approved")
-        void runBatch([pending.call], { ...pending.options, click: false });
-    }
+    if (event.type === "ask.used") endWaiting(event.askId);
+    if (event.type === "ask.answered") endWaiting(event.askId, event.state === "approved");
     // Live badge updates need no state reload.
     if (event.type === "card.health") {
       setSnapshot((current) =>
@@ -667,13 +665,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       if (status === "closed") dropped = true;
       if (status === "open" && dropped) {
         dropped = false;
-        again.run();
+        // Any event can be missing, so everything is due once, as after a change that nobody named.
+        handle({ type: "graph.changed", changeId: null });
       }
     });
     return () => {
       again.cancel();
       unsubscribe();
-      for (const askId of waiting.current.keys()) takeWaiting(askId);
+      for (const askId of waiting.current.keys()) endWaiting(askId);
     };
     // `reload` reads only `source`, so the effect depends on `source` alone.
   }, [source]);

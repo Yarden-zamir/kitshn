@@ -2046,6 +2046,7 @@ function CardPanel({
   const [proxyRequest, setProxyRequest] = useState(0);
 
   const [editingName, editName] = useState(false);
+  useHold(editingName);
   const canRename =
     kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
       .kind !== "deny";
