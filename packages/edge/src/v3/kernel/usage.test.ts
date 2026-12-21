@@ -441,6 +441,7 @@ describe("anomalies", () => {
       const result = usageTick({
         state,
         pending: {
+          ...none,
           total: [perTick, perTick * 40, perTick * 0.1, 0],
           cards: new Map([["site", [perTick * 0.9, perTick * 36, perTick * 0.09, 0]]]),
           ops: new Map([["content", [perTick * 0.9, perTick * 36, 0, 0]]]),
@@ -476,6 +477,7 @@ describe("anomalies", () => {
       const result = usageTick({
         state,
         pending: {
+          ...none,
           total: [i === 0 ? count : count - counts[i - 1]!, 0, 0, 0],
           cards: new Map([["loop", [i === 0 ? 0 : 750, 0, 0, 0]]]),
           ops: new Map(),
