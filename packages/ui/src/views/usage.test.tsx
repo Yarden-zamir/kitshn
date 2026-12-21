@@ -72,6 +72,14 @@ describe("UsageSection", () => {
     expect(screen.getAllByText(/Counted by kitshn itself/)).toHaveLength(1);
   });
 
+  it("shows five local causes without opening the detailed lists", () => {
+    render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{}} />);
+    const causes = within(screen.getByRole("region", { name: "Top causes today" }));
+    expect(causes.getAllByRole("listitem")).toHaveLength(5);
+    expect(causes.getByText("CLI and agents: check environments")).toBeTruthy();
+    expect(causes.getByText("1,020,000 rows read")).toBeTruthy();
+  });
+
   it("names the culprit of each anomaly, and opens its card", () => {
     const onOpenCard = vi.fn();
     render(<UsageSection usage={demoUsage(NOW)} graph={graph} nav={{ onOpenCard }} />);

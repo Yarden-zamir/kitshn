@@ -1,6 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
-// remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
+// remote.ts. Every command but `check`, `types`, `skill show`, `usage` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
+import { causeLabel, type UsageSummary } from "@kitshn/core/usage";
 import { identityClient } from "./identity.ts";
 import { edgeSiteRulesProblem, siteFiles, siteOutputProblem } from "./site-output.ts";
 import { createHash } from "node:crypto";
@@ -2078,6 +2079,30 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       sh: values.sh,
     };
     switch (command) {
+      case "usage": {
+        if (rest.length) return usage("Use kitshn usage [--json].");
+        const response = await fetcher(new URL("/api/usage", server), {
+          method: "GET",
+          headers: await auth(),
+          redirect: "error",
+          credentials: "omit",
+        });
+        if (response.status === 403) return fail("Reading usage requires control of the top Room.");
+        if (!response.ok) return fail(`Cannot read usage (HTTP ${response.status}).`);
+        const report = (await response.json()) as UsageSummary;
+        if (!Array.isArray(report.causes)) return fail("This server does not report usage by caller.");
+        if (values.json) io.out(JSON.stringify(report));
+        else {
+          io.out(`Free plan · ${report.day} UTC · top causes counted by kitshn`);
+          if (!report.causes.length) io.out("Nothing counted yet today.");
+          for (const row of report.causes) {
+            io.out(
+              `${safeText(causeLabel(row.id))} · ${row.rowsRead.toLocaleString("en-US")} rows read · ${row.rowsWritten.toLocaleString("en-US")} written · ${row.hits.toLocaleString("en-US")} requests`,
+            );
+          }
+        }
+        return EXIT.ok;
+      }
       case "access":
         return await access(client, mcp, io, rest, values, identity);
       case "ready":

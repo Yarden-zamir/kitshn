@@ -28,6 +28,21 @@ afterEach(async () => {
   await server?.close();
 });
 
+it("shows usage by caller to owners", async () => {
+  const causes = [{ id: "browser:stores.check", hits: 62000, rowsRead: 2100000, rowsWritten: 0 }];
+  expect(await cli(["usage"], () => ({ json: { day: "2026-12-21", causes } }))).toBe(EXIT.ok);
+  expect(server.calls.map((call) => call.path)).toEqual(["/api/usage"]);
+  expect(out).toEqual([
+    "Free plan · 2026-12-21 UTC · top causes counted by kitshn",
+    "Browser tabs: check environments · 2,100,000 rows read · 0 written · 62,000 requests",
+  ]);
+});
+it("keeps a usage refusal private", async () => {
+  expect(await cli(["usage"], () => refuse("private detail"))).toBe(EXIT.failed);
+  expect(out).toEqual([]);
+  expect(err).toEqual(["kitshn: Reading usage requires control of the top Room."]);
+});
+
 function files(entries: Record<string, string>) {
   for (const [path, text] of Object.entries(entries)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
