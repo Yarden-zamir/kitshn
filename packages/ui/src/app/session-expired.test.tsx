@@ -33,7 +33,7 @@ describe("an expired Access session", () => {
     const load = vi.fn(expired("/api/state"));
     const { reloadPage } = renderLive({ load, inbox: expired("/api/asks/pending") });
     expect(await screen.findByText("Your session expired. Sign in again to continue.")).toBeTruthy();
-    expect(reloadPage).toHaveBeenCalledOnce();
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledOnce());
     const at = Number(sessionStorage.getItem(AUTH_RELOAD_KEY));
     expect(Date.now() - at).toBeLessThan(5_000);
     expect(screen.queryByText(/HTTP 401/)).toBeNull();
@@ -57,7 +57,7 @@ describe("an expired Access session", () => {
     sessionStorage.setItem(AUTH_RELOAD_KEY, String(Date.now() - 61_000));
     const { reloadPage } = renderLive({ load: expired("/api/state") });
     await screen.findByRole("button", { name: "Sign in again" });
-    expect(reloadPage).toHaveBeenCalledOnce();
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledOnce());
   });
 
   it("waits for a hidden tab to become visible before it reloads", async () => {
