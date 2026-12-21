@@ -448,7 +448,7 @@
 }
 /* Below this width the lens name on the Eye button could wrap the topbar, and the map would jump each time the lens
    turns Clean or back: the button shows its icon, and its aria-label and the accent keep the lens. */
-@media (max-width: 919px) {
+@media (max-width: 1239px) {
   .lens-trigger .top-label {
     display: none;
   }

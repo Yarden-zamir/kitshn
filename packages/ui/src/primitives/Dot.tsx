@@ -14,17 +14,20 @@ export const DOT_TEXT: Record<DotState, string> = {
 export interface DotProps {
   readonly state: DotState;
   readonly label?: string;
+  /** Decorative when adjacent text already names the state. */
+  readonly "aria-hidden"?: "true";
   /** Set by a wrapping `Tooltip`. */
   readonly "aria-describedby"?: string;
 }
 
 /** A status LED. It carries its state as a spoken label, never as color only. */
-export function Dot({ state, label, "aria-describedby": describedBy }: DotProps) {
+export function Dot({ state, label, "aria-hidden": hidden, "aria-describedby": describedBy }: DotProps) {
   return (
     <span
       className={cx("dot", state !== "online" && state)}
-      role="img"
-      aria-label={label ?? state}
+      role={hidden ? undefined : "img"}
+      aria-hidden={hidden}
+      aria-label={hidden ? undefined : (label ?? state)}
       aria-describedby={describedBy}
     />
   );

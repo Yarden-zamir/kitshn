@@ -359,7 +359,8 @@ describe("Rooms map", () => {
   it("refuses every change while paused, and says so", async () => {
     renderApp();
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "Pause…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Pause or lock down…" }));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
     expect(await screen.findByText("PAUSED")).toBeTruthy();
@@ -755,10 +756,11 @@ describe("Who panel on the map", () => {
     expect(tile(/^secrets/).classList.contains("dim")).toBe(false);
     // An empty field that loses the focus folds back too.
     await openSearch();
-    // Tab moves to its close button, still inside the search, so it stays open.
+    // Tab moves to Commands, still inside the search, so it stays open.
     await userEvent.tab();
     expect(screen.queryByRole("searchbox")).not.toBeNull();
-    act(() => screen.getByRole("button", { name: "Find" }).focus());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Commands" }));
+    act(() => screen.getByRole("button", { name: "New" }).focus());
     expect(screen.queryByRole("searchbox")).toBeNull();
     // Its close button clears it the same way.
     await userEvent.type(await openSearch(), "trek");

@@ -458,7 +458,8 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page.getByRole("menu", { name: "Panels" }).waitFor();
   } else if (shot === "palette") {
-    await page.getByRole("button", { name: "Find" }).click();
+    await page.getByRole("button", { name: "Search cards" }).click();
+    await page.getByRole("button", { name: "Commands" }).click();
     await page.getByRole("dialog", { name: "Command palette" }).waitFor();
   } else if (shot === "machines") {
     await page.getByRole("button", { name: "Menu", exact: true }).click();

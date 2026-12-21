@@ -4,7 +4,6 @@ import type { OpInput, OpResult, PauseMode } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
-import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { messageOf } from "./load.tsx";
 
@@ -30,46 +29,12 @@ const MODES: Record<
 };
 const RESUME: OpInput<"pause.set"> = { paused: false };
 
-/** The topbar control: red while kitshn runs, yellow while it is paused. */
-/** `Pausing…`: what the topbar button says while a change to `mode` waits for the Worker. */
-const PENDING_WORDS: Record<PauseMode, string> = {
+/** Progress remains visible after the dialog closes, until the refreshed snapshot lands. */
+export const PAUSE_PROGRESS: Record<PauseMode, string> = {
   off: "Resuming…",
   pause: "Pausing…",
   lockdown: "Locking down…",
 };
-
-export function BigRedButton({
-  mode,
-  pending,
-  disabled,
-  onOpen,
-  "aria-describedby": describedBy,
-}: {
-  readonly mode: PauseMode;
-  /** A change of the pause mode under way: the button names it and shows a key while it waits for the passkey. */
-  readonly pending?: { readonly mode: PauseMode; readonly passkey: boolean } | null;
-  readonly disabled: boolean;
-  readonly onOpen: () => void;
-  /** Set by a wrapping `Tooltip`. */
-  readonly "aria-describedby"?: string;
-}) {
-  return (
-    <Button
-      size="sm"
-      icon
-      aria-describedby={describedBy}
-      variant={mode === "off" ? "danger" : "primary"}
-      className="big-red"
-      aria-label={pending ? PENDING_WORDS[pending.mode] : mode === "off" ? "Pause…" : "Resume kitshn…"}
-      aria-haspopup="dialog"
-      aria-busy={Boolean(pending)}
-      disabled={disabled}
-      onClick={onOpen}
-    >
-      <Icon name={pending ? (pending.passkey ? "key" : "clock") : mode === "off" ? "pause" : "play"} />
-    </Button>
-  );
-}
 
 /** The full-width strip under the topbar while kitshn is paused. */
 export function PauseBanner({ mode, onOpen }: { readonly mode: Paused; readonly onOpen: () => void }) {
