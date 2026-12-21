@@ -210,7 +210,7 @@ jobs:
         run: |
           [[ "$BUILDER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "kitshn: KITSHN_WINDOWS_BUILDER is not a machine name."; exit 1; }
           out=packages/daemon/dist/release/kitshn-windows-x64.exe.gz
-          # `run --sync` checks access, confirms the builder is online and opens the Session before sending files.
+          # `exec.run` refuses an offline builder, and the Session opens before any files are sent.
           # Do not call `kitshn connection` here: route checks need `place.stats`, while the builder Wire grants only `exec.run`.
           node "$RUNNER_TEMP/kitshn.mjs" run "$BUILDER" --server "$SERVER" --sync --out "$out" -- \
             sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"

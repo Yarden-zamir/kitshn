@@ -4772,7 +4772,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("refuses exec.run on a machine for GitHub OIDC pull-request and feature-branch previews even with an exec.run Wire (H4)", async () => {
+  it("refuses preview exec.run and route checks for an exec.run-only GitHub OIDC Wire while authorizing main Sessions and offline refusal (H4)", async () => {
     const daemon = await execDaemon();
     const dispatched: string[] = [];
     daemon.onRequest((message) => {
@@ -4902,7 +4902,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       daemon.socket.close();
       let disconnected = false;
       for (let i = 0; i < 100 && !disconnected; i++) {
-        const probe = (await (await callOp("push", "refs/heads/main", "state.read", {})).json()) as {
+        const probe = (await (
+          await callOp("push", "refs/heads/main", "state.read", { _passive: true })
+        ).json()) as {
           ok: true;
           data: { places: { placeId: string; connected: boolean }[] };
         };
@@ -4922,6 +4924,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       fetchKeys.mockRestore();
       daemon.socket.close();
       await inObject((sql) => {
+        sql.exec("DELETE FROM passes WHERE caller = 'repo:acme/kitshn'");
+        sql.exec("DELETE FROM jobs WHERE caller = 'repo:acme/kitshn'");
         sql.exec("DELETE FROM wires WHERE id = 'builder-exec'");
         sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'");
       });
