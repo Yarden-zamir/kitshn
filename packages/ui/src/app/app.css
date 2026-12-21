@@ -318,6 +318,15 @@ body,
   outline: 2px solid var(--accent-fg);
   outline-offset: -3px;
 }
+.menu.app-menu {
+  padding-bottom: 0;
+  scroll-padding-bottom: calc(var(--footer-height) + 4px);
+  --footer-height: 66px;
+}
+.menu-group {
+  display: grid;
+  gap: inherit;
+}
 .menu-status {
   display: flex;
   align-items: center;
@@ -358,30 +367,50 @@ body,
   border-top: var(--bw) solid var(--hairline);
   margin-top: 4px;
 }
-.menu.app-menu [role="menuitem"]:last-child {
-  position: relative;
-  margin-top: 16px;
+.menu-footer {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  min-height: var(--footer-height);
+  padding: 10px 0;
+  background: var(--surface);
+  border-top: var(--bw) solid var(--hairline);
+}
+.menu.app-menu .menu-footer [role="menuitem"] {
   background: var(--accent);
   color: var(--accent-fg);
   border: var(--bw) solid var(--border);
   box-shadow: var(--shadow-sm);
   transition: transform 150ms var(--spring);
 }
-.menu.app-menu [role="menuitem"]:last-child::before {
-  content: "";
-  position: absolute;
-  inset: -11px 0 auto;
-  border-top: var(--bw) solid var(--hairline);
-}
 .menu.app-menu [role="menuitem"].danger {
   background: var(--coral);
 }
-.menu.app-menu [role="menuitem"]:last-child:hover:not(:disabled) {
+.menu.app-menu .menu-footer [role="menuitem"]:hover:not(:disabled) {
   transform: translate(-1px, -1px);
 }
-.menu.app-menu [role="menuitem"]:last-child:active:not(:disabled) {
+.menu.app-menu .menu-footer [role="menuitem"]:active:not(:disabled) {
   transform: translate(2px, 2px);
   box-shadow: none;
+}
+
+@media (max-height: 700px) {
+  .menu.app-menu {
+    --footer-height: 58px;
+    gap: 0;
+    padding-top: 4px;
+  }
+  .menu-status {
+    padding-block: 2px 5px;
+    margin-bottom: 0;
+  }
+  .menu-section {
+    padding-block: 3px 0;
+    margin-top: 0;
+  }
+  .menu-footer {
+    padding-block: 6px;
+  }
 }
 
 /* The items of the topbar `+` menu: an icon before each label. */

@@ -1638,7 +1638,7 @@ export function App({
                   </Tag>
                 )}
                 <span>
-                  <Dot state={status.dot} label={status.text} />
+                  <Dot state={status.dot} aria-hidden="true" />
                   {status.text}
                 </span>
               </div>
@@ -1669,35 +1669,40 @@ export function App({
                     },
                   ]
                 : []),
-              ...shownPanels.map((name) => ({
-                id: name,
-                section: PANELS[name].section,
-                label: (
-                  <>
-                    <Icon name={PANELS[name].icon} />
-                    {PANELS[name].label}
-                  </>
-                ),
-                disabled: ready === null,
-                onSelect: () => openPanel(name),
-              })),
-              {
-                id: "pause",
-                danger: pauseMode === "off",
-                disabled: snapshot === null || topPending.pause !== null,
-                label: (
-                  <>
-                    <Icon name={pauseMode === "off" ? "pause" : "play"} />
-                    {topPending.pause
-                      ? PAUSE_PROGRESS[topPending.pause.mode]
-                      : pauseMode === "off"
-                        ? "Pause or lock down…"
-                        : "Resume…"}
-                  </>
-                ),
-                onSelect: () => setPauseOpen(true),
-              },
             ]}
+            groups={Array.from(
+              Map.groupBy(shownPanels, (name) => PANELS[name].section),
+              ([label, names]) => ({
+                label,
+                items: names.map((name) => ({
+                  id: name,
+                  label: (
+                    <>
+                      <Icon name={PANELS[name].icon} />
+                      {PANELS[name].label}
+                    </>
+                  ),
+                  disabled: ready === null,
+                  onSelect: () => openPanel(name),
+                })),
+              }),
+            )}
+            footer={{
+              id: "pause",
+              danger: pauseMode === "off",
+              disabled: snapshot === null || topPending.pause !== null,
+              label: (
+                <>
+                  <Icon name={pauseMode === "off" ? "pause" : "play"} />
+                  {topPending.pause
+                    ? PAUSE_PROGRESS[topPending.pause.mode]
+                    : pauseMode === "off"
+                      ? "Pause or lock down…"
+                      : "Resume…"}
+                </>
+              ),
+              onSelect: () => setPauseOpen(true),
+            }}
           />
         )}
         {paletteOpen && (
