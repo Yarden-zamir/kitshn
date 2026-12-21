@@ -1,10 +1,17 @@
 import { type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
 import { httpRoomsSource } from "./source.ts";
 import { demoRoomsSource } from "./demo.ts";
 import { useRooms } from "./store.ts";
+
+// A test that fails before its own cleanup must not leave its `fetch` or `window.open` spy, or its passkey login, to
+// the next test.
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetPasskeySession();
+});
 
 const name = "organize.createRoomAndMove";
 const input = {

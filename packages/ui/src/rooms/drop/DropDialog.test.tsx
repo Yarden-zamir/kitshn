@@ -3,10 +3,15 @@ import { demoGraph } from "../demo.ts";
 import type { CardId, RoomId } from "@kitshn/core/client";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DropFailed } from "./deploy.ts";
 import { DropDialog } from "./DropDialog.tsx";
 import type { DropCandidate, DropMachine, DropOps } from "./types.ts";
+
+// A `fetch` spy and its unused `mockResolvedValueOnce` answers must not reach the next test.
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const ROOM = "team" as RoomId;
 const machine = (id: string): DropMachine => ({
