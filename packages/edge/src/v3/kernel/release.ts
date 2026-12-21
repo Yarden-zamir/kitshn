@@ -624,7 +624,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       : null;
     const gateResult = await gateDeployEnsure(
       storage,
-      { memberId: caller.memberId, passkey: caller.passkey ?? false },
+      {
+        memberId: caller.memberId,
+        passkey: caller.passkey ?? false,
+        ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
+      },
       {
         op: OP,
         askKey: key,

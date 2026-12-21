@@ -4,13 +4,11 @@ import {
   buildWirePolicy,
   canonicalJson,
   checkK105,
-  distinctAssignment,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
   isRestrictedVerifier,
   isSelfReportedSet,
   normalizeWireRequirements,
-  principalOf,
   supportsVerification,
   targetKey,
   type MemberId,
@@ -22,6 +20,7 @@ import {
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { requireValid, type Sessions } from "../identity/session.ts";
 import { fingerprint } from "../kernel/asks.ts";
+import { answerable } from "../kernel/changes.ts";
 import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
@@ -103,7 +102,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
     return [...graph.leavesOf.get(id)!];
   };
   const leaves = eligible(w.who);
-  const approvals: MemberId[][] = [];
+  const approvals: MemberId[] = [];
   const { settings } = next.source;
   for (const row of normalizeWireRequirements(w)) {
     switch (row.kind) {
@@ -121,11 +120,8 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
         break;
       case "approval":
-        approvals.push(
-          eligible(row.memberId)
-            .filter((id) => id !== EVERYONE_MEMBER_ID)
-            .map((id) => principalOf(graph, id).id),
-        );
+        eligible(row.memberId);
+        approvals.push(row.memberId);
         break;
       case "signed-check":
         requireValid(
@@ -141,7 +137,7 @@ function recipients(next: State, graph: Graph, w: PolicyWire, h: SharingHooks) {
         );
     }
   }
-  requireValid(distinctAssignment(approvals));
+  requireValid(answerable(graph, w.who, approvals));
   return leaves;
 }
 const list = (items: string[]) => items.sort().join(", ") || "none";

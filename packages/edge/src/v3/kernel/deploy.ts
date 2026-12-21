@@ -500,6 +500,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   const gateCaller = (caller: PluginCaller) => ({
     memberId: caller.memberId,
     passkey: caller.passkey ?? false,
+    ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
   });
   const runs = (graph: Graph, caller: PluginCaller, requirement: Requirement, now: number) =>
     evaluateRule(

@@ -1728,7 +1728,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Why a passkey login does not count, or null. From the identity storage version on, a Wire can ask for the bounds
+   * Why a passkey login does not count, null if it does, or `unchecked` for a call that works without the check. From the identity storage version on, a Wire can ask for the bounds
    * that `ordinaryConditions` takes as given: a login of the last ten minutes, by the policy that kitshn expects.
    * Pause and turning identity off must work without that proof, or a broken Access app would lock its owner out.
    */
@@ -1736,7 +1736,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     caller: typeof ForwardedCaller.Type,
     op: string,
     input: unknown,
-  ): Promise<Response | null> {
+  ): Promise<Response | "unchecked" | null> {
     const { sql } = this.ctx.storage;
     if (!store.identityEnabled(sql)) return null;
     // An ordinary Pause gives access back when it replaces a lockdown.
@@ -1747,9 +1747,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (isJsonObject(input) &&
         ((op === "pause.set" && pauses && !loosens) ||
           (op === "identity.set" && input["enabled"] === false)));
-    if (recovers) return null;
+    if (recovers) return "unchecked";
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
-    // A Worker whose settings name no single passkey app has nothing to compare, so only the age counts.
+    // Without one passkey app and the Cloudflare access to read it, there is nothing to compare: only the age counts.
     const problem = old() ? null : await this.identitySetup().passkeyPolicy();
     if (problem !== null)
       return problem.code === "passkey-policy-unknown"
@@ -4253,13 +4253,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
     // only hands over the token, which is checked at each use.
+    let unchecked = false;
     if (forwarded.value.passkey && !protectedInfrastructure && !isPasskeyCliPath(path)) {
       const refusal = await this.passkeyRefusal(
         forwarded.value,
         tool?.name ?? opName,
         tool?.arguments ?? Option.getOrNull(input),
       );
-      if (refusal !== null) return refusal;
+      if (refusal instanceof Response) return refusal;
+      unchecked = refusal === "unchecked";
     }
     const admission = this.admit(sql, forwarded.value, keepIdentity);
     if (!admission.ok) return error(admission.status, "refused", admission.message);
@@ -4467,6 +4469,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.admit(sql, forwardedCaller, true).ok &&
         store.leafIdOf(sql, verifier, externalId) === leaf,
       passkey: forwardedCaller.passkey,
+      ...(forwardedCaller.passkey ? { passkeyAt: (forwardedCaller.issuedAt ?? 0) * 1000 } : {}),
+      ...(unchecked ? { passkeyUnchecked: true as const } : {}),
       preview: forwardedCaller.preview,
       ...(forwardedCaller.oidcPr === undefined ? {} : { oidcPr: forwardedCaller.oidcPr }),
       ...(forwardedCaller.oidcHeadRef === undefined ? {} : { oidcHeadRef: forwardedCaller.oidcHeadRef }),

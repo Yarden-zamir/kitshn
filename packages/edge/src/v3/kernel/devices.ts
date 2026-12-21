@@ -287,7 +287,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
               });
             }
             writer.member(leafId, null);
-            const lost = lostApprovals(sql, graph, loadGraph(sql));
+            const lost = lostApprovals(sql, graph, loadGraph(sql), context.now);
             if (lost.length > 0)
               throw new PluginError(
                 "invalid",

@@ -427,11 +427,17 @@ export function rawGraphRows(sql: SqlStorage) {
  * kernel enforces in full, or not at all, so it never grants more here than under the policy reader.
  */
 export function graphRows(rows: ReturnType<typeof rawGraphRows>) {
+  /** The combined Wires that ask for a recent login. */
+  const verifying = new Set<string>();
+  const { defaultAge } = rows;
   const wires =
-    rows.defaultAge === null
+    defaultAge === null
       ? rows.wires.map(wire)
-      : rows.wires.map(policyWire).flatMap(ordinaryWire(rows.defaultAge));
-  return { ...graphBase(rows), wires, omitted: rows.wires.length - wires.length };
+      : rows.wires.map(policyWire).flatMap((each) => {
+          if (each.requirements?.some((row) => row.kind === "verification")) verifying.add(each.id);
+          return ordinaryWire(defaultAge)(each);
+        });
+  return { ...graphBase(rows), wires, verifying, omitted: rows.wires.length - wires.length };
 }
 
 /** The cards that link to `cardId`, with the relation. */

@@ -439,21 +439,28 @@ export function approvedWires(sql: SqlStorage, graph: Graph) {
   const ids = new Set<string>(extended.map((wire) => wire.id));
   return [
     ...[...graph.wires.values()].flatMap((wire) =>
-      wire.asks === null || ids.has(wire.id) ? [] : [{ id: wire.id as string, approvers: [wire.asks] }],
+      wire.asks === null || ids.has(wire.id) ? [] : [{ ...wire, approvers: [wire.asks] }],
     ),
-    ...extended.map(({ id, approvers }) => ({ id, approvers })),
+    ...extended,
   ];
 }
 
-/** Whether different people can give each approval. The devices and logins of one identity count once. */
-function answerable(graph: Graph, approvers: readonly MemberId[]) {
-  return distinctAssignment(
-    approvers.map((approver) =>
-      [...(graph.leavesOf.get(approver) ?? [])]
-        .filter((id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier))
-        .map((id) => principalOf(graph, id).id),
-    ),
+/**
+ * Whether different people can give each approval for at least one person of `who`. The devices and logins of one
+ * identity count once, and with several approvals nobody approves their own request (`buildWirePolicy`).
+ */
+export function answerable(graph: Graph, who: MemberId, approvers: readonly MemberId[]): boolean {
+  const principal = (id: MemberId) => principalOf(graph, id).id;
+  const choices = approvers.map((approver) =>
+    [...(graph.leavesOf.get(approver) ?? [])]
+      .filter((id) => id !== EVERYONE_MEMBER_ID && !isRestrictedVerifier(getLeaf(graph, id).verifier))
+      .map(principal),
   );
+  if (choices.length < 2) return distinctAssignment(choices);
+  return [...(graph.leavesOf.get(who) ?? [])].some((leaf) => {
+    const self = principal(leaf);
+    return distinctAssignment(choices.map((ids) => ids.filter((id) => id !== self)));
+  });
 }
 
 /**
@@ -464,6 +471,7 @@ export function lostApprovals(
   sql: SqlStorage,
   before: Graph,
   after: Graph,
+  now: number,
   restored: readonly RowPatch[] = [],
 ): string[] {
   const back = new Set(
@@ -473,7 +481,10 @@ export function lostApprovals(
   );
   return approvedWires(sql, after)
     .filter(
-      ({ id, approvers }) => (back.has(id) || answerable(before, approvers)) && !answerable(after, approvers),
+      ({ id, who, approvers, endsAt }) =>
+        (endsAt === null || endsAt > now) &&
+        (back.has(id) || answerable(before, who as MemberId, approvers)) &&
+        !answerable(after, who as MemberId, approvers),
     )
     .map(({ id }) => id);
 }

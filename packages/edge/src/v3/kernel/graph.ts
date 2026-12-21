@@ -14,6 +14,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core";
+import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { sampleSql, storageKey } from "../db/cost.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
@@ -149,7 +150,7 @@ export function graphEntities({
   cards,
   members,
   edges,
-}: Omit<ReturnType<typeof store.graphRows>, "wires" | "omitted">) {
+}: Omit<ReturnType<typeof store.graphRows>, "wires" | "omitted" | "verifying">) {
   const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
   return {
     rooms: rooms.map(toRoom),
@@ -166,6 +167,24 @@ const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
 /** How many Wires the ordinary kernel cannot enforce, so it left them out of this graph. */
 const omissions = new WeakMap<Graph, number>();
 export const omittedWires = (graph: Graph) => omissions.get(graph) ?? 0;
+/** The Wires whose combined requirements ask for a recent login. */
+const verifying = new WeakMap<Graph, ReadonlySet<string>>();
+
+/**
+ * The graph for a passkey login that an Ask recorded at `provedAt`. The proof of a combined Wire ends after its window,
+ * so an old one no longer opens that Wire. A Wire of the older kind asks for a passkey once, at the call or the answer.
+ */
+export function graphForProof(graph: Graph, provedAt: number, now: number): Graph {
+  const ids = verifying.get(graph);
+  if (!ids?.size || now - provedAt <= ACCESS_WINDOW_MS) return graph;
+  return buildGraph({
+    rooms: [...graph.rooms.values()],
+    cards: [...graph.cards.values()],
+    members: [...graph.members.values()],
+    wires: [...graph.wires.values()].filter((wire) => !ids.has(wire.id)),
+  });
+}
+
 export function loadGraph(sql: SqlStorage): Graph {
   const revision = store.getMeta(sql, "graph_revision");
   const previous = snapshots.get(storageKey(sql));
@@ -173,6 +192,7 @@ export function loadGraph(sql: SqlStorage): Graph {
   const rows = sampleSql(sql, "graph.load", (sql) => graphRowsAt(sql, revision));
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
   omissions.set(graph, rows.omitted);
+  verifying.set(graph, rows.verifying);
   if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
 }

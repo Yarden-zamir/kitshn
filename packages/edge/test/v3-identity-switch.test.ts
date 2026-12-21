@@ -57,13 +57,14 @@ const admin = {
 /** The live Access app and policy of the passkey login, as the installer makes them. */
 function stubCloudflare() {
   stubAccessCerts();
-  const live = { down: false, session: "10m", onRead: () => {} };
+  const live = { down: false, hangs: false, session: "10m", onRead: () => {} };
   const stub = vi.mocked(globalThis.fetch);
   const certs = stub.getMockImplementation()!;
   stub.mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname !== "api.cloudflare.com") return certs(input, init);
     live.onRead();
+    if (live.hangs) return new Promise<Response>(() => {});
     if (live.down) return new Response("down", { status: 503 });
     const page = (row: object) =>
       Response.json({
@@ -183,19 +184,38 @@ async function fixture(state: DurableObjectState) {
     history: () => recentChanges(sql, 20).map((change) => change.summary),
   };
 }
-/** A Wire that needs an approval of each approver. */
-const combined = (approvers: string[], rest: Partial<StoredPolicyWire> = {}) =>
-  ({
-    id: "all",
-    targetKind: "room",
-    targetId: "garden",
-    who: "bot",
-    level: "view",
-    ops: null,
-    endsAt: null,
-    ...rest,
-    requirements: approvers.map((id) => ({ kind: "approval", memberId: id as MemberId })),
-  }) as StoredPolicyWire;
+/** A Wire that needs an approval of each approver, and a recent passkey login if asked. */
+const combined = (
+  approvers: string[],
+  rest: Partial<Omit<StoredPolicyWire, "asks" | "needsPasskey" | "requirements">> = {},
+  recentPasskey = false,
+): StoredPolicyWire => ({
+  id: "all",
+  targetKind: "room",
+  targetId: "garden",
+  who: "bot",
+  level: "view",
+  ops: null,
+  endsAt: null,
+  ...rest,
+  requirements: [
+    ...approvers.map((id) => ({ kind: "approval" as const, memberId: id as MemberId })),
+    ...(recentPasskey
+      ? [{ kind: "verification" as const, methods: ["access-passkey"], maxAgeMs: 600_000 }]
+      : []),
+  ],
+});
+const MINUTE = 60_000;
+const approve = (answer: Answer) => {
+  if (answer.ok || !("askId" in answer)) throw new Error(JSON.stringify(answer));
+  return {
+    askId: answer.askId,
+    answer: "approve",
+    duration: "once",
+    targetScope: "card",
+    opScope: "op",
+  };
+};
 const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
   it(name, () =>
     runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
@@ -553,6 +573,118 @@ scenario("Undo never leaves a combined Wire that nobody can approve", async (f) 
   await crew("sam", "alice");
   expect(await undo(deleted)).toMatchObject({ ok: true });
   expect(f.shares()).toHaveLength(1);
+});
+
+scenario("an approver's passkey counts for ten minutes on a combined Wire", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const wire = { targetId: "garden", who: "sam", level: "control" as const };
+  putWire(f.sql, {
+    ...admin,
+    id: "bot",
+    targetId: "garden",
+    who: "bot",
+    asks: "sam" as MemberId,
+  });
+  const call = (name: string) =>
+    f.op("room.create", { name, parentRoomId: "garden" }, { person: "bot", passkey: false });
+  const approvedAfter = async (name: string, wait: number) => {
+    expect(await f.op("ask.answer", approve(await call(name)), { person: "sam" })).toMatchObject({
+      ok: true,
+    });
+    f.advance(wait);
+    return call(name);
+  };
+  f.share(combined([], { ...wire, id: "sam" }, true));
+  expect(await approvedAfter("Pond", 9 * MINUTE)).toMatchObject({ ok: true });
+  // The old answer runs nothing, and the bot asks again.
+  expect(await approvedAfter("Shed", 11 * MINUTE)).toMatchObject({ ok: false, askId: expect.any(String) });
+
+  // An older Wire asks for the passkey once, at the answer.
+  f.share({ id: "sam", delete: true });
+  putWire(f.sql, { ...admin, ...wire, id: "sam", needsPasskey: true });
+  expect(await approvedAfter("Path", 11 * MINUTE)).toMatchObject({ ok: true });
+});
+
+scenario("a caller's passkey counts for ten minutes, and a later one renews it", async (f) => {
+  await f.turnOn();
+  putCard(f.sql, place("place-a"));
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const wire = { who: "sam", level: "control" as const };
+  f.share(
+    combined(["owner"], { ...wire, id: "room" }, true),
+    combined(["owner"], { ...wire, id: "machine", targetKind: "card", targetId: "place-a" }, true),
+  );
+  vi.spyOn(ConnectBridge.prototype, "connected").mockReturnValue(true);
+  const start = vi.spyOn(ConnectBridge.prototype, "startJob").mockRejectedValue(new Error("stub"));
+
+  const create = () => f.op("room.create", { name: "Pond", parentRoomId: "garden" }, { person: "sam" });
+  const asked = await create();
+  f.advance(11 * MINUTE);
+  expect(await f.op("ask.answer", approve(asked))).toMatchObject({ ok: true });
+  expect(await create()).toMatchObject({ ok: true });
+
+  // An approval that starts a Job has no later login, so an old one starts nothing.
+  const run = (command: string) =>
+    f.op("exec.run", { cardId: "place-a", argv: [command], detach: true }, { person: "sam" });
+  const late = await run("late");
+  f.advance(11 * MINUTE);
+  expect(await f.op("ask.answer", approve(late))).toMatchObject({
+    ok: false,
+    error: { message: expect.stringMatching(/Submit the call again/) },
+  });
+  expect(start).not.toHaveBeenCalled();
+  await f.op("ask.answer", approve(await run("soon")));
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+scenario("an unchecked Pause never eases a lockdown that came first", async (f) => {
+  await f.turnOn();
+  expect(await f.op("pause.set", { paused: true, lockdown: true })).toMatchObject({ ok: true });
+  const caller = {
+    memberId: "owner" as MemberId,
+    passkey: true,
+    preview: false,
+    ask: { intent: null, requestedDuration: "once" as const, labels: null, noAsk: false },
+    plugin: null,
+  };
+  const ease = (rest: object) => f.map.op({ ...caller, ...rest }, "pause.set", { paused: true });
+  expect((await ease({ passkeyUnchecked: true })).result).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  expect((await ease({})).result).toMatchObject({ ok: true });
+});
+
+scenario("the turn off answers while Cloudflare hangs", async (f) => {
+  await f.turnOn();
+  f.advance(MINUTE);
+  f.live.hangs = true;
+  const off = await f.set(false);
+  expect(off).toMatchObject({ ok: true, data: { state: "off" } });
+  expect(off.ok && codes(off.data)).toContain("passkey-policy-unknown");
+});
+
+scenario("the recipient is no approver among several, and an ended Wire holds nobody", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  for (const id of ["alice", "bob"])
+    putMember(f.sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  for (const id of ["alice", "bob"]) addMemberEdge(f.sql, "crew", id);
+  const shrink = () =>
+    f.op("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds: ["alice"] });
+  f.share(combined(["sam", "crew"], { who: "alice", endsAt: Date.now() + 60 * MINUTE }));
+  // Alice cannot approve her own request.
+  expect(await shrink()).toMatchObject({ ok: false, error: { code: "invalid" } });
+  const deleted = (await f.op("room.delete", { roomId: "garden" })) as unknown as {
+    data: { changeId: string };
+  };
+  expect(await shrink()).toMatchObject({ ok: true });
+  const undo = () => f.op("change.undo", { changeId: deleted.data.changeId });
+  expect(await undo()).toMatchObject({ ok: false, error: { code: "invalid" } });
+  f.advance(61 * MINUTE);
+  expect(await undo()).toMatchObject({ ok: true });
 });
 
 scenario("Undo of an earlier edit never removes combined requirements that came later", async (f) => {

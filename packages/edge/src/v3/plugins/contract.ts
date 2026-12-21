@@ -138,6 +138,8 @@ export interface PluginCaller {
   readonly preview: boolean;
   /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */
   readonly passkey?: boolean;
+  /** When that login was made. */
+  readonly passkeyAt?: number;
   /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): a `gate: "handler"` op must refuse instead of making or spending an Ask. */
   readonly noAsk?: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */

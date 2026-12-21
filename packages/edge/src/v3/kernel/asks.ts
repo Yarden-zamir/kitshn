@@ -140,6 +140,8 @@ const AskSpec = Schema.Struct({
   oneUse: Schema.optionalKey(Schema.Boolean),
   runHash: Schema.optionalKey(Schema.String),
   callerPasskey: Schema.optionalKey(Schema.Boolean),
+  /** When the login behind `callerPasskey` was made. */
+  callerPasskeyAt: Schema.optionalKey(Schema.Number),
   askable: Schema.optionalKey(Schema.Array(RequirementSchema)),
   review: Schema.optionalKey(Schema.String),
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -218,6 +220,7 @@ const AskSpec = Schema.Struct({
     Schema.Struct({
       by: Schema.String,
       passkey: Schema.optionalKey(Schema.Boolean),
+      passkeyAt: Schema.optionalKey(Schema.Number),
       requirements: Schema.optionalKey(Schema.Array(RequirementSchema)),
       review: Schema.optionalKey(Schema.String),
       targetScope: Schema.optionalKey(Schema.Literals(["card", "room"])),

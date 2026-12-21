@@ -36,7 +36,8 @@ export function inspectReleases(
     if (spec.usedAt !== null || spec.revoked || spec.superseded) return "changed";
     const now = Date.now();
     if (ask.expiresAt <= now) return "expired";
-    if (ask.state === "approved" && !reusable(graph, ask, spec.requirements, now)) return "changed";
+    if (ask.state === "approved" && !reusable(graph, ask, spec.requirements, now, { callerProvedAt: now }))
+      return "changed";
     return fallback;
   }
   const member = caller.memberId;

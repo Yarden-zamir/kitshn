@@ -162,7 +162,15 @@ import {
 import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
-import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
+import {
+  cardTitle,
+  findLeaf,
+  graphForProof,
+  loadGraph,
+  madeByInvite,
+  nameOf,
+  serviceTokenIdOf,
+} from "./graph.ts";
 import { previewWire } from "./wire-preview.ts";
 import { READ_MAP, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { FilesData, siteHostnames } from "../plugins/files.ts";
@@ -208,6 +216,10 @@ export interface Caller {
    */
   readonly current?: () => boolean;
   readonly passkey: boolean;
+  /** When the passkey login was made. */
+  readonly passkeyAt?: number;
+  /** The passkey login was not checked, so that Pause and the turn off of identity work without that check. */
+  readonly passkeyUnchecked?: true;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
   readonly preview: boolean;
   /** Verified pull request number from a GitHub Actions OIDC token, when present. */
@@ -1371,7 +1383,13 @@ export function gate(
     anonymous && !retry
       ? null
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
-  if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire)) {
+  if (
+    approval &&
+    reusable(graph, approval, call.requirements, now, {
+      requestedWire: call.requestedWire,
+      callerProvedAt: caller.passkey ? now : 0,
+    })
+  ) {
     command?.requireExactAsk(approval.id);
     if (caller.siteAction?.approval && caller.siteAction.approval !== approval.id)
       throw new OpFailure("refused", "The button approval changed.");
@@ -1631,7 +1649,7 @@ async function runPlugin(
     return (
       stored?.state === "approved" &&
       !decodeSpec(stored.spec).revoked &&
-      reusable(current, used, call.requirements, at)
+      reusable(current, used, call.requirements, at, { accepted: true })
     );
   };
   const context: OpContext = {
@@ -1674,6 +1692,7 @@ async function runPlugin(
       memberId: caller.memberId,
       preview: caller.preview,
       passkey: caller.passkey,
+      ...(caller.passkeyAt === undefined ? {} : { passkeyAt: caller.passkeyAt }),
       ...(caller.ask.noAsk ? { noAsk: true } : {}),
       ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
       ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
@@ -1926,6 +1945,7 @@ export function createAsk(
     ...(ask.client ? { client: ask.client } : {}),
     ...(ask.verifiedFile ? { verifiedFile: ask.verifiedFile } : {}),
     callerPasskey: caller.passkey,
+    ...(caller.passkey ? { callerPasskeyAt: caller.passkeyAt ?? now } : {}),
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
       ask.oneUse === true ||
@@ -2083,7 +2103,11 @@ function grantShape(
 export async function gateDeployEnsure(
   storage: Storage,
   /** `passkey`: the call came through `/op/passkey/*` (K-1723), so a Wire that needs a passkey covers it. */
-  { memberId, passkey }: { readonly memberId: MemberId; readonly passkey: boolean },
+  {
+    memberId,
+    passkey,
+    passkeyAt,
+  }: { readonly memberId: MemberId; readonly passkey: boolean; readonly passkeyAt?: number },
   options: {
     readonly askKey: Uint8Array<ArrayBuffer>;
     readonly op: string;
@@ -2124,6 +2148,7 @@ export async function gateDeployEnsure(
   const caller: Caller = {
     memberId,
     passkey,
+    ...(passkeyAt === undefined ? {} : { passkeyAt }),
     preview: false,
     ask: options.noAsk ? { ...NO_ASK_HINT, noAsk: true } : NO_ASK_HINT,
     plugin: null,
@@ -2138,7 +2163,13 @@ export async function gateDeployEnsure(
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
-  if (approval !== null && !options.noAsk && reusable(graph, approval, options.requirements, options.now)) {
+  if (
+    approval !== null &&
+    !options.noAsk &&
+    reusable(graph, approval, options.requirements, options.now, {
+      callerProvedAt: passkey ? options.now : 0,
+    })
+  ) {
     const spec = decodeSpec(approval.spec);
     if (!options.deferUse) storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
     const choice = spec.answer?.choice ?? null;
@@ -2177,7 +2208,7 @@ export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): 
   if (
     ask === null ||
     ask.state !== "approved" ||
-    !reusable(loadGraph(sql), ask, decodeSpec(ask.spec).requirements, now)
+    !reusable(loadGraph(sql), ask, decodeSpec(ask.spec).requirements, now, { accepted: true })
   )
     throw new OpFailure("refused", "The approval of this call was used meanwhile. Run it again.");
   markUsed(sql, approvalId, now);
@@ -2214,7 +2245,11 @@ function askableVerdict(
   };
 }
 
-function requesterStillAsks(graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
+/** `provedAt`: a later passkey login of the same caller, which renews the one of the Ask. */
+function requesterStillAsks(full: Graph, ask: store.Ask, spec: AskSpec, now: number, provedAt = 0) {
+  const graph = spec.callerPasskey
+    ? graphForProof(full, Math.max(provedAt, spec.callerPasskeyAt ?? 0), now)
+    : full;
   const verdict = askableVerdict(
     graph,
     { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false },
@@ -2245,7 +2280,17 @@ export function reusable(
   ask: store.Ask,
   requirements: readonly Requirement[],
   now: number,
-  requestedWire?: OpInput<"wire.set">,
+  {
+    requestedWire,
+    callerProvedAt = 0,
+    accepted = false,
+  }: {
+    readonly requestedWire?: OpInput<"wire.set"> | undefined;
+    /** When the caller that uses the approval now proved a passkey. */
+    readonly callerProvedAt?: number;
+    /** The call already runs on this approval, so the age of its passkey logins no longer counts. */
+    readonly accepted?: boolean;
+  } = {},
 ): boolean {
   const spec = decodeSpec(ask.spec);
   // A stronger retry session can cover the grant itself. The stored proposal must still be valid.
@@ -2271,12 +2316,14 @@ export function reusable(
   if (
     answer.duration === "once" &&
     (canonicalJson(requirements) !== canonicalJson(spec.requirements) ||
-      !requesterStillAsks(graph, ask, spec, now))
+      !requesterStillAsks(graph, ask, spec, now, accepted ? now : callerProvedAt))
   )
     return false;
+  const answerGraph =
+    answer.passkey === true && !accepted ? graphForProof(graph, answer.passkeyAt ?? 0, now) : graph;
   if (
     answerVerdict(
-      graph,
+      answerGraph,
       {
         approver: answer.by as MemberId,
         passkey: answer.passkey === true,
@@ -2304,7 +2351,7 @@ export function reusable(
         (wire) =>
           !approvedWireProblem(graph, wire) &&
           holdsGrant(
-            graph,
+            answerGraph,
             answer.by as MemberId,
             answer.passkey === true,
             wireGrant(roomTarget(room), wire, now),
@@ -2621,7 +2668,8 @@ async function answer(
       throw new OpFailure("refused", "Refused: the caller no longer holds the Wires of this call.");
   }
 
-  if (!requesterStillAsks(graph, ask, spec, now))
+  // Only an approval that starts its Job uses the login of the Ask. Another call proves it again when it runs.
+  if (!requesterStillAsks(graph, ask, spec, now, run === undefined ? now : 0))
     throw new OpFailure(
       "refused",
       "The caller no longer holds the same request authority. Submit the call again.",
@@ -2663,6 +2711,7 @@ async function answer(
     const answer = {
       by: caller.memberId,
       passkey: caller.passkey,
+      ...(caller.passkey ? { passkeyAt: caller.passkeyAt ?? now } : {}),
       requirements: allRequirements,
       duration: input.duration,
       targetScope: input.targetScope,
@@ -2895,7 +2944,12 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
         return step("Return to the original client to check the outcome.", { kind: "returnToClient" });
       if (isPaused(sql)) return step(PAUSED_MESSAGE, { kind: "verify", reason: "paused" });
       try {
-        if (reusable(graph, ask, spec.requirements, now, spec.requestedWire))
+        if (
+          reusable(graph, ask, spec.requirements, now, {
+            requestedWire: spec.requestedWire,
+            callerProvedAt: now,
+          })
+        )
           return step("Approved. Retry the exact same call (same op, same input) now: it runs once.", {
             kind: "retryExact",
           });
@@ -3115,7 +3169,7 @@ function undo(
     if (conflict !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${conflict}`);
     writer.restore(entry);
   }
-  const lost = lostApprovals(sql, graph, loadGraph(sql), change.patch);
+  const lost = lostApprovals(sql, graph, loadGraph(sql), now, change.patch);
   if (lost.length > 0)
     throw new OpFailure(
       "invalid",
@@ -3609,12 +3663,15 @@ function execute(
       return { changeId: done(`wire.delete ${wireId}`) };
     }
     case "member.set":
-      return memberSet(sql, writer, graph, call.input, done);
+      return memberSet(sql, writer, graph, call.input, now, done);
     case "member.delete":
-      return memberDelete(sql, writer, graph, call.input.memberId, done);
+      return memberDelete(sql, writer, graph, call.input.memberId, now, done);
     case "pause.set": {
       const { paused, lockdown = false } = call.input;
       if (lockdown && !paused) throw invalid("Lockdown is a pause: send paused: true with it.");
+      // The lockdown may have started after the request passed as a plain Pause.
+      if (callerSession.passkeyUnchecked && !lockdown && pauseModeOf(sql) === "lockdown")
+        throw new OpFailure("refused", "kitshn went into lockdown meanwhile. Nothing changed.");
       store.putMeta(sql, PAUSE_MODE_KEY, lockdown ? "lockdown" : paused ? "pause" : "off");
       return { paused };
     }
@@ -3642,6 +3699,7 @@ function memberSet(
   writer: Writer,
   graph: Graph,
   input: OpInput<"member.set">,
+  now: number,
   done: (summary: string) => ChangeId,
 ): OpOutput<"member.set"> {
   const memberId = input.memberId ?? (crypto.randomUUID() as MemberId);
@@ -3701,7 +3759,7 @@ function memberSet(
         : { id: memberId, kind: input.kind, body },
     memberIds: childrenOf(next),
   });
-  const lost = lostApprovals(sql, graph, loadGraph(sql));
+  const lost = lostApprovals(sql, graph, loadGraph(sql), now);
   if (lost.length > 0)
     throw invalid(
       `With this change, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,
@@ -3750,6 +3808,7 @@ function memberDelete(
   writer: Writer,
   graph: Graph,
   memberId: MemberId,
+  now: number,
   done: (summary: string) => ChangeId,
 ): OpOutput<"member.delete"> {
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
@@ -3784,7 +3843,7 @@ function memberDelete(
     });
   }
   writer.member(memberId, null);
-  const lost = lostApprovals(sql, graph, loadGraph(sql));
+  const lost = lostApprovals(sql, graph, loadGraph(sql), now);
   if (lost.length > 0)
     throw invalid(
       `Without ${member.name}, nobody could give every approval of the Wires ${lost.join(", ")}. Change their approver first.`,

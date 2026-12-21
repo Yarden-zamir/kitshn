@@ -258,6 +258,9 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
     : [env.KITSHN_HOST];
 }
 
+/** How long a call waits for Cloudflare to confirm the passkey login. */
+const POLICY_WAIT_MS = 3_000;
+
 type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   /** Identity runs only while an owner has it on (`identity.set`). */
@@ -323,7 +326,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         // `setup` names the missing setting.
         if (policy === null) return null;
         try {
-          await policy.prepare();
+          // A hanging Cloudflare must not hold up the answer of a turn off, which has already happened.
+          await Promise.race([
+            policy.prepare(),
+            scheduler.wait(POLICY_WAIT_MS).then(() => Promise.reject(new Error("No answer from Cloudflare"))),
+          ]);
           return policy.confirmed()
             ? null
             : {
