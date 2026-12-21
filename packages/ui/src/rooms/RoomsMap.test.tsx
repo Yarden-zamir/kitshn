@@ -761,6 +761,29 @@ describe("Who panel on the map", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
+  it("keeps the search icon in place while the search is open, and closes the search from it", async () => {
+    renderApp();
+    await room("Games");
+    const toggle = screen.getByRole("button", { name: "Search cards" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const field = await openSearch();
+    // The same button stays mounted, so the controls after it do not move.
+    expect(screen.getByRole("button", { name: "Search cards" })).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe(field.id);
+    await userEvent.type(field, "trek");
+    // A press on it while open clears the filter and folds the field, and the focus stays on it.
+    await userEvent.click(toggle);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
+    // Pressed again on an empty open field, it closes it the same way.
+    await openSearch();
+    await userEvent.click(toggle);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
   it("highlights search matches the same way", async () => {
     renderApp();
     await room("Games");

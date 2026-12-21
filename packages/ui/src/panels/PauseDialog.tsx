@@ -43,17 +43,21 @@ export function BigRedButton({
   pending,
   disabled,
   onOpen,
+  "aria-describedby": describedBy,
 }: {
   readonly mode: PauseMode;
   /** A change of the pause mode under way: the button names it and shows a key while it waits for the passkey. */
   readonly pending?: { readonly mode: PauseMode; readonly passkey: boolean } | null;
   readonly disabled: boolean;
   readonly onOpen: () => void;
+  /** Set by a wrapping `Tooltip`. */
+  readonly "aria-describedby"?: string;
 }) {
   return (
     <Button
       size="sm"
       icon
+      aria-describedby={describedBy}
       variant={mode === "off" ? "danger" : "primary"}
       className="big-red"
       aria-label={pending ? PENDING_WORDS[pending.mode] : mode === "off" ? "Pause…" : "Resume kitshn…"}

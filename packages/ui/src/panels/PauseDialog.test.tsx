@@ -22,6 +22,9 @@ describe("Big Red Button", () => {
     const { call } = renderApp();
     await screen.findByRole("region", { name: "Room Games" });
     expect(document.querySelector(".pause-banner")).toBeNull();
+    // Its tooltip describes it, since its face is only an icon.
+    const tip = bigRed("Pause…").getAttribute("aria-describedby");
+    expect(tip && document.getElementById(tip)?.textContent).toMatch(/^Pause stops changes/);
 
     await userEvent.click(bigRed("Pause…"));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });

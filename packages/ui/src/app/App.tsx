@@ -39,6 +39,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
@@ -1637,8 +1638,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
  * of sitting inert behind its backdrop.
  */
 /**
- * The card filter of the topbar: a search icon until opened, then a field that stays open for as long as it holds
- * text. Escape clears and closes it, and leaving it empty folds it back to the icon.
+ * The card filter of the topbar: a search icon that opens a field, which stays open for as long as it holds text. The
+ * icon stays in place while the field is open, so no control moves under the pointer, and pressing it again closes
+ * the field. Escape or `×` clears and closes it too, and leaving it empty folds it back.
  */
 function TopSearch({
   value,
@@ -1648,6 +1650,7 @@ function TopSearch({
   readonly onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const fieldId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
   const shown = open || value !== "";
@@ -1661,49 +1664,57 @@ function TopSearch({
     onChange("");
     setOpen(false);
   };
-  if (!shown)
-    return (
-      <Tooltip content="Filter cards on the map.">
+  // A press keeps the focus where it is (Safari would drop it to `body`), so an empty field does not fold before the
+  // click lands.
+  const keepFocus = (event: ReactMouseEvent) => event.preventDefault();
+  return (
+    <span
+      className="top-search-group"
+      onBlur={(event) => {
+        if (value === "" && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+    >
+      <Tooltip content={shown ? "Clear the search and close it." : "Filter cards on the map."}>
         <Button
           ref={toggle}
           size="sm"
           icon
           aria-label="Search cards"
-          aria-expanded={false}
-          onClick={() => setOpen(true)}
+          aria-expanded={shown}
+          aria-controls={shown ? fieldId : undefined}
+          pressed={shown}
+          onMouseDown={keepFocus}
+          onClick={() => (shown ? close() : setOpen(true))}
         >
           <Icon name="search" />
         </Button>
       </Tooltip>
-    );
-  return (
-    <span
-      className="top-search-box"
-      onBlur={(event) => {
-        if (value === "" && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-      }}
-    >
-      <input
-        className="field top-search"
-        type="search"
-        aria-label="Search cards"
-        placeholder="Search"
-        // Opened by its button, so the focus follows the press.
-        autoFocus
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
-          event.preventDefault();
-          event.stopPropagation();
-          close();
-        }}
-      />
-      <Tooltip content="Clear the search and close it.">
-        <Button size="sm" icon aria-label="Close search" onClick={close}>
-          <Icon name="x" />
-        </Button>
-      </Tooltip>
+      {shown && (
+        <span className="top-search-box">
+          <input
+            id={fieldId}
+            className="field top-search"
+            type="search"
+            aria-label="Search cards"
+            placeholder="Search"
+            // Opened by its button, so the focus follows the press.
+            autoFocus
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              close();
+            }}
+          />
+          <Tooltip content="Clear the search and close it.">
+            <Button size="sm" icon aria-label="Close search" onMouseDown={keepFocus} onClick={close}>
+              <Icon name="x" />
+            </Button>
+          </Tooltip>
+        </span>
+      )}
     </span>
   );
 }

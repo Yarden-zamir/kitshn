@@ -69,7 +69,11 @@ body,
   border: var(--bw) solid var(--border);
   border-radius: var(--r-room);
 }
-/* The open card filter (TopSearch in App.tsx): the field and its close button. */
+/* The card filter (TopSearch in App.tsx): its icon and its open field add no box of their own to the topbar row. */
+.top-search-group {
+  display: contents;
+}
+/* The open field and its close button. */
 .top-search-box {
   display: inline-flex;
   align-items: center;
@@ -163,14 +167,16 @@ body,
   .top-label {
     display: none;
   }
-  /* …and keeps the square of an icon button, so the controls and an active lens's `×` share one row at 360px. */
+  /* …and keeps the square of an icon button, so the controls share one row at 360px, and also an active lens's `×`
+     at 390px. */
   .topbar .btn.sm:has(> .top-label) {
     width: 1.68rem;
     padding: 0;
   }
 }
 
-/* A 360px phone keeps the controls on one row above the views. */
+/* A 360px phone keeps the controls on one row above the views. An active lens's `×` still moves the menu to a second
+   row there. */
 @media (max-width: 399px) {
   .topbar {
     gap: 3px;
