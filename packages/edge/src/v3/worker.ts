@@ -22,6 +22,7 @@ import { parseExtraZones } from "./kernel/hosts.ts";
 import { ACCESS_KIND } from "./kernel/kinds.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { KitshnV3 } from "./kernel/do.ts";
+import type { UsageAnalyticsConfig } from "./kernel/usage.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
 import { serveProxy, serveProxyToken } from "./kernel/proxy.ts";
@@ -436,6 +437,20 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       bucket: env.BUCKET,
       installed: this.zones(),
     };
+  }
+
+  /**
+   * The account analytics of the free-plan usage, with the token that kitshn already holds. It needs `Account Analytics:
+   * Read` (and `Zone Analytics: Read` for the requests of each card); without them the usage says so and polls rarely.
+   */
+  protected override usageAnalytics(): UsageAnalyticsConfig | null {
+    const { env } = this;
+    if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) return null;
+    const zoneIds = [
+      env.CLOUDFLARE_ZONE_ID,
+      ...parseExtraZones(env.KITSHN_ZONE, env.KITSHN_ZONES).map((zone) => zone.id),
+    ].filter((id): id is string => typeof id === "string" && id !== "");
+    return { accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN, zoneIds: [...new Set(zoneIds)] };
   }
 
   protected override zones(): readonly string[] {

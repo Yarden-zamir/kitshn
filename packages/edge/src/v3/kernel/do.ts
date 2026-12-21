@@ -91,7 +91,27 @@ import {
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
 import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
-import { sampleSql } from "../db/cost.ts";
+import { meterStorageSql, sampleSql } from "../db/cost.ts";
+import {
+  USAGE_META_KEY,
+  USAGE_TICK_MS,
+  UsageMeter,
+  alertKind,
+  alertMessage,
+  alertUrgency,
+  analyticsDue,
+  cardOfInput,
+  decodeUsage,
+  emptyUsage,
+  pollAnalytics,
+  onlyCards,
+  routeOp,
+  usageSummary,
+  usageTick,
+  type AnalyticsResult,
+  type UsageAnalyticsConfig,
+  type UsageTag,
+} from "./usage.ts";
 import * as store from "../db/store.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
@@ -152,6 +172,7 @@ import {
 } from "./content.ts";
 import {
   BACKUP_PLUGIN,
+  BUCKET_BYTES_KEY,
   backupAccess,
   backups,
   hasDailyBackupCards,
@@ -352,6 +373,7 @@ import {
   devicesOf,
   jobEndPush,
   notifyCardIssues,
+  ownerIssueTargets,
   jobPushes,
   keyExpiryPush,
   machinePush,
@@ -390,6 +412,7 @@ import {
   PLUGINS_PATH,
   STATE_PATH,
   STORE_CHECKS_PATH,
+  USAGE_PATH,
   error,
   isParityPath,
   siteRoute,
@@ -576,7 +599,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected identityBindings(): IdentityBindings | null {
     return null;
   }
-  async identityUiEnabled(): Promise<boolean> {
+  identityUiEnabled(): Promise<boolean> {
+    return this.usage.run("identity.ui", null, () => this.identityUiEnabledServed());
+  }
+
+  private async identityUiEnabledServed(): Promise<boolean> {
     return !!this.identityRuntime()?.bindings.runtime;
   }
 
@@ -664,9 +691,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The run of due `op` handler deliveries, one at a time (`drainOpDeliveries`), and whether it looks once more. */
   private opDrain: Promise<void> | null = null;
   private opDrainAgain = false;
+  /** The free-plan counters of this object, in memory until the next usage tick (usage.ts). */
+  protected readonly usage = new UsageMeter();
+  /**
+   * The earliest retry that `scheduleAlarm` was asked for since the last full alarm run; null: none. `unknown` until
+   * this instance ran one, so a wake after a restart always runs the full alarm.
+   */
+  private alarmOwed: number | null | "unknown" = "unknown";
+  /** The last usage tick (`flushedAt` of the row), read once. */
+  private usageTickAt: number | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // Each statement counts for the request that runs it (usage.ts); in memory only.
+    meterStorageSql(ctx.storage);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
     sampleSql(ctx.storage.sql, "wake", (sql) => {
       migrateV3({ sql, transactionSync: (fn) => ctx.storage.transactionSync(fn) });
@@ -858,6 +896,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** SiteDO retains the event on a budget hold or an exception. No subscribers or a removed card need no delivery. */
   publishSiteSubmission(event: SiteSubmission): SubmissionReply {
+    return this.usage.run("site.submission", { card: event.siteId }, () => this.publishSiteSubmissionServed(event));
+  }
+
+  private publishSiteSubmissionServed(event: SiteSubmission): SubmissionReply {
     if (!this.events().subscribed("site.submitted")) return "ack";
     const { siteId, id, time, collection, rowId, cause } = event;
     if (!unattendedGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
@@ -2133,6 +2175,122 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
+  // ── Free-plan usage (usage.ts) ────────────────────────────────────────────
+
+  /** The Cloudflare analytics of the account (usage.ts). null: kitshn shows only what it counts itself. */
+  protected usageAnalytics(): UsageAnalyticsConfig | null {
+    return null;
+  }
+
+  /** How a usage poll reaches the analytics API; tests fake it. */
+  protected usageFetch(): typeof fetch {
+    return fetch;
+  }
+
+  /** The size of the R2 bucket that the daily backup run measured (K-1818), or null. */
+  private measuredR2Bytes(sql: SqlStorage): number | null {
+    const raw = store.getMeta(sql, BUCKET_BYTES_KEY);
+    const bytes = raw === null ? NaN : Number(raw);
+    return Number.isFinite(bytes) ? bytes : null;
+  }
+
+  private storedUsage(sql: SqlStorage, now: number) {
+    return (
+      decodeUsage(store.getMeta(sql, USAGE_META_KEY)) ??
+      emptyUsage(now, this.usageAnalytics() === null ? "unconfigured" : "pending")
+    );
+  }
+
+  /** `GET /api/usage`: the row and the counters in memory, merged without a write. */
+  usageRead(now: number) {
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    const pending = onlyCards(this.usage.peek(), (id) => graph.cards.has(id as CardId));
+    const hostCards: ReadonlyMap<string, string> =
+      pending.hosts.size > 0 ? claimedHostnames(sql, graph) : new Map();
+    return usageSummary(
+      this.storedUsage(sql, now),
+      pending,
+      hostCards,
+      now,
+      this.measuredR2Bytes(sql),
+      this.usageAnalytics() !== null,
+    );
+  }
+
+  /**
+   * The usage tick: folds the counters into the one `meta` row, polls the analytics when they are due, and pushes the
+   * owners each quota tier once a UTC day and each anomaly once in its cooldown. At most every `USAGE_TICK_MS` unless
+   * `force`; it writes the row once. A push leaves its tier or cooldown before it is sent, so it never repeats.
+   */
+  async usageTickNow(now: number, force = false): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const stored = this.storedUsage(sql, now);
+    if (!force && now - stored.flushedAt < USAGE_TICK_MS) {
+      this.usageTickAt = stored.flushedAt;
+      return;
+    }
+    // Set first, so a tick that fails waits a whole tick and never spins the alarm.
+    this.usageTickAt = now;
+    const graph = loadGraph(sql);
+    const pending = onlyCards(this.usage.take(), (id) => graph.cards.has(id as CardId));
+    const config = this.usageAnalytics();
+    const analytics: AnalyticsResult | null =
+      config !== null && analyticsDue(stored, now) ? await pollAnalytics(config, now, this.usageFetch()) : null;
+    const hostCards: ReadonlyMap<string, string> =
+      pending.hosts.size > 0 || analytics?.zones === "ok" ? claimedHostnames(sql, graph) : new Map();
+    // The poll awaited: read the row again, so a tick that a read or another wake ran meanwhile is not undone.
+    const latest = this.storedUsage(sql, now);
+    const { state, alerts } = usageTick({
+      state: latest,
+      pending,
+      hostCards,
+      now,
+      r2Bytes: this.measuredR2Bytes(sql),
+      analytics,
+    });
+    store.putMeta(sql, USAGE_META_KEY, JSON.stringify(state));
+    if (alerts.length === 0) return;
+    const title = (cardId: string) => {
+      const card = graph.cards.get(cardId as CardId);
+      return card === undefined ? null : cardTitle(card);
+    };
+    const targets = new Map<string, readonly PushDeviceTarget[]>();
+    for (const alert of alerts) {
+      const kind = alertKind(alert);
+      if (!targets.has(kind)) targets.set(kind, ownerIssueTargets(sql, graph, kind, now));
+      const to = targets.get(kind)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
+      if (to.length === 0) continue;
+      const message = alertMessage(alert, title);
+      try {
+        await this.deliverPush(to, message, { urgency: alertUrgency(alert), event: message.tag });
+      } catch (pushError) {
+        console.error(`v3 usage push ${message.id} failed`, pushError);
+      }
+    }
+  }
+
+  /** When the next usage tick is due: while analytics are set up or the memory holds counts. null: none. */
+  private usageDue(sql: SqlStorage): number | null {
+    if (this.usageAnalytics() === null && !this.usage.dirty) return null;
+    this.usageTickAt ??= decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt ?? 0;
+    return this.usageTickAt + USAGE_TICK_MS;
+  }
+
+  /**
+   * Whether this wake is only for the usage tick, so the alarm skips the reconciler and the sweeps: this instance
+   * knows every retry that it owes (`alarmOwed`), none is due, no graph change waits, and nothing else is due now.
+   */
+  private usageOnlyWake(now: number): boolean {
+    const owed = this.alarmOwed;
+    if (owed === "unknown" || (owed !== null && owed <= now) || this.reconcileAgain) return false;
+    const sql = this.ctx.storage.sql;
+    const usage = this.usageDue(sql);
+    if (usage === null || usage > now) return false;
+    const regular = this.nextAlarm(sql, now, owed, false);
+    return regular === null || regular > now;
+  }
+
   /** The live status of a machine's daemon, for place matching. Offline when this kitshn takes no daemons. */
   protected machineStatus(placeId: CardId): PlaceRuntimeInfo {
     // place-edge is the Worker itself: always online, with no daemon version or OS.
@@ -2621,17 +2779,29 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * that the Worker verified from an Access token, or null.
    */
   content(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
+    return this.usage.run("content", { host: request.kind === "host" ? request.hostname : null }, () => this.contentServed(request, login));
+  }
+
+  private contentServed(request: ContentRequest, login: ContentLogin | null): ContentAnswer {
     return sampleSql(this.ctx.storage.sql, "content", (sql) =>
       resolveContent(sql, request, { login, now: Date.now() }),
     );
   }
 
   publicHost(hostname: string) {
+    return this.usage.run("content", { host: hostname }, () => this.publicHostServed(hostname));
+  }
+
+  private publicHostServed(hostname: string) {
     return sampleSql(this.ctx.storage.sql, "content", (sql) => resolvePublicHost(sql, hostname, Date.now()));
   }
 
   /** Library audiences come from Worker bindings. Only the sign-out cutoff needs a lookup there. */
   contentAuth(hostname: string | null) {
+    return this.usage.run("content.auth", { host: hostname }, () => this.contentAuthServed(hostname));
+  }
+
+  private contentAuthServed(hostname: string | null) {
     return {
       audiences: hostname === null ? null : this.contentAudiences(hostname),
       signedOutAt: this.signedOutAt(),
@@ -2643,6 +2813,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * id of an Access service token, which only an inbound webhook route sends.
    */
   activeSite(hostname: string, login: ContentLogin | null, service: string | null = null): ActiveSiteAnswer {
+    return this.usage.run("activeSite", { host: hostname }, () => this.activeSiteServed(hostname, login, service));
+  }
+
+  private activeSiteServed(hostname: string, login: ContentLogin | null, service: string | null = null): ActiveSiteAnswer {
     return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now() }, service);
   }
 
@@ -2658,6 +2832,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * (`siteButtonRefusal`). The router checked CSRF, Pause and the level on the site.
    */
   siteOpProgress(siteId: string, button: string, leaf: MemberId, id: string) {
+    return this.usage.run("siteOp", { card: siteId }, () => this.siteOpProgressServed(siteId, button, leaf, id));
+  }
+
+  private siteOpProgressServed(siteId: string, button: string, leaf: MemberId, id: string) {
     return new SiteAction(
       this.ctx.storage.sql,
       this.siteActions,
@@ -2759,6 +2937,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** RPC of the Worker: the state of an Ask, only for the leaf that made it (`/_kitshn/ask/<askId>`); else null. */
   siteAskState(askId: string, leafId: MemberId): store.Ask["state"] | null {
+    return this.usage.run("siteOp.ask", null, () => this.siteAskStateServed(askId, leafId));
+  }
+
+  private siteAskStateServed(askId: string, leafId: MemberId): store.Ask["state"] | null {
     if (leafId === EVERYONE_MEMBER_ID) return null;
     const ask = store.getAsk(this.ctx.storage.sql, askId as AskId);
     return ask === null || ask.caller !== leafId ? null : askState(ask, Date.now());
@@ -2769,7 +2951,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * who configured it, while that Member still uses the store. Pause and any failure count as no. The secret never
    * leaves the kernel.
    */
-  async inboundSecretMatches(siteId: string, name: string, token: string): Promise<boolean> {
+  inboundSecretMatches(siteId: string, name: string, token: string): Promise<boolean> {
+    return this.usage.run("site.inbound", { card: siteId }, () => this.inboundSecretMatchesServed(siteId, name, token));
+  }
+
+  private async inboundSecretMatchesServed(siteId: string, name: string, token: string): Promise<boolean> {
     const sql = this.ctx.storage.sql;
     const inbound = this.siteConfig(siteId)?.inbound;
     if (inbound === undefined || !Object.hasOwn(inbound, name) || pauseModeOf(sql) !== "off") return false;
@@ -2831,6 +3017,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * (the run is skipped, never queued), null when the cron or its hook went.
    */
   resolveCron(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
+    return this.usage.run("site.cron", { card: siteId }, () => this.resolveCronServed(siteId, name, scheduledAt));
+  }
+
+  private resolveCronServed(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
     const config = this.siteConfig(siteId);
     const crons = config?.crons;
     const hooks = config?.hooks;
@@ -2857,6 +3047,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   siteRowShapes(id: string) {
+    return this.usage.run("site.shapes", { card: id }, () => this.siteRowShapesServed(id));
+  }
+
+  private siteRowShapesServed(id: string) {
     return { shapes: this.currentRowShapes(id), observed: Date.now() };
   }
   private currentRowShapes(id: string): Record<string, RowShape> {
@@ -2974,7 +3168,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker and of `SiteDO`: where a hook of an Active Site goes now (kernel/hooks.ts). `withTurnstile` also
    * reads its Turnstile secret.
    */
-  async resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
+  resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
+    return this.usage.run("site.hook", { card: siteId }, () => this.resolveHookServed(siteId, hook, withTurnstile));
+  }
+
+  private async resolveHookServed(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
     const sql = this.ctx.storage.sql;
     const host = this.deployment()?.host ?? null;
     return resolveHook(
@@ -3199,7 +3397,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker (`POST /join/hooks/actions/<card>/<action>`): checks the token of an Action with trigger webhook
    * and starts it as a Job of its `grantedBy`. Every refusal reads the same, so the route tells nothing about cards.
    */
-  async actionWebhook(cardId: string, actionName: string, token: string): Promise<WebhookAnswer> {
+  actionWebhook(cardId: string, actionName: string, token: string): Promise<WebhookAnswer> {
+    return this.usage.run("action.webhook", { card: cardId }, () => this.actionWebhookServed(cardId, actionName, token));
+  }
+
+  private async actionWebhookServed(cardId: string, actionName: string, token: string): Promise<WebhookAnswer> {
     const refused: WebhookAnswer = {
       status: 404,
       body: { ok: false, error: { code: "not-found", message: "No such webhook." } },
@@ -3274,7 +3476,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * (`ATTEST_HEADER`, K-701) or for one of its Compose cards (`CARD_CALL_HEADER`); then it acts only as that subject or
    * card, never as its own place leaf. The store key leaves the kernel only toward the upstream.
    */
-  async endpointProxy(verified: typeof ForwardedCaller.Type, call: ProxyCall): Promise<ProxyTarget> {
+  endpointProxy(verified: typeof ForwardedCaller.Type, call: ProxyCall): Promise<ProxyTarget> {
+    return this.usage.run("proxy", { card: call.cardId }, () => this.endpointProxyServed(verified, call));
+  }
+
+  private async endpointProxyServed(verified: typeof ForwardedCaller.Type, call: ProxyCall): Promise<ProxyTarget> {
     const sql = this.ctx.storage.sql;
     const admission = this.admit(sql, verified);
     if (!admission.ok)
@@ -3585,11 +3791,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */
   signedOutAt(): number {
+    return this.usage.run("content.auth", null, () => this.signedOutAtServed());
+  }
+
+  private signedOutAtServed(): number {
     return signedOutAt(this.ctx.storage.sql);
   }
 
   /** RPC of the Worker (K-1814): whether the machine of `clientId` may reach the restic repository `repository` now. */
   authorizeBackup(clientId: string, repository: string): BackupAccess {
+    return this.usage.run("backup.authorize", null, () => this.authorizeBackupServed(clientId, repository));
+  }
+
+  private authorizeBackupServed(clientId: string, repository: string): BackupAccess {
     const sql = this.ctx.storage.sql;
     return backupAccess(sql, loadGraph(sql), this.backupKey() !== null, clientId, repository, Date.now());
   }
@@ -3611,7 +3825,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** RPC of the Worker (`GET /connect/drops`): the drops that wait for the machine of `clientId`, or null for none. */
-  async machineDrops(clientId: string): Promise<PendingDrop[] | null> {
+  machineDrops(clientId: string): Promise<PendingDrop[] | null> {
+    return this.usage.run("drops", null, () => this.machineDropsServed(clientId));
+  }
+
+  private async machineDropsServed(clientId: string): Promise<PendingDrop[] | null> {
     const placeId = this.dropPlace(clientId);
     if (placeId === null) return null;
     const now = Date.now();
@@ -3631,7 +3849,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker (`DELETE /connect/drops/<id>`): the daemon has the file in its inbox, so the drop goes from R2
    * and SQLite. A drop of another machine, or one already gone, changes nothing. False: no machine has `clientId`.
    */
-  async ackDrop(clientId: string, dropId: string): Promise<boolean> {
+  ackDrop(clientId: string, dropId: string): Promise<boolean> {
+    return this.usage.run("drops", null, () => this.ackDropServed(clientId, dropId));
+  }
+
+  private async ackDropServed(clientId: string, dropId: string): Promise<boolean> {
     const placeId = this.dropPlace(clientId);
     if (placeId === null) return false;
     if (hasDrop(this.ctx.storage.sql, placeId, dropId))
@@ -3646,6 +3868,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request on a card host. */
   contentAudiences(hostname: string): ContentAudiences {
+    return this.usage.run("content.auth", { host: hostname }, () => this.contentAudiencesServed(hostname));
+  }
+
+  private contentAudiencesServed(hostname: string): ContentAudiences {
     return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
@@ -3706,7 +3932,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
   }
 
-  override async fetch(request: Request): Promise<Response> {
+  /** One request to the object: counted for its operation and card in memory (usage.ts), then served. */
+  override fetch(request: Request): Promise<Response> {
+    return this.usage.run(routeOp(new URL(request.url).pathname), null, (tag) => this.serve(request, tag));
+  }
+
+  private async serve(request: Request, tag: UsageTag): Promise<Response> {
     const forwarded = Schema.decodeUnknownOption(Schema.fromJsonString(ForwardedCaller))(
       request.headers.get(CALLER_HEADER) ?? "",
     );
@@ -3774,6 +4005,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     const tool = path === "/mcp" ? mcpCall(mcpBody) : null;
     const passive = requestsPassive(tool?.arguments ?? Option.getOrNull(input), tool?.name ?? opName);
+    if (tool !== null) {
+      tag.op = this.registry().ops.has(tool.name) ? tool.name : "op.unknown";
+      tag.card = cardOfInput(tool.arguments);
+    } else if (opCall) {
+      tag.op = this.registry().ops.has(opName) ? opName : "op.unknown";
+      tag.card = cardOfInput(Option.getOrNull(input));
+    }
     // A truncated request may have lost its marker. Machine reset routes take no JSON input.
     const incomplete = postOp && Option.isNone(input) && machineRoute?.kind !== "reset";
     const parentId = request.headers.get("x-kitshn-request-parent") ?? undefined;
@@ -4202,7 +4440,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         json(diagnoseSystem({ ...source, sql: measured }, graph, memberId, now)),
       );
     }
+    if (path === USAGE_PATH) {
+      if (request.method !== "GET") return error(405, "invalid", "Read the usage with GET.");
+      // The free-plan usage of the Health view, under the rule of `/api/diagnostics`: a plain owner login reads it.
+      if (!canReadState(graph, memberId) || !holdsTopRoom(graph, memberId, "diagnostics.read", now))
+        return error(
+          403,
+          "refused",
+          `Only a member with control on the Room ${KITSHN_ROOM_ID} reads or does this.`,
+        );
+      const response = Response.json(this.usageRead(Date.now()));
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     const site = siteRoute(path);
+    if (site !== null) tag.card = site.cardId;
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
@@ -4226,7 +4478,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * RPC of the Worker: the public join routes (K-602, K-1706). The one-time code is the secret, so no caller is
    * verified.
    */
-  async publicJoin(request: Request): Promise<Response> {
+  publicJoin(request: Request): Promise<Response> {
+    return this.usage.run("join", null, () => this.publicJoinServed(request));
+  }
+
+  private async publicJoinServed(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const context = this.joinContext(loadGraph(this.ctx.storage.sql), Date.now());
     if (path === JOIN_EXCHANGE_PATH) {
@@ -4867,13 +5123,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async scheduleAlarm(requested: number | null): Promise<void> {
     const now = Date.now();
     const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
+    if (due !== null && this.alarmOwed !== "unknown")
+      this.alarmOwed = this.alarmOwed === null ? due : Math.min(this.alarmOwed, due);
     const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
     if (next === null) return;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
-  private nextAlarm(sql: SqlStorage, now: number, due: number | null): number | null {
+  private nextAlarm(sql: SqlStorage, now: number, due: number | null, usage = true): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
@@ -4927,6 +5185,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
       passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
       join,
+      usage ? this.usageDue(sql) : null,
     ].filter((time): time is number => time !== null);
     return times.length === 0 ? null : Math.min(...times);
   }
@@ -5018,7 +5277,35 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * announces the keys that crossed a stage of their expiry, ends the leases of deliveries that ran out, starts the deliveries that came due, and sets the next due time. It
    * never throws.
    */
-  override async alarm(): Promise<void> {
+  override alarm(): Promise<void> {
+    const now = Date.now();
+    let usageOnly = false;
+    try {
+      usageOnly = this.usageOnlyWake(now);
+    } catch (wakeError) {
+      console.error("v3 usage wake not checked", wakeError);
+    }
+    if (usageOnly) return this.usage.run("alarm.usage", null, () => this.usageAlarm(now));
+    return this.usage.run("alarm", null, () => this.fullAlarm());
+  }
+
+  /** A wake only for the usage tick: no reconciler run, no sweep. It keeps every retry that the object owes. */
+  private async usageAlarm(now: number): Promise<void> {
+    try {
+      await this.usageTickNow(now);
+    } catch (tickError) {
+      console.error("v3 usage tick failed", tickError);
+    }
+    try {
+      await this.scheduleAlarm(this.alarmOwed === "unknown" ? null : this.alarmOwed);
+    } catch (scheduleError) {
+      console.error("v3 alarm after the usage tick not scheduled", scheduleError);
+    }
+  }
+
+  private async fullAlarm(): Promise<void> {
+    // This run serves every retry that was owed; `scheduleAlarm` records the next ones.
+    this.alarmOwed = null;
     try {
       const now = Date.now();
       try {
@@ -5140,6 +5427,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch (eventError) {
         console.error("v3 deliveries not swept", eventError);
       }
+      try {
+        await this.usageTickNow(now);
+      } catch (tickError) {
+        console.error("v3 usage tick failed", tickError);
+      }
       this.notifyEnded();
       // A lease that ran out went back to pending, or a retry, snooze or debounce came due: its runner claims it now.
       try {
@@ -5155,7 +5447,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
   }
 
-  override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+  // Cloudflare bills 20 incoming WebSocket messages as one request.
+  override webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    return this.usage.run("ws.message", null, () => this.socketMessage(socket, data), 1 / 20);
+  }
+
+  private async socketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
     // Tabs only listen; the auto response answers their pings.
     if (!this.isDaemon(socket)) return;
     const bridge = this.bridge();

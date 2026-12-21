@@ -921,6 +921,25 @@ export async function notifyCardIssues(
   return sent;
 }
 
+/**
+ * The devices of the owners for a kitshn-wide issue such as a free-plan usage alert: each person who reads the System
+ * diagnostics (control on the top Room, as `GET /api/diagnostics`) and who did not ignore `kind` on every card.
+ */
+export function ownerIssueTargets(sql: SqlStorage, graph: Graph, kind: string, now: number): PushDeviceTarget[] {
+  const owners = sql
+    .exec<{ scope_key: string }>("SELECT scope_key FROM plugin_kv WHERE plugin_kind = ?", PUSH_KIND)
+    .toArray()
+    .map((row) => row.scope_key as MemberId);
+  return owners
+    .filter(
+      (viewer) =>
+        canReadState(graph, viewer) &&
+        holdsTopRoom(graph, viewer, "diagnostics.read", now) &&
+        !isViewerIssueMuted(sql, viewer, kind, null, now),
+    )
+    .flatMap((viewer) => readDevices(sql, viewer).map((device) => ({ viewer, device })));
+}
+
 // ── Offline episodes of machines ────────────────────────────────────────────
 
 /**
