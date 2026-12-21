@@ -20,7 +20,8 @@
     "./media": "./src/media.ts",
     "./paths": "./src/paths.ts",
     "./plugin-names": "./src/plugin-names.ts",
-    "./subscription-rules": "./src/subscription-rules.ts"
+    "./subscription-rules": "./src/subscription-rules.ts",
+    "./usage": "./src/usage.ts"
   },
   "scripts": {
     "typecheck": "bun check --no-script -p tsconfig.json",
