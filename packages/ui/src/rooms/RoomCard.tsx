@@ -333,14 +333,17 @@ export interface TileSite {
 
 const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
 
-/** A name in words, so a zoomed-out tile (rooms.css) can cut a long word and still show the next one. */
+/**
+ * A name in words, so a zoomed-out tile (rooms.css) can cut a long word and still show the next one. Every 1×1 tile has
+ * room for 5 letters, and each word that may need a cut costs a clip on every frame of a pan.
+ */
 const words = (name: string): ReactNode[] =>
-  (name.match(/\s+|[^\s-]+-*|-+/g) ?? []).map((part, index) =>
+  (name.trim().match(/\s+|[^\s-]+-*|-+/g) ?? []).map((part, index, { length }) =>
     part.trim() === "" ? (
       " "
     ) : (
       // oxlint-disable-next-line react/no-array-index-key -- the words of a name have no other identity
-      <span key={index} className="word">
+      <span key={index} className={cx("word", part.length > 5 && index < length - 1 && "cut")}>
         {part}
       </span>
     ),

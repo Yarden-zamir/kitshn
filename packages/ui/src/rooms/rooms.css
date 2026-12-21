@@ -60,11 +60,10 @@
 }
 
 /* --- rooms --------------------------------------------------------------------------------------------- */
-/* `--rc` is the accent of the room (RoomsMap.tsx): a 14% tint and a 40% inner ring under the hard shadow. A Room at
-   rest has no `z-index`, so its tiles (4), the lens edges (9) and its title (12) stack in `.world` with those of every
-   other Room, and an edge passes under each title. */
+/* `--rc` is the accent of the room (RoomsMap.tsx): a 14% tint and a 40% inner ring under the hard shadow. */
 .room {
   position: absolute;
+  z-index: 1;
   contain: style;
   background: color-mix(in srgb, var(--rc, var(--info)) 14%, var(--surface));
   border: var(--bw) solid var(--border);
@@ -101,6 +100,7 @@
 .room.open,
 .room.lit,
 .room.over {
+  z-index: 3;
   box-shadow:
     inset 0 0 0 4px var(--rc, var(--accent)),
     0 0 0 4px var(--accent),
@@ -108,6 +108,7 @@
 }
 /* Selected for a group move: the accent ring with an ink edge of `.tile.selected`, outside the hard shadow. */
 .room.selected {
+  z-index: 3;
   box-shadow:
     inset 0 0 0 3px color-mix(in srgb, var(--rc, var(--info)) 40%, transparent),
     0 0 0 3px var(--accent),
@@ -124,6 +125,7 @@
 }
 /* ⌘+drag of a Room: it nests in this Room as a Folder on release. */
 .room.over-combine {
+  z-index: 3;
   box-shadow:
     inset 0 0 0 4px var(--ink),
     0 0 0 4px var(--accent),
@@ -154,6 +156,7 @@
 
 /* Flush Private: calm paper, a dashed muted border, no shadow and no ring. */
 .room.private {
+  z-index: 0;
   background: color-mix(in srgb, var(--canvas) 78%, var(--raised));
   border: var(--bw) dashed var(--muted);
   box-shadow: none;
@@ -170,6 +173,13 @@
   box-shadow:
     0 0 0 3px var(--accent),
     0 0 0 4.5px var(--ink);
+}
+
+/* While edges show, a Room at rest is no layer of its own: its tiles (4), the edges (9) and its title (12) stack in
+   `.world` with those of every other Room, so an edge passes under each title. Only then, because one layer for each
+   Room keeps a pan cheap. */
+.world:has(> :is(.lens-edges, .pending-links)) > .room:not(.moving, .window) {
+  z-index: auto;
 }
 
 /* The floating title tab straddles the top border; the actions show as the pointer comes near. */
@@ -1932,8 +1942,8 @@ body:has(.pick-bar) {
   width: max(7px, calc(var(--text-min) * 0.6));
   height: max(7px, calc(var(--text-min) * 0.6));
 }
-/* 84% and lower: 1×1 tiles have no line for a status text. A name shows whole letters only: a word that is too long ends
-   at the last letter that fits, and the next word still gets its line. */
+/* 84% and lower: 1×1 tiles have no line for a status text. A name shows whole letters only: a long word
+   ends at the last letter that fits when another word follows, and else goes on in the second line. */
 .map[data-lod~="1"] .world {
   & .tile.s1x1 .tile-name,
   & .folder-slot-name {
@@ -1941,17 +1951,19 @@ body:has(.pick-bar) {
     max-height: 2lh;
     white-space: normal;
   }
-  & .tile.s1x1 .word {
-    display: inline-block;
-    max-width: 100%;
-    height: 1lh;
-    overflow: hidden;
-    vertical-align: top;
-    word-break: break-all;
-  }
   & .folder-slot-name {
     max-height: 1lh;
     word-break: break-all;
+  }
+}
+:is(.map[data-lod~="1"] .world .tile.s1x1, .map[data-lod~="2"] .world .tile:not(.folder)) .word {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+  word-break: break-all;
+  &.cut {
+    height: 1lh;
+    overflow: hidden;
   }
 }
 .map[data-lod~="1"] .world .tile.s1x1 :is(.tile-job, .tile-sub, .tile-drift) {
@@ -1976,14 +1988,6 @@ body:has(.pick-bar) {
     max-height: 2lh;
     line-height: 1.15;
     white-space: normal;
-  }
-  & .tile:not(.folder, .s1x1) .word {
-    display: inline-block;
-    max-width: 100%;
-    height: 1lh;
-    overflow: hidden;
-    vertical-align: top;
-    word-break: break-all;
   }
   & .art-icon {
     width: 58px;
@@ -2113,7 +2117,7 @@ body:has(.pick-bar) {
       max-height: 1lh;
       word-break: break-all;
     }
-    & .word {
+    & .tile-name .word {
       display: inline;
     }
   }

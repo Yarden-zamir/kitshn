@@ -1,11 +1,12 @@
 // Screenshots and timings of the 21-Room demo map (`?demo=large`) of a built UI, to compare two builds:
 //
 //   pnpm --filter @kitshn/ui exec vite build --outDir /tmp/kmap/after
-//   pnpm --filter @kitshn/ui exec node scripts/map-readable.ts --dist /tmp/kmap/after --out /tmp/kmap/shots [--only shots|timing]
+//   pnpm --filter @kitshn/ui exec node scripts/map-readable.ts --dist /tmp/kmap/after --out /tmp/kmap/shots [--only shots|timing] [--against /tmp/kmap/before]
 //
-// The timings are thread CPU time from a trace, so another load on the computer changes them little.
+// The timings are thread CPU time from a trace. With `--against` both builds get the same Room places and take turns, so
+// the load of the computer and the number of Rooms on the screen are the same for both.
 import { mkdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { type Server, createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, type Page, chromium } from "playwright";
@@ -15,10 +16,10 @@ const { values } = parseArgs({
     dist: { type: "string" },
     out: { type: "string", default: "/tmp/kmap/shots" },
     only: { type: "string" },
+    against: { type: "string" },
   },
 });
 if (!values.dist) throw new Error("Name the built UI with --dist.");
-const dist = resolve(values.dist);
 const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
 
@@ -29,26 +30,39 @@ const TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
 };
-const server = createServer((req, res) => {
-  const path = normalize(new URL(req.url ?? "/", "http://x").pathname);
-  try {
-    const body = readFileSync(join(dist, path === "/" ? "index.html" : path));
-    res.writeHead(200, { "content-type": TYPES[extname(path === "/" ? ".html" : path)] ?? "text/html" });
-    res.end(body);
-  } catch {
-    res.writeHead(404).end();
-  }
-});
-await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-const address = server.address();
-if (address === null || typeof address === "string") throw new Error("no port");
-const url = `http://127.0.0.1:${address.port}/?demo=large`;
+const servers: Server[] = [];
+/** Serves a built UI and returns the address of its demo map. */
+async function serve(dist: string): Promise<string> {
+  const server = createServer((req, res) => {
+    const path = normalize(new URL(req.url ?? "/", "http://x").pathname);
+    try {
+      const body = readFileSync(join(dist, path === "/" ? "index.html" : path));
+      res.writeHead(200, { "content-type": TYPES[extname(path === "/" ? ".html" : path)] ?? "text/html" });
+      res.end(body);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  servers.push(server);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no port");
+  return `http://127.0.0.1:${address.port}/?demo=large`;
+}
+const url = await serve(resolve(values.dist));
 
 const VIEWS = { laptop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } } as const;
 type ViewName = keyof typeof VIEWS;
 type Theme = "light" | "dark";
 
-async function open(browser: Browser, view: ViewName, theme: Theme, lens?: "links") {
+interface OpenOptions {
+  readonly lens?: "links" | undefined;
+  readonly url?: string;
+  /** A saved layout, as the demo map keeps it. */
+  readonly layout?: string;
+}
+
+async function open(browser: Browser, view: ViewName, theme: Theme, options: OpenOptions = {}) {
   const context = await browser.newContext({
     viewport: VIEWS[view],
     deviceScaleFactor: 2,
@@ -57,18 +71,19 @@ async function open(browser: Browser, view: ViewName, theme: Theme, lens?: "link
     isMobile: view === "phone",
   });
   await context.addInitScript(
-    ([lensId, shown]) => {
-      localStorage.setItem("kitshn-theme", shown!);
+    ([lensId, shown, layout]) => {
+      localStorage.setItem("kitshn-theme", shown);
+      if (layout) localStorage.setItem("kitshn-layout-demo-map", layout);
       if (lensId)
         sessionStorage.setItem(
           "kitshn.ui.lens.v1",
           JSON.stringify({ id: lensId, kinds: { store: true, needs: true, peer: true } }),
         );
     },
-    [lens ?? "", theme] as const,
+    [options.lens ?? "", theme, options.layout ?? ""] as const,
   );
   const page = await context.newPage();
-  await page.goto(url);
+  await page.goto(options.url ?? url);
   await page.locator(".world .tile").first().waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(700);
@@ -112,7 +127,7 @@ async function shots(browser: Browser, view: ViewName, theme: Theme) {
     await shot(String(zoom));
   }
   await page.context().close();
-  const links = await open(browser, view, theme, "links");
+  const links = await open(browser, view, theme, { lens: "links" });
   await zoomTo(links, 65);
   await links.screenshot({ path: join(out, `${view}-links-${theme}.png`) });
   await links.context().close();
@@ -175,25 +190,56 @@ const pan = Array.from(
 );
 const zoom = Array.from({ length: FRAMES }, (_, i) => [0, i < FRAMES / 2 ? 3.6 : -3.6, true] as const);
 
-async function timing(browser: Browser, lens?: "links") {
-  const page = await open(browser, "laptop", "light", lens);
-  await zoomTo(page, 100);
-  const runs: Record<string, Awaited<ReturnType<typeof traced>>[]> = {};
-  for (let round = 0; round < 5; round += 1) {
-    (runs["zoom 100-34-100 %"] ??= []).push(await traced(page, () => wheel(page, zoom)));
-    await zoomTo(page, 60);
-    (runs["pan at 60 %"] ??= []).push(await traced(page, () => wheel(page, pan)));
-    await zoomTo(page, 100);
+/** The places of the Rooms in the build under test, as a saved layout. */
+async function placesOf(browser: Browser): Promise<string> {
+  const page = await open(browser, "laptop", "light");
+  const layout = await page.evaluate(() => ({
+    version: 1,
+    rooms: Object.fromEntries(
+      [...document.querySelectorAll<HTMLElement>(".world .room:has([data-grid])")].map((room) => [
+        room.querySelector<HTMLElement>("[data-grid]")!.dataset["grid"],
+        {
+          x: Number.parseFloat(room.style.left),
+          y: Number.parseFloat(room.style.top),
+          cols: Math.round((room.offsetWidth - 14) / 122),
+        },
+      ]),
+    ),
+  }));
+  await page.context().close();
+  return JSON.stringify(layout);
+}
+
+const ROUNDS = 4;
+async function timing(
+  browser: Browser,
+  builds: Readonly<Record<string, string>>,
+  layout: string,
+  lens?: "links",
+) {
+  const pages: Record<string, Page> = {};
+  for (const [name, build] of Object.entries(builds)) {
+    pages[name] = await open(browser, "laptop", "light", { lens, url: build, layout });
+    await zoomTo(pages[name], 100);
   }
-  for (const [name, list] of Object.entries(runs)) {
+  const runs: Record<string, Awaited<ReturnType<typeof traced>>[]> = {};
+  for (let round = 0; round < ROUNDS; round += 1)
+    for (const [name, page] of Object.entries(pages)) {
+      await page.bringToFront();
+      (runs[`zoom 100-34-100 % · ${name}`] ??= []).push(await traced(page, () => wheel(page, zoom)));
+      await zoomTo(page, 60);
+      (runs[`pan at 60 % · ${name}`] ??= []).push(await traced(page, () => wheel(page, pan)));
+      await zoomTo(page, 100);
+    }
+  for (const [name, list] of Object.entries(runs).sort(([one], [two]) => two.localeCompare(one))) {
     const median = (key: keyof (typeof list)[number]) =>
-      list.map((run) => run[key]).sort((a, b) => a - b)[Math.floor(list.length / 2)]!;
+      list.map((run) => run[key]).sort((one, two) => one - two)[Math.floor(list.length / 2)]!;
     const cells = (["script", "style", "layout", "paint", "raster", "longest"] as const).map(
       (key) => `${key} ${median(key).toFixed(1)}`,
     );
     console.log(`${lens ?? "clean"} · ${name} (${FRAMES} frames, CPU ms): ${cells.join(" · ")}`);
   }
-  await page.context().close();
+  for (const page of Object.values(pages)) await page.context().close();
 }
 
 const browser = await chromium.launch();
@@ -204,10 +250,12 @@ try {
     await Promise.all(themes.flatMap((theme) => views.map((view) => shots(browser, view, theme))));
   }
   if (values.only !== "shots") {
-    await timing(browser);
-    await timing(browser, "links");
+    const builds = { after: url, ...(values.against && { before: await serve(resolve(values.against)) }) };
+    const layout = await placesOf(browser);
+    await timing(browser, builds, layout);
+    await timing(browser, builds, layout, "links");
   }
 } finally {
   await browser.close();
-  server.close();
+  for (const server of servers) server.close();
 }
