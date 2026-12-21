@@ -364,7 +364,11 @@ export const eventOps = {
   }),
   "subscriptions.list": defineEventOp({
     input: Schema.Struct({}),
-    output: Schema.Struct({ subscriptions: Schema.Array(SubscriptionView) }),
+    output: Schema.Struct({
+      subscriptions: Schema.Array(SubscriptionView),
+      /** The caller sees more of them with a passkey. Absent when a passkey shows nothing more. */
+      needsPasskey: Schema.optionalKey(Schema.Literal(true)),
+    }),
     description: "List your subscriptions and those about the cards and Rooms that you control.",
     read: true,
   }),

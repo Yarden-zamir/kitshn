@@ -148,6 +148,19 @@ const manages = (graph: Graph, caller: Caller, sub: Subscription, op: string, no
     now,
   ).verdict === "run";
 
+/** Why a caller may not manage what it named: a passkey helps, or it learns only that nothing there is its own. */
+const unmanaged = (
+  graph: Graph,
+  caller: Caller,
+  sub: Subscription | null,
+  op: string,
+  now: number,
+  what: string,
+) =>
+  sub !== null && !caller.passkey && manages(graph, { ...caller, passkey: true }, sub, op, now)
+    ? new OpFailure("passkey", `This op needs a passkey: retry on /op/passkey/${op}.`)
+    : new OpFailure("not-found", `No ${what} that you manage.`);
+
 const view = (sub: Subscription): SubscriptionView => ({
   id: sub.id,
   version: sub.version,
@@ -430,7 +443,7 @@ function run(
       const old = update === null ? null : engine.subscription(update.subscriptionId);
       // As `subscriptions.delete`: a caller who does not manage it never learns that the subscription exists.
       if (update !== null && (old === null || !manages(graph, caller, old, name, now)))
-        throw new OpFailure("not-found", `No subscription ${update.subscriptionId} that you manage.`);
+        throw unmanaged(graph, caller, old, name, now, `subscription ${update.subscriptionId}`);
       if (old !== null && old.owner !== caller.memberId)
         throw refused("Only its subscriber changes a subscription. Delete it and subscribe as yourself.");
       // Its open deliveries carry events of one type and subject; another event or subject is a new subscription.
@@ -469,7 +482,7 @@ function run(
       const input = rawInput as EventOpInput<"subscriptions.delete">;
       const sub = engine.subscription(input.subscriptionId);
       if (sub === null || !manages(graph, caller, sub, name, now))
-        throw new OpFailure("not-found", `No subscription ${input.subscriptionId} that you manage.`);
+        throw unmanaged(graph, caller, sub, name, now, `subscription ${input.subscriptionId}`);
       const changeId = storage.transactionSync(() => {
         engine.deleteSubscription(sub.id, now);
         return commit(
@@ -483,18 +496,19 @@ function run(
       });
       return { data: {}, changeId };
     }
-    case "subscriptions.list":
+    case "subscriptions.list": {
+      // K-2119: `control` on the subject (even narrowed to this op) does not name its keys.
+      const shows = (sub: Subscription, passkey: boolean) =>
+        manages(graph, { ...caller, passkey }, sub, name, now) &&
+        showsSubscription(graph, caller.memberId, sub, now, passkey);
+      const all = engine.allSubscriptions();
+      const shown = all.filter((sub) => shows(sub, caller.passkey));
       return plain({
-        subscriptions: engine
-          .allSubscriptions()
-          // K-2119: `control` on the subject (even narrowed to this op) does not name its keys.
-          .filter(
-            (sub) =>
-              manages(graph, caller, sub, name, now) &&
-              showsSubscription(graph, caller.memberId, sub, now, caller.passkey),
-          )
-          .map((sub) => viewFor(caller, sub)),
+        subscriptions: shown.map((sub) => viewFor(caller, sub)),
+        ...(!caller.passkey &&
+          all.some((sub) => !shown.includes(sub) && shows(sub, true)) && { needsPasskey: true }),
       });
+    }
     case "deliveries.list": {
       const input = rawInput as EventOpInput<"deliveries.list">;
       const ids = engine
@@ -530,7 +544,7 @@ function run(
       const found = engine.delivery(input.deliveryId);
       const sub = found === null ? null : engine.subscription(found.row.subscription_id);
       if (found === null || sub === null || !manages(graph, caller, sub, name, now))
-        throw new OpFailure("not-found", `No delivery ${input.deliveryId} that you manage.`);
+        throw unmanaged(graph, caller, sub, name, now, `delivery ${input.deliveryId}`);
       // A replay runs the subscriber's handler again under its Wires: only the subscriber starts that.
       if (name === "deliveries.replay" && sub.owner !== caller.memberId)
         throw refused("Only its subscriber replays a delivery; a controller of the subject may cancel it.");

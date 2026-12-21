@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPasskeySession, subscribeLoginPrompt, type PendingLogin } from "../lib/op.ts";
+import { UNLOCK } from "../lib/plugin-op.ts";
 import { httpStats } from "../panels/source.ts";
 import { httpEndpoints } from "../viewers/endpoint.ts";
 import { httpRecipes } from "../viewers/recipes.ts";
@@ -143,6 +144,26 @@ describe("a call that a person starts", () => {
 });
 
 describe("a read that the page starts", () => {
+  it("locks the events when the Worker says that a passkey shows more of them", async () => {
+    const plain = {
+      "subscriptions.list": { subscriptions: [], needsPasskey: true },
+      "deliveries.list": { deliveries: [] },
+    };
+    const worker = fetch;
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.startsWith("/op/passkey/")
+        ? worker(url)
+        : Response.json({ ok: true, data: plain[url.slice("/op/".length) as keyof typeof plain] }),
+    );
+    await expect(httpEvents.list()).rejects.toMatchObject({ locked: true });
+    expect(popups).toBe(0);
+    expect(await httpEvents.list(UNLOCK)).toEqual({
+      subscriptions: (answers["subscriptions.list"] as { subscriptions: unknown }).subscriptions,
+      deliveries: (answers["deliveries.list"] as { deliveries: unknown }).deliveries,
+    });
+    expect(popups).toBe(1);
+  });
+
   const reads: Record<string, () => Promise<unknown>> = {
     "actions.schedules": () => httpActionSchedules(RIFFLE),
     "diagnostics.read": () => httpAppOps.diagnostics(RIFFLE),

@@ -33,12 +33,15 @@ export const DELIVERIES_READ = 200;
 
 export const httpEvents: EventsSource = {
   async list(call = BACKGROUND) {
-    const [subscriptions, deliveries] = await Promise.all([
+    const [listed, deliveries] = await Promise.all([
       callPluginOp("subscriptions.list", {}, null, call),
       callPluginOp("deliveries.list", { limit: DELIVERIES_READ }, null, call),
     ]);
+    const { subscriptions, needsPasskey } = pluginData(listed) as EventOpOutput<"subscriptions.list">;
+    // The Worker left out what only a passkey shows: read both through the passkey route, or show the lock.
+    if (needsPasskey && !call.passkey) return httpEvents.list({ ...call, passkey: true });
     return {
-      subscriptions: (pluginData(subscriptions) as EventOpOutput<"subscriptions.list">).subscriptions,
+      subscriptions,
       deliveries: (pluginData(deliveries) as EventOpOutput<"deliveries.list">).deliveries,
     };
   },
