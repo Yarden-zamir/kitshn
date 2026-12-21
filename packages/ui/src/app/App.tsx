@@ -140,6 +140,7 @@ import { SiteRecovery } from "../rooms/SiteRecovery.tsx";
 import { ActivityView } from "../views/ActivityView.tsx";
 import { HealthView } from "../views/HealthView.tsx";
 import { healthIssues } from "../views/health.ts";
+import { CardUsage } from "../rooms/CardUsage.tsx";
 import { ReleasesView } from "../views/ReleasesView.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
 import { ViewNav } from "./ViewNav.tsx";
@@ -2109,6 +2110,7 @@ function CardPanel({
             read={statsRead(graph, snapshot.viewer, card.id, "compose.stats", now)}
           />
         )}
+        <CardUsage cardId={card.id} admin={snapshot.admin} read={source.panels.usage} />
         <CardAbout
           card={card}
           graph={graph}

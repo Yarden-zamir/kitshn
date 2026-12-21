@@ -1,0 +1,199 @@
+/* The Cloudflare free plan of the Health view (UsageSection.tsx) and the Usage today line of a card panel. */
+.usage-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.usage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.usage-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.usage-head .grow {
+  flex: 1 1 auto;
+}
+.usage-day {
+  font-size: 0.78rem;
+}
+.usage-note {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+  background: var(--raised);
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-ctl);
+}
+
+/* One bar per quota: two columns on a wide screen, one on a phone. */
+.usage-quotas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.usage-quota {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.usage-quota-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.usage-quota-label {
+  flex: 1 1 auto;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+.usage-quota-num {
+  font-size: 0.76rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.usage-bar {
+  position: relative;
+  height: 12px;
+  overflow: hidden;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+.usage-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  border-inline-end: var(--bw) solid var(--border);
+}
+.usage-quota.warning .usage-bar-fill {
+  background: var(--accent);
+}
+.usage-quota.critical .usage-bar-fill {
+  background: var(--coral);
+}
+.usage-source {
+  font-size: 0.74rem;
+}
+
+/* The anomalies: a warning, since nothing stops yet. Each names its culprit. */
+.usage-anomalies {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.usage-anomaly {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: inset 4px 0 0 var(--warning);
+}
+.usage-anomaly-what {
+  flex: 1 1 14rem;
+  min-width: 0;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.usage-anomaly-reason {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.usage-tops-bar {
+  display: flex;
+}
+.usage-tops {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 10px 14px;
+}
+.usage-top {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+}
+.usage-top h4 {
+  margin: 0;
+}
+.usage-top-empty {
+  margin: 0;
+  font-size: 0.82rem;
+}
+.usage-top-rows {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.usage-top-row {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-ctl);
+}
+.usage-top-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.84rem;
+}
+.usage-top-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+/* Usage today in a card panel. */
+.card-usage {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.card-usage-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 0.84rem;
+}
+.card-usage-line strong {
+  font-family: var(--mono);
+  font-weight: 600;
+}

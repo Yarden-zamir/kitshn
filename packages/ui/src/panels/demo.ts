@@ -28,6 +28,7 @@ import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { demoStats } from "./demo-stats.ts";
+import { demoUsage } from "./demo-usage.ts";
 import type {
   Change,
   Job,
@@ -348,6 +349,10 @@ export function demoPanelsSource({
   };
 
   const source: PanelsSource = {
+    async usage() {
+      await wait();
+      return demoUsage(now);
+    },
     async diagnostics() {
       return {
         plugins: await source.plugins(),
