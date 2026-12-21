@@ -13,7 +13,6 @@ import {
   subscribeLoginPrompt,
   type PendingLogin,
 } from "./op.ts";
-import { callPluginOpWithPasskey } from "./op-passkey.ts";
 import { callPluginOp } from "./plugin-op.ts";
 
 function mockFetch(body: unknown, status = 200) {
@@ -263,7 +262,7 @@ describe("login prompts", () => {
     const { open } = popupWindow("kitshn:passkey-ready");
     open.mockReturnValueOnce(null as never);
     const fetch = redirectingFetch(1);
-    const upload = callPluginOpWithPasskey("files.publish", { path: "one" }, new Blob(["bytes"]), {
+    const upload = callPluginOp("files.publish", { path: "one" }, new Blob(["bytes"]), {
       passkey: true,
       intent: "Publish one",
     });
@@ -281,7 +280,7 @@ describe("login prompts", () => {
     const { open } = popupWindow("kitshn:passkey-ready");
     const fetch = redirectingFetch(1);
     await expect(
-      callPluginOpWithPasskey("release.inspect", {}, null, {
+      callPluginOp("release.inspect", {}, null, {
         passkey: true,
         interactive: false,
         silent: true,
@@ -303,7 +302,7 @@ describe("login prompts", () => {
         }),
       ),
     );
-    const read = callPluginOpWithPasskey("secrets.list", {}, null, { interactive: false });
+    const read = callPluginOp("secrets.list", {}, null, { interactive: false });
     await vi.waitFor(() => expect(prompt()?.status).toBe("ready"));
     expect(open).not.toHaveBeenCalled();
     prompt()!.cancel();

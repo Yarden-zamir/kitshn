@@ -104,8 +104,8 @@ export const RECONNECT_DELAYS_MS = [1000, 3000, 9000] as const;
 const RETRY: ReadonlySet<CloseWhy> = new Set(["network", "lease"]);
 
 export interface SessionStreamOptions {
-  /** Calls the op that answers the Pass, with the thumbprint as its `key`. */
-  readonly start: (key: string) => Promise<PluginOpResult>;
+  /** Calls the op that answers the Pass, with the thumbprint as its `key`. `reconnect`: a drop started it, no person. */
+  readonly start: (key: string, reconnect: boolean) => Promise<PluginOpResult>;
   /** The name of the stream for people, plural: `Live logs`. */
   readonly what: string;
   readonly notFound?: string;
@@ -127,10 +127,10 @@ export function sessionStream({
     let retry: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
     const emit = (channel: StreamChannel) => (text: string) => onLine({ at: now(), channel, text });
-    const connect = async () => {
+    const connect = async (reconnect: boolean) => {
       const lines = { stdout: lineSplitter(emit("stdout")), stderr: lineSplitter(emit("stderr")) };
       try {
-        const result = await start(await transport.thumbprint());
+        const result = await start(await transport.thumbprint(), reconnect);
         if (stopped) return;
         if (!result.ok) return onEnd(refusalEnd(result, what, notFound));
         const grant = grantOf(result.data);
@@ -151,7 +151,7 @@ export function sessionStream({
             if (end.kind === "closed" && RETRY.has(end.why) && delay !== undefined) {
               attempt += 1;
               emit("note")(`${end.text} Reconnecting (try ${attempt} of ${RECONNECT_DELAYS_MS.length}).`);
-              retry = setTimeout(() => void connect(), delay);
+              retry = setTimeout(() => void connect(true), delay);
               return;
             }
             onEnd(end);
@@ -161,7 +161,7 @@ export function sessionStream({
         if (!stopped) onEnd({ kind: "failed", text: `${what} broke: ${message(error)}` });
       }
     };
-    void connect();
+    void connect(false);
     return () => {
       stopped = true;
       if (retry !== null) clearTimeout(retry);

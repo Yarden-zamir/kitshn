@@ -13,13 +13,13 @@ import type {
   SubscriptionView,
 } from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
-import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
+import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { cardFace } from "./face.ts";
 
 export interface EventsSource {
   /** `subscriptions.list` and `deliveries.list`. A refusal throws `PluginOpRefused` with its text. */
-  readonly list: () => Promise<{
+  readonly list: (call?: ReadCall) => Promise<{
     readonly subscriptions: readonly SubscriptionView[];
     readonly deliveries: readonly DeliveryView[];
   }>;
@@ -32,10 +32,10 @@ export interface EventsSource {
 export const DELIVERIES_READ = 200;
 
 export const httpEvents: EventsSource = {
-  async list() {
+  async list(call = BACKGROUND) {
     const [subscriptions, deliveries] = await Promise.all([
-      callPluginOp("subscriptions.list", {}),
-      callPluginOp("deliveries.list", { limit: DELIVERIES_READ }),
+      callPluginOp("subscriptions.list", {}, null, call),
+      callPluginOp("deliveries.list", { limit: DELIVERIES_READ }, null, call),
     ]);
     return {
       subscriptions: (pluginData(subscriptions) as EventOpOutput<"subscriptions.list">).subscriptions,

@@ -5,7 +5,7 @@ import { watchSessions } from "../../lib/route-activity.ts";
 import { deployBundle } from "./deploy.ts";
 
 await vi.mock("../../lib/op-passkey.ts", () => ({
-  callPluginOpWithPasskey: async () => ({
+  callPluginOp: async () => ({
     ok: true,
     data: { kind: "session", placeId: "studio", jobId: "job", pass: "p".repeat(43) },
   }),

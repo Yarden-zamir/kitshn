@@ -2,8 +2,7 @@
 // pairs a phone or desktop app, and `device.revoke` removes a token Member and, for an invite token, its Access token.
 import type { MemberId } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 
 /** The output of `device.invite`. */
 export interface DeviceInvite {
@@ -74,12 +73,12 @@ export const httpDevices: DevicesSource = {
   invite: async (name, memberSetId) =>
     decodeDeviceInvite(
       pluginData(
-        await callPluginOpWithPasskey(
+        await callPluginOp(
           "device.invite",
           memberSetId === null ? { name } : { name, memberSetId },
         ),
       ),
     ),
   revoke: async (memberId) =>
-    decodeDeviceRevoke(pluginData(await callPluginOpWithPasskey("device.revoke", { memberId }))),
+    decodeDeviceRevoke(pluginData(await callPluginOp("device.revoke", { memberId }))),
 };

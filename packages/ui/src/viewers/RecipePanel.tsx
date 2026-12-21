@@ -2,7 +2,8 @@
 // with a diff against the one before it. The map reads this stored copy and never runs repo code.
 import type { CardId, Graph } from "@kitshn/core/client";
 import type { EnvSpec, RecipeSnapshot, StoredRecipe } from "@kitshn/edge/store-env";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { Locked, useLoad } from "../panels/load.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -15,12 +16,6 @@ import { typeLabel } from "./env-model.ts";
 import { recipeApps, type RecipesSource } from "./recipes.ts";
 import { envChanges, foldDiff, lineDiff, specText, type DiffLine } from "./recipe-diff.ts";
 import "./env.css";
-
-type Loaded =
-  | { readonly status: "loading" }
-  | { readonly status: "failed"; readonly message: string }
-  | { readonly status: "none" }
-  | { readonly status: "ready"; readonly recipe: StoredRecipe };
 
 const MINUTE = 60_000;
 
@@ -46,38 +41,21 @@ export interface RecipePanelProps {
 }
 
 export function RecipePanel({ cardId, recipes, graph, nav, now = Date.now() }: RecipePanelProps) {
-  const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
+  const { state, locked, unlock } = useLoad((call) => recipes.read({ cardId }, call), cardId);
   const [appKey, setAppKey] = useState<string | null>(null);
   const [view, setView] = useState<"summary" | "json">("summary");
   const [diff, setDiff] = useState(true);
   const [onlyChanges, setOnlyChanges] = useState(false);
-  useEffect(() => {
-    let live = true;
-    recipes.read({ cardId }).then(
-      (recipe) => {
-        if (!live) return;
-        setLoaded(recipe === null ? { status: "none" } : { status: "ready", recipe });
-        if (recipe !== null)
-          setAppKey(recipeApps(recipe.current).find((app) => app.cardId === cardId)?.key ?? null);
-      },
-      (error: unknown) => {
-        if (live)
-          setLoaded({ status: "failed", message: error instanceof Error ? error.message : String(error) });
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [cardId]);
 
-  if (loaded.status === "loading") return <p className="muted">Reading the stored recipe…</p>;
-  if (loaded.status === "failed")
+  if (state.status === "loading") return <p className="muted">Reading the stored recipe…</p>;
+  if (locked) return <Locked what="the stored recipe" onUnlock={unlock} />;
+  if (state.status === "failed")
     return (
       <p className="matrix-alert" role="alert">
-        Could not read the stored recipe: {loaded.message}
+        Could not read the stored recipe: {state.message}
       </p>
     );
-  if (loaded.status === "none")
+  if (state.data === null)
     return (
       <p className="env-empty">
         No stored recipe for this card yet. The first production deploy stores the compiled{" "}
@@ -85,10 +63,10 @@ export function RecipePanel({ cardId, recipes, graph, nav, now = Date.now() }: R
       </p>
     );
 
-  const { recipe } = loaded;
+  const recipe = state.data;
   const { current, previous } = recipe;
   const apps = recipeApps(current);
-  const app = apps.find((each) => each.key === appKey) ?? apps[0]!;
+  const app = apps.find((each) => (appKey === null ? each.cardId === cardId : each.key === appKey)) ?? apps[0]!;
   const before =
     previous === null ? null : (recipeApps(previous).find((each) => each.key === app.key) ?? null);
   const diffOn = diff && previous !== null;

@@ -4,14 +4,13 @@ import type { CardId } from "@kitshn/core/client";
 import type { RecipeList } from "@kitshn/edge/reads";
 import type { EnvSchema, RecipeSnapshot, StoredRecipe } from "@kitshn/edge/store-env";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 export type RecipeRef = { readonly cardId: CardId } | { readonly repoId: string } | { readonly repo: string };
 
 export interface RecipesSource {
   /** The stored recipe, or null when none is stored or the viewer may not read it (the Worker answers alike). */
-  readonly read: (ref: RecipeRef) => Promise<StoredRecipe | null>;
+  readonly read: (ref: RecipeRef, call?: ReadCall) => Promise<StoredRecipe | null>;
   readonly list: () => Promise<RecipeList>;
 }
 
@@ -35,14 +34,14 @@ export function decodeStoredRecipe(value: unknown): StoredRecipe {
 }
 
 export const httpRecipes: RecipesSource = {
-  async read(ref) {
-    const result = await callPluginOpWithPasskey("deploy.recipe_read", ref, null, { interactive: false });
+  async read(ref, call = BACKGROUND) {
+    const result = await callPluginOp("deploy.recipe_read", ref, null, call);
     if (!result.ok && "error" in result && result.error.code === "not-found") return null;
     return decodeStoredRecipe(pluginData(result));
   },
   async list() {
     const data = pluginData(
-      await callPluginOpWithPasskey("deploy.recipe_list", {}, null, { interactive: false }),
+      await callPluginOp("deploy.recipe_list", {}, null, BACKGROUND),
     );
     if (!isRecord(data) || !Array.isArray(data.recipes))
       throw new Error("deploy.recipe_list sent an answer that the map cannot read.");

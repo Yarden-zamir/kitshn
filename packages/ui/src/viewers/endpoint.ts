@@ -12,8 +12,7 @@ import {
   type CardId,
 } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/plugin-op.ts";
-import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
+import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
 
 /** `PROXY_CALL_OP`: the op that a Wire with an op list names to let a caller through the proxy. */
 export const PROXY_CALL_OP = "proxy.call";
@@ -136,7 +135,7 @@ export interface IssueTokenInput {
 
 /** The off-mesh tokens of a proxy (`/join/proxy/<cardId>/*`). Each refusal throws `PluginOpRefused` with its text. */
 export interface ProxyTokensSource {
-  readonly list: (cardId: CardId) => Promise<readonly ProxyToken[]>;
+  readonly list: (cardId: CardId, call?: ReadCall) => Promise<readonly ProxyToken[]>;
   readonly issue: (cardId: CardId, input: IssueTokenInput) => Promise<IssuedToken>;
   readonly revoke: (cardId: CardId, memberId: string) => Promise<void>;
 }
@@ -207,20 +206,20 @@ export function decodeIssued(data: unknown): IssuedToken {
 }
 
 export const httpProxyTokens: ProxyTokensSource = {
-  async list(cardId) {
-    return decodeTokens(pluginData(await callPluginOpWithPasskey(LIST_TOKENS_OP, { cardId })));
+  async list(cardId, call = BACKGROUND) {
+    return decodeTokens(pluginData(await callPluginOp(LIST_TOKENS_OP, { cardId }, null, call)));
   },
   async issue(cardId, input) {
-    return decodeIssued(pluginData(await callPluginOpWithPasskey(ISSUE_TOKEN_OP, { cardId, ...input })));
+    return decodeIssued(pluginData(await callPluginOp(ISSUE_TOKEN_OP, { cardId, ...input })));
   },
   async revoke(cardId, memberId) {
-    pluginData(await callPluginOpWithPasskey(REVOKE_TOKEN_OP, { cardId, memberId }));
+    pluginData(await callPluginOp(REVOKE_TOKEN_OP, { cardId, memberId }));
   },
 };
 
 export const httpEndpoints: EndpointsSource = {
   async configure(cardId, endpoint) {
-    pluginData(await callPluginOpWithPasskey(ENDPOINT_CONFIGURE_OP, configureInput(cardId, endpoint)));
+    pluginData(await callPluginOp(ENDPOINT_CONFIGURE_OP, configureInput(cardId, endpoint)));
   },
   tokens: httpProxyTokens,
 };

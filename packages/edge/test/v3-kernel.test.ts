@@ -16,7 +16,7 @@ import { mcpTools } from "../src/v3/kernel/mcp.ts";
 import { groceriesTarget } from "./structured-target.ts";
 import { Schema } from "effect";
 import { clientGrants } from "../src/v3/kernel/client-grants.ts";
-import { resolveContent } from "../src/v3/kernel/content.ts";
+import { SIGNED_OUT_KEY, resolveContent } from "../src/v3/kernel/content.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -6177,6 +6177,25 @@ describe("parity routes", () => {
       data: { revoked: ["app:app.example.com", "app:old:old.example.com"], left: [] },
     });
     expect(await cfTake(object)).toEqual(["revoke", "revoke"]);
+  });
+
+  it("signs out everywhere only with the passkey that the owner's Wire asks", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true })),
+    );
+    const signOut = async (who: Who, path: string, passkeyApp: boolean) => {
+      const response = await request(object, who, path, { method: "POST" }, passkeyApp);
+      return [response.status, ((await response.json()) as OpAnswer).error?.code];
+    };
+    const signedOutAt = () => inDb(object, (sql) => getMeta(sql, SIGNED_OUT_KEY));
+    const passkeyPath = "/op/passkey/sessions/sign-out-all";
+    expect(await signOut("ana", "/api/sessions/sign-out-all", false)).toEqual([403, "passkey"]);
+    expect(await signOut("ana", passkeyPath, false)).toEqual([403, "passkey"]);
+    expect(await signOut("bob", passkeyPath, true)).toEqual([403, "refused"]);
+    expect(await signedOutAt()).toBeNull();
+    expect(await signOut("ana", passkeyPath, true)).toEqual([200, undefined]);
+    expect(await signedOutAt()).not.toBeNull();
   });
 
   it("needs a passkey for a join code or a reset key when the admin Wire asks one", async () => {
