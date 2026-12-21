@@ -4,6 +4,10 @@
   touch-action: none;
   cursor: default;
 }
+/* Sharpen world-aligned snap dots while dragging a Room or Folder window (RoomsMap.tsx). */
+.map.snap-grid.room-dragging {
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 26%, transparent) 1.5px, transparent 1.5px);
+}
 /* Hand mode or Space held: a drag pans from anywhere. */
 .map.hand,
 .map.space,
