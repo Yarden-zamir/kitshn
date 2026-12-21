@@ -151,7 +151,7 @@ export function opClient(
       return fail("Invalid identity operation name.");
     const requestId = requestIdOf(name, input, options.requestId);
     const json = JSON.stringify(input);
-    const init: RequestInit = {
+    const init = {
       method: "POST",
       redirect: "error",
       credentials: "omit",
@@ -166,7 +166,7 @@ export function opClient(
       },
       body: options.body ?? json,
       signal: options.signal ?? null,
-    };
+    } satisfies RequestInit;
     async function send(parent?: string): Promise<OpAnswer> {
       options.signal?.throwIfAborted();
       try {

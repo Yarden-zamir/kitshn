@@ -2,11 +2,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import MobileInbox from "./WebInbox.tsx";
 import { useIdentity } from "./use-identity.ts";
-import { identityLogin } from "../lib/op.ts";
-vi.mock("../lib/op.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../lib/op.ts")>()),
-  identityLogin: vi.fn(async () => {}),
-}));
+import * as op from "../lib/op.ts";
+import { jsonBody } from "../lib/kernel-fixture.ts";
 
 const origin = "https://home.example";
 const person = { origin, installation: "home", member: "sam", email: "sam@example.org", kind: "person" };
@@ -68,6 +65,7 @@ function routes(overrides: Record<string, () => unknown> = {}) {
   return calls;
 }
 beforeEach(() => {
+  vi.spyOn(op, "identityLogin").mockResolvedValue(undefined);
   vi.stubGlobal("location", new URL(origin));
   vi.stubGlobal("WebSocket", Socket);
   document.head.append(enabled);
@@ -75,7 +73,7 @@ beforeEach(() => {
 afterEach(() => {
   enabled.remove();
   vi.unstubAllGlobals();
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 it("leaves unsupported pages and simulations silent", async () => {
@@ -144,9 +142,9 @@ it("requires a fresh approval gesture after Access proof and never retries a los
   fireEvent.click(await screen.findByText("Approve once"));
   fireEvent.click(await screen.findByText(/Cloudflare · valid/));
   await screen.findByText(/Verification recorded/);
-  expect(identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
+  expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
   const sent = (path: string) =>
-    calls.mock.calls.filter(([url]) => path === url).map(([, init]) => JSON.parse(String(init.body)));
+    calls.mock.calls.filter(([url]) => path === url).map(([, init]) => jsonBody(init.body));
   expect(sent("/api/identity/respond")).toHaveLength(0);
   expect(sent("/op/passkey/identity/respond")).toEqual([
     {
@@ -245,7 +243,7 @@ it("sends a denial once and trusts only the refreshed inbox for dismissal", asyn
   await screen.findByText(/no longer pending/);
   const replies = calls.mock.calls.filter(([path]) => path.endsWith("/respond"));
   expect(replies).toHaveLength(1);
-  expect(JSON.parse(String(replies[0]?.[1].body))).toEqual({
+  expect(jsonBody(replies[0]?.[1].body)).toEqual({
     response: { requestId: "one", rowId: "review", action: "deny", nonce: "private" },
   });
 });

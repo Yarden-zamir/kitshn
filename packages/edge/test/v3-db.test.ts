@@ -2766,13 +2766,14 @@ describe("Identity reader and activation", () => {
       expect(JSON.stringify(rows)).not.toMatch(/private-|delegated|dependent/);
       expect(rows.wires.find((w) => w.id === "owner")?.ops).toBe("[]");
       expect(rows.wire_requirements?.map((r) => r.wire_id)).toEqual(["owner"]);
-      expect(rows.wires.map((r) => r.id).sort()).toEqual(["ordinary", "owner"]);
+      expect(rows.wires.map((r) => r.id)).toEqual(expect.arrayContaining(["ordinary", "owner"]));
+      expect(rows.wires).toHaveLength(2);
       return rows;
     });
     await withDb((sql, storage) => {
       migrateV3(storage, "activate-identity");
       // The fresh database already owns the built-in Members and Rooms.
-      for (const member of rows.members.filter((r) => ["ana", "bob"].includes(String(r.id))))
+      for (const member of rows.members.filter((r) => r.id === "ana" || r.id === "bob"))
         sql.exec(
           "INSERT INTO members(id,kind,verifier,external_id,body) VALUES (?,?,?,?,?)",
           member.id!,

@@ -6,6 +6,10 @@ import { runCli, type CliIo } from "./cli.ts";
 import type { LoginTokens } from "./login.ts";
 import type { RequestView } from "@kitshn/core/client";
 
+function jsonBody(body: RequestInit["body"]) {
+  if (typeof body !== "string") throw Error("Expected JSON text");
+  return JSON.parse(body);
+}
 const origin = "https://kit.example.com";
 const person = {
   kind: "person",
@@ -85,7 +89,7 @@ function fixture(...replies: (() => Response)[]) {
       expect(url.search).toBe("");
       expect(init.redirect).toBe("error");
       const headers = new Headers(init.headers);
-      calls.push({ path: url.pathname, headers, body: JSON.parse(String(init.body)) });
+      calls.push({ path: url.pathname, headers, body: jsonBody(init.body) });
       const reply = replies.shift();
       if (!reply) throw new Error("Unexpected request");
       return reply();
@@ -395,7 +399,7 @@ function sharingFixture() {
         });
       }
       expect(headers.get("Kitshn-Login")).toBe(identity.handle);
-      const body = JSON.parse(String(init.body));
+      const body = jsonBody(init.body);
       const ok = (data: unknown) => Response.json({ ok: true, data });
       switch (path) {
         case "state.read":

@@ -1437,7 +1437,9 @@ export function stateRows(sql: SqlStorage): StateRows {
     ]),
   ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
   if (!identityEnabled(sql)) return rows;
-  const requirements = sql.exec("SELECT * FROM wire_requirements").toArray();
+  const requirements = sql
+    .exec<Record<string, SqlStorageValue> & { conditions: string }>("SELECT * FROM wire_requirements")
+    .toArray();
   const delegated = new Set(
     sql
       .exec("SELECT id FROM members WHERE verifier IN ('oauth','proxy_token')")
@@ -1447,7 +1449,7 @@ export function stateRows(sql: SqlStorage): StateRows {
   const omitted = new Set(
     requirements
       .filter((r) =>
-        parseWireRequirements(JSON.parse(String(r.conditions))).some(
+        parseWireRequirements(JSON.parse(r.conditions)).some(
           (row) => row.kind === "approval" && delegated.has(row.memberId),
         ),
       )

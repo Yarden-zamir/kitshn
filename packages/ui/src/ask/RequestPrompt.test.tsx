@@ -68,14 +68,14 @@ it("isolates caller text, hides the nonce and locks every row until reconciliati
   expect(onClose).toHaveBeenCalledOnce();
 });
 
-it("rechecks the deadline at click even while a background timer is suspended", () => {
+it("rechecks the deadline at click even while a background timer is suspended", async () => {
   vi.useFakeTimers();
   const onRespond = vi.fn();
   render(<RequestPrompt request={request} onRespond={onRespond} onClose={vi.fn()} />);
   vi.setSystemTime(request.expiresAt);
   click("Approve once");
   expect(onRespond).not.toHaveBeenCalled();
-  act(() => vi.advanceTimersByTime(1000));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(approve()).toBeNull();
   expect(screen.getByText("Request expired.")).toBeTruthy();
 });

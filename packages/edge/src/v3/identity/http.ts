@@ -309,7 +309,7 @@ export async function identityHttp(
       return json(result);
     }
     if (!passkey && path.startsWith("sharing/")) {
-      requireValid(requests?.sharing);
+      requireValid(typeof requests?.sharing === "function");
       const result = await requests.sharing(actor, path, body);
       if (path === "sharing/commit") changed();
       return json(result);
