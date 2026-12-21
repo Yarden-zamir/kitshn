@@ -52,13 +52,34 @@ interface Release extends Inputs {
   daemonRevision: string;
 }
 
-export function select(inputs: Inputs, revision: string, previous?: Release) {
-  const reuse = previous?.daemon === inputs.daemon;
-  const release = !reuse || previous.worker !== inputs.worker || previous.cli !== inputs.cli;
+function liveVersion(server = process.env.KITSHN_SERVER) {
+  if (!server || !/^https:\/\/[a-z0-9.-]+$/.test(server)) return;
+  try {
+    const version = execFileSync("curl", ["-fsS", "--max-time", "5", server + "/deploy/version"], {
+      encoding: "utf8",
+      maxBuffer: 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (/^[0-9a-f]{12}$/.test(version)) return version;
+  } catch {
+    // The public version probe is optional. Only a confirmed mismatch overrides equal inputs.
+  }
+}
+
+export function select(inputs: Inputs, revision: string, previous?: Release, live?: string) {
+  const changes = {
+    worker: previous?.worker !== inputs.worker,
+    cli: previous?.cli !== inputs.cli,
+    daemon: previous?.daemon !== inputs.daemon,
+  };
+  const retry = previous !== undefined && live !== undefined && previous.revision.slice(0, 12) !== live;
+  const daemonRevision = previous && !changes.daemon ? previous.daemonRevision : revision;
   return {
-    release,
-    rebuild: !reuse,
-    manifest: { ...inputs, revision, daemonRevision: reuse ? previous.daemonRevision : revision },
+    changes,
+    retry,
+    release: retry || Object.values(changes).some(Boolean),
+    rebuild: changes.daemon,
+    manifest: { ...inputs, revision, daemonRevision },
   };
 }
 
@@ -145,26 +166,35 @@ if (import.meta.main) {
     const json = JSON.stringify(build());
     console.log(json);
     writeFileSync(inputsFile, json);
-    output("fingerprints", json);
   } else if (process.argv[2] === "plan") {
     const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     if (revision !== process.env.KITSHN_SHA) throw new Error("Checkout differs from tested revision");
     const inputs = JSON.parse(readFileSync(inputsFile, "utf8")) as Inputs;
-    const { manifest, release, rebuild } = select(
-      inputs,
-      revision,
-      process.env.COMPARE === "true" ? previous() : undefined,
-    );
+    const compare = process.env.COMPARE === "true";
+    const prior = compare ? previous() : undefined;
+    const live = prior && liveVersion();
+    const { manifest, release, rebuild, changes, retry } = select(inputs, revision, prior, live);
     const daemon = manifest.daemonRevision.slice(0, 12);
     stampRelease(worker, dist + "/kitshn-v3-edge.tar.gz", revision.slice(0, 12), daemon);
     writeFileSync(dist + "/release.json", JSON.stringify(manifest, null, 2) + "\n");
     output("release", release);
     output("rebuild", rebuild);
-    const summary = !release
-      ? "All shipped inputs match edge. No release or deployment."
-      : rebuild
-        ? "Build all components."
-        : "Reuse the five verified daemons from edge-" + daemon + ".";
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY!, summary + "\n");
+    const status = (changed: boolean) => (prior ? (changed ? "changed" : "unchanged") : "no comparison");
+    const summary = [
+      "### Release plan",
+      "- Worker and assets — " + status(changes.worker),
+      "- CLI package — " + status(changes.cli),
+      "- Daemon — " + status(changes.daemon) + (rebuild ? "" : ", keep edge-" + daemon),
+    ];
+    if (retry && prior)
+      summary.push(
+        `The live Worker (${live}) differs from edge (${prior.revision.slice(0, 12)}). Deploy again.`,
+      );
+    else if (prior && !live)
+      summary.push("Live Worker version unavailable. Compared with the published release only.");
+    if (!release) summary.push("No release or deployment.");
+    else if (compare && !prior) summary.push("No verified release available. Build all components.");
+    else if (process.env.FORCE === "true") summary.push("Full rebuild requested.");
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY!, summary.join("\n") + "\n");
   } else throw new Error("Expected fingerprint or plan");
 }

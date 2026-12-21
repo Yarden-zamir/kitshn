@@ -2,7 +2,7 @@
 
 ## Check the candidate
 
-The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. Pull requests and merge groups test the combined revision. Keep `kitshn v3 checks` as the single required job. It requires success from source selection, static checks, workspace tests, all five Worker shards, browser checks, planning and packaging. It also compares the three fingerprints from two independent runners.
+The [release workflow](../../.github/workflows/edge.yml) runs on pull requests, merge groups and pushes to the default branch. Pull requests and merge groups test the combined revision. Keep `kitshn v3 checks` as the single required job. It requires success from source selection, static checks, workspace tests, all five Worker shards, browser checks, planning and packaging.
 
 Use the Bun version in [`.bun-version`](../../.bun-version). Run `pnpm install --frozen-lockfile`, then `pnpm run check` or `bun run check` from the repository root. Both run the same workspace checks.
 
@@ -59,15 +59,21 @@ After each request, the helper reads GitHub again. A failed read gives no confir
 
 ## Decide what to release
 
+A green run without a release is normal. The run summary lists changes to the Worker and assets, CLI package and daemon. When the daemon stays the same, the summary names its original release. The daemon includes much of the CLI, so edits to shared code can change both.
+
+`release.json` records each fingerprint, the full Worker and CLI revision (`revision`) and the revision that built the binaries (`daemonRevision`).
+
 The [planner](../../scripts/release.ts) hashes the unpacked Worker and assets, packed CLI contents and bundled daemon JavaScript with a fixed version. Sorted paths and file hashes exclude timestamps, archive order and checkout location. Worker inputs include Wrangler configuration and both installers. Daemon inputs include the Bun pin and native build scripts.
 
 | Compared with the checksummed `release.json` on `edge` | Result |
 | --- | --- |
-| All three fingerprints match | Skip publication and deployment. The run summary explains why. |
-| Only the Worker, UI or CLI changed | Publish a new Worker and CLI. Keep `daemonRevision` and copy all five checked downloads from its original versioned release. |
+| All fingerprints match and no live mismatch is known | Skip publication and deployment. The run summary explains why. |
+| Daemon unchanged, with another input changed or a confirmed live mismatch | Publish a new Worker and CLI. Keep `daemonRevision` and copy all five checked downloads from its original versioned release. |
 | Daemon changed, first release or uncertain comparison | Build all platforms, starting as soon as the plan finishes. |
 
-For a full rebuild, dispatch the workflow on the default branch with `force` enabled and the PR number empty. An existing versioned release stays immutable even on a forced rebuild. If publication succeeded but deployment failed, rerun the failed deployment. A later unchanged merge can skip publication.
+If `KITSHN_SERVER` names an HTTPS origin, the planner reads `/deploy/version`. A valid version that differs from the published revision triggers another deployment even when all inputs match. An unavailable or invalid answer leaves the decision to the published fingerprints.
+
+Changes to secrets and repository variables are invisible to fingerprints. For a full rebuild, dispatch the workflow on the default branch with `force` enabled and the PR number empty. An existing versioned release stays immutable even on a forced rebuild. If publication succeeded but deployment failed, retry the failed deployment to recover immediately.
 
 ## Verify publication
 

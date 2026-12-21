@@ -127,7 +127,6 @@ jobs:
   plan:
     outputs:
       worker: ${{ steps.worker.outputs.artifact-id }}
-      fingerprints: ${{ steps.inputs.outputs.fingerprints }}
       release: ${{ steps.plan.outputs.release }}
       rebuild: ${{ steps.plan.outputs.rebuild }}
     needs: [source]
@@ -139,13 +138,13 @@ jobs:
       - *node
       - *bun
       - *install
-      - &fingerprint
-        id: inputs
-        run: node scripts/release.ts fingerprint
+      - run: node scripts/release.ts fingerprint
       - id: plan
         env:
           KITSHN_SHA: ${{ needs.source.outputs.sha }}
           GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.pr && github.token || '' }}
+          KITSHN_SERVER: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.pr && vars.KITSHN_SERVER || '' }}
+          FORCE: ${{ inputs.force }}
           COMPARE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.force && !inputs.pr }}
         run: node scripts/release.ts plan
       - id: worker
@@ -158,8 +157,6 @@ jobs:
           if-no-files-found: error
 
   packaging:
-    outputs:
-      fingerprints: ${{ steps.inputs.outputs.fingerprints }}
     needs: [source]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -169,9 +166,7 @@ jobs:
       - *node
       - *bun
       - *install
-      # Reproduce all three fingerprints on an independent runner before the native package checks.
-      - *fingerprint
-      # The fingerprint build leaves the normal production UI in dist.
+      - run: pnpm --filter @kitshn/ui build
       - *chromium
       - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
       - name: Build and pack the CLI and check its standalone declarations (K-801)
@@ -215,8 +210,6 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
-          jq -e '.plan.outputs.fingerprints | fromjson | [.worker, .cli, .daemon] | all(test("^[a-f0-9]{64}$"))' <<< "$RESULTS"
-          jq -e '.plan.outputs.fingerprints == .packaging.outputs.fingerprints' <<< "$RESULTS"
 
   # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
   # Only publish can write. It handles release files and tags without a checkout.

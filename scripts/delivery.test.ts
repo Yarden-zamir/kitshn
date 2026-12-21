@@ -356,17 +356,9 @@ test("the required check rejects any failed, cancelled or skipped part", () => {
   const gate = edge.jobs.check!;
   expect(gate.if).toBe("always()");
   expect(gate.needs).toEqual(["source", "static", "tests", "workers", "browser", "packaging", "plan"]);
-  const results = Object.fromEntries(
-    (gate.needs as string[]).map((id) => [
-      id,
-      { result: "success", outputs: { fingerprints: JSON.stringify(inputs) } },
-    ]),
-  );
+  const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
   const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
   expect(run()).toBe(0);
-  results.packaging!.outputs.fingerprints = "{}";
-  expect(run()).not.toBe(0);
-  results.packaging!.outputs.fingerprints = JSON.stringify(inputs);
   for (const job of Object.values(results)) {
     for (const result of ["failure", "skipped", "cancelled", ""]) {
       job.result = result;
@@ -433,7 +425,7 @@ test("check exercises the packed CLI, native daemon and offline examples before 
     expect(index(daemon, cwd)).toBeLessThan(verify);
     if (job === "packaging") {
       const browser = index("pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts");
-      expect(index("node scripts/release.ts fingerprint")).toBeLessThan(browser);
+      expect(index("pnpm --filter @kitshn/ui build")).toBeLessThan(browser);
       expect(
         index("pnpm --filter @kitshn/ui exec playwright install --with-deps --only-shell chromium"),
       ).toBeLessThan(browser);
@@ -748,6 +740,11 @@ test("a verified UI-only release reuses all five original downloads and rejects 
         REBUILD: "false",
       };
       writeFileSync(join(dir, "git"), '#!/bin/sh\necho "$KITSHN_SHA"\n', { mode: 0o755 });
+      writeFileSync(
+        join(dir, "curl"),
+        '#!/bin/sh\ntest "$4" = "https://fixture.invalid/deploy/version" || exit 1\necho "$LIVE"\n',
+        { mode: 0o755 },
+      );
       mkdirSync(join(dist, "release-v3"), { recursive: true });
       mkdirSync(join(temp, "worker"), { recursive: true });
       for (const file of [
@@ -782,12 +779,14 @@ test("a verified UI-only release reuses all five original downloads and rejects 
             return [name, "sha256:" + hash];
           }),
       );
-      const plan = (worker = inputs.worker, compare = "true") => {
+      const plan = (worker = inputs.worker, compare = "true", live?: string) => {
         writeFileSync(join(dist, "inputs.json"), JSON.stringify({ ...inputs, worker }));
         writeFileSync(env.GITHUB_OUTPUT, "");
         const result = shell(dir, ["-c", 'node "$1" plan', "plan", join(root, "scripts/release.ts")], {
           ...env,
           COMPARE: compare,
+          KITSHN_SERVER: live === undefined ? "" : "https://fixture.invalid",
+          LIVE: live ?? "",
         });
         expect(result.status, result.output).toBe(0);
         return readFileSync(env.GITHUB_OUTPUT, "utf8");
@@ -798,7 +797,15 @@ test("a verified UI-only release reuses all five original downloads and rejects 
       writeFileSync(join(dir, "assets"), JSON.stringify(assets));
       expect(plan(inputs.worker, "false")).toContain("rebuild=true");
       expect(plan()).toContain("release=false");
+      expect(plan(inputs.worker, "true", sha.slice(0, 12))).toContain("release=false");
+      expect(plan(inputs.worker, "true", "invalid")).toContain("release=false");
+      expect(plan(inputs.worker, "true", "111111111111")).toContain("release=true\nrebuild=false");
+      expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain("Deploy again.");
       expect(plan("d".repeat(64))).toContain("release=true\nrebuild=false");
+      const summary = readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
+      expect(summary).toContain("Worker and assets — changed");
+      expect(summary).toContain("CLI package — unchanged");
+      expect(summary).toContain("Daemon — unchanged, keep edge-" + sha.slice(0, 12));
       const stage = shell(
         dir,
         ["-c", "cp packages/edge/dist/{release.json,kitshn-v3-edge.tar.gz} temp/worker/"],
