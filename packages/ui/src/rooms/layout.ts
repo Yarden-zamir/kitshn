@@ -129,7 +129,10 @@ export function useSyncedLayout(
   }, [waitsForEcho, saves]);
 
   const setLayout = (update: (current: Layout) => Layout) =>
-    setSynced((current) => ({ ...current, layout: update(current.layout), dirty: true }));
+    setSynced((current) => {
+      const next = update(current.layout);
+      return next === current.layout ? current : { ...current, layout: next, dirty: true };
+    });
 
   return [synced.layout, setLayout] as const;
 }

@@ -244,7 +244,8 @@ const PANELS = {
     label: "Settings",
     icon: "sliders",
     admin: false,
-    keywords: "push notifications mute snooze sign out everywhere preferences theme favicons runtime",
+    keywords:
+      "push notifications mute snooze sign out everywhere preferences theme favicons snap grid runtime",
   },
 } as const satisfies Record<
   string,
