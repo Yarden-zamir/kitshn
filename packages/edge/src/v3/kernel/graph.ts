@@ -167,10 +167,40 @@ export function loadGraph(sql: SqlStorage): Graph {
   const revision = store.getMeta(sql, "graph_revision");
   const previous = snapshots.get(storageKey(sql));
   if (previous && previous.revision === revision) return previous.graph;
-  const rows = sampleSql(sql, "graph.load", store.graphRows);
+  const rows = sampleSql(sql, "graph.load", (sql) => graphRowsAt(sql, revision));
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
   if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
+}
+
+// budget/graph-snapshot: hibernation drops the in-memory graph, and each wake would read every graph row again
+// (about 900 rows on a five-machine map). The rows are kept as one `meta` value under the revision they were read
+// at, so a wake reads 2 rows. graph_revision rotates in the same transaction as any graph change, including writes
+// of an older Worker, so a stored snapshot is only ever used for the exact rows it was built from.
+export const GRAPH_SNAPSHOT_KEY = "graph_snapshot";
+// SQLite in Durable Objects caps a value at 2 MB. A larger map falls back to reading the rows.
+const SNAPSHOT_MAX_CHARS = 1_000_000;
+type GraphRows = ReturnType<typeof store.graphRows>;
+
+export function graphRowsAt(sql: SqlStorage, revision: string | null): GraphRows {
+  if (revision === null) return store.graphRows(sql);
+  const stored = store.getMeta(sql, GRAPH_SNAPSHOT_KEY);
+  const prefix = `${revision}\n`;
+  if (stored?.startsWith(prefix)) {
+    try {
+      const { edges, ...rest } = JSON.parse(stored.slice(prefix.length)) as Omit<GraphRows, "edges"> & {
+        edges: [string, GraphRows["edges"] extends Map<string, infer V> ? V : never][];
+      };
+      return { ...rest, edges: new Map(edges) };
+    } catch {
+      // An unreadable snapshot is rebuilt from the rows below.
+    }
+  }
+  const rows = store.graphRows(sql);
+  const body = JSON.stringify({ ...rows, edges: [...rows.edges] });
+  if (prefix.length + body.length <= SNAPSHOT_MAX_CHARS)
+    store.putMeta(sql, GRAPH_SNAPSHOT_KEY, prefix + body);
+  return rows;
 }
 
 /** The leaf that a verifier proved, or null when no Member holds that identity. */

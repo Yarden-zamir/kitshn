@@ -864,11 +864,11 @@ export class Connection {
     });
   }
 
-  /** K-1610: the audit name of one call of the link proxy; never its body. */
-  linkAudit(cardId: CardId, name: string, status: number) {
-    if (this.#phase !== "accepted") return;
-    this.#send({ type: "link-audit", cardId, name, status });
-  }
+  /**
+   * K-1610: the audit name of one call of the link proxy; never its body. No Worker records it yet (K-1108), and each
+   * frame wakes the hibernated Durable Object and spends its free-plan reads (budget/socket-quiet), so it stays local.
+   */
+  linkAudit(_cardId: CardId, _name: string, _status: number) {}
 
   /** Protocol 4.1: a change of the health of a card. A Worker before 4.1 gets nothing. */
   cardHealth(cardId: CardId, health: CardHealth | null) {
@@ -888,10 +888,8 @@ export class Connection {
     this.#send({ type: "card-issue-sync", cards });
   }
 
-  cardStatus(cardId: CardId, status: "online" | "offline") {
-    if (this.#phase !== "accepted") return;
-    this.#send({ type: "card-status", cardId, status });
-  }
+  /** Like `linkAudit`: no Worker reads a card status yet (K-1108), so the daemon sends none (budget/socket-quiet). */
+  cardStatus(_cardId: CardId, _status: "online" | "offline") {}
 
   #refuse(reason: string) {
     this.deps.log(reason);

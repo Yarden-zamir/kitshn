@@ -1,4 +1,5 @@
 import { storageKey } from "../db/cost.ts";
+import { hasTable } from "../db/store.ts";
 import { publishedKey } from "./site-file.ts";
 /** A page or a file in R2 (sections 10 and 11). The card on the map is the resource with the same id. */
 export interface LibraryItem {
@@ -21,10 +22,7 @@ export function hasLibrary(sql: SqlStorage) {
   const key = storageKey(sql);
   const known = libraries.get(key);
   if (known !== undefined) return known;
-  const present =
-    sql
-      .exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('library','library_addresses')")
-      .toArray().length === 2;
+  const present = hasTable(sql, "library") && hasTable(sql, "library_addresses");
   libraries.set(key, present);
   return present;
 }

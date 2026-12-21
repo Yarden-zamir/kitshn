@@ -315,6 +315,41 @@ it("reuses the graph without retaining a rolled-back grant or skipping a cascade
     expect(loadGraph(sql)).toBe(committed);
   }));
 
+it("reads a woken graph from its stored snapshot only while the revision holds", () =>
+  withDb((sql, storage) => {
+    // A forwarding handle has its own WeakMap identity, as a new SqlStorage after hibernation does.
+    const woken = () => {
+      const handle = new Proxy(sql, {
+        get: (target, key) => (key === "exec" ? target.exec.bind(target) : Reflect.get(target, key, target)),
+      });
+      const tracked = trackSql(handle);
+      return { graph: loadGraph(tracked.sql), rows: tracked.cost().rowsRead };
+    };
+    putRoom(sql, room("team"));
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
+    for (let i = 0; i < 40; i++) putCard(sql, card("card-" + i, "team"));
+    const first = woken();
+    expect(first.rows).toBeGreaterThan(40);
+    const second = woken();
+    expect(second.rows).toBe(2);
+    expect(second.graph.cards.size).toBe(first.graph.cards.size);
+    expect([...second.graph.cards.keys()]).toEqual([...first.graph.cards.keys()]);
+    expect(() =>
+      storage.transactionSync(() => {
+        putWire(sql, wire("aborted"));
+        expect(woken().graph.wires.size).toBe(first.graph.wires.size + 1);
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(woken().graph.wires.size).toBe(first.graph.wires.size);
+    putWire(sql, wire("committed"));
+    const changed = woken();
+    expect(changed.rows).toBeGreaterThan(2);
+    expect([...changed.graph.wires.keys()]).toContain("committed");
+    expect(woken()).toMatchObject({ rows: 2 });
+    expect([...woken().graph.wires.keys()]).toContain("committed");
+  }));
+
 describe("private OAuth storage", () => {
   const hash = "a".repeat(64);
   const insertRequest = (sql: SqlStorage, id: string) => {

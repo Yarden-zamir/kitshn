@@ -76,6 +76,21 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 // ── meta ──────────────────────────────────────────────────────────────────────
 
+/**
+ * budget/schema-probe: whether a table exists. `sqlite_master` has no index, so a lookup there reads every table,
+ * index and trigger of the database (about 220 rows), on each wake. Preparing a statement on the table reads none.
+ */
+export function hasTable(sql: SqlStorage, name: string): boolean {
+  if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`Not a table name: ${name}`);
+  try {
+    sql.exec(`SELECT 1 FROM ${name} LIMIT 0`);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("no such table")) return false;
+    throw error;
+  }
+}
+
 export const getMeta = (sql: SqlStorage, key: string): string | null =>
   first(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray())?.value ?? null;
 
