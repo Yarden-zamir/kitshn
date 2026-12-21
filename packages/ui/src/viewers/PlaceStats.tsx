@@ -35,7 +35,11 @@ function PlaceStatsRead({ placeId, name, stats, read }: PlaceStatsProps) {
   // Past Load metrics, a click starts each read: the window, Refresh or Load metrics itself.
   const { state, reload, unlock } = useLoad(
     (call) =>
-      stats.place(placeId, window, read === "open" ? call : { interactive: true, passkey: read === "passkey" }),
+      stats.place(
+        placeId,
+        window,
+        read === "open" ? call : { interactive: true, passkey: read === "passkey" },
+      ),
     `${placeId} ${window}`,
   );
   return (

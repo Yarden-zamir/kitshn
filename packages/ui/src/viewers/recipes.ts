@@ -40,9 +40,7 @@ export const httpRecipes: RecipesSource = {
     return decodeStoredRecipe(pluginData(result));
   },
   async list() {
-    const data = pluginData(
-      await callPluginOp("deploy.recipe_list", {}, null, BACKGROUND),
-    );
+    const data = pluginData(await callPluginOp("deploy.recipe_list", {}, null, BACKGROUND));
     if (!isRecord(data) || !Array.isArray(data.recipes))
       throw new Error("deploy.recipe_list sent an answer that the map cannot read.");
     return data as unknown as RecipeList;

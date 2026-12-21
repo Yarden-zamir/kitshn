@@ -275,23 +275,19 @@ describe("login prompts", () => {
     expect(fetch.mock.calls[1]![1]).toBe(fetch.mock.calls[0]![1]);
   });
 
-  it("returns expired passkey proof to a silent refresh without requesting login", async () => {
+  it("answers a passkey refusal to a background read whose passkey login ended", async () => {
     const { prompt } = page();
     const { open } = popupWindow("kitshn:passkey-ready");
     const fetch = redirectingFetch(1);
     await expect(
-      callPluginOp("release.inspect", {}, null, {
-        passkey: true,
-        interactive: false,
-        silent: true,
-      }),
-    ).rejects.toMatchObject({ status: 401 });
+      callPluginOp("release.inspect", {}, null, { passkey: true, interactive: false }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "passkey" } });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(prompt()).toBeNull();
     expect(open).not.toHaveBeenCalled();
   });
 
-  it("never opens Access for a passive plugin read, even after a passkey refusal", async () => {
+  it("never asks for the passkey for a background read, even after a passkey refusal", async () => {
     const { prompt } = page();
     const { open } = popupWindow("kitshn:passkey-ready");
     redirectingFetch(2).mockResolvedValueOnce(
@@ -302,11 +298,12 @@ describe("login prompts", () => {
         }),
       ),
     );
-    const read = callPluginOp("secrets.list", {}, null, { interactive: false });
-    await vi.waitFor(() => expect(prompt()?.status).toBe("ready"));
+    await expect(callPluginOp("secrets.list", {}, null, { interactive: false })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "passkey" },
+    });
+    expect(prompt()).toBeNull();
     expect(open).not.toHaveBeenCalled();
-    prompt()!.cancel();
-    await expect(read).rejects.toThrow("cancelled");
   });
 
   it("cancels the original action when an automatic popup closes without confirmation", async () => {

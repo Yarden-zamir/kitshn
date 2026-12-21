@@ -6,7 +6,7 @@ import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core
 import { ASK_RECOVERY_LIMIT, formatDoDraft, type DoDraft } from "@kitshn/core/client";
 import { useId, useRef, useState } from "react";
 import { OpTransportError, type PluginOpResult } from "../lib/op.ts";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { BACKGROUND, resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { Locked, messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -750,7 +750,7 @@ export function JobOutput({
         ? attachStream(source, cardId, jobId, opts)
         : spoolStream(source, cardId, job, opts);
     return {
-      plain: streamOf({ interactive }),
+      plain: streamOf(interactive ? {} : BACKGROUND),
       passkey: streamOf({ passkey: true }),
       ask: (intent: string) => streamOf({ intent }),
     };

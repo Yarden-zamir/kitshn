@@ -73,10 +73,7 @@ export const httpDevices: DevicesSource = {
   invite: async (name, memberSetId) =>
     decodeDeviceInvite(
       pluginData(
-        await callPluginOp(
-          "device.invite",
-          memberSetId === null ? { name } : { name, memberSetId },
-        ),
+        await callPluginOp("device.invite", memberSetId === null ? { name } : { name, memberSetId }),
       ),
     ),
   revoke: async (memberId) =>

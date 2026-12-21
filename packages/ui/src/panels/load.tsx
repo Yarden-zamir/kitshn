@@ -125,7 +125,8 @@ export function Loaded<T>({
   readonly children: (data: T) => ReactNode;
 }) {
   if (state.status === "loading") return <p className="label">Loading {what}…</p>;
-  if (state.status === "failed" && state.locked && onUnlock) return <Locked what={what} onUnlock={onUnlock} />;
+  if (state.status === "failed" && state.locked && onUnlock)
+    return <Locked what={what} onUnlock={onUnlock} />;
   if (state.status === "failed")
     return (
       <div className="panel-note" role="alert">

@@ -4358,13 +4358,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     if (isSignOutPath(path) && request.method === "POST")
       return (
-        topRoomRefusal(
-          graph,
-          memberId,
-          "session.sign_out_all" satisfies RouteOpName,
-          caller.passkey,
-          now,
-        ) ??
+        topRoomRefusal(graph, memberId, "session.sign_out_all" satisfies RouteOpName, caller.passkey, now) ??
         signOutAll(sql, now, this.cloudflare()?.client ?? null, () => {
           this.pushGrants();
           invalidate(this.ctx, this.identityRuntime());

@@ -4,13 +4,6 @@ import { encodeFrame, type CardId } from "@kitshn/core/client";
 import { watchSessions } from "../../lib/route-activity.ts";
 import { deployBundle } from "./deploy.ts";
 
-await vi.mock("../../lib/op-passkey.ts", () => ({
-  callPluginOp: async () => ({
-    ok: true,
-    data: { kind: "session", placeId: "studio", jobId: "job", pass: "p".repeat(43) },
-  }),
-}));
-
 it("the actual drop handshake only certifies a transfer", async () => {
   const seen = vi.fn();
   const watch = vi.fn(() => seen);
@@ -35,6 +28,12 @@ it("the actual drop handshake only certifies a transfer", async () => {
   }
   vi.stubGlobal("window", { location: { protocol: "https:", host: "example.test" } });
   vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      ok: true,
+      data: { kind: "session", placeId: "studio", jobId: "job", pass: "p".repeat(43) },
+    }),
+  );
   try {
     await deployBundle("card" as CardId, {}, new Blob(["fixture"]));
     expect(watch).toHaveBeenCalledWith("studio", "transfer");

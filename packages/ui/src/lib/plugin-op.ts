@@ -56,10 +56,7 @@ export async function callPluginOp(
     interactive = true,
     silent = false,
     ...rest
-  }: Pick<
-    CallOpOptions,
-    "passkey" | "intent" | "interactive" | "silent" | "signal" | "checkSession"
-  > = {},
+  }: Pick<CallOpOptions, "passkey" | "intent" | "interactive" | "silent" | "signal" | "checkSession"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
     bytes === null

@@ -178,21 +178,15 @@ export const httpStores: StoresSource = {
     return value;
   },
   async set(cardId, key, value, preview, secret) {
-    pluginData(
-      await callPluginOp(secret ? "secrets.set" : "values.set", { cardId, key, value, preview }),
-    );
+    pluginData(await callPluginOp(secret ? "secrets.set" : "values.set", { cardId, key, value, preview }));
   },
   async delete(cardId, key, preview, secret) {
-    pluginData(
-      await callPluginOp(secret ? "secrets.delete" : "values.delete", { cardId, key, preview }),
-    );
+    pluginData(await callPluginOp(secret ? "secrets.delete" : "values.delete", { cardId, key, preview }));
   },
   // The map checks on load and hover: that never prompts, not even for the plain login.
   check: async (input, signal, call = { ...BACKGROUND, silent: true }) =>
     decodeEnvCheck(
-      pluginData(
-        await callPluginOp("stores.check", input, null, { ...call, ...(signal ? { signal } : {}) }),
-      ),
+      pluginData(await callPluginOp("stores.check", input, null, { ...call, ...(signal ? { signal } : {}) })),
     ),
   async checkMany(cardIds, signal) {
     const requests = [];

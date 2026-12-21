@@ -39,7 +39,11 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
   // Past Load metrics, a click starts each read: the window, Refresh or Load metrics itself.
   const { state, reload, unlock } = useLoad(
     (call) =>
-      stats.compose(cardId, window, read === "open" ? call : { interactive: true, passkey: read === "passkey" }),
+      stats.compose(
+        cardId,
+        window,
+        read === "open" ? call : { interactive: true, passkey: read === "passkey" },
+      ),
     `${cardId} ${window}`,
   );
   return (

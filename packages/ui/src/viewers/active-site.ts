@@ -182,8 +182,7 @@ export const httpSites: SitesSource = {
       }),
       "site.kv_set",
     ),
-  rows: async (cardId, query, opts) =>
-    decodeRows(await call("site.rows_list", { cardId, ...query }, opts)),
+  rows: async (cardId, query, opts) => decodeRows(await call("site.rows_list", { cardId, ...query }, opts)),
   async deleteRow(cardId, collection, id, ifVersion) {
     await call("site.rows_mutate", { cardId, collection, action: "delete", id, ifVersion });
   },

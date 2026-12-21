@@ -1,7 +1,7 @@
 // The Recipe tab of an app card: the compiled recipe that the last production deploy stored (`deploy.recipe_read`),
 // with a diff against the one before it. The map reads this stored copy and never runs repo code.
 import type { CardId, Graph } from "@kitshn/core/client";
-import type { EnvSpec, RecipeSnapshot, StoredRecipe } from "@kitshn/edge/store-env";
+import type { EnvSpec, RecipeSnapshot } from "@kitshn/edge/store-env";
 import { useState, type ReactNode } from "react";
 import { Locked, useLoad } from "../panels/load.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -66,7 +66,8 @@ export function RecipePanel({ cardId, recipes, graph, nav, now = Date.now() }: R
   const recipe = state.data;
   const { current, previous } = recipe;
   const apps = recipeApps(current);
-  const app = apps.find((each) => (appKey === null ? each.cardId === cardId : each.key === appKey)) ?? apps[0]!;
+  const app =
+    apps.find((each) => (appKey === null ? each.cardId === cardId : each.key === appKey)) ?? apps[0]!;
   const before =
     previous === null ? null : (recipeApps(previous).find((each) => each.key === app.key) ?? null);
   const diffOn = diff && previous !== null;
