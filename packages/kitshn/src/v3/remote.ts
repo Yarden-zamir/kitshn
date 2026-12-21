@@ -398,13 +398,15 @@ export function exitCodeOf(exit: Pick<JobExit, "code" | "signal">): number {
  * a missing program.
  */
 const NOT_STARTED = 127;
+// The Bun job shim forwards Error.message, which can omit the ENOENT code.
+const MISSING_PROGRAM = /\bENOENT\b|Executable not found in \$PATH/;
 /** A command that the caller ended with a second Ctrl-C, as a shell answers SIGINT. */
 const INTERRUPTED = 130;
 
 /** The exit code of a Job Session; a Job that did not start, or whose output broke off, says why on stderr. */
 function jobCode(io: CliIo, exit: JobExit, shellHint?: string): number {
   if (exit.error === undefined) return exitCodeOf(exit);
-  if (shellHint && /\bENOENT\b/.test(exit.error)) io.err("kitshn: " + shellHint);
+  if (shellHint && MISSING_PROGRAM.test(exit.error)) io.err("kitshn: " + shellHint);
   else io.err(`kitshn: the command failed: ${exit.error}`);
   return NOT_STARTED;
 }
@@ -563,7 +565,8 @@ export async function run(remote: Remote, target: string, argv: readonly string[
       ? "For a shell command, use " + shellLine(["kitshn", "run", target, "--sh", line])
       : undefined;
   const answer = await remote.client.call("exec.run", { cardId, argv: command, ...input });
-  if (hint && !answer.ok && "error" in answer && /\bENOENT\b/.test(answer.error.message)) return fail(hint);
+  if (hint && !answer.ok && "error" in answer && MISSING_PROGRAM.test(answer.error.message))
+    return fail(hint);
   const data = dataOf(remote.client, "exec.run", answer);
   return finishRun(remote, "exec.run", cardId, data, key, route, flags, hint);
 }
