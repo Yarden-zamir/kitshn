@@ -311,12 +311,18 @@ const readAuthReloadAt = (): number | null => {
   }
 };
 
-const writeAuthReloadAt = (value: number | null) => {
+const writeAuthReloadAt = (value: number | null): boolean => {
   try {
-    if (value === null) sessionStorage.removeItem(AUTH_RELOAD_KEY);
-    else sessionStorage.setItem(AUTH_RELOAD_KEY, String(value));
+    if (value === null) {
+      sessionStorage.removeItem(AUTH_RELOAD_KEY);
+      return true;
+    }
+    const stamp = String(value);
+    sessionStorage.setItem(AUTH_RELOAD_KEY, stamp);
+    return sessionStorage.getItem(AUTH_RELOAD_KEY) === stamp;
   } catch {
-    // Restricted storage: the fallback screen still offers Sign in again.
+    // Restricted storage: skip auto-reload so a failing write can never loop; the fallback screen still offers Sign in again.
+    return false;
   }
 };
 
@@ -449,6 +455,10 @@ export function App({
     window.addEventListener("focus", probe);
     return () => window.removeEventListener("focus", probe);
   }, [source]);
+  const loadStatusRef = useRef(store.load.status);
+  useLayoutEffect(() => {
+    loadStatusRef.current = store.load.status;
+  }, [store.load.status]);
   const loadInbox = async (announce: string | null) => {
     // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
     source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
@@ -458,7 +468,7 @@ export function App({
     } catch (error) {
       // Until the map loads, its own screen explains an expired session, so the Inbox stays quiet.
       if (isSessionExpired(error)) {
-        if (store.load.status === "ready") store.setNotice(SESSION_EXPIRED);
+        if (loadStatusRef.current === "ready") store.setNotice(SESSION_EXPIRED);
       } else store.setNotice(`Could not load the Inbox: ${messageOf(error)}`);
       return;
     }
@@ -506,7 +516,7 @@ export function App({
       const last = readAuthReloadAt();
       const now = Date.now();
       if (last !== null && now - last < AUTH_RELOAD_COOLDOWN_MS) return true;
-      writeAuthReloadAt(now);
+      if (!writeAuthReloadAt(now)) return true;
       reloadPage();
       return true;
     };

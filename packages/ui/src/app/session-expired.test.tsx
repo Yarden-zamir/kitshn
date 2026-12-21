@@ -78,6 +78,20 @@ describe("an expired Access session", () => {
     expect(reloadPage).not.toHaveBeenCalled();
   });
 
+  it("skips auto-reload and keeps Sign in again when sessionStorage writes fail", async () => {
+    vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    const { reloadPage } = renderLive({
+      load: expired("/api/state"),
+      inbox: expired("/api/asks/pending"),
+    });
+    expect(await screen.findByText("Your session expired. Sign in again to continue.")).toBeTruthy();
+    expect(reloadPage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+  });
+
   it("shows one clear notice when a loaded map's Inbox refresh answers 401", async () => {
     let inboxExpired = false;
     const base = demoRoomsSource({ latencyMs: 0, live: false });
