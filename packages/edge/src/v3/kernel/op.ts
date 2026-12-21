@@ -2306,6 +2306,12 @@ export function reusable(
   return true;
 }
 
+/** The input of these ops cannot name combined requirements, so an edit here would drop them unseen. */
+function editableWire(sql: SqlStorage, wireId: WireId) {
+  if (store.isExtendedWire(sql, wireId))
+    throw invalid(`Wire ${wireId} has combined requirements. Change it under Share on the map.`);
+}
+
 /** Call in the consuming transaction. A replacement of an existing Wire is never a new grant. */
 export function recordApprovalGrants(sql: SqlStorage, askId: AskId, writer: Writer, now: number) {
   const added = writer.patch.flatMap((entry) =>
@@ -3565,6 +3571,7 @@ function execute(
       found(graph.members.get(input.who) ?? null, "member", input.who);
       if (input.asks !== null) found(graph.members.get(input.asks) ?? null, "member", input.asks);
       const wireId = input.wireId ?? (crypto.randomUUID() as WireId);
+      editableWire(sql, wireId);
       writer.wire(wireId, {
         id: wireId,
         targetKind: input.targetKind,
@@ -3580,6 +3587,7 @@ function execute(
     }
     case "wire.delete": {
       const { wireId } = call.input;
+      editableWire(sql, wireId);
       writer.wire(wireId, null);
       return { changeId: done(`wire.delete ${wireId}`) };
     }

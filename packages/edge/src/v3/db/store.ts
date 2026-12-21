@@ -1,6 +1,7 @@
 import {
   CARD_TAGS,
   INITIAL_VERIFICATION_AGE_MS,
+  ordinaryConditions,
   parseWireRequirements,
   type WireConditions,
   type MemberId,
@@ -407,18 +408,28 @@ export function readGraphSnapshot(sql: SqlStorage, revision: string) {
     .one();
 }
 
+/** What a snapshot stores. `defaultAge`: the inherited verification window; null while the schema has no requirements. */
 export function rawGraphRows(sql: SqlStorage) {
-  const wires = sql.exec<WireRow>("SELECT * FROM wires ORDER BY target_kind DESC, target_id, id").toArray();
+  const extended = identityEnabled(sql);
+  const wires = sql
+    .exec<PolicyRow>(
+      (extended ? EXTENDED_WIRES : "SELECT * FROM wires") + " ORDER BY target_kind DESC, target_id, id",
+    )
+    .toArray();
   // graph_trust rotates the revision when the inherited verification window changes.
-  const defaultAge = wires.some((row) => "requirements_id" in row && row.needs_passkey === 1)
-    ? verificationAge(sql)
-    : null;
-  return { ...graphBaseRows(sql), wires, defaultAge };
+  return { ...graphBaseRows(sql), wires, defaultAge: extended ? verificationAge(sql) : null };
 }
 
+/**
+ * The rows of the ordinary graph. A Wire with combined requirements comes back with the conditions that the ordinary
+ * kernel enforces in full, or not at all, so it never grants more here than under the policy reader.
+ */
 export function graphRows(rows: ReturnType<typeof rawGraphRows>) {
-  const wires = rows.wires.map(legacyReader(() => rows.defaultAge));
-  return { ...graphBase(rows), wires };
+  const wires =
+    rows.defaultAge === null
+      ? rows.wires.map(wire)
+      : rows.wires.map(policyWire).flatMap(ordinaryReader(rows.defaultAge));
+  return { ...graphBase(rows), wires, omitted: rows.wires.length - wires.length };
 }
 
 /** The cards that link to `cardId`, with the relation. */
@@ -700,40 +711,63 @@ function legacyReader(defaultAge: () => number | null) {
   };
 }
 
+/** Reads a stored Wire for the ordinary kernel; an empty answer grants nothing. */
+function ordinaryReader(age: number) {
+  return (row: StoredPolicyWire): Wire[] => {
+    const conditions = ordinaryConditions(row, age);
+    const { requirements: _, ...scope } = row;
+    return conditions === null ? [] : [{ ...scope, ...conditions }];
+  };
+}
+
+/** Whether a Wire holds combined requirements, which only a reviewed identity change may edit. */
+export const isExtendedWire = (sql: SqlStorage, id: string): boolean =>
+  identityEnabled(sql) &&
+  sql.exec("SELECT 1 FROM wires WHERE id=? AND requirements_id IS NOT NULL", id).toArray().length > 0;
+
+/** Only for the deletion of its target or holder, which lowers access. The trigger removes the requirements. */
+export const dropExtendedWire = (sql: SqlStorage, id: string): void => {
+  sql.exec("DELETE FROM wires WHERE id=? AND requirements_id IS NOT NULL", id);
+};
+
 export type StoredPolicyWire = Omit<Wire, "needsPasskey" | "asks"> & WireConditions;
 
 export function identityEnabled(sql: SqlStorage) {
   return getMeta(sql, V3_VERSION_KEY) === String(IDENTITY_SCHEMA_VERSION);
 }
 
+type PolicyRow = WireRow & { conditions?: string | null; scoped_ops?: string | null };
+const EXTENDED_WIRES =
+  "SELECT w.*, r.conditions,r.scoped_ops FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.id";
+
+function policyWire(row: PolicyRow): StoredPolicyWire {
+  if (row.requirements_id == null && row.conditions == null) {
+    const value = wire(row);
+    return { ...value, asks: value.asks as MemberId | null };
+  }
+  if (
+    row.requirements_id !== row.id ||
+    row.conditions == null ||
+    row.scoped_ops === undefined ||
+    row.ops !== "[]" ||
+    row.asks !== null ||
+    row.needs_passkey !== 0
+  )
+    throw new Error("Incomplete extended Wire");
+  return {
+    ...scope({ ...row, ops: row.scoped_ops }),
+    requirements: parseWireRequirements(parse(row.conditions)),
+  };
+}
+
 export function policyGraphRows(sql: SqlStorage) {
-  const extended = identityEnabled(sql);
   const wires = sql
-    .exec<WireRow & { conditions?: string | null; scoped_ops?: string | null }>(
-      extended
-        ? "SELECT w.*, r.conditions,r.scoped_ops FROM wires w LEFT JOIN wire_requirements r ON r.wire_id=w.id ORDER BY target_kind DESC,target_id,id"
-        : "SELECT * FROM wires ORDER BY target_kind DESC,target_id,id",
+    .exec<PolicyRow>(
+      (identityEnabled(sql) ? EXTENDED_WIRES : "SELECT * FROM wires") +
+        " ORDER BY target_kind DESC,target_id,id",
     )
     .toArray()
-    .map((row): StoredPolicyWire => {
-      if (row.requirements_id == null && row.conditions == null) {
-        const value = wire(row);
-        return { ...value, asks: value.asks as MemberId | null };
-      }
-      if (
-        row.requirements_id !== row.id ||
-        row.conditions == null ||
-        row.scoped_ops === undefined ||
-        row.ops !== "[]" ||
-        row.asks !== null ||
-        row.needs_passkey !== 0
-      )
-        throw new Error("Incomplete extended Wire");
-      return {
-        ...scope({ ...row, ops: row.scoped_ops }),
-        requirements: parseWireRequirements(parse(row.conditions)),
-      };
-    });
+    .map(policyWire);
   const revision = getMeta(sql, "graph_revision");
   if (!revision) throw new Error("Missing graph revision");
   return { ...graphBase(graphBaseRows(sql)), wires, revision };
@@ -760,22 +794,24 @@ export const putWire = (sql: SqlStorage, value: Wire): void => {
 };
 
 export const getWire = (sql: SqlStorage, id: string): Wire | null => {
+  if (identityEnabled(sql)) {
+    const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
+    return row === null ? null : (ordinaryReader(verificationAge(sql))(policyWire(row))[0] ?? null);
+  }
   const row = first(sql.exec<WireRow>("SELECT * FROM wires WHERE id = ?", id).toArray());
-  return row === null ? null : legacyReader(() => verificationAge(sql))(row);
+  return row === null ? null : wire(row);
 };
 
-export const wiresOn = (sql: SqlStorage, targetKind: TargetKind, targetId: string): ReadonlyArray<Wire> =>
-  sql
-    .exec<WireRow>(
-      "SELECT * FROM wires WHERE target_kind = ? AND target_id = ? ORDER BY id",
-      targetKind,
-      targetId,
-    )
-    .toArray()
-    .map(legacyReader(() => verificationAge(sql)));
+/** Every Wire on a target, those with combined requirements too. */
+export const wireCount = (sql: SqlStorage, targetKind: TargetKind, targetId: string): number =>
+  Number(
+    sql
+      .exec("SELECT count(*) AS n FROM wires WHERE target_kind = ? AND target_id = ?", targetKind, targetId)
+      .one()["n"],
+  );
 
 export const deleteWire = (sql: SqlStorage, id: string): void => {
-  getWire(sql, id); // Refuse legacy deletion of extended Wires.
+  if (isExtendedWire(sql, id)) throw new Error("Extended Wire requires revision");
   sql.exec("DELETE FROM wires WHERE id = ?", id);
 };
 

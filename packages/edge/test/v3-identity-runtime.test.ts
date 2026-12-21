@@ -38,6 +38,7 @@ const origin = "https://" + settings.KITSHN_HOST;
 const input = { roomId: "garden", name: "Orchard" };
 const verification = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
 const approval = { kind: "approval", memberId: "owner" };
+const second = { kind: "approval", memberId: "jo" };
 const owner = {
   id: "admin",
   targetKind: "room",
@@ -240,7 +241,12 @@ scenario(
     const allowed = await checks();
     expect(allowed.status).toBe(200);
     expect(await allowed.json()).toMatchObject([{ cardId: "web", keys: [{ key: "HIDDEN" }] }]);
-    expect((await sam.post("/api/stores/checks", { cardIds: ["web"] })).status).toBe(403);
+    // An unmarked client holds the same plain grant, and an unenforceable share closes its partial view again.
+    expect(await (await sam.legacy("/api/stores/checks", { cardIds: ["web"] })).json()).toMatchObject([
+      { cardId: "web" },
+    ]);
+    await grant([second, approval]);
+    expect((await sam.legacy("/api/stores/checks", { cardIds: ["web"] })).status).toBe(403);
   },
 );
 scenario(
@@ -323,6 +329,8 @@ scenario(
       expect(await (await sam.op("state.access", { _passive: true, cardId })).json()).toMatchObject({
         data: { kind: "unavailable", partial: true },
       });
+    expect((await sam.state(false)).status).toBe(200);
+    await grant([second, approval]);
     expect((await sam.state(false)).status).toBe(403);
     expect(
       (await sam.op("state.access", { _passive: true, cardId: "orchard", roomId: "garden" })).status,
@@ -547,8 +555,6 @@ scenario(
   async ({ login, admin, room, snapshot, sql }) => {
     const sam = await login("sam");
     expect((await admin.post("/op/room.rename", input)).status).toBe(403);
-    expect((await admin.legacy("/op/room.rename", input)).status).toBe(403);
-    expect((await (await login("owner", true)).post("/op/state.read", {})).status).toBe(403);
     expect(
       (await admin.post("/op/room.rename", input, { "x-kitshn-request-parent": crypto.randomUUID() })).status,
     ).toBe(403);
@@ -986,16 +992,20 @@ scenario(
     const call = (name: string, body = {}, assertion = token) =>
       admin.post("/op/" + name, body, { "cf-access-jwt-assertion": assertion }, false);
     expect((await call("subscriptions.create", spec)).status).toBe(403);
+    // With the features off again, the machine keeps its events on the ordinary path.
     flags.enabled = false;
-    expect((await call("deliveries.claim")).status).toBe(403);
+    expect(await (await call("deliveries.claim")).json()).toMatchObject({ data: { delivery: null } });
     flags.enabled = true;
     expect(
       (await call("deliveries.claim", {}, await accessToken("admin", { common_name: "other.access" })))
         .status,
     ).toBe(403);
-    expect((await admin.legacy("/op/deliveries.claim", {})).status).toBe(403);
-    expect((await call("deliveries.list")).status).toBe(403);
-    expect((await call("deliveries.replay", { deliveryId: "old" })).status).toBe(403);
+    // Outside its own event path the machine keeps only the ordinary rights of its leaf.
+    expect(await (await call("deliveries.list")).json()).toMatchObject({
+      ok: true,
+      data: { deliveries: [] },
+    });
+    expect((await call("deliveries.replay", { deliveryId: "old" })).ok).toBe(false);
     expect(
       await (
         await call("events.publish", {
@@ -1143,7 +1153,7 @@ scenario(
 );
 
 scenario(
-  "a personal CLI can run ordinary operations until sign-out, never after a policy becomes unrepresentable",
+  "a personal CLI can run ordinary operations until sign-out, also beside combined requirements",
   async ({ admin, grant, login }) => {
     const input = { name: "Kitchen", parentRoomId: "garden" };
     expect(await (await admin.op("room.create", input)).json()).toMatchObject({ ok: true });
@@ -1151,7 +1161,7 @@ scenario(
     expect((await jo.post("logout")).status).toBe(200);
     expect((await jo.legacy("/op/room.create", input)).status).toBe(401);
     await grant([approval, verification]);
-    expect((await admin.op("room.create", { ...input, name: "Yard" }, undefined, "next")).status).toBe(403);
+    expect((await admin.op("room.create", { ...input, name: "Yard" }, undefined, "next")).status).toBe(200);
   },
 );
 
@@ -1611,5 +1621,76 @@ scenario(
     expect(await access(sam)).toMatchObject({ data: { canEnroll: true, canInvite: false } });
     await grant([verification]);
     expect(await access(admin)).toMatchObject({ data: { canEnroll: false } });
+  },
+);
+
+scenario(
+  "a combined share never stops ordinary operations, Pause, agents or the alarm",
+  async ({ sql, map, grant, login, admin }) => {
+    putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot.access", body: {} });
+    putWire(sql, { ...owner, id: "bot", who: "bot" });
+    const bot = await accessToken("admin", { common_name: "bot.access" });
+    const agent = (name: string, body = {}) =>
+      admin.post("/op/" + name, body, { "cf-access-jwt-assertion": bot }, false);
+    await grant([second, approval]);
+    await grant([approval, verification], "jo");
+    for (const [i, call] of [
+      admin.legacy.bind(null),
+      (p: string, b: object) => agent(p.slice(4), b),
+    ].entries())
+      expect(
+        await (await call("/op/room.create", { name: "Yard" + i, parentRoomId: "garden" })).json(),
+      ).toMatchObject({ ok: true });
+    expect(await (await agent("state.read")).json()).toMatchObject({ ok: true });
+    for (const paused of [true, false])
+      expect(await (await admin.legacy("/op/pause.set", { paused })).json()).toMatchObject({
+        data: { paused },
+      });
+    await map.alarm();
+    // Two approvers exceed one Ask, so the ordinary kernel grants Sam nothing. Jo keeps the passkey and the Ask.
+    const sam = await login("sam");
+    expect((await sam.legacy("/op/room.create", { name: "No", parentRoomId: "garden" })).status).toBe(403);
+    const jo = await login("jo");
+    expect(
+      await (await jo.legacy("/op/room.create", { name: "No", parentRoomId: "garden" })).json(),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "passkey" },
+    });
+    expect(
+      await (await jo.legacy("/op/passkey/room.create", { name: "No", parentRoomId: "garden" })).json(),
+    ).toMatchObject({ ok: false, askId: expect.any(String) });
+    expect(sql.exec("SELECT 1 FROM rooms WHERE name='No'").toArray()).toEqual([]);
+  },
+);
+scenario(
+  "ordinary clients refuse to edit a combined share, and deletion of its Room removes it",
+  async ({ sql, grant, admin }) => {
+    const { body } = await grant([approval, verification]);
+    const { id } = (body as { proposal: { wires: { id: string }[] } }).proposal.wires[0]!;
+    const refused = {
+      ok: false,
+      error: { code: "invalid", message: expect.stringContaining("under Share") },
+    };
+    expect(await (await admin.legacy("/op/wire.delete", { wireId: id })).json()).toMatchObject(refused);
+    const { needsPasskey, asks, level, ops, endsAt } = owner;
+    const plain = {
+      wireId: id,
+      targetKind: "room",
+      targetId: "garden",
+      who: "sam",
+      needsPasskey,
+      asks,
+      level,
+      ops,
+      endsAt,
+    };
+    expect(await (await admin.legacy("/op/wire.set", plain)).json()).toMatchObject(refused);
+    expect(sql.exec("SELECT 1 FROM wire_requirements WHERE wire_id=?", id).toArray()).toHaveLength(1);
+    expect(await (await admin.legacy("/op/room.delete", { roomId: "garden" })).json()).toMatchObject({
+      ok: true,
+    });
+    expect(sql.exec("SELECT 1 FROM wire_requirements").toArray()).toEqual([]);
+    expect(sql.exec("SELECT 1 FROM wires WHERE id=?", id).toArray()).toEqual([]);
   },
 );

@@ -66,6 +66,7 @@ import {
   releaseHeaders,
   INBOUND_ROUTE,
   LOGIN_PASSKEY_PATH,
+  LOGOUT_PATH,
   uploadsPrefix,
   type CronSchedule,
   type ShapeChange,
@@ -764,7 +765,7 @@ export function createSiteCache(now = Date.now, openAssets = () => caches.open("
   return {
     openAssets,
     host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(now, (host) => host.kind !== "broken"),
-    active: hostLookup<ReturnType<ProductionKitshnV3["activeSite"]>>(
+    active: hostLookup<Awaited<ReturnType<ProductionKitshnV3["activeSite"]>>>(
       now,
       (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
     ),
@@ -1081,7 +1082,12 @@ export async function serveHost(
         },
       });
     }
-    const denied = text("This address is private. Sign in with an account that holds it.", 403);
+    const denied = text(
+      answer.unprovenLogin === true
+        ? `Your passkey login is older than the access rules of this address. Sign out at ${url.origin}${LOGOUT_PATH}, then open it again.`
+        : "This address is private. Sign in with an account that holds it.",
+      403,
+    );
     denied.headers.set("cache-control", "private, no-store");
     return denied;
   }

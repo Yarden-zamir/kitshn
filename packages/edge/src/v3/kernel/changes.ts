@@ -236,6 +236,8 @@ export class Writer {
   }
 
   wire(id: string, next: store.Wire | null) {
+    // The patch cannot carry combined requirements, so Undo brings its target back without this grant.
+    if (next === null && store.isExtendedWire(this.#sql, id)) return store.dropExtendedWire(this.#sql, id);
     this.#record({ table: "wires", id, before: store.getWire(this.#sql, id) });
     if (next === null) store.deleteWire(this.#sql, id);
     else store.putWire(this.#sql, next);

@@ -149,7 +149,7 @@ export function graphEntities({
   cards,
   members,
   edges,
-}: Omit<ReturnType<typeof store.graphRows>, "wires">) {
+}: Omit<ReturnType<typeof store.graphRows>, "wires" | "omitted">) {
   const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
   return {
     rooms: rooms.map(toRoom),
@@ -163,19 +163,23 @@ export function graphEntities({
 // Cache only validated facts. Policy checks still use the request's identity, proof and current time.
 // The SQLite revision changes inside the writer's transaction, so neither rollback nor awaits leak a stale grant.
 const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
+/** How many Wires the ordinary kernel cannot enforce, so it left them out of this graph. */
+const omissions = new WeakMap<Graph, number>();
+export const omittedWires = (graph: Graph) => omissions.get(graph) ?? 0;
 export function loadGraph(sql: SqlStorage): Graph {
   const revision = store.getMeta(sql, "graph_revision");
   const previous = snapshots.get(storageKey(sql));
   if (previous && previous.revision === revision) return previous.graph;
   const rows = sampleSql(sql, "graph.load", (sql) => graphRowsAt(sql, revision));
   const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
+  omissions.set(graph, rows.omitted);
   if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
 }
 
 // budget/graph-snapshot: a wake reads the revision and one value instead of every graph row.
 // Persist SQL inputs so the running Worker's mappers always enforce their own policy checks.
-const SNAPSHOT_FORMAT = "raw-1";
+const SNAPSHOT_FORMAT = "raw-2";
 // Stay below the 8 MB Durable Object SQLite value limit even for multibyte text.
 const SNAPSHOT_MAX_CHARS = 1_000_000;
 type RawGraphRows = ReturnType<typeof store.rawGraphRows>;

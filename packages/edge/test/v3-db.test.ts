@@ -34,7 +34,7 @@ import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
 import { hasDailyBackupCards, restorePoints } from "../src/v3/kernel/backup.ts";
 import { placements } from "../src/v3/kernel/workload-placement.ts";
 import { buildWirePolicy } from "@kitshn/core/client";
-import { loadGraph, toRoom, toMember, toCard } from "../src/v3/kernel/graph.ts";
+import { loadGraph, omittedWires, toRoom, toMember, toCard } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
@@ -78,7 +78,7 @@ import {
   putWire,
   recentChanges,
   stateRows,
-  wiresOn,
+  graphRows,
 } from "../src/v3/db/store.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 import { card as fixture } from "../src/v3/db/testkit.ts";
@@ -825,7 +825,7 @@ describe("migrateV3", () => {
           .toArray()
           .map((row) => row["id"]),
       ).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID, "team"]);
-      expect(wiresOn(sql, "room", KITSHN_ROOM_ID)).toEqual([]);
+      expect(graphRows(sql).wires.filter((w) => w.targetId === KITSHN_ROOM_ID)).toEqual([]);
     }));
 
   it("takes a version 2 store with rows in the live shape to version 3, once", () =>
@@ -1683,7 +1683,7 @@ describe("foreign keys", () => {
       putWire(sql, wire("w-bob", { who: "bob" }));
       deleteMember(sql, "ana");
       deleteMember(sql, "phone");
-      expect(wiresOn(sql, "room", "team").map((w) => w.id)).toEqual(["w-bob"]);
+      expect(graphRows(sql).wires.flatMap((w) => (w.targetId === "team" ? w.id : []))).toEqual(["w-bob"]);
       expect(sql.exec("SELECT * FROM member_edges").toArray()).toEqual([]);
     }));
 
@@ -2780,12 +2780,12 @@ describe("Identity reader and activation", () => {
       expect(snapshot.revision).toBe(revision);
       expect(snapshot.wires).toContainEqual(owner);
       expect(snapshot.trust).toMatchObject(trust);
-      expect(() => loadGraph(sql)).toThrow("policy reader");
-      expect(() => getWire(sql, "ordinary")).toThrow("policy reader");
-      expect(() => getWire(sql, "owner")).toThrow("policy reader");
-      expect(() => wiresOn(sql, "room", KITSHN_ROOM_ID)).toThrow("policy reader");
+      // The other method and the shorter window leave no Wire that the ordinary kernel can enforce.
+      expect(loadGraph(sql).wires.size).toBe(0);
+      expect(omittedWires(loadGraph(sql))).toBe(snapshot.wires.length);
+      expect(getWire(sql, "owner")).toBeNull();
       expect(() => putWire(sql, wire("owner", { targetId: KITSHN_ROOM_ID }))).toThrow("revision");
-      expect(() => store.deleteWire(sql, "owner")).toThrow("policy reader");
+      expect(() => store.deleteWire(sql, "owner")).toThrow("revision");
       expect(identitySnapshot(sql)).toEqual(snapshot);
     });
   });
