@@ -41,6 +41,14 @@ export const shellQuote = (word: string): string =>
 /** A command line that a POSIX shell runs with exactly these words. */
 export const shellLine = (words: readonly string[]): string => words.map(shellQuote).join(" ");
 
+const loginCommand = (server: string) => shellLine(["kitshn", "login", "--server", new URL(server).origin]);
+
+export const sessionLoginMessage = (server: string) =>
+  `Run ${loginCommand(server)} to sign in to the machine Session as yourself.`;
+
+export const expiredLoginMessage = (origin: string) =>
+  `Run ${loginCommand(origin)} to renew your login. Check any pending request before repeating a change.`;
+
 const FOOTER = "Run kitshn <command> --help for flags and examples.";
 
 /** `kitshn --help`: the commands of a binary in their groups, one line each. */
@@ -148,6 +156,12 @@ export function suggest(word: string, candidates: readonly string[]): string | n
 
 /** The message of an unknown command: the closest command, and where the list is. */
 export function unknownCommand(word: string, scope: Scope): string {
+  switch (word) {
+    case "history":
+      return "Did you mean kitshn op diagnostics.read for recent changes (owners only)?";
+    case "data":
+      return `Did you mean kitshn op site.export '{"cardId":"<site-id>"}' for Active Site data?`;
+  }
   const close = suggest(word, commandNames(scope));
   return [
     "unknown command.",

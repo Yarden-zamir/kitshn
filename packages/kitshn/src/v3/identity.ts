@@ -1,6 +1,7 @@
 import { RequestView, type RequestResponse } from "../../../core/src/request-contract.ts";
 import { REQUEST_ID } from "@kitshn/core/client";
 import { Schema } from "effect";
+import { expiredLoginMessage } from "./help.ts";
 import { fail } from "../cli-error.ts";
 import { askLink, personalHeaders, type Credentials, type Fetch } from "./client.ts";
 import { isRecord, safeText, usage, type CliIo } from "./common.ts";
@@ -103,7 +104,8 @@ export function identityClient(origin: string, store: LoginStore, fetcher: Fetch
     if (pinned.kitshn !== tokens.kitshn || pinned.identity?.handle !== tokens.identity?.handle) invalid();
     if (!pinned.identity) return undefined;
     const login = checkedLogin(origin, pinned.identity);
-    if (login.expiresAt <= Date.now() || !samePerson(login.person, tokens.identity?.person)) invalid();
+    if (login.expiresAt <= Date.now()) return fail(expiredLoginMessage(origin));
+    if (!samePerson(login.person, tokens.identity?.person)) invalid();
     return { login, headers: loginHeaders(pinned.kitshn, login) };
   }
   const credentials: Credentials = async (options) => {

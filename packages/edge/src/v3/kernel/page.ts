@@ -158,8 +158,6 @@ function approvals(sql: SqlStorage, caller: MemberId, cardId: CardId) {
     });
 }
 
-export const dayUntil = (now: number) => now + DAY_MS;
-
 /**
  * The approval that already covers this release: the one of the page itself for its first files, or a day approval for
  * new versions. The caller must still ask the same approver, and the approver must still hold everything.

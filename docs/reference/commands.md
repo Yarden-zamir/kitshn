@@ -84,6 +84,7 @@ kitshn ls [query] [--kind <kind>] [--cursor <number>] [--json]
 
 ~~~text
 kitshn ls groceries
+kitshn ls --kind machine
 kitshn ls --kind action --json
 ~~~
 
@@ -392,11 +393,11 @@ kitshn share 3000 --ttl 30m --public
 ### `run` (npm and daemon)
 
 ~~~text
-kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json [--timeout <s>]] -- <command...>
-kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] -- <command...>
+kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line>)
+kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)
 ~~~
 
-**Flags**  `-n, --no-stdin`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--sh <line>`, `-n, --no-stdin`, `--cwd <dir>`, `--env <K=V>...`, `--secrets <store>...`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--sync`, `--dir <path>`, `--out <path>...`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -404,6 +405,7 @@ kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] --
 
 ~~~text
 kitshn run my-box -- df -h
+kitshn run my-box --timeout 60 --sh 'pwd; ls'
 kitshn run my-box --secrets personal -- ./deploy.sh
 kitshn run my-box --sync --out dist -- npm run build
 ~~~
@@ -425,7 +427,7 @@ kitshn draft groceries search area=dairy --detach
 ### `do` (npm and daemon)
 
 ~~~text
-kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json [--timeout <s>]]
+kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json] [--timeout <s>]
 ~~~
 
 **Flags**  `--secrets <store>...`, `--stdin`, `--detach`, `--notify`, `--json`, `--timeout <s>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
@@ -677,10 +679,10 @@ kitshn login --server https://kitshn.example.com
 ### `op` (npm and daemon)
 
 ~~~text
-kitshn op <name> [<json input> | --input <file|->] [--body <file>]
+kitshn op <name> [<json input> | --input <file|->] [--body <file>] [--json]
 ~~~
 
-**Flags**  `--input <file|->`, `--body <file>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--input <file|->`, `--json`, `--body <file>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 

@@ -127,6 +127,15 @@ describe("kitshn --help", () => {
 });
 
 describe("errors that name the next command", () => {
+  it.each([
+    ["history", "op diagnostics.read"],
+    ["data", "op site.export"],
+  ])("suggests a real command on the first line for %s", async (word, command) => {
+    const err: string[] = [];
+    expect(await runCli([word], io([], err))).toBe(EXIT.usage);
+    expect(err[0]?.split("\n")[0]).toContain("Did you mean kitshn " + command);
+  });
+
   it("suggests the closest command for an unknown one, with no wall of usage", async () => {
     expect(suggest("valut", ["vault", "paste"])).toBe("vault");
     expect(suggest("sen", ["send", "ssh"])).toBe("send");

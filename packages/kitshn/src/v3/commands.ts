@@ -125,7 +125,11 @@ const SHELLS = ["zsh", "bash", "fish"] as const;
 
 const DIR: FlagSpec = { name: "dir", value: "app", about: "the app folder (default: .)", completes: "dir" };
 const JSON_FLAG: FlagSpec = { name: "json", about: "print JSON" };
-const TIMEOUT: FlagSpec = { name: "timeout", value: "s", about: "with --json: how long to wait, in seconds" };
+const TIMEOUT: FlagSpec = {
+  name: "timeout",
+  value: "s",
+  about: "limit the command to this many seconds (without --detach)",
+};
 const SECRETS: FlagSpec = {
   name: "secrets",
   value: "store",
@@ -176,8 +180,8 @@ const DAEMON_SERVER: FlagSpec = {
 const TARGET_KIND: FlagSpec = {
   name: "kind",
   value: "kind",
-  completes: { values: ["card", "action", "room", "member"] },
-  about: "limit to card, action, room or member",
+  completes: { values: ["card", "action", "room", "member", "machine"] },
+  about: "limit to card, action, room, member or machine",
 };
 const WIRE_FLAGS: readonly FlagSpec[] = [
   {
@@ -229,7 +233,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       { name: "cursor", value: "number", about: "continue from the previous list" },
       JSON_FLAG,
     ],
-    examples: ["kitshn ls groceries", "kitshn ls --kind action --json"],
+    examples: ["kitshn ls groceries", "kitshn ls --kind machine", "kitshn ls --kind action --json"],
     notes: ["Search reads your visible map. A match does not grant access."],
   },
   {
@@ -600,11 +604,12 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     arity: [1, Infinity],
     passthrough: true,
     usage: [
-      "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json [--timeout <s>]] -- <command...>",
-      "run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] -- <command...>",
+      "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] (-- <command...> | --sh <line>)",
+      "run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--timeout <s>] (-- <command...> | --sh <line>)",
     ],
     args: ["machine"],
     flags: [
+      { name: "sh", value: "line", about: "run one quoted line in /bin/sh on Linux or macOS" },
       { name: "no-stdin", short: "n", about: "send no stdin" },
       { name: "cwd", value: "dir", about: "the folder on the machine" },
       { name: "env", value: "K=V", multiple: true, about: "an env value (repeat)" },
@@ -619,6 +624,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     examples: [
       "kitshn run my-box -- df -h",
+      "kitshn run my-box --timeout 60 --sh 'pwd; ls'",
       "kitshn run my-box --secrets personal -- ./deploy.sh",
       "kitshn run my-box --sync --out dist -- npm run build",
     ],
@@ -648,7 +654,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     arity: [2, Infinity],
     usage: [
-      "do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json [--timeout <s>]]",
+      "do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json] [--timeout <s>]",
     ],
     args: ["action-card", "action"],
     flags: [
@@ -925,7 +931,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "call any kernel or plugin op",
     server: true,
     arity: [1, 2],
-    usage: ["op <name> [<json input> | --input <file|->] [--body <file>]"],
+    usage: ["op <name> [<json input> | --input <file|->] [--body <file>] [--json]"],
     args: ["op"],
     flags: [
       {
@@ -934,6 +940,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "read the JSON input from a file, or stdin with -",
         completes: "file",
       },
+      { ...JSON_FLAG, about: "print JSON (the default)" },
       { name: "body", value: "file", about: "the raw body of a bytes op", completes: "file" },
     ],
     examples: [

@@ -2169,6 +2169,7 @@ describe("kitshn op", () => {
 
   it.each(["wire.set", "member.set"])("warns before overlapping access approvals for %s", async (name) => {
     expect(await cli(["op", name, "{}"], () => ask("first"))).toBe(EXIT.asked);
+    expect(err[0]?.split("\n")[0]).toBe("kitshn: Run kitshn asks wait first");
     expect(err.join(" ")).toContain("Finish this change");
     expect(err.join(" ")).toContain("/ask/first");
   });
@@ -2177,6 +2178,11 @@ describe("kitshn op", () => {
     expect(await cli(["op", "card.create", "{}"], () => ask("create"))).toBe(EXIT.asked);
     expect(err.join(" ")).toContain("upload");
     expect(err.join(" ")).toContain("public access");
+  });
+
+  it("accepts --json without changing op output", async () => {
+    expect(await cli(["op", "diagnostics.read", "--json"], () => run({ changes: [] }))).toBe(EXIT.ok);
+    expect(JSON.parse(out.join(""))).toEqual({ changes: [] });
   });
 
   it("calls any op and prints its data", async () => {

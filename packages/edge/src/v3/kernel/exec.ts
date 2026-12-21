@@ -579,7 +579,13 @@ function planOf(
         options: input,
         requirements,
         // A7: the Ask names each variable, never its value.
-        text: textOf(input, card, requirements, { envNames: Object.keys(input.env).sort().join(" ") }),
+        text: textOf(input, card, requirements, {
+          envNames: Object.keys(input.env).sort().join(" "),
+          // Describe the executable the machine will receive, including the wrapper used by run --sync.
+          ...((input.argv[0] === "/bin/sh" || input.argv[0] === "sh") && input.argv[1] === "-c"
+            ? { argv: "the shell " + showValue(input.argv) }
+            : {}),
+        }),
         bound: input,
         summary: input.argv[0] ?? op,
         now,

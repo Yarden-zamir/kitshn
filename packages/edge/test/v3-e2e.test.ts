@@ -3305,7 +3305,9 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const discover = async (status: number) => {
       const args = { _passive: true };
       const before = await inDurable((sql) => getMeta(sql, "graph_revision"));
-      expect((await call("machine", "state.read", args, headers)).status).toBe(status);
+      const response = await call("machine", "state.read", args, headers);
+      expect(response.status).toBe(status);
+      if (status === 403) expect(response.body.error?.message).toContain("kitshn op state.read");
       const mcp = await send("machine", "/mcp", {
         method: "POST",
         headers: { ...headers, "content-type": "application/json" },
@@ -4669,6 +4671,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
 
   const jobRow = (jobId: string) => inObject((sql) => getJob(sql, jobId));
 
+  const askIdOf = (answer: { body: unknown }) => String((answer.body as { askId?: string }).askId);
+
   /** A Wire for partner on `vps-1` that asks the owner for each call, and the read of every key of `my-secrets`. */
   const askingWires = (ops: string[], target = "vps-1") =>
     inObject((sql) => {
@@ -5020,13 +5024,17 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const asked = await op("partner", "exec.run", base, "interactive-run");
       expect(asked.body).toHaveProperty("requestRecovery", "unavailable");
       expect(asked.status).toBe(202);
-      const view = (await (
-        await send("owner", `/api/asks/${String(asked.body["askId" as "ok"])}`)
-      ).json()) as {
-        text: string;
-      };
-      expect(view.text).toBe("run ls -la in /srv on vps-1, with the variables A");
-      expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
+      const approval = async (answer: { body: unknown }) =>
+        (await send("owner", `/api/asks/${askIdOf(answer)}`)).json();
+      expect(await approval(asked)).toMatchObject({
+        text: "run ls -la in /srv on vps-1, with the variables A",
+      });
+      const shell = await op("partner", "exec.run", { ...base, argv: ["/bin/sh", "-c", "--", "a; b"] });
+      expect(shell.status).toBe(202);
+      expect(await approval(shell)).toMatchObject({
+        text: 'run the shell /bin/sh -c -- "a; b" in /srv on vps-1, with the variables A',
+      });
+      expect((await approveOnce(askIdOf(asked))).status).toBe(200);
       for (const changed of [
         { argv: ["ls", "-l"] },
         { cwd: "/root" },
@@ -6244,7 +6252,6 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     const daemon = await execDaemon();
     daemon.onRequest((message) => (message.type === "job-start" ? {} : new Error("no")));
     await askingWires(["exec.run"]);
-    const askIdOf = (answer: { body: unknown }) => String((answer.body as { askId?: string }).askId);
     const stored = (askId: string) =>
       inObject(
         (sql) =>

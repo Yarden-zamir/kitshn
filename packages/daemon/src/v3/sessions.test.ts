@@ -371,6 +371,57 @@ describe("the session endpoint", () => {
     SHIM.timeout,
   );
 
+  it.skipIf(process.platform === "win32")(
+    "runs only explicit shell lines and stops a timed out CLI Session in the shim",
+    async () => {
+      const grants = new Map<string, Redeemed>();
+      const { port, reports } = endpoint(({ passId }) => grants.get(passId) ?? new Error("unknown Pass"));
+      const api = await fakeKitshn((call) => {
+        if (call.path === "/op/state.read")
+          return answer({ places: [{ placeId: "box", name: "box", os: process.platform }] });
+        const { argv } = call.input as { argv: string[] };
+        const pass = newPassId();
+        const jobId = J("run" + grants.size);
+        grants.set(pass, {
+          jobId,
+          spec: { kind: "run", argv, cwd: null, env: {}, tty: false, stdin: false },
+        });
+        return answer({
+          kind: "session",
+          pass,
+          placeId: "box",
+          jobId,
+          direct: `ws://127.0.0.1:${port}/session?pass=${pass}`,
+          relay: "",
+        });
+      });
+      onTestFinished(() => api.close());
+      const lines: string[] = [];
+      const cli = (...args: string[]) =>
+        runCli(["run", "box", "-n", ...args], {
+          env: { KITSHN_SERVER: api.url, KITSHN_TOKEN: "id:secret" },
+          cwd: tempFolder(),
+          out: (line) => lines.push(line),
+          err: (line) => lines.push(line),
+          write: (chunk) => void lines.push(Buffer.from(chunk).toString()),
+        });
+      const line = "printf a; printf b";
+      expect(await cli("--", line)).toBe(127);
+      expect(lines[0]).toContain("kitshn run box --sh 'printf a; printf b'");
+      expect(grants.size).toBe(1);
+      lines.length = 0;
+      expect(await cli("--sh", line)).toBe(0);
+      expect(lines.join("")).toBe("ab");
+      expect(await cli("--timeout", "0.5", "--", "sleep", "30")).toBe(255);
+      await until(
+        () => reports.some((r) => r.jobId === "run2" && r.event.kind === "exit" && r.event.signal === "TERM"),
+        "timeout stops the Job",
+        SHIM.waitMs,
+      );
+    },
+    SHIM.timeout,
+  );
+
   it(
     "copies regular files in all directions across real Sessions, and rechecks access on retry",
     async () => {

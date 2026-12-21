@@ -21,8 +21,8 @@ Read [the pillars](docs/v3/pillars.md). Use [the index](docs/README.md) to find 
 
 ## Delivery
 
-Keep plans in the task. Never commit scratch work. For every implementation task, use a dedicated worktree and named branch. Push the first useful commit immediately and open or update a draft PR. Push each coherent checkpoint and keep the PR description, checks and screenshots current as you work. Never leave implementation only on a local checkout. Follow [the delivery workflow](docs/v3/WORKFLOW.md) for ownership, publication and recovery.
+Work in a worktree on a named branch. Push the first useful commit at once, open a draft pull request and keep its description true. A coordinator reviews, approves and merges. [The workflow](docs/v3/WORKFLOW.md) says who designs, builds and reviews, and how to mark a breaking change. Keep plans in the issue or the pull request and scratch work out of the repository.
 
-Use pnpm and the Bun version in `.bun-version`. Run focused checks as you work. Run `pnpm run check` on the integration candidate. For a single suite, use `pnpm --filter <package> run test` to select its runner. Verify changed UI states visually and build the UI separately.
+Use pnpm and the Bun version in `.bun-version`. Run the tests of what you touch with `pnpm --filter <package> run test <file>`. CI runs the full `pnpm run check` on every push. Look at each changed screen yourself, and build the UI separately.
 
-Correct affected claims and examples in the same change. Define behavior once in code and tests. Record only cross-component decisions that need a reason. Keep existing K numbers stable. Use [named decisions](docs/README.md#decisions) for new constraints.
+Fix the docs and examples that your change makes wrong. Define behavior once, in code and tests. Prefer deleting code to adding it. Record only cross-component decisions that need a reason, as [named decisions](docs/README.md#decisions), and keep existing K numbers stable.
