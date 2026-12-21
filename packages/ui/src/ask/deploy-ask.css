@@ -199,3 +199,27 @@
   overflow-wrap: anywhere;
   color: var(--muted);
 }
+
+.recipe-proposal {
+  font-size: 0.83rem;
+  overflow-wrap: anywhere;
+}
+.recipe-proposal summary {
+  cursor: pointer;
+  font-weight: 750;
+  padding-block: 8px;
+}
+.recipe-proposal p {
+  margin: 6px 0;
+  color: var(--muted);
+}
+.recipe-proposal div {
+  padding: 6px 10px;
+  font: 0.76rem/1.5 var(--mono);
+  border-left: 3px solid var(--green);
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+}
+.recipe-proposal .retire {
+  border-color: var(--coral);
+  background: color-mix(in srgb, var(--coral) 12%, var(--surface));
+}

@@ -1,0 +1,249 @@
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import MobileInbox from "./WebInbox.tsx";
+import { useIdentity } from "./use-identity.ts";
+import * as op from "../lib/op.ts";
+import { jsonBody } from "../lib/kernel-fixture.ts";
+
+const origin = "https://home.example";
+const person = { origin, installation: "home", member: "sam", email: "sam@example.org", kind: "person" };
+const login = { person, expiresAt: Date.now() + 600000 };
+const request = {
+  id: "one",
+  installation: "home",
+  caller: "Builder",
+  op: "Deploy",
+  target: "Blog",
+  originDevice: null,
+  text: "deploy",
+  effects: [],
+  expiresAt: Date.now() + 120000,
+  state: "pending",
+  rows: [
+    {
+      id: "review",
+      kind: "approval",
+      nonce: "private",
+      label: "Maintainer",
+      answered: false,
+      validUntil: null,
+      actions: ["approve", "deny"],
+    },
+  ],
+};
+const inbox = { ...person, person, requests: [request], devices: [] };
+const enabled = document.createElement("meta");
+enabled.name = "kitshn-identity";
+enabled.content = "1";
+class Socket {
+  static last: Socket;
+  constructor() {
+    Socket.last = this;
+  }
+  close = vi.fn();
+  onmessage?: (event: MessageEvent) => void;
+}
+function routes(overrides: Record<string, () => unknown> = {}) {
+  const calls = vi.fn(async (path: string, init: RequestInit) => {
+    expect(init).toMatchObject({
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      mode: "same-origin",
+    });
+    const custom = overrides[path];
+    if (custom) {
+      const value = await custom();
+      if (value instanceof Response) return value;
+      return Response.json(value);
+    }
+    if (path === "/api/identity/refresh") return Response.json(login);
+    if (path === "/api/identity/inbox") return Response.json(inbox);
+    throw Error("Unexpected call");
+  });
+  vi.stubGlobal("fetch", calls);
+  return calls;
+}
+beforeEach(() => {
+  vi.spyOn(op, "identityLogin").mockResolvedValue(undefined);
+  vi.stubGlobal("location", new URL(origin));
+  vi.stubGlobal("WebSocket", Socket);
+  document.head.append(enabled);
+});
+afterEach(() => {
+  enabled.remove();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it("leaves unsupported pages and simulations silent", async () => {
+  const calls = routes();
+  enabled.remove();
+  const { result } = renderHook(() => useIdentity(true, "sam"));
+  expect(result.current).toBeNull();
+  render(<MobileInbox opened="one" />);
+  await screen.findByText(/unavailable/);
+  expect(calls).not.toHaveBeenCalled();
+});
+
+it("ignores socket contents, reconciles the badge and removes actions on account change", async () => {
+  let current = inbox;
+  const calls = routes({ "/api/identity/inbox": () => current });
+  const { result } = renderHook(() => useIdentity(true, "sam"));
+  await waitFor(() => expect(result.current?.count).toBe(1));
+  expect(result.current?.announce).toBe(true);
+  act(() => result.current?.dismiss());
+  expect(result.current?.announce).toBe(false);
+  const invalidate = () =>
+    act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: JSON.stringify(inbox) })));
+  current = { ...inbox, requests: [] };
+  await invalidate();
+  await waitFor(() => expect(result.current?.count).toBe(0));
+  current = { ...inbox, person: { ...person, email: "other@example.org" } };
+  await invalidate();
+  await waitFor(() => expect(result.current?.state).toBe("offline"));
+  expect(Socket.last.close).toHaveBeenCalledOnce();
+  await act(async () => result.current?.reconnect());
+  await waitFor(() => expect(result.current?.state).toBe("offline"));
+  expect(calls.mock.calls.some(([path]) => path.endsWith("capabilities"))).toBe(false);
+});
+
+it("rejects a different map viewer and duplicate request IDs", async () => {
+  const calls = routes({ "/api/identity/inbox": () => ({ ...inbox, requests: [request, request] }) });
+  const { result } = renderHook(() => useIdentity(true, "other"));
+  await waitFor(() => expect(result.current?.state).toBe("offline"));
+  expect(calls).toHaveBeenCalledOnce();
+  render(<MobileInbox opened="one" />);
+  await screen.findByText("Could not refresh requests.");
+  expect(screen.queryByText("Approve once")).toBeNull();
+});
+
+it("requires a fresh approval gesture after Access proof and never retries a lost answer", async () => {
+  let verified = false;
+  const calls = routes({
+    "/api/identity/requirements": () => ({
+      requirements: verified ? [] : [{ id: "extra", methods: ["access-passkey"], maxAgeMs: 600000 }],
+    }),
+    "/op/passkey/identity/ready": () => ({}),
+    "/api/identity/challenge": () => ({
+      purpose: "access",
+      nonce: "a".repeat(43),
+      expires: Date.now() + 60000,
+    }),
+    "/op/passkey/identity/respond": () => {
+      verified = true;
+      return { accepted: true };
+    },
+    "/api/identity/respond": () => {
+      throw Error("lost reply");
+    },
+  });
+  render(<MobileInbox opened="one" />);
+  fireEvent.click(await screen.findByText("Approve once"));
+  fireEvent.click(await screen.findByText(/Cloudflare · valid/));
+  await screen.findByText(/Verification recorded/);
+  expect(op.identityLogin).toHaveBeenCalledWith("passkey", expect.anything());
+  const sent = (path: string) =>
+    calls.mock.calls.filter(([url]) => path === url).map(([, init]) => jsonBody(init.body));
+  expect(sent("/api/identity/respond")).toHaveLength(0);
+  expect(sent("/op/passkey/identity/respond")).toEqual([
+    {
+      purpose: "access",
+      nonce: "a".repeat(43),
+      requirement: "extra",
+      response: { action: "approve", requestId: "one", rowId: "review", nonce: "private" },
+    },
+  ]);
+  fireEvent.click(await screen.findByText("Approve once"));
+  await screen.findByText(/Response unconfirmed/);
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await screen.findByText("Approve once");
+  expect(sent("/api/identity/respond")).toHaveLength(1);
+});
+
+it("drops a disconnected session and never replays a delayed answer after closing", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const calls = routes({ "/api/identity/requirements": () => pending.promise });
+  const view = render(<MobileInbox opened="one" />);
+  fireEvent.click(await screen.findByText("Deny request"));
+  await waitFor(() => expect(calls.mock.calls.some(([path]) => path.endsWith("requirements"))).toBe(true));
+  view.unmount();
+  await act(async () => pending.resolve({ requirements: [] }));
+  expect(Socket.last.close).toHaveBeenCalledOnce();
+  expect(calls.mock.calls.some(([path]) => path.endsWith("respond"))).toBe(false);
+});
+
+it("closes a verification dialog on remote resolution before requesting proof", async () => {
+  let resolved = false;
+  const calls = routes({
+    "/api/identity/inbox": () => ({
+      ...inbox,
+      requests: resolved
+        ? []
+        : [{ ...request, rows: [{ ...request.rows[0], kind: "verification", actions: ["verify"] }] }],
+    }),
+  });
+  render(<MobileInbox opened="one" />);
+  fireEvent.click(await screen.findByText("Verify"));
+  await screen.findByRole("dialog");
+  resolved = true;
+  await act(async () => Socket.last.onmessage?.(new MessageEvent("message", { data: '{"type":"changed"}' })));
+  await screen.findByText(/no longer pending/);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(calls.mock.calls.some(([path]) => path.endsWith("challenge") || path.endsWith("respond"))).toBe(
+    false,
+  );
+});
+
+it("expires an idle review and reconnects only to the pinned account", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    let account = person;
+    const calls = routes({
+      "/api/identity/refresh": () => ({ person: account, expiresAt: Date.now() + 1000 }),
+    });
+    const { result } = renderHook(() => useIdentity(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5);
+    });
+    expect(result.current?.state).toMatchObject({ account: expect.objectContaining({ member: "sam" }) });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(result.current?.state).toBe("offline");
+    expect(Socket.last.close).toHaveBeenCalledOnce();
+    account = { ...person, installation: "elsewhere" };
+    await act(async () => result.current?.reconnect());
+    expect(result.current?.state).toBe("offline");
+    account = person;
+    await act(async () => result.current?.reconnect());
+    expect(result.current?.state).toMatchObject({
+      account: expect.objectContaining({ installation: "home" }),
+    });
+    expect(calls.mock.calls.map(([path]) => path)).toEqual(Array(3).fill("/api/identity/refresh"));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("sends a denial once and trusts only the refreshed inbox for dismissal", async () => {
+  let complete = false;
+  const calls = routes({
+    "/api/identity/inbox": () => (complete ? { ...inbox, requests: [] } : inbox),
+    "/api/identity/requirements": () => ({ requirements: [] }),
+    "/api/identity/respond": () => {
+      complete = true;
+      return { accepted: true };
+    },
+  });
+  render(<MobileInbox opened="one" />);
+  fireEvent.click(await screen.findByText("Deny request"));
+  await screen.findByText(/no longer pending/);
+  const replies = calls.mock.calls.filter(([path]) => path.endsWith("/respond"));
+  expect(replies).toHaveLength(1);
+  expect(jsonBody(replies[0]?.[1].body)).toEqual({
+    response: { requestId: "one", rowId: "review", action: "deny", nonce: "private" },
+  });
+});

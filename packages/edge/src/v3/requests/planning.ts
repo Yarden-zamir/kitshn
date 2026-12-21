@@ -1,0 +1,302 @@
+import {
+  asTarget,
+  buildGraph,
+  buildWirePolicy,
+  canonicalJson,
+  effectiveAudience,
+  EVERYONE_MEMBER_ID,
+  INITIAL_VERIFICATION_AGE_MS,
+  kernelRequirements,
+  isRestrictedVerifier,
+  normalizeWireRequirements,
+  principalOf,
+  requirementKey,
+  supportsVerification,
+  type MemberId,
+  type PolicyCall,
+  type PolicyDecision,
+  type PolicyGrant,
+  type SignedCheckRow,
+  type VerificationSettings,
+  type WireId,
+  type WireRequirement,
+} from "@kitshn/core";
+import { digest } from "../identity/session.ts";
+import { affectedTargets, fingerprint, reviewKey, type AskSpec } from "../kernel/asks.ts";
+import { reviewMember } from "../kernel/graph.ts";
+import type { Caller } from "../kernel/op.ts";
+import type { CheckTrust } from "../plugins/signed-check.ts";
+import type { Actor, FrozenAsk, Origin, Requirement, Review } from "./authority.ts";
+
+export type Identity = Pick<
+  Caller,
+  | "memberId"
+  | "plugin"
+  | "preview"
+  | "oidcRepoId"
+  | "oidcPr"
+  | "oidcHeadRef"
+  | "oidcEvent"
+  | "oidcRunId"
+  | "siteButton"
+  | "cause"
+>;
+export type Source = {
+  input: Parameters<typeof buildWirePolicy>[0];
+  settings: VerificationSettings;
+  /** Return only enabled providers authorized for these exact parameters and effects. */
+  providers(row: SignedCheckRow, locator: Locator): readonly (CheckTrust & { leaf: MemberId })[];
+};
+export class LegacyApproval extends Error {}
+export type Operation = {
+  spec: AskSpec;
+  target: string;
+  completion: FrozenAsk["completion"];
+  floors: NonNullable<PolicyCall["floors"]>;
+  requestedWire?: PolicyGrant;
+  /** Operation-specific versions including affected extended grants, trust and owner simulation. */
+  revision: string;
+  /** Only new, plain approvals may return to the duration-capable Ask gate. */
+  allowDuration?: boolean;
+};
+export type Locator = Pick<FrozenAsk, "id" | "op" | "origin">;
+export type Call = {
+  op: string;
+  /** K-1714 keyed binding before anonymous continuation. */
+  argsHash: string;
+  continuation?: string;
+  command?: Extract<Origin["reference"], { kind: "command" }>;
+};
+
+export const rowId = (row: WireRequirement) => digest(requirementKey(row));
+type Decision = Exclude<PolicyDecision, { verdict: "refuse" }>;
+export function index(source: Source, trustVersion: string) {
+  // Scope index for reviewKey and principal resolution only. Authorization always uses buildWirePolicy.
+  const { input, settings } = source;
+  const graph = buildGraph({
+    ...input,
+    wires: input.wires.map((wire) => ({
+      id: wire.id,
+      who: wire.who,
+      ...asTarget(wire),
+      level: wire.level,
+      ops: wire.ops,
+      endsAt: wire.endsAt,
+      asks: wire.asks ?? null,
+      needsPasskey: wire.needsPasskey ?? false,
+    })),
+  });
+  const policy = buildWirePolicy(input, settings);
+  const actor = (leaf: MemberId): Actor | null => {
+    const member = graph.members.get(leaf);
+    return member?.kind === "leaf" && !isRestrictedVerifier(member.verifier)
+      ? { leaf, principal: principalOf(graph, leaf).id }
+      : null;
+  };
+  function origin(identity: Identity, installation: string, call: Call): Origin {
+    const { memberId } = identity;
+    const who = actor(memberId);
+    const member = graph.members.get(memberId);
+    if (
+      !who ||
+      member?.kind !== "leaf" ||
+      !call.argsHash ||
+      (call.command && memberId === EVERYONE_MEMBER_ID)
+    )
+      throw Error("Request unavailable");
+    const binding = fingerprint(call.argsHash, [
+      installation,
+      call.op,
+      memberId,
+      member.verifier,
+      member.externalId,
+      identity.plugin,
+      identity.preview,
+      identity.oidcRepoId,
+      identity.oidcPr,
+      identity.oidcHeadRef,
+      identity.oidcEvent,
+      identity.oidcRunId,
+      identity.siteButton,
+      identity.cause,
+    ]);
+    return {
+      installation,
+      caller: memberId,
+      principal: who.principal,
+      identity: binding,
+      argsHash: call.argsHash,
+      reference: call.command
+        ? { kind: "command", scope: call.command.scope, binding: call.command.binding }
+        : { kind: memberId === EVERYONE_MEMBER_ID ? "anonymous" : "exact", binding },
+    };
+  }
+  const trusted = (row: SignedCheckRow, locator: Locator) =>
+    source
+      .providers(row, locator)
+      .filter(
+        (p) =>
+          p.leaf !== EVERYONE_MEMBER_ID &&
+          actor(p.leaf) &&
+          row.issuers.includes(p.id) &&
+          p.predicate === row.predicate &&
+          p.subject === row.subject &&
+          p.revision,
+      );
+  function plan(locator: Locator, operation: Operation, now: number, frozen?: readonly string[]) {
+    const { spec, target, completion, floors, revision } = operation;
+    const { op, origin } = locator;
+    const providers = (row: SignedCheckRow) => trusted(row, locator);
+    const caller = origin.caller as MemberId;
+    if (!revision || op !== spec.op || actor(caller)?.principal !== origin.principal) return null;
+    const requestedWire = operation.requestedWire ?? spec.requestedWire;
+    if (op === "wire.set" && !requestedWire) return null;
+    const base = {
+      caller,
+      requirements: spec.requirements,
+      floors,
+      ...(requestedWire ? { requestedWire } : {}),
+      verified: () => false,
+      answerVerified: () => false,
+      signedCheck: (row: SignedCheckRow) =>
+        providers(row).length ? ("pending" as const) : ("unavailable" as const),
+    };
+    const decision = policy.evaluate({ ...base, ...(frozen ? { frozen: frozen as WireId[] } : {}) }, now);
+    if (decision.verdict === "refuse") return { refused: decision.reason };
+    if (
+      operation.allowDuration &&
+      !frozen &&
+      !floors.length &&
+      decision.verdict === "pending" &&
+      decision.singleApproval &&
+      settings.defaultAgeMs === INITIAL_VERIFICATION_AGE_MS &&
+      input.wires.every((w) => !w.requirements)
+    )
+      throw new LegacyApproval();
+    const paths = decision.selected.map((path) => path.wireId);
+    const rows = new Map(decision.rows.map((row) => [rowId(row), row]));
+    const eligible = [...decision.eligible].map(([id, leaves]) => [
+      id,
+      leaves.map((leaf) => [actor(leaf), reviewMember(graph.members.get(leaf))]),
+      decision.deniers.get(id)?.map((leaf) => [actor(leaf), reviewMember(graph.members.get(leaf))]),
+    ]);
+    const involved = new Set([
+      caller,
+      ...[...decision.eligible.values(), ...decision.deniers.values()].flat(),
+      EVERYONE_MEMBER_ID,
+    ]);
+    const wireIds = new Set(paths);
+    const wireEdit = op === "wire.set" || op === "wire.delete";
+    const targets = wireEdit ? affectedTargets(graph, spec) : spec.requirements;
+    for (const need of [...targets, ...(requestedWire ? [requestedWire] : [])])
+      for (const grant of effectiveAudience(graph, need, now).grants)
+        if (wireEdit || involved.has(grant.leafId)) wireIds.add(grant.source.wireId);
+    const wires = input.wires.filter((w) => wireIds.has(w.id)).sort((a, b) => (a.id < b.id ? -1 : 1));
+    const checks = decision.rows
+      .filter((r) => r.kind === "signed-check")
+      .map((r) => providers(r).map((p) => [p, actor(p.leaf), reviewMember(graph.members.get(p.leaf))]));
+    const verificationRules = wires
+      .flatMap(normalizeWireRequirements)
+      .concat(floors)
+      .filter((r) => r.kind === "verification");
+    const assurance = verificationRules.length
+      ? [
+          trustVersion,
+          verificationRules.some((r) => r.maxAgeMs === null) ? settings.defaultAgeMs : null,
+          [...involved]
+            .filter((id) => {
+              const member = graph.members.get(id);
+              return member?.kind === "leaf" && member.verifier === "person";
+            })
+            .sort()
+            .map((leaf) => [
+              leaf,
+              settings.methods(leaf).filter((m) => verificationRules.some((r) => r.methods.includes(m.id))),
+            ]),
+        ]
+      : null;
+    const review = reviewKey(
+      graph,
+      { caller, argsHash: origin.argsHash, approver: canonicalJson(eligible) },
+      spec,
+      now,
+    );
+    const scopeDigest = fingerprint(origin.argsHash, [
+      origin.installation,
+      origin.identity,
+      op,
+      spec.text,
+      target,
+      completion,
+      revision,
+      review,
+      requestedWire,
+      paths,
+      wires,
+      decision.rows,
+      floors,
+      checks,
+      eligible,
+      assurance,
+    ]);
+    function label(row: WireRequirement) {
+      if (row.kind === "approval") return graph.members.get(row.memberId)!.name;
+      if (row.kind === "signed-check")
+        return [row.predicate, row.subject, canonicalJson(row.parameters)].join(" · ");
+      const age = row.maxAgeMs ?? settings.defaultAgeMs;
+      const names = settings
+        .methods(caller)
+        .filter((method) => supportsVerification(row, method, settings.defaultAgeMs))
+        .map((method) =>
+          method.id === "access-passkey" ? "Cloudflare · valid passkey session (10 min)" : method.id,
+        );
+      return [names.join(" or "), age === 0 ? "Every time" : "up to " + age / 1000 + " s"].join(" · ");
+    }
+    const requirements: Requirement[] = decision.rows.map((row) => ({
+      id: rowId(row),
+      kind: row.kind,
+      label: label(row),
+    }));
+    const ask = {
+      id: locator.id,
+      op,
+      origin,
+      target,
+      completion,
+      paths,
+      scopeDigest,
+      text: spec.text,
+      effects: spec.effects ?? [],
+    };
+    const evaluate = (
+      answers: ReadonlyMap<MemberId, MemberId>,
+      answerVerified: PolicyCall["answerVerified"],
+      verified: PolicyCall["verified"] = base.verified,
+      signedCheck: PolicyCall["signedCheck"] = base.signedCheck,
+    ) => policy.evaluate({ ...base, frozen: paths, answers, answerVerified, verified, signedCheck }, now);
+    function canDeny(member: MemberId, denier: MemberId, answerVerified: PolicyCall["answerVerified"]) {
+      const result = policy.evaluate({ ...base, frozen: paths, denier, answerVerified }, now);
+      return result.verdict !== "refuse" && result.deniers.get(member)?.includes(denier) === true;
+    }
+    return { ask, requirements, decision, rows, evaluate, canDeny, providers, actor, settings };
+  }
+  // Operation rendering and authorization must see the same snapshot. Keep the
+  // review graph private so a stripped Wire can never authorize an operation.
+  const scope = {
+    cards: graph.cards,
+    rooms: graph.rooms,
+    checkK105: policy.checkK105,
+    requirements: (call: Parameters<typeof kernelRequirements>[1]) => kernelRequirements(graph, call),
+  };
+  return { actor, origin, plan, scope };
+}
+export type Plan = Extract<NonNullable<ReturnType<ReturnType<typeof index>["plan"]>>, { decision: Decision }>;
+export function reservations(plan: Plan, review: Review) {
+  const answers = new Map<MemberId, MemberId>();
+  for (const row of review.rows) {
+    const rule = plan.rows.get(row.id);
+    if (rule?.kind === "approval" && row.answer?.action === "approve")
+      answers.set(rule.memberId, row.answer.leaf as MemberId);
+  }
+  return answers;
+}

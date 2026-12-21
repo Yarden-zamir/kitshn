@@ -1,3 +1,5 @@
+import { IdentitySettings } from "../rooms/IdentitySettings.tsx";
+import { useSharingSurface } from "../rooms/MapSharing.tsx";
 import { Infrastructure } from "./Infrastructure.tsx";
 // Settings: the map and display preferences of this browser, the runtime status of the Worker (admin), Web Push devices
 // (K-1907), the notification feed with Mute and Snooze, and Pause and Sign out everywhere (K-110).
@@ -100,6 +102,14 @@ export interface SettingsPanelProps {
   readonly onClose: () => void;
 }
 
+function MapIdentitySettings() {
+  const surface = useSharingSurface();
+  if (!surface) return null;
+  if (surface.message) return surface.message;
+  if (surface.refreshing) return <p role="status">Checking settings…</p>;
+  return <IdentitySettings key={surface.key} identity={surface.identity} />;
+}
+
 export function SettingsPanel(props: SettingsPanelProps) {
   const { source, admin, now, theme, onTheme, pauseMode, onPause, onInspectPlugins, onClose } = props;
   const [infra, setInfra] = useState(false);
@@ -120,6 +130,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
             <Button onClick={() => setInfra(true)}>Infrastructure</Button>
           </div>
         )}
+        <MapIdentitySettings />
         <DisplaySection theme={theme} onTheme={onTheme} />
         {admin && <RuntimeSection source={source} onInspectPlugins={onInspectPlugins} />}
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />

@@ -29,6 +29,22 @@ describe("opClient", () => {
     expect(server.calls).toHaveLength(0);
   }, 1000);
 
+  it.each(["confirmed", "unknown"])("reports a %s receipt with no recoverable result", async (outcome) => {
+    server = await fakeKitshn(() => run({ op: "machine.join", outcome, result: null }));
+    const paths: string[] = [];
+    const client = opClient(server.url, credentials(server.url, TOKEN), async (url, init) => {
+      paths.push(url.pathname);
+      if (url.pathname === "/op/machine.join") throw new TypeError("disconnected");
+      return fetch(url, init);
+    });
+    await expect(client.call("machine.join", {}, { requestId: "join-once" })).rejects.toThrow(
+      outcome === "confirmed"
+        ? /machine.join was confirmed.*Do not repeat.*join-once/
+        : /No reply for machine.join/,
+    );
+    expect(paths).toEqual(["/op/machine.join", "/op/command.status"]);
+  });
+
   it("checks a receipt once without sending a second mutation", async () => {
     server = await fakeKitshn(() =>
       run({ op: "room.create", outcome: "confirmed", result: { roomId: "r", changeId: "c" } }),

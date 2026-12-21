@@ -655,6 +655,19 @@ it("delays a late retry when inventory consumes the entire call budget", async (
   expect(client.take()).toEqual(["put access_policy"]);
 });
 
+it("backs off when preparing login methods spends the last available call", async () => {
+  const { run, client, list } = lifecycle();
+  await run();
+  list([admin()], [{ ...policy, id: "access_policy-1" }]);
+  client.take();
+  Object.assign(client, {
+    prepareLogin: async (_: unknown, read: (run: () => Promise<object>) => Promise<object>) =>
+      read(async () => ({})),
+  });
+  expect(await run(3)).toMatchObject({ calls: 3, settled: false, nextRetryAt: T0 + 60000 });
+  expect(client.take()).toEqual([]);
+});
+
 it("schedules immediate cleanup when disabled during application creation", async () => {
   const { run, client, settings, list } = lifecycle();
   await run();

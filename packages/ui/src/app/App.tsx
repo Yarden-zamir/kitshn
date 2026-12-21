@@ -43,6 +43,7 @@ import {
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
+import { useIdentity } from "../ask/use-identity.ts";
 import { messageOf } from "../panels/load.tsx";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
@@ -78,6 +79,7 @@ import {
   isRunning,
   type Activity,
 } from "../rooms/activity.ts";
+import { MapSharing, useMapSharing } from "../rooms/MapSharing.tsx";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import { CardAbout } from "../rooms/CardAbout.tsx";
 import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
@@ -627,6 +629,10 @@ export function App({
     (target: Target, level: Level) => setWizard({ initialTarget: target, initialLevel: level }),
     [],
   );
+  const identity = useIdentity(!demo && !!store.snapshot, store.snapshot?.viewer, inboxOpen, (message) => {
+    store.setNotice(message);
+    void store.refresh();
+  });
   const openInbox = () => {
     go({ view: "inbox", cardId: null });
     closePanel();
@@ -636,6 +642,7 @@ export function App({
   };
 
   const snapshot = store.snapshot;
+  const sharing = useMapSharing(identity, snapshot, store.refresh, openInbox);
   // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
   // can remove one without changing map access. Discard both cached and pending reads immediately.
   const viewKey = useMemo(() => {
@@ -1093,7 +1100,7 @@ export function App({
           <ViewNav
             current={route.view}
             onSelect={selectView}
-            inbox={asks.length}
+            inbox={asks.length + (identity?.count ?? 0) + (sharing?.count ?? 0)}
             health={criticalCount}
             disabled={ready === null}
           />
@@ -1438,6 +1445,7 @@ export function App({
             )}
             {inboxOpen && (
               <InboxPanel
+                identity={identity}
                 asks={asks}
                 source={source.asks}
                 graph={ready}
@@ -1666,6 +1674,9 @@ export function App({
           />
         )}
 
+        {identity?.announce && !askToast && !inboxOpen && (
+          <AskToast onOpen={openInbox} onDismiss={identity.dismiss} />
+        )}
         {askToast && !inboxOpen && (
           <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}
@@ -1713,7 +1724,9 @@ export function App({
       live={demo || store.live === "open"}
     >
       <Placements value={snapshot?.placements}>
-        <SiteReleases value={snapshot?.siteReleases ?? {}}>{shell}</SiteReleases>
+        <SiteReleases value={snapshot?.siteReleases ?? {}}>
+          <MapSharing value={sharing}>{shell}</MapSharing>
+        </SiteReleases>
       </Placements>
     </Connections>
   );

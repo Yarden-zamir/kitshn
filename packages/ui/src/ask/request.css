@@ -1,0 +1,83 @@
+.request-review,
+.request-inbox {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.request-review {
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+  box-shadow: var(--shadow);
+  padding: 16px;
+  font-size: 0.9rem;
+}
+.request-review header,
+.request-line,
+.request-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.request-review header strong {
+  flex-basis: 100%;
+}
+.request-review h2 {
+  font-size: 1.25rem;
+}
+.request-review ul {
+  margin: 8px 0 0;
+  padding: 8px 10px 8px 26px;
+  background: var(--tint);
+  border-left: 3px solid var(--accent);
+  line-height: 1.4;
+}
+.request-command {
+  padding: 8px;
+  background: var(--raised);
+  white-space: pre-wrap;
+}
+.request-row,
+.request-account {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 10px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.request-actions {
+  margin-top: 6px;
+  gap: 10px;
+}
+.request-actions .btn,
+.request-inbox > .btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+  white-space: normal;
+}
+.request-row small {
+  color: var(--muted);
+}
+.request-actions .btn {
+  flex-basis: 0;
+  min-width: 0;
+}
+.request-inbox > .btn {
+  display: block;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 360px) {
+  .request-review {
+    padding: 10px;
+    gap: 8px;
+  }
+  .request-actions .btn {
+    padding-inline: 5px;
+  }
+}

@@ -1,0 +1,1586 @@
+import { IdentityUnavailable } from "../src/v3/identity/session.ts";
+import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
+import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
+import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
+import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { expect, it } from "vitest";
+import { accessToken, stubAccessCerts } from "./access.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import {
+  addMemberEdge,
+  deleteWire,
+  removeMemberEdge,
+  getRoom,
+  getJob,
+  putJob,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+} from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
+import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
+import worker, { serveAssets, ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+
+const settings = {
+  ...(env as unknown as V3Env),
+  KITSHN_HOST: "home.example.com",
+  ACCESS_ADMIN_AUD: "admin",
+  ACCESS_TEAM_DOMAIN: "team.example.com",
+  ACCESS_PASSKEY_AUD: "step",
+};
+const origin = "https://" + settings.KITSHN_HOST;
+const input = { roomId: "garden", name: "Orchard" };
+const verification = { kind: "verification", methods: ["access-passkey"], maxAgeMs: null } as const;
+const approval = { kind: "approval", memberId: "owner" };
+const owner = {
+  id: "admin",
+  targetKind: "room",
+  targetId: KITSHN_ROOM_ID,
+  level: "control",
+  who: "owner",
+  ops: null,
+  endsAt: null,
+  asks: null,
+  needsPasskey: false,
+} as const;
+
+async function fixture(state: DurableObjectState) {
+  stubAccessCerts();
+  migrateV3(state.storage, "activate-identity");
+  const sql = state.storage.sql;
+  beginProjectionDrain(sql, 0, true);
+  for (const id of ["owner", "sam", "jo"])
+    putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putRoom(sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putCard(sql, card("app"));
+  putWire(sql, owner);
+  sql.exec("CREATE TABLE staged(payload TEXT)");
+  const flags = {
+    floor: false,
+    enabled: true,
+    fail: false,
+    writes: true,
+    confirmed: true,
+    outage: false,
+  };
+  const runtime: RuntimePolicy = {
+    enabled: () => flags.enabled,
+    floors: (op) => (flags.floor && op === "room.rename" ? [verification] : []),
+    stage(change) {
+      sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify(change));
+      if (flags.fail) throw Error("outbox unavailable");
+      return undefined;
+    },
+    sharing: {
+      extendedWrites: () => flags.writes,
+      changed(before, after, member) {
+        sql.exec("INSERT INTO staged VALUES(?)", JSON.stringify([member, before.revision, after.revision]));
+        if (flags.fail) throw Error("audit unavailable");
+        return undefined;
+      },
+    },
+  };
+  const pushes: { endpoint: string; message: object }[] = [];
+  class Integrated extends ProductionKitshnV3 {
+    protected override sendPush(target: PushTarget, message: object) {
+      pushes.push({ endpoint: target.endpoint, message });
+      return Promise.resolve("delivered" as const);
+    }
+    protected override identityActivation() {
+      return {
+        installation: "home",
+        passkeyPolicyPossible: () => flags.confirmed,
+        passkeyPolicyConfirmed: () => {
+          if (flags.outage) throw Error("inconclusive");
+          return flags.confirmed;
+        },
+        preparePolicy: async () => {
+          if (flags.outage) throw new IdentityUnavailable();
+        },
+        runtime,
+      };
+    }
+  }
+  const map = new Integrated(state, settings);
+  const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+  async function login(id: string, browser = false) {
+    const email = id + "@example.com";
+    const token = await accessToken("admin", { email });
+    const proof = await accessToken("step", { email });
+    const headers: Record<string, string> = browser ? { origin } : {};
+    async function post(
+      path: string,
+      body: unknown = {},
+      extra: Record<string, string> = {},
+      withLogin = true,
+    ) {
+      const url = origin + (path.startsWith("/") ? path : "/api/identity/" + path);
+      return worker.fetch(
+        new Request(url, {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers: {
+            "content-type": "application/json",
+            "cf-access-jwt-assertion": path.startsWith("/op/passkey/") ? proof : token,
+            ...(withLogin ? headers : {}),
+            ...extra,
+          },
+        }),
+        bindings,
+      );
+    }
+    const r = await post("capabilities", { version: 1 });
+    expect(r.status).toBe(200);
+    if (browser) headers.cookie = r.headers.get("set-cookie")!.split(";")[0]!;
+    else headers["Kitshn-Login"] = (await r.json<{ handle: string }>()).handle;
+    const op = (name: string, body: unknown, parent?: string, request = "first") =>
+      post("/op/" + name, body, {
+        "Kitshn-Identity": "1",
+        "x-kitshn-request-id": request,
+        ...(parent ? { "x-kitshn-request-parent": parent } : {}),
+      });
+    const inbox = async (opened?: string) =>
+      (await (await post("inbox", { opened })).json<{ requests: RequestView[] }>()).requests;
+    async function action(requestId: string, action: "approve" | "verify") {
+      const view = (await inbox(requestId)).find((v) => v.id === requestId)!;
+      const row = view.rows.find((r) => r.actions.includes(action))!;
+      return { requestId, rowId: row.id, nonce: row.nonce!, action };
+    }
+    const legacy = (path: string, body: unknown) => post(path, body, {}, false);
+    const state = (marked = true) =>
+      worker.fetch(
+        new Request(origin + "/api/state", {
+          headers: {
+            "cf-access-jwt-assertion": token,
+            ...(browser && { cookie: headers.cookie! }),
+            ...(marked && { "Kitshn-Identity": "1" }),
+          },
+        }),
+        bindings,
+      );
+    return { post, op, inbox, action, legacy, state };
+  }
+  const admin = await login("owner");
+  const snapshot = async () =>
+    (await admin.post("sharing/snapshot")).json<{ revision: string; extendedWrites: boolean }>();
+  async function grant(requirements: unknown[], who = "sam") {
+    const proposal = {
+      viewer: "owner",
+      revision: (await snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      wires: [
+        {
+          id: crypto.randomUUID(),
+          targetKind: "room",
+          targetId: "garden",
+          level: "control",
+          who,
+          ops: null,
+          endsAt: null,
+          requirements,
+        },
+      ],
+    };
+    const review = await admin.post("sharing/review", proposal);
+    expect(review.status).toBe(200);
+    const body = await review.json();
+    expect(await (await admin.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
+    return { body, requestId: proposal.requestId };
+  }
+  return {
+    bindings,
+    storage: state.storage,
+    pushes,
+    sql,
+    map,
+    admin,
+    login,
+    grant,
+    snapshot,
+    flags,
+    room: () => getRoom(sql, "garden")!.name,
+  };
+}
+function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
+  it(name, () =>
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
+      test(await fixture(state)),
+    ),
+  );
+}
+
+scenario(
+  "signed map, access and sharing reads agree on partial sources across revocation",
+  async ({ sql, login, grant, admin, flags }) => {
+    const sam = await login("sam", true);
+    putCard(
+      sql,
+      card("orchard", {
+        roomId: "garden",
+        capabilities: { values_meta: { keys: { PRIVATE_KEY_NAME: {} } } },
+      }),
+    );
+    putMember(sql, { id: "team", kind: "set", body: {} });
+    addMemberEdge(sql, "team", "sam");
+    addMemberEdge(sql, "team", "jo");
+    putWire(sql, {
+      ...owner,
+      id: "shared",
+      who: "team",
+      level: "view",
+      targetKind: "card",
+      targetId: "orchard",
+    });
+    putWire(sql, { ...owner, id: "private-grant", who: "jo", targetKind: "card", targetId: "orchard" });
+    await grant([approval, verification]);
+    const read = async () => {
+      const state = await sam.state();
+      expect(state.status).toBe(200);
+      expect(state.headers.get("cache-control")).toBe("no-store");
+      const map = await state.json<{ wires: { id: string }[] }>();
+      const snapshot = await (await sam.post("sharing/snapshot")).json<{ wires: { id: string }[] }>();
+      const summary = await (await sam.op("state.read", { _passive: true })).json();
+      const access = await (await sam.op("state.access", { _passive: true, cardId: "orchard" })).json();
+      for (const value of [map, snapshot, summary, access])
+        expect(JSON.stringify(value)).not.toMatch(
+          /PRIVATE_KEY_NAME|private-grant|"jo"|jo@example|"admin":true/,
+        );
+      expect(snapshot.wires.map((w) => w.id)).toEqual(map.wires.map((w) => w.id));
+      expect(snapshot).toMatchObject({ extendedWrites: true, manageTrust: false });
+      expect(summary).toMatchObject({
+        ok: true,
+        data: {
+          admin: false,
+          cards: [{ id: "orchard" }],
+          rooms: expect.arrayContaining([expect.objectContaining({ id: "garden" })]),
+        },
+      });
+      expect(access).toMatchObject({
+        ok: true,
+        data: {
+          kind: "card",
+          partial: true,
+          directWiresComplete: false,
+          site: null,
+          inheritedWires: [{ requirements: expect.arrayContaining([approval, verification]) }],
+        },
+      });
+      return { map, summary, access };
+    };
+    const before = await read();
+    expect(before.map.wires).toHaveLength(2);
+    expect(before.access).toMatchObject({
+      data: { wires: [{ id: "shared" }], grants: [{ leafId: "sam" }, { leafId: "sam" }] },
+    });
+    expect(
+      await (await admin.op("state.access", { _passive: true, cardId: "orchard" })).json(),
+    ).toMatchObject({
+      data: {
+        partial: false,
+        directWiresComplete: true,
+        wires: expect.arrayContaining([expect.objectContaining({ id: "private-grant" })]),
+      },
+    });
+    removeMemberEdge(sql, "team", "sam");
+    const after = await read();
+    expect(after.map.wires).toHaveLength(1);
+    expect(JSON.stringify(after)).not.toContain('"shared"');
+    for (const cardId of ["app", "missing"])
+      expect(await (await sam.op("state.access", { _passive: true, cardId })).json()).toMatchObject({
+        data: { kind: "unavailable", partial: true },
+      });
+    expect((await sam.state(false)).status).toBe(403);
+    expect(
+      (await sam.op("state.access", { _passive: true, cardId: "orchard", roomId: "garden" })).status,
+    ).toBe(403);
+    expect((await sam.op("state.access", { cardId: "orchard" })).status).toBe(403);
+    expect((await sam.op("state.read", { viewer: "owner" })).status).toBe(403);
+    flags.enabled = false;
+    expect((await sam.state()).status).toBe(403);
+    expect((await sam.op("state.read", {})).status).toBe(403);
+  },
+);
+
+scenario(
+  "direct control never discloses inherited grants or expands someone else's set",
+  async ({ sql, login, grant }) => {
+    const sam = await login("sam");
+    await grant([]);
+    putMember(sql, { id: "team", kind: "set", body: {} });
+    addMemberEdge(sql, "team", "jo");
+    putWire(sql, { ...owner, id: "mine", who: "sam", targetKind: "card", targetId: "app" });
+    putWire(sql, { ...owner, id: "team-wire", who: "team", targetKind: "card", targetId: "app" });
+    putWire(sql, { ...owner, id: "guarded", who: "sam", needsPasskey: true, ops: ["state.read"] });
+    const access = await (await sam.op("state.access", { _passive: true, cardId: "app" })).json();
+    const summary = await (await sam.op("state.read", {})).json();
+    const snapshot = await (await sam.post("sharing/snapshot")).json();
+    const map = await (await sam.state()).json();
+    for (const result of [access, summary, snapshot, map]) {
+      expect(JSON.stringify(result)).not.toMatch(/"jo"|jo@example|"owner"|"admin":true/);
+      expect(JSON.stringify(result)).toContain("team-wire");
+    }
+    expect(access).toMatchObject({
+      data: {
+        partial: true,
+        directWiresComplete: true,
+        canInvite: true,
+        canRemove: true,
+        grants: [{ wireId: "mine" }, { wireId: "guarded" }],
+      },
+    });
+    expect(snapshot).toMatchObject({ manageTrust: false, extendedWrites: true });
+  },
+);
+
+scenario(
+  "activated Site access reports projected routes separately from kernel grants",
+  async ({ sql, grant, admin }) => {
+    putCard(
+      sql,
+      card("orchard", {
+        roomId: "garden",
+        capabilities: {
+          workload: { driver: "site", file: "orchard" },
+          data: { queries: { items: { sql: "SELECT 1", level: "view" } } },
+        },
+      }),
+    );
+    await grant([verification]);
+    putWire(sql, {
+      ...owner,
+      id: "legacy",
+      who: "jo",
+      targetKind: "card",
+      targetId: "orchard",
+      needsPasskey: true,
+    });
+    const result = await (await admin.op("state.access", { _passive: true, roomId: "garden" })).json();
+    expect(result).toMatchObject({
+      data: {
+        kind: "room",
+        partial: false,
+        descendants: [
+          {
+            grants: expect.arrayContaining([
+              expect.objectContaining({ leafId: "sam", requirements: [verification] }),
+            ]),
+            site: { public: false, passkeyLogin: ["jo"], queries: [{ name: "items", publicRead: false }] },
+          },
+        ],
+      },
+    });
+    putWire(sql, {
+      ...owner,
+      id: "public",
+      targetKind: "card",
+      targetId: "orchard",
+      who: "everyone",
+      level: "view",
+    });
+    const summary = async () => (await admin.op("state.read", {})).json();
+    expect(await summary()).toMatchObject({
+      data: { cards: expect.arrayContaining([expect.objectContaining({ id: "orchard", publicView: true })]) },
+    });
+    putMeta(sql, "pause_mode", "lockdown");
+    expect(await summary()).toMatchObject({
+      data: {
+        cards: expect.arrayContaining([expect.objectContaining({ id: "orchard", publicView: false })]),
+      },
+    });
+    expect(
+      await (await admin.op("state.access", { _passive: true, cardId: "orchard" })).json(),
+    ).toMatchObject({ data: { canRemove: false, canInvite: false, site: { public: false } } });
+  },
+);
+
+scenario(
+  "signed HTTP binds answers, passkey, retry and lost reply to one command",
+  async ({ login, grant, admin, room, sql, flags }) => {
+    const sam = await login("sam");
+    const other = await login("sam", true);
+    const jo = await login("jo");
+    await grant([approval, verification]);
+    expect(await (await sam.op("state.read", {})).json()).toMatchObject({
+      ok: true,
+      data: { viewer: { memberId: "sam" } },
+    });
+    const run = (parent?: string) => sam.op("room.rename", input, parent);
+    const first = await run();
+    expect(first.status).toBe(202);
+    const pending = await first.json<{ askId: string; code: string }>();
+    expect(pending).toMatchObject({ identityRequest: true, ok: false });
+    const id = pending.askId;
+    expect(await jo.inbox(id)).toEqual([]);
+    const response = await admin.action(id, "approve");
+    expect((await jo.post("respond", { response })).status).toBe(409);
+    expect(await (await admin.post("requirements", { response })).json()).toEqual({ requirements: [] });
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect((await admin.post("respond", { response })).status).toBe(409);
+    const { code } = pending;
+    expect(code).toMatch(/^[0-9a-f]{8}$/);
+    const verify = { purpose: "access", response: await other.action(id, "verify"), code };
+    expect((await other.post("challenge", { ...verify, code: "wrong" })).status).toBe(409);
+    const { nonce } = await (await other.post("challenge", verify)).json<{ nonce: string }>();
+    expect(await (await other.post("/op/passkey/identity/respond", { ...verify, nonce })).json()).toEqual({
+      accepted: true,
+    });
+    expect(await sam.inbox(id)).toMatchObject([{ state: "ready" }]);
+    expect(await (await other.op("room.rename", input, id)).json()).toEqual({
+      ok: false,
+      identityRequest: true,
+      askId: id,
+    });
+    expect((await run(crypto.randomUUID())).ok).toBe(false);
+    expect((await sam.op("room.rename", input, id, "elsewhere")).ok).toBe(false);
+    expect((await sam.op("room.rename", { ...input, name: "Wrong" }, id)).ok).toBe(false);
+    flags.fail = true;
+    expect((await run(id)).ok).toBe(false);
+    expect(room()).toBe("Garden");
+    flags.fail = false;
+    expect(await (await run(id)).json()).toMatchObject({ ok: true, data: { changeId: expect.any(String) } });
+    expect(room()).toBe("Orchard");
+    expect(await (await run(id)).json()).toMatchObject({
+      ok: false,
+      receipt: { requestId: id, outcome: "confirmed" },
+    });
+    expect(await (await sam.op("command.status", { requestId: "first" })).json()).toMatchObject({
+      ok: true,
+      data: { outcome: "confirmed", result: null },
+    });
+    expect((await jo.op("command.status", { requestId: "first" })).ok).toBe(false);
+    expect(await sam.inbox(id)).toMatchObject([{ state: "consumed" }]);
+    expect(await sam.inbox()).toEqual([]);
+    expect(sql.exec("SELECT * FROM request_receipts").toArray()).toHaveLength(1);
+  },
+);
+
+scenario(
+  "sharing uses its own pending projection and login-scoped durable status",
+  async ({ login, admin, sql, snapshot, flags }) => {
+    putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
+    putWire(sql, { ...owner, id: "share", targetKind: "card", targetId: "app", who: "jo", asks: "owner" });
+    const jo = await login("jo");
+    const sam = await login("sam");
+    expect(await (await sam.post("sharing/snapshot")).json()).toMatchObject({
+      viewer: "sam",
+      wires: [],
+      manageTrust: false,
+      extendedWrites: false,
+    });
+    flags.writes = false;
+    expect((await snapshot()).extendedWrites).toBe(false);
+    flags.writes = true;
+    const requestId = crypto.randomUUID();
+    const proposal = {
+      viewer: "jo",
+      revision: (await snapshot()).revision,
+      requestId,
+      wires: [
+        {
+          id: crypto.randomUUID(),
+          targetKind: "card",
+          targetId: "app",
+          who: "sam",
+          level: "use",
+          endsAt: null,
+          ops: null,
+          requirements: [approval],
+        },
+      ],
+    };
+    const review = await (await jo.post("sharing/review", proposal)).json();
+    const commit = async () =>
+      (await jo.post("sharing/commit", review)).json<{ state: string; parent?: string }>();
+    const pending = await commit();
+    expect(pending.state).toBe("pending");
+    const response = await admin.action(pending.parent!, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect(await commit()).toEqual({ state: "committed" });
+    expect(await commit()).toEqual({ state: "committed" });
+    expect(await (await jo.post("sharing/status", { requestId })).json()).toEqual({ state: "committed" });
+    expect(
+      sql.exec("SELECT member,summary,patch FROM changes WHERE summary='Updated sharing'").toArray(),
+    ).toEqual([{ member: "jo", summary: "Updated sharing", patch: "[]" }]);
+    expect(await (await (await login("jo")).post("sharing/status", { requestId })).json()).toEqual({
+      state: "stale",
+    });
+    expect((await jo.post("sharing/status", { requestId, viewer: "jo" })).status).toBe(409);
+  },
+);
+
+scenario(
+  "absent opt-in, unsupported paths, stale revisions and changed membership fail closed",
+  async ({ login, admin, room, snapshot, sql }) => {
+    const sam = await login("sam");
+    expect((await admin.post("/op/room.rename", input)).status).toBe(403);
+    expect((await admin.legacy("/op/room.rename", input)).status).toBe(403);
+    expect((await (await login("owner", true)).post("/op/state.read", {})).status).toBe(403);
+    expect(
+      (await admin.post("/op/room.rename", input, { "x-kitshn-request-parent": crypto.randomUUID() })).status,
+    ).toBe(403);
+    expect((await admin.op("state.read", {}, crypto.randomUUID())).status).toBe(403);
+    expect((await admin.op("wire.set", {})).status).toBe(403);
+    expect((await admin.op("room.rename", input, crypto.randomUUID())).ok).toBe(false);
+    expect(room()).toBe("Garden");
+    const proposal = {
+      viewer: "owner",
+      revision: (await snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      wires: [{ id: "admin", delete: true }],
+    };
+    expect((await admin.post("sharing/review", proposal)).status).toBe(409);
+    putWire(sql, { ...owner, id: "second", who: "jo" });
+    expect((await admin.post("sharing/review", proposal)).status).toBe(409);
+    sql.exec("UPDATE member_generations SET generation=hex(randomblob(16))");
+    expect((await sam.post("inbox")).status).toBe(403);
+    expect((await admin.op("room.rename", input)).status).toBe(403);
+  },
+);
+
+scenario(
+  "step-up must belong to the approving login before explicit approval",
+  async ({ login, grant, sql, admin }) => {
+    const sam = await login("sam");
+    const browser = await login("owner", true);
+    await grant([approval]);
+    putWire(sql, { ...owner, needsPasskey: true });
+    const first = await sam.op("room.rename", input);
+    expect(first.status).toBe(202);
+    const { askId } = await first.json<{ askId: string }>();
+    const response = await browser.action(askId, "approve");
+    const { requirements } = await (
+      await browser.post("requirements", { response })
+    ).json<{ requirements: { id: string }[] }>();
+    expect(requirements).toMatchObject([{ methods: ["access-passkey", "trusted-device"], maxAgeMs: 600000 }]);
+    expect((await browser.post("respond", { response })).status).toBe(409);
+    const challenge = { response, requirement: requirements[0]!.id, purpose: "access" };
+    const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
+    expect(
+      await (await browser.post("/op/passkey/identity/respond", { ...challenge, nonce })).json(),
+    ).toEqual({ accepted: true });
+    expect((await admin.post("respond", { response })).status).toBe(409);
+    expect(await (await browser.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect((await sam.op("room.rename", input, askId)).status).toBe(200);
+  },
+);
+
+scenario(
+  "expiry closes the parent, erases expired sharing receipts and stages dismissal",
+  async ({ login, grant, sql, map, room }) => {
+    const sam = await login("sam");
+    await grant([verification]);
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    sql.exec("UPDATE request_parents SET expires_at=1,frozen=json_set(frozen,'$.expiresAt',1)");
+    sql.exec("UPDATE sharing_receipts SET expires=1");
+    await map.alarm();
+    expect(sql.exec("SELECT closed FROM request_parents WHERE id=?", askId).one().closed).toBe("expired");
+    expect(sql.exec("SELECT * FROM sharing_receipts").toArray()).toHaveLength(0);
+    expect(sql.exec("SELECT payload FROM staged ORDER BY rowid DESC LIMIT 1").one().payload).toContain(
+      '"dismiss":["',
+    );
+    expect((await sam.op("room.rename", input, askId)).ok).toBe(false);
+    expect(room()).toBe("Garden");
+  },
+);
+
+scenario(
+  "metadata publication does not replay or project extended grants through the legacy graph",
+  async ({ admin, grant }) => {
+    await grant([verification]);
+    expect(
+      await (await admin.op("card.set_tags", { cardId: "app", tags: ["disabled"] })).json(),
+    ).toMatchObject({
+      ok: true,
+    });
+  },
+);
+
+scenario(
+  "existing plain Asks remain unmarked and readable through verified dispatch",
+  async ({ sql, login }) => {
+    putWire(sql, { ...owner, id: "ask", who: "sam", targetId: "garden", asks: "owner" });
+    const sam = await login("sam");
+    const pending = await sam.op("room.rename", input);
+    expect(pending.status).toBe(202);
+    const result = await pending.json<{ askId: string }>();
+    expect(result).not.toHaveProperty("identityRequest");
+    expect((await sam.op("ask.read", { askId: result.askId })).status).toBe(200);
+  },
+);
+
+scenario(
+  "disabled rollout preserves legacy operations and refuses identity routes",
+  async ({ admin, flags, room }) => {
+    flags.enabled = false;
+    expect((await admin.post("inbox")).status).toBe(404);
+    expect((await admin.op("room.rename", input)).status).toBe(403);
+    expect((await admin.legacy("/op/room.rename", input)).status).toBe(200);
+    expect(room()).toBe("Orchard");
+  },
+);
+
+scenario(
+  "operation floors and live method capability survive neither opt-out nor policy drift",
+  async ({ flags, admin, sql, room }) => {
+    flags.floor = true;
+    expect((await admin.legacy("/op/room.rename", input)).status).toBe(403);
+    const first = await admin.op("room.rename", input);
+    expect(first.status).toBe(202);
+    const { askId } = await first.json<{ askId: string }>();
+    expect(await admin.inbox(askId)).toMatchObject([{ state: "pending", rows: [{ kind: "verification" }] }]);
+    flags.confirmed = false;
+    expect(await admin.inbox(askId)).toMatchObject([{ state: "stale" }]);
+    expect((await admin.op("room.rename", input, askId)).ok).toBe(false);
+    expect(room()).toBe("Garden");
+    flags.confirmed = true;
+    sql.exec(
+      "INSERT INTO verification_keys SELECT 'key',member,authority,'browser','{}',0,0 FROM auth_sessions WHERE member='owner'",
+    );
+    const methods = async () =>
+      (await (await admin.post("sharing/snapshot")).json<{ methods: { id: string }[] }>()).methods;
+    expect(await methods()).toHaveLength(2);
+    sql.exec("UPDATE verification_keys SET revoked=1");
+    expect(await methods()).toHaveLength(1);
+  },
+);
+
+scenario(
+  "only eligible devices receive generic prompts, once per phase",
+  async ({ sql, pushes, grant, login, admin }) => {
+    const sam = await login("sam");
+    await grant([approval, verification]);
+    await registerDevices(sql);
+    const run = () => sam.op("room.rename", input);
+    const { askId } = await (await run()).json<{ askId: string }>();
+    await run();
+    const response = await admin.action(askId, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    await sam.inbox(askId);
+    await expect.poll(() => pushes.length).toBe(2);
+    expect(pushes.map((p) => p.endpoint)).toEqual([
+      "https://push.example.com/owner",
+      "https://push.example.com/sam",
+    ]);
+    for (const { message } of pushes) {
+      expect(message).toMatchObject({ path: "/ask/" + askId + "?request=1" });
+      expect(JSON.stringify(message)).not.toMatch(/Orchard|owner|sam|nonce|garden/);
+    }
+  },
+);
+
+scenario(
+  "only compatible map and approval documents advertise authenticated requests",
+  async ({ map, flags }) => {
+    const bindings = {
+      ...settings,
+      KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"],
+      ASSETS: {
+        fetch: async () =>
+          new Response("<html><head></head></html>", {
+            headers: { "content-type": "text/html; charset=utf-8", etag: "old" },
+          }),
+      } as unknown as Fetcher,
+    };
+    expect(await (await worker.fetch(new Request(origin), bindings)).text()).not.toContain("kitshn-identity");
+    const page = (path: string) =>
+      serveAssets(new Request(origin + path), bindings.ASSETS, () => map.identityUiEnabled());
+    for (const path of ["/", "/ask/test"]) {
+      const response = await page(path);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(response.headers.get("etag")).toBeNull();
+      expect(await response.text()).toContain('name="kitshn-identity"');
+    }
+    for (const path of ["/join/device", "/join/join.html"])
+      expect(await (await page(path)).text()).not.toContain("kitshn-identity");
+    flags.enabled = false;
+    expect(await (await page("/")).text()).not.toContain("kitshn-identity");
+  },
+);
+
+scenario(
+  "unattended jobs keep unconditional authority and never inherit an interactive grant",
+  async ({ map, grant, sql }) => {
+    await grant([approval, verification]);
+    const graph = unattendedGraph(sql);
+    expect([...graph.wires.values()].map((w) => w.id)).toEqual(["admin"]);
+    await map.runActionSchedules(Date.now());
+  },
+);
+
+scenario(
+  "a service retries its approved command with a renewed Access assertion and no person login",
+  async ({ sql, admin, grant, room }) => {
+    for (const id of ["build", "other"])
+      putMember(sql, { id, kind: "leaf", verifier: "token", externalId: id, body: {} });
+    await grant([approval], "build");
+    const run = async (id: string, parent?: string, login = false) =>
+      admin.post(
+        "/op/room.rename",
+        input,
+        {
+          "cf-access-jwt-assertion": await accessToken(
+            "admin",
+            { common_name: id },
+            { expiresAt: Math.floor(Date.now() / 1000) + (parent ? 180 : 240) },
+          ),
+          "x-kitshn-request-id": "service",
+          ...(parent ? { "x-kitshn-request-parent": parent } : {}),
+        },
+        login,
+      );
+    const pending = await run("build");
+    expect(pending.status).toBe(202);
+    const { askId } = await pending.json<{ askId: string }>();
+    const response = await admin.action(askId, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect((await run("other", askId)).ok).toBe(false);
+    expect((await run("build", askId, true)).ok).toBe(false);
+    expect(room()).toBe("Garden");
+    expect(await (await run("build", askId)).json()).toMatchObject({ ok: true });
+    expect(room()).toBe("Orchard");
+  },
+);
+
+scenario(
+  "extended graphs still admit only a registered machine to the connection challenge",
+  async ({ sql, grant, bindings }) => {
+    putCard(
+      sql,
+      card("machine", {
+        capabilities: {
+          place: {
+            kind: "machine",
+            ingress: "tunnel",
+            machine: { clientId: "machine.access", key: { kind: "waiting" } },
+          },
+        },
+      }),
+    );
+    await grant([approval, verification]);
+    const probe = async (claims: { common_name: string } | { email: string }) =>
+      worker.fetch(
+        new Request(origin + "/connect", {
+          headers: { "cf-access-jwt-assertion": await accessToken("admin", claims) },
+        }),
+        bindings,
+      );
+    expect((await probe({ email: "owner@example.com" })).status).toBe(403);
+    expect((await probe({ common_name: "unknown.access" })).status).toBe(403);
+    expect((await probe({ common_name: "machine.access" })).status).toBe(426);
+  },
+);
+
+scenario(
+  "temporary access counts only used approvals, reviews one operation and recovers receipts",
+  async ({ admin, login, snapshot, flags }) => {
+    const sam = await login("sam");
+    const browser = await login("owner", true);
+    const temporary = (action: string, body: object = {}) =>
+      browser.post("temporary", { installation: "home", viewer: "owner", action, ...body });
+    const list = async () =>
+      (await temporary("list")).json<{
+        revision: string;
+        grants: { id: string }[];
+        suggestions: { id: string; count: number; expiresAt: number }[];
+      }>();
+    const endsAt = Date.now() + 600000;
+    const source = {
+      ...owner,
+      id: crypto.randomUUID(),
+      who: "sam",
+      targetKind: "card",
+      targetId: "app",
+      endsAt,
+    };
+    const { asks: _, needsPasskey: __, ...scope } = source;
+    const edit = {
+      viewer: "owner",
+      revision: (await snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      wires: [{ ...scope, requirements: [approval] }],
+    };
+    const review = await (await admin.post("sharing/review", edit)).json();
+    expect(await (await admin.post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+    for (const tag of ["disabled", "archived"]) {
+      const run = (parent?: string) => sam.op("card.set_tags", { cardId: "app", tags: [tag] }, parent, tag);
+      const pending = await run();
+      expect(pending.status).toBe(202);
+      const { askId } = await pending.json<{ askId: string }>();
+      expect((await admin.post("respond", { response: await admin.action(askId, "approve") })).status).toBe(
+        200,
+      );
+      expect((await list()).suggestions).toEqual([]);
+      expect((await run(askId)).status).toBe(200);
+    }
+    const { revision, suggestions, grants } = await list();
+    expect(grants).toHaveLength(1);
+    expect(suggestions).toEqual([
+      {
+        id: expect.any(String),
+        label: "sam · card:app · control · card.set_tags",
+        count: 2,
+        expiresAt: endsAt,
+      },
+    ]);
+    const requestId = crypto.randomUUID();
+    const grant = { requestId, id: suggestions[0]!.id, revision, endsAt };
+    expect((await temporary("review", { ...grant, endsAt: endsAt + 1 })).status).toBe(409);
+    expect((await temporary("review", { ...grant, viewer: "sam" })).status).toBe(409);
+    expect((await temporary("review", { ...grant, requestId: source.id })).status).toBe(409);
+    const { binding } = await (await temporary("review", grant)).json<{ binding: string }>();
+    expect(binding).toBeTruthy();
+    expect((await temporary("commit", { ...grant, binding: "wrong" })).status).toBe(409);
+    expect((await temporary("commit", { ...grant, endsAt: endsAt - 1, binding })).status).toBe(409);
+    flags.fail = true;
+    expect((await temporary("commit", { ...grant, binding })).status).toBe(409);
+    flags.fail = false;
+    expect((await list()).grants).toHaveLength(1);
+    expect(await (await temporary("commit", { ...grant, binding })).json()).toEqual({ state: "committed" });
+    expect(await (await temporary("status", { requestId })).json()).toEqual({ state: "committed" });
+    expect(await (await admin.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
+    const after = await list();
+    expect(after.suggestions).toEqual([]);
+    expect(after.grants).toHaveLength(2);
+    expect((await sam.op("card.set_tags", { cardId: "app", tags: [] }, undefined, "blue")).status).toBe(200);
+    expect(
+      (await sam.op("card.set_data", { cardId: "app", name: "New" }, undefined, "different")).status,
+    ).toBe(202);
+    const revoke = {
+      revision: (await list()).revision,
+      id: requestId,
+      requestId: crypto.randomUUID(),
+      endsAt: null,
+    };
+    expect((await temporary("review", { ...revoke, id: owner.id })).status).toBe(409);
+    expect((await temporary("review", { ...revoke, revision })).status).toBe(409);
+    const removal = await (await temporary("review", revoke)).json<{ binding: string }>();
+    expect(removal.binding).toBeTruthy();
+    flags.writes = false;
+    expect((await temporary("commit", { ...revoke, binding: removal.binding })).status).toBe(409);
+    flags.writes = true;
+    expect(await (await temporary("commit", { ...revoke, binding: removal.binding })).json()).toEqual({
+      state: "committed",
+    });
+    expect((await list()).grants.map((w) => w.id)).toEqual([source.id]);
+    expect(
+      (await sam.op("card.set_tags", { cardId: "app", tags: ["archived", "disabled"] }, undefined, "black"))
+        .status,
+    ).toBe(202);
+  },
+);
+
+scenario(
+  "temporary revocation requires the original login and explicit retry after approval",
+  async ({ admin, login, sql, snapshot }) => {
+    putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
+    putWire(sql, { ...owner, id: "share", targetKind: "card", targetId: "app", who: "jo", asks: "owner" });
+    const id = crypto.randomUUID();
+    putWire(sql, {
+      ...owner,
+      id,
+      targetKind: "card",
+      targetId: "app",
+      who: "sam",
+      endsAt: Date.now() + 600000,
+    });
+    const jo = await login("jo");
+    const second = await login("jo");
+    const change = {
+      viewer: "jo",
+      installation: "home",
+      id,
+      revision: (await snapshot()).revision,
+      requestId: crypto.randomUUID(),
+      endsAt: null,
+    };
+    const { binding } = await (
+      await jo.post("temporary", { ...change, action: "review" })
+    ).json<{ binding: string }>();
+    const commit = { ...change, binding, action: "commit" };
+    const status = { viewer: "jo", installation: "home", action: "status", requestId: change.requestId };
+    const pending = await (await jo.post("temporary", commit)).json<{ parent: string }>();
+    expect(pending.parent).toBeTruthy();
+    expect(await (await jo.post("temporary", status)).json()).toMatchObject({
+      state: "pending",
+      ready: false,
+    });
+    expect((await second.post("temporary", commit)).status).toBe(409);
+    const response = await admin.action(pending.parent, "approve");
+    expect((await admin.post("respond", { response })).status).toBe(200);
+    expect(await (await jo.post("temporary", status)).json()).toMatchObject({
+      state: "pending",
+      ready: true,
+    });
+    expect(await (await second.post("temporary", status)).json()).toEqual({ state: "stale" });
+    expect(await (await jo.post("temporary", commit)).json()).toEqual({ state: "committed" });
+    expect(await (await jo.post("temporary", status)).json()).toEqual({ state: "committed" });
+  },
+);
+
+scenario(
+  "machine deliveries recheck unconditional authority on an extended graph",
+  async ({ sql, map, grant, login, admin, flags }) => {
+    putCard(
+      sql,
+      card("machine", {
+        roomId: "garden",
+        capabilities: {
+          place: {
+            kind: "machine",
+            ingress: "tunnel",
+            machine: {
+              clientId: "machine.access",
+              key: { kind: "public", publicKey: "test", fingerprint: "test" },
+            },
+          },
+        },
+      }),
+    );
+    putMember(sql, { id: "daemon", kind: "leaf", verifier: "place", externalId: "machine", body: {} });
+    putWire(sql, { ...owner, id: "run", who: "sam", targetId: "garden" });
+    const sam = await login("sam");
+    const spec = {
+      on: "site.submitted",
+      where: { subject: "machine" },
+      runOn: "machine",
+      handler: { kind: "command", run: "process" },
+      catchUp: true,
+    };
+    expect(await (await sam.legacy("/op/subscriptions.create", spec)).json()).toMatchObject({ ok: true });
+    await grant([approval], "jo");
+    const token = await accessToken("admin", { common_name: "machine.access" });
+    const call = (name: string, body = {}, assertion = token) =>
+      admin.post("/op/" + name, body, { "cf-access-jwt-assertion": assertion }, false);
+    expect((await call("subscriptions.create", spec)).status).toBe(403);
+    flags.enabled = false;
+    expect((await call("deliveries.claim")).status).toBe(403);
+    flags.enabled = true;
+    expect(
+      (await call("deliveries.claim", {}, await accessToken("admin", { common_name: "other.access" })))
+        .status,
+    ).toBe(403);
+    expect((await admin.legacy("/op/deliveries.claim", {})).status).toBe(403);
+    expect((await call("deliveries.list")).status).toBe(403);
+    expect((await call("deliveries.replay", { deliveryId: "old" })).status).toBe(403);
+    expect(
+      await (
+        await call("events.publish", {
+          type: "place.wake",
+          subject: "machine",
+          id: "w1",
+          data: { placeId: "machine", sleptMs: 10 },
+        })
+      ).json(),
+    ).toMatchObject({ ok: true });
+    const event = {
+      siteId: "machine",
+      id: crypto.randomUUID(),
+      time: Date.now(),
+      collection: "orders",
+      rowId: "one",
+      cause: null,
+    };
+    expect(map.publishSiteSubmission(event)).toBe("ack");
+    expect(map.publishSiteSubmission(event)).toBe("ack");
+    const claimed = await (
+      await call("deliveries.claim")
+    ).json<{ data: { delivery: { deliveryId: string; attempt: number } } }>();
+    expect(claimed).toMatchObject({ data: { delivery: { attempt: 1, event: { id: event.id } } } });
+    const { deliveryId, attempt } = claimed.data.delivery;
+    const lease = { deliveryId, attempt };
+    expect(await (await call("deliveries.heartbeat", lease)).json()).toMatchObject({
+      data: { status: "ok" },
+    });
+    expect(await (await call("deliveries.credentials", lease)).json()).toMatchObject({
+      data: { secrets: {}, repo: null },
+    });
+    deleteWire(sql, "run");
+    await grant([approval, verification]);
+    expect((await call("deliveries.credentials", lease)).status).toBe(403);
+    expect(await (await call("deliveries.heartbeat", lease)).json()).toMatchObject({
+      data: { status: "canceled" },
+    });
+    expect(
+      await (await call("deliveries.complete", { ...lease, outcome: { _tag: "ack" } })).json(),
+    ).toMatchObject({ data: { status: "fenced" } });
+    expect(map.publishSiteSubmission({ ...event, id: crypto.randomUUID() })).toBe("ack");
+    expect(await (await call("deliveries.claim")).json()).toMatchObject({ data: { delivery: null } });
+  },
+);
+
+async function registerDevices(sql: SqlStorage) {
+  putMeta(sql, VAPID_META_KEY, await generateVapidJwk());
+  for (const id of ["sam", "owner", "jo"])
+    writeDevices(sql, id, [
+      {
+        id,
+        label: null,
+        endpoint: "https://push.example.com/" + id,
+        keys: { p256dh: "p", auth: "a" },
+        createdAt: 1,
+      },
+    ]);
+}
+
+scenario(
+  "scheduled job health and pushes use only unconditional access",
+  async ({ map, sql, grant, pushes }) => {
+    await registerDevices(sql);
+    putCard(
+      sql,
+      card("runner", {
+        roomId: "garden",
+        capabilities: {
+          place: { kind: "machine", ingress: "tunnel" },
+          actions: {
+            backup: {
+              title: "Back up",
+              level: "control",
+              run: ["backup.sh"],
+              schedule: "* * * * *",
+              grantedBy: "owner",
+            },
+          },
+        },
+      }),
+    );
+    await grant([approval, verification]);
+    map.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    for (const state of ["failed", "succeeded"] as const) {
+      const id = crypto.randomUUID();
+      putJob(sql, {
+        id,
+        placeId: "runner",
+        cardId: "runner",
+        kind: "action",
+        caller: "owner",
+        state,
+        progress: { action: "backup" },
+        summary: "Back up",
+        createdAt: Date.now(),
+        notify: true,
+      });
+      map.publish([
+        {
+          event: { type: "job.updated", jobId: id, state, cardId: "runner", kind: "action", progress: null },
+          to: "all",
+        },
+      ]);
+      expect(getJob(sql, id)?.progress).toMatchObject({ health: true });
+    }
+    await expect
+      .poll(() => pushes.map((p) => p.endpoint))
+      .toEqual(["https://push.example.com/owner", "https://push.example.com/owner"]);
+    expect(pushes.map((p) => p.message)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: "action of runner failed" }),
+        expect.objectContaining({ title: "Back up on runner ended" }),
+      ]),
+    );
+  },
+);
+
+scenario(
+  "plain shares keep legacy browser operations available without bypassing protected dispatch",
+  async ({ sql, grant, login }) => {
+    const browser = await login("owner", true);
+    await grant([]);
+    expect(sql.exec("SELECT * FROM wire_requirements").toArray()).toEqual([]);
+    expect((await browser.post("/op/room.rename", input)).status).toBe(403);
+    const created = await browser.post("/op/room.create", { name: "Orchard", parentRoomId: "garden" });
+    expect(await created.json()).toMatchObject({ ok: true });
+  },
+);
+
+scenario(
+  "a management outage keeps an approval pending and permits independent operations",
+  async ({ grant, login, admin, flags, room }) => {
+    await grant([approval]);
+    const sam = await login("sam");
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    flags.outage = true;
+    expect((await admin.op("state.read", {})).ok).toBe(true);
+    expect(await sam.inbox(askId)).toMatchObject([{ state: "pending" }]);
+    const response = await admin.action(askId, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    expect((await sam.op("room.rename", input, askId)).ok).toBe(true);
+    expect(room()).toBe("Orchard");
+  },
+);
+
+scenario(
+  "a personal CLI can run ordinary operations until sign-out, never after a policy becomes unrepresentable",
+  async ({ admin, grant, login }) => {
+    const input = { name: "Kitchen", parentRoomId: "garden" };
+    expect(await (await admin.op("room.create", input)).json()).toMatchObject({ ok: true });
+    const jo = await login("jo", true);
+    expect((await jo.post("logout")).status).toBe(200);
+    expect((await jo.legacy("/op/room.create", input)).status).toBe(401);
+    await grant([approval, verification]);
+    expect((await admin.op("room.create", { ...input, name: "Yard" }, undefined, "next")).status).toBe(403);
+  },
+);
+
+scenario(
+  "an overflow wake hands back to maintenance even after the prompt queue empties",
+  async ({ login, grant, sql, storage, map, pushes }) => {
+    const sam = await login("sam");
+    await grant([approval]);
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    putMeta(sql, VAPID_META_KEY, await generateVapidJwk());
+    writeDevices(sql, "owner", [
+      {
+        id: "tablet",
+        endpoint: "https://push.example.com/tablet",
+        keys: { p256dh: "a", auth: "b" },
+        label: null,
+        createdAt: 1,
+      },
+    ]);
+    sql.exec(
+      "INSERT INTO request_prompts SELECT parent,id,'owner',nonce,?,0 FROM request_rows WHERE parent=?",
+      JSON.stringify(["tablet"]),
+      askId,
+    );
+    await map.alarm();
+    expect(pushes).toHaveLength(1);
+    expect(await storage.get("identity:resume-maintenance")).toBe(true);
+    await map.alarm();
+    expect(await storage.get("identity:resume-maintenance")).toBeUndefined();
+    expect(pushes).toHaveLength(1);
+  },
+);
+
+scenario(
+  "signed Access rotation keeps sharing approval, resets verification and preserves private recovery",
+  async ({ login, admin, sql, snapshot }) => {
+    putWire(sql, { ...owner, id: "read", who: "jo", ops: ["state.read"] });
+    putWire(sql, {
+      ...owner,
+      id: "share",
+      targetKind: "card",
+      targetId: "app",
+      who: "jo",
+      asks: "owner",
+      needsPasskey: true,
+    });
+    const jo = await login("jo", true);
+    const requestId = crypto.randomUUID();
+    const proposal = {
+      viewer: "jo",
+      revision: (await snapshot()).revision,
+      requestId,
+      wires: [
+        {
+          id: crypto.randomUUID(),
+          targetKind: "card",
+          targetId: "app",
+          who: "sam",
+          level: "use",
+          endsAt: null,
+          ops: null,
+          requirements: [approval],
+        },
+      ],
+    };
+    const review = await (await jo.post("sharing/review", proposal)).json<Record<string, unknown>>();
+    const first = await (await jo.post("sharing/commit", review)).json<{ parent: string; code: string }>();
+    expect(first.parent).toBeTruthy();
+    const response = await admin.action(first.parent, "approve");
+    expect(await (await admin.post("respond", { response })).json()).toEqual({ accepted: true });
+    const old = await jo.action(first.parent, "verify");
+    const active = await login("jo", true);
+    expect(await (await active.post("sharing/commit", review)).json()).toEqual({ state: "stale" });
+    const oldChallenge = await (
+      await jo.post("challenge", { response: old, purpose: "access" })
+    ).json<{ nonce: string }>();
+    const rotated = {
+      "cf-access-jwt-assertion": await accessToken(
+        "admin",
+        { email: "jo@example.com" },
+        { expiresAt: Math.floor(Date.now() / 1000) + 900 },
+      ),
+    };
+    const post = (path: string, body: unknown) => jo.post(path, body, rotated);
+    expect(await (await post("sharing/status", { requestId })).json()).toMatchObject({
+      state: "pending",
+      resume: true,
+    });
+    putCard(sql, card("unrelated"));
+    expect(await admin.inbox(first.parent)).toMatchObject([{ state: "pending" }]);
+    expect(await (await post("sharing/commit", { ...review, effects: [] })).json()).toEqual({
+      state: "stale",
+    });
+    const retry = await (await post("sharing/commit", review)).json<{ parent: string; code: string }>();
+    expect(retry.parent).toBe(first.parent);
+    expect(retry.code).toBeTruthy();
+    expect(retry.code).not.toBe(first.code);
+    expect(
+      (
+        await jo.post("/op/passkey/identity/respond", {
+          response: old,
+          purpose: "access",
+          nonce: oldChallenge.nonce,
+        })
+      ).status,
+    ).toBe(409);
+    const fresh = await active.action(first.parent, "verify");
+    expect(fresh.nonce).not.toBe(old.nonce);
+    const challenge = { purpose: "access", response: fresh, code: retry.code };
+    const { nonce } = await (await active.post("challenge", challenge)).json<{ nonce: string }>();
+    expect(await (await active.post("/op/passkey/identity/respond", { ...challenge, nonce })).json()).toEqual(
+      { accepted: true },
+    );
+    expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+    expect(await (await post("sharing/commit", review)).json()).toEqual({ state: "committed" });
+    const renewed = await accessToken(
+      "admin",
+      { email: "jo@example.com" },
+      { expiresAt: Math.floor(Date.now() / 1000) + 1200 },
+    );
+    expect(
+      await (await jo.post("sharing/status", { requestId }, { "cf-access-jwt-assertion": renewed })).json(),
+    ).toEqual({ state: "committed" });
+    expect(await (await active.post("sharing/status", { requestId })).json()).toEqual({ state: "stale" });
+    expect(sql.exec("SELECT 1 FROM changes WHERE summary='Updated sharing'").toArray()).toHaveLength(1);
+  },
+);
+
+scenario(
+  "signed answers permit a sibling denial without a second reservation",
+  async ({ login, grant, admin, sql, room }) => {
+    putMember(sql, { id: "team", kind: "set", body: {} });
+    addMemberEdge(sql, "team", "owner");
+    addMemberEdge(sql, "team", "jo");
+    putWire(sql, { ...owner, id: "second", who: "jo" });
+    await grant([approval, { kind: "approval", memberId: "team" }]);
+    const sam = await login("sam");
+    const { askId } = await (await sam.op("room.rename", input)).json<{ askId: string }>();
+    const response = await admin.action(askId, "approve");
+    expect((await admin.post("respond", { response })).status).toBe(200);
+    const [view] = await admin.inbox(askId);
+    const row = view!.rows.find((r) => !r.answered)!;
+    expect(row.actions).toEqual(["deny"]);
+    const deny = { requestId: askId, rowId: row.id, nonce: row.nonce, action: "deny" };
+    expect((await admin.post("respond", { response: { ...deny, action: "approve" } })).status).toBe(409);
+    expect(await (await admin.post("requirements", { response: deny })).json()).toEqual({ requirements: [] });
+    expect((await admin.post("respond", { response: deny })).status).toBe(200);
+    expect((await admin.post("respond", { response: deny })).status).toBe(409);
+    expect(await sam.inbox(askId)).toMatchObject([{ state: "denied" }]);
+    expect(room()).toBe("Garden");
+  },
+);
+
+scenario(
+  "a gated owner shares after action verification without opening passive reads",
+  async ({ sql, login }) => {
+    putWire(sql, { ...owner, needsPasskey: true });
+    putWire(sql, { ...owner, id: "hidden", who: "jo", targetKind: "card", targetId: "app" });
+    const browser = await login("owner", true);
+    const read = async () => {
+      const snapshot = await (await browser.post("sharing/snapshot")).json<{ revision: string }>();
+      expect(snapshot).toMatchObject({ manageTrust: true, extendedWrites: true, wires: [{ id: "admin" }] });
+      const access = await (await browser.op("state.access", { _passive: true, cardId: "app" })).json();
+      expect(access).toMatchObject({ data: { partial: true, canInvite: true, directWiresComplete: false } });
+      for (const value of [snapshot, access, await (await browser.state()).json()])
+        expect(JSON.stringify(value)).not.toMatch(/"jo"|jo@example|"hidden"|"admin":true/);
+      return snapshot.revision;
+    };
+    const id = crypto.randomUUID();
+    const proposal = {
+      viewer: "owner",
+      revision: await read(),
+      requestId: crypto.randomUUID(),
+      wires: [
+        {
+          id,
+          who: "sam",
+          targetKind: "card",
+          targetId: "app",
+          level: "use",
+          endsAt: null,
+          ops: null,
+          requirements: [],
+        },
+      ],
+    };
+    const review = await browser.post("sharing/review", proposal);
+    expect(review.status).toBe(200);
+    const body = await review.json();
+    expect(JSON.stringify(body)).not.toMatch(/"jo"|"hidden"/);
+    const commit = async () =>
+      (await browser.post("sharing/commit", body)).json<{ state: string; parent: string }>();
+    const pending = await commit();
+    expect(pending.state).toBe("pending");
+    const challenge = { purpose: "access", response: await browser.action(pending.parent, "verify") };
+    const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
+    expect((await browser.post("/op/passkey/identity/respond", { ...challenge, nonce })).status).toBe(200);
+    expect(sql.exec("SELECT id FROM wires WHERE id=?", id).toArray()).toHaveLength(0);
+    expect(await commit()).toEqual({ state: "committed" });
+    expect(sql.exec("SELECT id FROM wires WHERE id=?", id).one()).toEqual({ id });
+    await read();
+  },
+);
+
+scenario(
+  "a partial controller can invite a visible leaf without learning hidden sources",
+  async ({ sql, login }) => {
+    const direct = { ...owner, targetKind: "card", targetId: "app" } as const;
+    putWire(sql, { ...direct, id: "controller", who: "sam" });
+    putWire(sql, { ...direct, id: "direct", who: "jo", level: "view" });
+    putWire(sql, { ...owner, id: "unseen", who: "jo", level: "view" });
+    const sam = await login("sam");
+    const snapshot = await (await sam.post("sharing/snapshot")).json<{ revision: string }>();
+    const wire = {
+      id: crypto.randomUUID(),
+      who: "jo",
+      targetKind: "card",
+      targetId: "app",
+      level: "use",
+      endsAt: null,
+      ops: null,
+      requirements: [],
+    };
+    const review = (edit: unknown) =>
+      sam.post("sharing/review", {
+        viewer: "sam",
+        revision: snapshot.revision,
+        requestId: crypto.randomUUID(),
+        wires: [edit],
+      });
+    expect((await review({ id: "unseen", delete: true })).status).toBe(409);
+    expect((await review({ ...wire, who: "owner" })).status).toBe(409);
+    expect((await review({ ...wire, targetKind: "room", targetId: "garden" })).status).toBe(409);
+    const result = await review(wire);
+    expect(result.status).toBe(200);
+    const body = await result.json();
+    for (const value of [body, snapshot])
+      expect(JSON.stringify(value)).not.toMatch(/unseen|owner|admin|Viable owners/);
+    expect(await (await sam.post("sharing/commit", body)).json()).toEqual({ state: "committed" });
+  },
+);
+
+scenario(
+  "a gated trust change requires both the owner Wire and fresh independent verification",
+  async ({ sql, login }) => {
+    const { generateKeyPairSync, createHash, randomBytes, sign } = await import("node:crypto");
+    const { isoCBOR } = await import("@simplewebauthn/server/helpers");
+    const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const jwk = key.publicKey.export({ format: "jwk" });
+    const cose = isoCBOR.encode(
+      new Map<number, number | Uint8Array>([
+        [1, 2],
+        [3, -7],
+        [-1, 1],
+        [-2, new Uint8Array(Buffer.from(jwk.x!, "base64url"))],
+        [-3, new Uint8Array(Buffer.from(jwk.y!, "base64url"))],
+      ]),
+    );
+    const id = randomBytes(32).toString("base64url");
+    const keyId = createHash("sha256")
+      .update(JSON.stringify(["browser", id]))
+      .digest("base64url");
+    sql.exec(
+      "INSERT INTO verification_keys SELECT ?,member,authority,'browser',?,0,0 FROM auth_sessions WHERE member='owner'",
+      keyId,
+      JSON.stringify({ id, publicKey: Buffer.from(cose).toString("base64url") }),
+    );
+    putWire(sql, { ...owner, needsPasskey: true });
+    const browser = await login("owner", true);
+    const provider = {
+      id: "hidden-ci",
+      issuer: "private.example",
+      subject: "deployment",
+      predicate: "built",
+      algorithm: "ES256",
+      maxLifetimeMs: 60000,
+      publicKey: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
+    };
+    sql.exec("UPDATE trust_settings SET providers=?", JSON.stringify([provider]));
+    const snapshot = await (await browser.post("sharing/snapshot")).json<{ revision: string }>();
+    const { revision } = snapshot;
+    expect(snapshot).toMatchObject({ trust: { providers: [] } });
+    expect(
+      (
+        await browser.post("sharing/review", {
+          viewer: "owner",
+          requestId: crypto.randomUUID(),
+          revision,
+          trust: { defaultAgeMs: 3600000, providers: [provider] },
+        })
+      ).status,
+    ).toBe(409);
+    const review = await browser.post("sharing/review", {
+      viewer: "owner",
+      requestId: crypto.randomUUID(),
+      revision,
+      trust: { defaultAgeMs: 3600000, providers: [] },
+    });
+    expect(review.status).toBe(200);
+    const body = await review.json();
+    const commit = async () =>
+      (await browser.post("sharing/commit", body)).json<{ state: string; parent: string }>();
+    const { parent } = await commit();
+    const [view] = await browser.inbox(parent);
+    expect(JSON.stringify([snapshot, body, view])).not.toMatch(/hidden-ci|private.example/);
+    expect(view?.op).toBe("identity.trust");
+    expect(view?.rows).toHaveLength(2);
+    for (const row of view!.rows) {
+      const access = row.label.includes("Cloudflare");
+      const challenge = {
+        purpose: access ? "access" : "key:" + keyId,
+        response: { requestId: parent, rowId: row.id, nonce: row.nonce, action: "verify" },
+      };
+      const { nonce } = await (await browser.post("challenge", challenge)).json<{ nonce: string }>();
+      expect(nonce).toBeTruthy();
+      if (access) {
+        expect((await browser.post("/op/passkey/identity/respond", { ...challenge, nonce })).status).toBe(
+          200,
+        );
+      } else {
+        const sha = (data: string | Buffer) => createHash("sha256").update(data).digest();
+        const client = Buffer.from(
+          JSON.stringify({ origin, type: "webauthn.get", challenge: nonce, crossOrigin: false }),
+        );
+        const auth = Buffer.concat([sha(new URL(origin).hostname), Buffer.from([5, 0, 0, 0, 1])]);
+        const signature = sign("sha256", Buffer.concat([auth, sha(client)]), key.privateKey);
+        const credential = {
+          type: "public-key",
+          id,
+          rawId: id,
+          clientExtensionResults: {},
+          response: {
+            clientDataJSON: client.toString("base64url"),
+            authenticatorData: auth.toString("base64url"),
+            signature: signature.toString("base64url"),
+          },
+        };
+        expect((await browser.post("respond", { ...challenge, nonce, credential })).status).toBe(200);
+      }
+      expect(sql.exec("SELECT default_age_ms FROM trust_settings").one().default_age_ms).toBe(600000);
+    }
+    expect(await commit()).toEqual({ state: "committed" });
+    expect(sql.exec("SELECT default_age_ms, providers FROM trust_settings").one()).toEqual({
+      default_age_ms: 3600000,
+      providers: JSON.stringify([provider]),
+    });
+  },
+);
+
+for (const verifier of ["oauth", "proxy_token"] as const)
+  scenario(
+    "revoking the last " + verifier + " grant retires the credential atomically",
+    async ({ sql, admin, snapshot, flags }) => {
+      const who = "delegated";
+      putMember(sql, {
+        id: who,
+        kind: "leaf",
+        verifier,
+        externalId: verifier === "oauth" ? "connection" : "app:nonce",
+        body: {},
+      });
+      const wire = {
+        ...owner,
+        id: "restricted",
+        targetKind: "card",
+        targetId: "app",
+        who,
+        level: "use",
+        ops: [verifier === "oauth" ? "card.read" : "proxy.call"],
+        endsAt: Date.now() + 3600000,
+      } as const;
+      putWire(sql, wire);
+      if (verifier === "oauth") {
+        putCard(sql, card("other"));
+        putWire(sql, { ...wire, id: "other-grant", targetId: "other" });
+        sql.exec(`INSERT INTO oauth_clients
+        (client_id,kind,client_name,redirect_uris,token_endpoint_auth_method,allows_refresh,metadata,created_at,last_used_at)
+        VALUES ('client','dcr','Example','["https://app.example/cb"]','none',1,'{}',1,1)`);
+        sql.exec(
+          `INSERT INTO oauth_connections
+        (id,client_id,client_name,redirect_host,issuer,resource,scope,allows_refresh,card_ids,member_id,granted_by,state,created_at,expires_at)
+        VALUES ('connection','client','Example','app.example','https://home.example','https://home.example/oauth/mcp',
+        'mcp:read',1,'["app","other"]','delegated','owner','connected',1,?)`,
+          wire.endsAt,
+        );
+        for (const kind of ["access", "refresh"])
+          sql.exec(
+            `INSERT INTO oauth_tokens
+          (token_hash,connection_id,kind,family_id,generation,issuer,resource,issued_at,expires_at)
+          VALUES (?,'connection',?,'family',1,'https://home.example','https://home.example/oauth/mcp',1,?)`,
+            (kind === "access" ? "a" : "b").repeat(64),
+            kind,
+            wire.endsAt,
+          );
+      }
+      const review = async (edit: unknown) =>
+        admin.post("sharing/review", {
+          viewer: "owner",
+          requestId: crypto.randomUUID(),
+          revision: (await snapshot()).revision,
+          wires: [edit],
+        });
+      const grant = {
+        who,
+        level: "use",
+        targetKind: "card",
+        targetId: "app",
+        ops: null,
+        endsAt: null,
+        requirements: [],
+      };
+      expect((await review({ ...grant, id: crypto.randomUUID() })).status).toBe(409);
+      expect((await review({ ...grant, id: wire.id, who: "sam" })).status).toBe(409);
+      if (verifier === "oauth") {
+        const first = await review({ id: "other-grant", delete: true });
+        expect(await (await admin.post("sharing/commit", await first.json())).json()).toEqual({
+          state: "committed",
+        });
+        expect(sql.exec("SELECT id FROM wires WHERE who=?", who).toArray()).toEqual([{ id: wire.id }]);
+        expect(sql.exec("SELECT state FROM oauth_connections").one().state).toBe("connected");
+        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(2);
+      }
+      const result = await review({ id: wire.id, delete: true });
+      expect(result.status).toBe(200);
+      const body = await result.json();
+      const commit = () => admin.post("sharing/commit", body);
+      flags.fail = true;
+      expect((await commit()).ok).toBe(false);
+      expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(1);
+      expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(1);
+      if (verifier === "oauth")
+        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(2);
+      flags.fail = false;
+      expect(await (await commit()).json()).toEqual({ state: "committed" });
+      expect(sql.exec("SELECT id FROM members WHERE id=?", who).toArray()).toHaveLength(0);
+      expect(sql.exec("SELECT id FROM wires WHERE id=?", wire.id).toArray()).toHaveLength(0);
+      if (verifier === "oauth") {
+        expect(sql.exec("SELECT 1 FROM oauth_tokens WHERE revoked_at IS NULL").toArray()).toHaveLength(0);
+        expect(sql.exec("SELECT state,member_id FROM oauth_connections").one()).toEqual({
+          state: "revoked",
+          member_id: null,
+        });
+      }
+    },
+  );
+
+scenario(
+  "enrollment is offered only for immediate member.set on a representable graph",
+  async ({ sql, admin, login, grant }) => {
+    const sam = await login("sam");
+    const access = async (actor: typeof sam) =>
+      (await actor.op("state.access", { _passive: true, cardId: "app" })).json();
+    expect(await access(admin)).toMatchObject({ data: { canEnroll: true } });
+    putWire(sql, { ...owner, id: "member", who: "sam", needsPasskey: true, ops: ["member.set"] });
+    expect(await access(sam)).toMatchObject({ data: { canEnroll: false, canInvite: false } });
+    putWire(sql, { ...owner, id: "member", who: "sam", ops: ["member.set"] });
+    expect(await access(sam)).toMatchObject({ data: { canEnroll: true, canInvite: false } });
+    await grant([verification]);
+    expect(await access(admin)).toMatchObject({ data: { canEnroll: false } });
+  },
+);

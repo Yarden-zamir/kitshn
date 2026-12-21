@@ -65,7 +65,10 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.7.0";
+export const V3_PROTOCOL = "4.8.0";
+/** 4.8 validates the identity projection across the entire lease, including future views. */
+export const speaksIdentityProjection = (protocol: string) =>
+  /^4\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(protocol) && atLeast(protocol, 4, 8);
 
 // Older decoders discard supervised and run the command in the daemon home.
 export const speaksServiceActions = (protocol: string) => atLeast(protocol, 4, 7);
@@ -693,6 +696,7 @@ const PolicyView = Schema.Struct({
 export type PolicyView = typeof PolicyView.Type;
 
 const Policy = Schema.Struct({
+  identityProjection: Schema.optionalKey(Schema.Literal(true)),
   revision: Schema.Int,
   issuedAt: Schema.Int,
   expiresAt: Schema.Int,

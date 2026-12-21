@@ -54,7 +54,7 @@ import {
   type HttpActionRuntime,
   type ReservedTargets,
 } from "./http-action.ts";
-import { loadGraph } from "./graph.ts";
+import { unattendedGraph } from "./unattended.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
@@ -555,7 +555,7 @@ export interface ScheduleDeps {
  */
 export async function runDueSchedules(deps: ScheduleDeps, now: number): Promise<void> {
   const { sql } = deps;
-  syncSchedules(sql, loadGraph(sql), now);
+  syncSchedules(sql, unattendedGraph(sql), now);
   const due = sql
     .exec<{ card_id: string; action_name: string; schedule: string }>(
       "SELECT card_id, action_name, schedule FROM action_schedules WHERE next_run_at <= ? ORDER BY next_run_at LIMIT ?",
@@ -601,7 +601,7 @@ export async function runTriggers(
   now: number,
 ): Promise<void> {
   const { sql } = deps;
-  const graph = loadGraph(sql);
+  const graph = unattendedGraph(sql);
   syncSchedules(sql, graph, now);
   const rows = sql
     .exec<{ card_id: string; action_name: string }>(
@@ -629,7 +629,7 @@ export async function runWebhook(
   now: number,
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   const { sql } = deps;
-  syncSchedules(sql, loadGraph(sql), now);
+  syncSchedules(sql, unattendedGraph(sql), now);
   const [row] = sql
     .exec(
       "SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ? AND trigger = 'webhook'",
@@ -662,7 +662,7 @@ export async function runRetest(
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   const { sql } = deps;
   const where = [cardId, actionName] as const;
-  const card = loadGraph(sql).cards.get(cardId);
+  const card = unattendedGraph(sql).cards.get(cardId);
   const actions = card === undefined ? {} : actionsOf(card);
   const action = Object.hasOwn(actions, actionName) ? actions[actionName] : undefined;
   if (action === undefined) return null;
@@ -760,7 +760,7 @@ async function runOne(
   } = {},
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   if (deps.isPaused()) return { outcome: "skipped:paused" };
-  const graph = loadGraph(deps.sql);
+  const graph = unattendedGraph(deps.sql);
   const card = graph.cards.get(cardId);
   if (card === undefined || previewOf(card) !== null) return null;
   const actions = actionsOf(card);
@@ -854,7 +854,7 @@ async function runOne(
       currentLastJob(deps.sql, cardId, actionName) !== prevId
     )
       return { outcome: "skipped:running" };
-    const fresh = loadGraph(deps.sql).cards.get(cardId);
+    const fresh = unattendedGraph(deps.sql).cards.get(cardId);
     if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action))
       return { outcome: "skipped:running" };
     return runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);

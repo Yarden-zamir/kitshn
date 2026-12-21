@@ -27,6 +27,7 @@ import {
 } from "@kitshn/core";
 import { recipeSubscriptions, replacementPlan } from "@kitshn/core/subscription-rules";
 import { executionContext } from "./events.ts";
+import { unattendedGraph } from "./unattended.ts";
 import { loadGraph } from "./graph.ts";
 import { Writer } from "./changes.ts";
 import {
@@ -107,6 +108,8 @@ export function opHandlerOutcome(result: AnyOpResult): Outcome {
 
 export const isEventOp = (name: string): name is EventOpName => isEventOpName(name);
 
+export const isMachineEventOp = (name: string) => isEventOpName(name) && "machineOnly" in eventOps[name];
+
 const invalid = (message: string) => new OpFailure("invalid", message);
 const refused = (message: string) => new OpFailure("refused", message);
 
@@ -171,7 +174,7 @@ export async function runEventOp(
   if (caller.memberId === EVERYONE_MEMBER_ID) throw refused(`${name} needs a signed-in Member.`);
   if (caller.preview) throw refused(`A pull request run cannot call ${name}.`);
   const sql = storage.sql;
-  const graph = loadGraph(sql);
+  const graph = isMachineEventOp(name) ? unattendedGraph(sql) : loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
   if (paused && eventOps[name].read === undefined && eventOps[name].lowersAccess === undefined) {
     // A Pause halts dispatch: a machine claims nothing, and pending deliveries stay for after Resume.
@@ -273,7 +276,7 @@ async function credentials(
       readonly token: string;
       readonly expiresAt: string;
     };
-    const card = loadGraph(sql).cards.get(cardId);
+    const card = unattendedGraph(sql).cards.get(cardId);
     const fullName = card === undefined ? undefined : capabilityConfig(card, "repo")?.["repo"];
     if (typeof fullName !== "string") throw refused(`The repo card ${cardId} names no GitHub repo.`);
     repo = { fullName, token: token.token, expiresAt: token.expiresAt };
@@ -283,7 +286,7 @@ async function credentials(
   if (
     engine.held(placeId, lease, at) === null ||
     pauseModeOf(sql) !== "off" ||
-    subscriberProblem(loadGraph(sql), owner, spec, at, placeId) !== null
+    subscriberProblem(unattendedGraph(sql), owner, spec, at, placeId) !== null
   )
     throw fenced();
   return { secrets, secretKeys: [...secretKeys], repo };

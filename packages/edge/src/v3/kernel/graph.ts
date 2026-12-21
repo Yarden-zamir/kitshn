@@ -143,6 +143,23 @@ export const toMember = (
   });
 };
 
+/** Keep membership edges and generated display labels identical for both policy readers. */
+export function graphEntities({
+  rooms,
+  cards,
+  members,
+  edges,
+}: Omit<ReturnType<typeof store.graphRows>, "wires">) {
+  const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
+  return {
+    rooms: rooms.map(toRoom),
+    cards: cards.map(toCard),
+    members: members.map((row) =>
+      toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
+    ),
+  };
+}
+
 // Cache only validated facts. Policy checks still use the request's identity, proof and current time.
 // The SQLite revision changes inside the writer's transaction, so neither rollback nor awaits leak a stale grant.
 const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
@@ -150,16 +167,8 @@ export function loadGraph(sql: SqlStorage): Graph {
   const revision = store.getMeta(sql, "graph_revision");
   const previous = snapshots.get(storageKey(sql));
   if (previous && previous.revision === revision) return previous.graph;
-  const { rooms, cards, members, edges, wires } = sampleSql(sql, "graph.load", store.graphRows);
-  const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
-  const graph = buildGraph({
-    rooms: rooms.map(toRoom),
-    cards: cards.map(toCard),
-    wires: wires.map(toWire),
-    members: members.map((row) =>
-      toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
-    ),
-  });
+  const rows = sampleSql(sql, "graph.load", store.graphRows);
+  const graph = buildGraph({ ...graphEntities(rows), wires: rows.wires.map(toWire) });
   if (revision !== null) snapshots.set(storageKey(sql), { revision, graph });
   return graph;
 }

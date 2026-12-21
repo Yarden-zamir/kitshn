@@ -1,6 +1,9 @@
+import { mapRequestWatcher } from "./map-requests.ts";
 // The typed op client (docs/v3/architecture.md section 6.1). The core client entry has no `effect`, so the client
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
+import { identityEnabled } from "./identity-enabled.ts";
 import {
+  identityMapOperations,
   INTENT_HEADER,
   REQUEST_HEADER,
   hasCommandReceipt,
@@ -152,6 +155,20 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
   }).then(() => {
     if (kind === "passkey") recordPasskey("fresh");
   });
+}
+
+/** Open from a direct gesture. Closing the review cancels its outstanding handshake. */
+export async function identityLogin(kind: LoginPromptKind, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  let cancel: (() => void) | undefined;
+  try {
+    await openLoginPopup(kind, (close) => {
+      cancel = close;
+      signal?.addEventListener("abort", close, { once: true });
+    });
+  } finally {
+    if (cancel) signal?.removeEventListener("abort", cancel);
+  }
 }
 
 /** A direct click joins the same cancellable login as requests that reached Access first. */
@@ -427,9 +444,17 @@ export const isPasskeyRefusal = (result: PluginOpResult) =>
   !result.ok && "error" in result && result.error.code === "passkey";
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
-function headersOf(init: RequestInit, intent: string | undefined, requestId: string): Headers {
+function headersOf(name: string, init: RequestInit, intent: string | undefined, requestId: string): Headers {
   const headers = new Headers(init.headers);
   headers.set(REQUEST_HEADER, requestId);
+  if (
+    (name === "state.read" ||
+      name === "state.access" ||
+      name === "command.status" ||
+      identityMapOperations.some((op) => op === name)) &&
+    identityEnabled()
+  )
+    headers.set("Kitshn-Identity", "1");
   const text = intent?.trim() ?? "";
   if (text !== "") headers.set(INTENT_HEADER, encodeURIComponent(text));
   return headers;
@@ -440,7 +465,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opPath(name, opts.passkey),
     {
       ...init,
-      headers: headersOf(init, opts.intent, opts.requestId ?? crypto.randomUUID()),
+      headers: headersOf(name, init, opts.intent, opts.requestId ?? crypto.randomUUID()),
       method: "POST",
       keepalive: opts.keepalive ?? false,
       signal: opts.signal ?? null,
@@ -455,7 +480,30 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
 export async function postOp(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
   const requestId = opts.requestId ?? crypto.randomUUID();
   try {
-    return await resultOf(name, await send(name, init, { ...opts, requestId }));
+    const watch =
+      identityMapOperations.some((op) => op === name) && identityEnabled() ? mapRequestWatcher() : undefined;
+    const result = await resultOf(name, await send(name, init, { ...opts, requestId }));
+    if (
+      watch &&
+      !result.ok &&
+      "askId" in result &&
+      "identityRequest" in result &&
+      result.identityRequest === true &&
+      typeof init.body === "string"
+    ) {
+      const headers = new Headers(init.headers);
+      headers.set("x-kitshn-request-parent", result.askId);
+      const original = { ...init, headers };
+      watch(result.askId, {
+        op: name,
+        retry: async () =>
+          resultOf(
+            name,
+            await send(name, original, { ...opts, requestId, interactive: false, silent: true }),
+          ),
+      });
+    }
+    return result;
   } catch (error) {
     if (
       !hasCommandReceipt(name) ||
@@ -466,7 +514,10 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
     const recovered = await recoverCommand(name, requestId, () =>
       callOp("command.status", { requestId }, opts.signal ? { signal: opts.signal } : {}),
     );
-    if (typeof recovered !== "string") return recovered;
+    if (typeof recovered !== "string") {
+      if ("confirmedWithoutResult" in recovered) throw new Error(recovered.confirmedWithoutResult);
+      return recovered;
+    }
     throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
   }
 }

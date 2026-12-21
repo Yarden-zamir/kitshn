@@ -1,0 +1,237 @@
+import { canonicalJson } from "./ask.ts";
+import type { MemberId } from "./model.ts";
+
+export const ACCESS_WINDOW_MS = 600_000;
+export const INITIAL_VERIFICATION_AGE_MS = ACCESS_WINDOW_MS;
+export const VERIFICATION_AGES_MS = [0, 60_000, ACCESS_WINDOW_MS, 3_600_000, 32_400_000, 86_400_000] as const;
+export const BROWSER_VERIFICATION_METHOD = "browser-webauthn";
+export const DEFAULT_VERIFICATION_METHODS = ["access-passkey", "trusted-device"] as const;
+
+export type ApprovalRow = { readonly kind: "approval"; readonly memberId: MemberId };
+export type VerificationRow = {
+  readonly kind: "verification";
+  readonly methods: readonly string[];
+  /** null follows installation settings. Zero requires a fresh one-use action proof. */
+  readonly maxAgeMs: number | null;
+};
+export type SignedCheckRow = {
+  readonly kind: "signed-check";
+  readonly predicate: string;
+  readonly subject: string;
+  readonly parameters: Readonly<Record<string, string>>;
+  readonly issuers: readonly string[];
+};
+export type WireRequirement = ApprovalRow | VerificationRow | SignedCheckRow;
+export type WireConditions =
+  | { readonly asks: MemberId | null; readonly needsPasskey: boolean; readonly requirements?: never }
+  | {
+      readonly requirements: readonly WireRequirement[];
+      readonly asks?: never;
+      readonly needsPasskey?: never;
+    };
+
+function requireValid(ok: unknown): asserts ok {
+  if (!ok) throw new Error("Invalid Wire requirements");
+}
+function record(value: unknown): asserts value is Record<string, unknown> {
+  requireValid(
+    typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype,
+  );
+}
+function name(value: unknown): string {
+  requireValid(typeof value === "string" && /^[^\s\p{Cc}]{1,400}$/u.test(value));
+  return value;
+}
+function names(value: unknown): string[] {
+  requireValid(Array.isArray(value) && value.length > 0 && value.length <= 32);
+  return [...new Set(Array.from(value, name))].sort();
+}
+function age(value: unknown): number {
+  requireValid(typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+  return value;
+}
+function parseRow(value: unknown): WireRequirement {
+  record(value);
+  const kind = value.kind;
+  if (kind === "approval") {
+    requireValid(Object.keys(value).length === 2);
+    return { kind, memberId: name(value.memberId) as MemberId };
+  }
+  if (kind === "verification") {
+    requireValid(Object.keys(value).length === 3);
+    return {
+      kind,
+      methods: names(value.methods),
+      maxAgeMs: value.maxAgeMs === null ? null : age(value.maxAgeMs),
+    };
+  }
+  requireValid(kind === "signed-check" && Object.keys(value).length === 5);
+  const parameters = value.parameters;
+  record(parameters);
+  const keys = Object.keys(parameters).sort();
+  requireValid(keys.length <= 32);
+  return {
+    kind,
+    predicate: name(value.predicate),
+    subject: name(value.subject),
+    issuers: names(value.issuers),
+    parameters: Object.fromEntries(
+      keys.map((key) => {
+        const v = parameters[key];
+        requireValid(typeof v === "string" && v.length <= 1024);
+        return [name(key), v];
+      }),
+    ),
+  };
+}
+
+/** Canonical keys are scoped to one exact operation and effect digest by the request owner. */
+export const requirementKey = (row: WireRequirement) => canonicalJson(parseRow(row));
+
+export function unionRequirements(rows: readonly WireRequirement[]): WireRequirement[] {
+  const unique = new Map(Array.from(rows, parseRow).map((row) => [canonicalJson(row), row]));
+  return [...unique.keys()].sort().map((key) => unique.get(key)!);
+}
+export function parseWireRequirements(input: unknown): WireRequirement[] {
+  requireValid(Array.isArray(input) && input.length <= 32);
+  return unionRequirements(input);
+}
+
+export function normalizeWireRequirements(wire: WireConditions): WireRequirement[] {
+  if ("requirements" in wire) {
+    requireValid(!("asks" in wire || "needsPasskey" in wire));
+    return parseWireRequirements(wire.requirements);
+  }
+  requireValid(typeof wire.needsPasskey === "boolean");
+  const rows: WireRequirement[] = [];
+  if (wire.asks !== null) rows.push({ kind: "approval", memberId: name(wire.asks) as MemberId });
+  if (wire.needsPasskey)
+    rows.push({ kind: "verification", methods: [...DEFAULT_VERIFICATION_METHODS], maxAgeMs: null });
+  return rows;
+}
+
+export function legacyConditions(wire: WireConditions) {
+  const rows = normalizeWireRequirements(wire);
+  const legacy = {
+    asks: rows.find((row) => row.kind === "approval")?.memberId ?? null,
+    needsPasskey: rows.some((row) => row.kind === "verification"),
+  };
+  return canonicalJson(normalizeWireRequirements(legacy)) === canonicalJson(rows) ? legacy : null;
+}
+
+/** Run against the current record inside the write transaction. A null revision denotes creation. */
+export function checkWireWrite(
+  current: { conditions: WireConditions; revision: string } | null,
+  next: WireConditions,
+  options: {
+    extendedWrites?: boolean;
+    expectedRevision?: string | null;
+    /** Validate the proposed recipient, enabled methods and trust on each affected route. */
+    supported?: (row: WireRequirement) => boolean;
+  } = {},
+) {
+  const rows = normalizeWireRequirements(next);
+  const revision = current?.revision ?? null;
+  if (options.expectedRevision !== undefined && options.expectedRevision !== revision)
+    throw new Error("Stale Wire");
+  if ("requirements" in next) {
+    if (!options.extendedWrites || options.expectedRevision !== revision)
+      throw new Error("Extended Wire write disabled or missing revision");
+    if (rows.some((row) => !options.supported?.(row))) throw new Error("Unsupported Wire requirement");
+  } else if (current && !legacyConditions(current.conditions))
+    throw new Error("Legacy edit would erase requirements");
+  return rows;
+}
+
+export type VerificationMethod =
+  | { readonly id: "access-passkey"; readonly assurance: "access-session"; readonly boundsConfirmed: boolean }
+  | { readonly id: string; readonly assurance: "verified-time"; readonly actionBound: boolean };
+
+export function supportsVerification(row: VerificationRow, method: VerificationMethod, defaultAgeMs: number) {
+  const window = age(row.maxAgeMs ?? defaultAgeMs);
+  if (!row.methods.includes(method.id)) return false;
+  if (method.id === "access-passkey")
+    return method.assurance === "access-session" && method.boundsConfirmed && window >= ACCESS_WINDOW_MS;
+  return method.assurance === "verified-time" && (window > 0 || method.actionBound);
+}
+
+/** The adapter verifies trust, scope, subject, session, revocation and token validity first.
+ * validUntil is the earliest absolute expiry across those checks. No JWT issuance-time fallback. */
+export function verificationExpiry(
+  row: VerificationRow,
+  method: VerificationMethod,
+  defaultAgeMs: number,
+  proof: { validUntil: number; verifiedAt?: number; freshForAction: boolean },
+  now: number,
+): number | null {
+  if (
+    !supportsVerification(row, method, defaultAgeMs) ||
+    !Number.isSafeInteger(now) ||
+    now < 0 ||
+    !Number.isSafeInteger(proof.validUntil) ||
+    proof.validUntil <= now
+  )
+    return null;
+  if (method.assurance === "access-session")
+    return proof.validUntil <= now + ACCESS_WINDOW_MS ? proof.validUntil : null;
+  const at = proof.verifiedAt;
+  if (at === undefined || !Number.isSafeInteger(at) || at < 0 || at > now) return null;
+  const window = row.maxAgeMs ?? defaultAgeMs;
+  if (window === 0) return proof.freshForAction ? proof.validUntil : null;
+  const end = Math.min(at + window, proof.validUntil);
+  return end > now ? end : null;
+}
+
+/** Augmenting paths allow an earlier choice to move when a later row has only one candidate. */
+export function distinctAssignment<T>(choices: readonly (readonly T[])[]): boolean {
+  const owners = new Map<T, number>();
+  function assign(i: number, seen: Set<T>): boolean {
+    for (const option of choices[i]!) {
+      if (seen.has(option)) continue;
+      seen.add(option);
+      const old = owners.get(option);
+      if (old === undefined || assign(old, seen)) {
+        owners.set(option, i);
+        return true;
+      }
+    }
+    return false;
+  }
+  return choices.every((_, i) => assign(i, new Set()));
+}
+
+function preserves(held: WireRequirement, next: WireRequirement) {
+  switch (held.kind) {
+    case "approval":
+      return next.kind === held.kind && held.memberId === next.memberId;
+    case "signed-check":
+      return (
+        next.kind === held.kind &&
+        held.predicate === next.predicate &&
+        held.subject === next.subject &&
+        canonicalJson(held.parameters) === canonicalJson(next.parameters) &&
+        next.issuers.every((id) => held.issuers.includes(id))
+      );
+    case "verification":
+      return (
+        next.kind === held.kind &&
+        next.methods.every((id) => held.methods.includes(id)) &&
+        (held.maxAgeMs === next.maxAgeMs ||
+          next.maxAgeMs === 0 ||
+          (held.maxAgeMs !== null && next.maxAgeMs !== null && next.maxAgeMs <= held.maxAgeMs))
+      );
+  }
+}
+
+export function preservesRequirements(
+  held: WireConditions,
+  proposed: WireConditions,
+  verifiedForDelegation: (row: VerificationRow) => boolean = () => false,
+) {
+  const next = normalizeWireRequirements(proposed);
+  return distinctAssignment(
+    normalizeWireRequirements(held)
+      .filter((row) => row.kind !== "verification" || !verifiedForDelegation(row))
+      .map((row) => next.filter((candidate) => preserves(row, candidate))),
+  );
+}

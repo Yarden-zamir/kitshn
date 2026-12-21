@@ -1,6 +1,7 @@
 import {
   EVERYONE_MEMBER_ID,
   RECEIPT_TTL,
+  canonicalJson,
   REQUEST_ID,
   askBinding,
   requestIdOf,
@@ -12,8 +13,13 @@ import {
   execOps,
   type OpError,
 } from "@kitshn/core";
-import { getAsk } from "../db/store.ts";
-import { loadGraph } from "./graph.ts";
+import { getAsk, getMember, identityEnabled } from "../db/store.ts";
+import {
+  currentIdentity,
+  operationReference,
+  projectIdentity,
+  supportsOperation,
+} from "./operation-references.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
 export class CommandError extends Error {
@@ -44,7 +50,7 @@ export const MAX_ASK_REFERENCES = 8;
 function scopeOf(sql: SqlStorage, key: Uint8Array<ArrayBuffer>, caller: Caller, requestId: string) {
   if (!REQUEST_ID.test(requestId)) throw new CommandError("invalid", "Invalid command request id.");
   // A preview, a site button and a bare plugin must never recover the user's own result.
-  const principal = loadGraph(sql).members.get(caller.memberId);
+  const principal = getMember(sql, caller.memberId);
   return askBinding(key, "command.scope", {
     identity: principal?.kind === "leaf" ? [principal.verifier, principal.externalId] : null,
     member: caller.memberId,
@@ -68,20 +74,60 @@ export async function commandStatus(
     throw new CommandError("refused", "Sign in to recover your own commands.");
   const scope = await scopeOf(sql, key, caller, requestId);
   const row = read(sql, scope);
+  const success = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
   if (!row) {
     const link = read(sql, askScope(scope));
-    if (link && getAsk(sql, link.id)?.caller === caller.memberId)
-      return { result: { ok: true, data: { outcome: "ask", op: link.op, askId: link.id } }, events: [] };
+    if (!link)
+      throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
+    const ask = { outcome: "ask", op: link.op, askId: link.id };
+    if (identityEnabled(sql)) {
+      const request = sql
+        .exec<{ closed: string | null; closed_at: number | null; outcome: string | null }>(
+          `SELECT p.closed,p.closed_at,r.outcome FROM request_parents p
+         LEFT JOIN request_receipts r ON r.parent=p.id
+         WHERE p.id=? AND p.caller=? AND json_extract(p.frozen,'$.op')=?
+         AND json_extract(p.frozen,'$.origin.reference.kind')='command'
+         AND json_extract(p.frozen,'$.origin.reference.scope')=?
+         AND json_extract(p.frozen,'$.origin.reference.binding')=?`,
+          link.id,
+          caller.memberId,
+          link.op,
+          scope,
+          link.binding,
+        )
+        .toArray()[0];
+      if (request) {
+        if (supportsOperation(link.op)) {
+          const reference = operationReference(sql, link.id);
+          if (
+            !reference ||
+            caller.cause ||
+            !currentIdentity(sql, reference.identity) ||
+            canonicalJson(reference.identity) !== canonicalJson(projectIdentity(caller))
+          )
+            throw new CommandError("not-found", "No receipt for this request.");
+        }
+        if (request.closed === "consumed" && request.outcome)
+          return success({
+            id: link.id,
+            op: link.op,
+            acceptedAt: request.closed_at,
+            outcome: request.outcome,
+            result: null,
+          });
+        return success(ask);
+      }
+    }
+    if (getAsk(sql, link.id)?.caller === caller.memberId) return success(ask);
     throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
   }
-  const data = {
+  return success({
     id: row.id,
     op: row.op,
     acceptedAt: row.accepted_at,
     outcome: row.outcome,
     result: row.result === null ? null : (JSON.parse(row.result) as unknown),
-  };
-  return { result: { ok: true, data }, events: [] };
+  });
 }
 
 // Reads, lease traffic and deliveries already fenced by their own attempt ids need no receipt.
@@ -157,6 +203,16 @@ export class Command {
       );
   }
 
+  legacyAsk() {
+    return this.linkedAsk !== undefined && getAsk(this.sql, this.linkedAsk) !== null;
+  }
+
+  // requestAdapter.start reserves this exact reference inside its creation transaction.
+  requestReference() {
+    if (this.askRecovery !== "eligible") return null;
+    return { kind: "command" as const, scope: this.scope, binding: this.binding };
+  }
+
   // Called inside createAsk's transaction, including when the gate reuses a pending Ask.
   associate(id: string): true | undefined {
     this.requireExactAsk(id);
@@ -169,23 +225,20 @@ export class Command {
       MAX_ASK_REFERENCES,
     );
     if (!reserved.rowsWritten) return;
-    this.sql.exec(
-      "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,'unknown',NULL)",
-      askScope(this.scope),
-      id,
-      this.name,
-      this.binding,
-      this.now,
-    );
+    this.writeReceipt(askScope(this.scope), id, "unknown", null);
     return true;
   }
 
   private insert(outcome: Receipt["outcome"], result: string | null, approval?: string) {
     this.requireExactAsk(approval);
+    this.writeReceipt(this.scope, this.id, outcome, result);
+  }
+
+  private writeReceipt(scope: string, id: string, outcome: Receipt["outcome"], result: string | null) {
     this.sql.exec(
       "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,?,?)",
-      this.scope,
-      this.id,
+      scope,
+      id,
       this.name,
       this.binding,
       this.now,

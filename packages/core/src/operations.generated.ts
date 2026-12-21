@@ -615,6 +615,22 @@ export type AdapterOperations = {
               readonly problem?: string;
             } | null;
             readonly wires: globalThis.ReadonlyArray<{
+              readonly requirements?: globalThis.ReadonlyArray<
+                | { readonly kind: "approval"; readonly memberId: string }
+                | {
+                    readonly kind: "verification";
+                    readonly methods: globalThis.ReadonlyArray<string>;
+                    readonly maxAgeMs: number | null;
+                  }
+                | {
+                    readonly kind: "signed-check";
+                    readonly predicate: string;
+                    readonly subject: string;
+                    readonly parameters: { readonly [x: string]: string };
+                    readonly issuers: globalThis.ReadonlyArray<string>;
+                  }
+              >;
+              readonly defaultAgeMs?: number;
               readonly id: string;
               readonly targetKind: "room" | "card";
               readonly targetId: string;
@@ -627,6 +643,22 @@ export type AdapterOperations = {
               readonly endsAt: number | null;
             }>;
             readonly grants: globalThis.ReadonlyArray<{
+              readonly requirements?: globalThis.ReadonlyArray<
+                | { readonly kind: "approval"; readonly memberId: string }
+                | {
+                    readonly kind: "verification";
+                    readonly methods: globalThis.ReadonlyArray<string>;
+                    readonly maxAgeMs: number | null;
+                  }
+                | {
+                    readonly kind: "signed-check";
+                    readonly predicate: string;
+                    readonly subject: string;
+                    readonly parameters: { readonly [x: string]: string };
+                    readonly issuers: globalThis.ReadonlyArray<string>;
+                  }
+              >;
+              readonly defaultAgeMs?: number;
               readonly leafId: string;
               readonly name: string;
               readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth" | "proxy_token";
@@ -644,6 +676,22 @@ export type AdapterOperations = {
             readonly name: string;
             readonly parentRoomId: string | null;
             readonly wires: globalThis.ReadonlyArray<{
+              readonly requirements?: globalThis.ReadonlyArray<
+                | { readonly kind: "approval"; readonly memberId: string }
+                | {
+                    readonly kind: "verification";
+                    readonly methods: globalThis.ReadonlyArray<string>;
+                    readonly maxAgeMs: number | null;
+                  }
+                | {
+                    readonly kind: "signed-check";
+                    readonly predicate: string;
+                    readonly subject: string;
+                    readonly parameters: { readonly [x: string]: string };
+                    readonly issuers: globalThis.ReadonlyArray<string>;
+                  }
+              >;
+              readonly defaultAgeMs?: number;
               readonly id: string;
               readonly targetKind: "room" | "card";
               readonly targetId: string;
@@ -661,6 +709,22 @@ export type AdapterOperations = {
             readonly name: string;
             readonly parentRoomId: string | null;
             readonly wires: globalThis.ReadonlyArray<{
+              readonly requirements?: globalThis.ReadonlyArray<
+                | { readonly kind: "approval"; readonly memberId: string }
+                | {
+                    readonly kind: "verification";
+                    readonly methods: globalThis.ReadonlyArray<string>;
+                    readonly maxAgeMs: number | null;
+                  }
+                | {
+                    readonly kind: "signed-check";
+                    readonly predicate: string;
+                    readonly subject: string;
+                    readonly parameters: { readonly [x: string]: string };
+                    readonly issuers: globalThis.ReadonlyArray<string>;
+                  }
+              >;
+              readonly defaultAgeMs?: number;
               readonly id: string;
               readonly targetKind: "room" | "card";
               readonly targetId: string;
@@ -674,6 +738,22 @@ export type AdapterOperations = {
             }>;
           } | null;
           readonly inheritedWires: globalThis.ReadonlyArray<{
+            readonly requirements?: globalThis.ReadonlyArray<
+              | { readonly kind: "approval"; readonly memberId: string }
+              | {
+                  readonly kind: "verification";
+                  readonly methods: globalThis.ReadonlyArray<string>;
+                  readonly maxAgeMs: number | null;
+                }
+              | {
+                  readonly kind: "signed-check";
+                  readonly predicate: string;
+                  readonly subject: string;
+                  readonly parameters: { readonly [x: string]: string };
+                  readonly issuers: globalThis.ReadonlyArray<string>;
+                }
+            >;
+            readonly defaultAgeMs?: number;
             readonly id: string;
             readonly targetKind: "room" | "card";
             readonly targetId: string;
@@ -2075,6 +2155,7 @@ export type AdapterOperations = {
                       readonly wireId: string | null;
                       readonly targetKind: "room";
                       readonly targetId: string;
+                      readonly requirements?: never;
                       readonly who: string;
                       readonly level: "view" | "use" | "control";
                       readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2086,6 +2167,7 @@ export type AdapterOperations = {
                       readonly wireId: string | null;
                       readonly targetKind: "card";
                       readonly targetId: string;
+                      readonly requirements?: never;
                       readonly who: string;
                       readonly level: "view" | "use" | "control";
                       readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2100,6 +2182,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2111,6 +2194,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2131,23 +2215,55 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
             | {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
           >;
           readonly inheritedWires: globalThis.ReadonlyArray<
@@ -2155,26 +2271,74 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
             | {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
           >;
           readonly grants: globalThis.ReadonlyArray<{
+            readonly requirements?: globalThis.ReadonlyArray<
+              | { readonly kind: "approval"; readonly memberId: string }
+              | {
+                  readonly kind: "verification";
+                  readonly methods: globalThis.ReadonlyArray<string>;
+                  readonly maxAgeMs: number | null;
+                }
+              | {
+                  readonly kind: "signed-check";
+                  readonly predicate: string;
+                  readonly subject: string;
+                  readonly parameters: { readonly [x: string]: string };
+                  readonly issuers: globalThis.ReadonlyArray<string>;
+                }
+            >;
+            readonly defaultAgeMs?: number;
             readonly who: string;
             readonly level: "view" | "use" | "control";
             readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2222,23 +2386,55 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
             | {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
           >;
           readonly inheritedWires: globalThis.ReadonlyArray<
@@ -2246,26 +2442,74 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
             | {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
                 readonly needsPasskey: boolean;
                 readonly asks: string | null;
                 readonly endsAt: number | null;
+                readonly defaultAgeMs?: number;
               }
           >;
           readonly grants: globalThis.ReadonlyArray<{
+            readonly requirements?: globalThis.ReadonlyArray<
+              | { readonly kind: "approval"; readonly memberId: string }
+              | {
+                  readonly kind: "verification";
+                  readonly methods: globalThis.ReadonlyArray<string>;
+                  readonly maxAgeMs: number | null;
+                }
+              | {
+                  readonly kind: "signed-check";
+                  readonly predicate: string;
+                  readonly subject: string;
+                  readonly parameters: { readonly [x: string]: string };
+                  readonly issuers: globalThis.ReadonlyArray<string>;
+                }
+            >;
+            readonly defaultAgeMs?: number;
             readonly who: string;
             readonly level: "view" | "use" | "control";
             readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2304,6 +2548,22 @@ export type AdapterOperations = {
           readonly descendants: globalThis.ReadonlyArray<{
             readonly target: { readonly targetKind: "room" | "card"; readonly targetId: string };
             readonly grants: globalThis.ReadonlyArray<{
+              readonly requirements?: globalThis.ReadonlyArray<
+                | { readonly kind: "approval"; readonly memberId: string }
+                | {
+                    readonly kind: "verification";
+                    readonly methods: globalThis.ReadonlyArray<string>;
+                    readonly maxAgeMs: number | null;
+                  }
+                | {
+                    readonly kind: "signed-check";
+                    readonly predicate: string;
+                    readonly subject: string;
+                    readonly parameters: { readonly [x: string]: string };
+                    readonly issuers: globalThis.ReadonlyArray<string>;
+                  }
+              >;
+              readonly defaultAgeMs?: number;
               readonly who: string;
               readonly level: "view" | "use" | "control";
               readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2364,6 +2624,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2375,6 +2636,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2388,6 +2650,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2399,6 +2662,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2413,6 +2677,22 @@ export type AdapterOperations = {
             readonly target: { readonly targetKind: "room" | "card"; readonly targetId: string };
             readonly current: {
               readonly grants: globalThis.ReadonlyArray<{
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
+                readonly defaultAgeMs?: number;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2447,6 +2727,22 @@ export type AdapterOperations = {
             };
             readonly resulting: {
               readonly grants: globalThis.ReadonlyArray<{
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
+                readonly defaultAgeMs?: number;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2495,6 +2791,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2506,6 +2803,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2519,6 +2817,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2530,6 +2829,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2544,6 +2844,22 @@ export type AdapterOperations = {
             readonly target: { readonly targetKind: "room" | "card"; readonly targetId: string };
             readonly current: {
               readonly grants: globalThis.ReadonlyArray<{
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
+                readonly defaultAgeMs?: number;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2578,6 +2894,22 @@ export type AdapterOperations = {
             };
             readonly resulting: {
               readonly grants: globalThis.ReadonlyArray<{
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
+                readonly defaultAgeMs?: number;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2631,6 +2963,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2642,6 +2975,7 @@ export type AdapterOperations = {
                 readonly id: string;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2655,6 +2989,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "room";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2666,6 +3001,7 @@ export type AdapterOperations = {
                 readonly wireId: string | null;
                 readonly targetKind: "card";
                 readonly targetId: string;
+                readonly requirements?: never;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2680,6 +3016,22 @@ export type AdapterOperations = {
             readonly target: { readonly targetKind: "room" | "card"; readonly targetId: string };
             readonly current: {
               readonly grants: globalThis.ReadonlyArray<{
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
+                readonly defaultAgeMs?: number;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2714,6 +3066,22 @@ export type AdapterOperations = {
             };
             readonly resulting: {
               readonly grants: globalThis.ReadonlyArray<{
+                readonly requirements?: globalThis.ReadonlyArray<
+                  | { readonly kind: "approval"; readonly memberId: string }
+                  | {
+                      readonly kind: "verification";
+                      readonly methods: globalThis.ReadonlyArray<string>;
+                      readonly maxAgeMs: number | null;
+                    }
+                  | {
+                      readonly kind: "signed-check";
+                      readonly predicate: string;
+                      readonly subject: string;
+                      readonly parameters: { readonly [x: string]: string };
+                      readonly issuers: globalThis.ReadonlyArray<string>;
+                    }
+                >;
+                readonly defaultAgeMs?: number;
                 readonly who: string;
                 readonly level: "view" | "use" | "control";
                 readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2782,6 +3150,22 @@ export type AdapterOperations = {
         readonly name: string;
         readonly parentRoomId: string | null;
         readonly wires: globalThis.ReadonlyArray<{
+          readonly requirements?: globalThis.ReadonlyArray<
+            | { readonly kind: "approval"; readonly memberId: string }
+            | {
+                readonly kind: "verification";
+                readonly methods: globalThis.ReadonlyArray<string>;
+                readonly maxAgeMs: number | null;
+              }
+            | {
+                readonly kind: "signed-check";
+                readonly predicate: string;
+                readonly subject: string;
+                readonly parameters: { readonly [x: string]: string };
+                readonly issuers: globalThis.ReadonlyArray<string>;
+              }
+          >;
+          readonly defaultAgeMs?: number;
           readonly id: string;
           readonly targetKind: "room" | "card";
           readonly targetId: string;
@@ -2823,6 +3207,22 @@ export type AdapterOperations = {
           readonly problem?: string;
         } | null;
         readonly wires: globalThis.ReadonlyArray<{
+          readonly requirements?: globalThis.ReadonlyArray<
+            | { readonly kind: "approval"; readonly memberId: string }
+            | {
+                readonly kind: "verification";
+                readonly methods: globalThis.ReadonlyArray<string>;
+                readonly maxAgeMs: number | null;
+              }
+            | {
+                readonly kind: "signed-check";
+                readonly predicate: string;
+                readonly subject: string;
+                readonly parameters: { readonly [x: string]: string };
+                readonly issuers: globalThis.ReadonlyArray<string>;
+              }
+          >;
+          readonly defaultAgeMs?: number;
           readonly id: string;
           readonly targetKind: "room" | "card";
           readonly targetId: string;
@@ -2835,6 +3235,22 @@ export type AdapterOperations = {
           readonly endsAt: number | null;
         }>;
         readonly grants: globalThis.ReadonlyArray<{
+          readonly requirements?: globalThis.ReadonlyArray<
+            | { readonly kind: "approval"; readonly memberId: string }
+            | {
+                readonly kind: "verification";
+                readonly methods: globalThis.ReadonlyArray<string>;
+                readonly maxAgeMs: number | null;
+              }
+            | {
+                readonly kind: "signed-check";
+                readonly predicate: string;
+                readonly subject: string;
+                readonly parameters: { readonly [x: string]: string };
+                readonly issuers: globalThis.ReadonlyArray<string>;
+              }
+          >;
+          readonly defaultAgeMs?: number;
           readonly leafId: string;
           readonly name: string;
           readonly verifier: "person" | "token" | "repo" | "place" | "everyone" | "oauth" | "proxy_token";
@@ -2937,6 +3353,7 @@ export type AdapterOperations = {
                   readonly wireId: string | null;
                   readonly targetKind: "room";
                   readonly targetId: string;
+                  readonly requirements?: never;
                   readonly who: string;
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;
@@ -2948,6 +3365,7 @@ export type AdapterOperations = {
                   readonly wireId: string | null;
                   readonly targetKind: "card";
                   readonly targetId: string;
+                  readonly requirements?: never;
                   readonly who: string;
                   readonly level: "view" | "use" | "control";
                   readonly ops: globalThis.ReadonlyArray<string> | null;

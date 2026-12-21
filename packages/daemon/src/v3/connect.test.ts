@@ -908,6 +908,31 @@ it("points managed tunnel traffic at the lease gate and keeps Sessions at their 
   expect((await worker.next("exposures", worker.texts.indexOf(first) + 1)).exposures).toEqual([session]);
 });
 
+it("never installs an identity projection as a split grant table", async () => {
+  const { worker, closed, grants } = await setup();
+  await handshake(worker);
+  const issuedAt = Date.now();
+  worker.send({
+    type: "grants",
+    hash: "unsafe",
+    places: [],
+    tables: [{ cardId: "app", public: true, rows: [] }],
+    policy: {
+      identityProjection: true,
+      revision: 1,
+      issuedAt,
+      expiresAt: issuedAt + 60000,
+      teamDomain: null,
+      cards: [],
+      peers: [],
+      transitions: [],
+      revoked: [],
+    },
+  });
+  expect(await closed).toBe(PROTOCOL_ERROR);
+  expect(grants.size).toBe(0);
+});
+
 it("reports application only once the whole lease lands, and ignores stale or split messages", async () => {
   const wait = Promise.withResolvers<void>();
   let failed = false;

@@ -89,10 +89,15 @@ export function uploadNotice(error: unknown): UploadNotice | null {
 }
 
 const refusalText = (result: PluginOpRefusal) =>
-  "askId" in result
-    ? "This change waits for an approval. It runs once someone approves the Ask." +
-      (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
-    : result.error.message;
+  "askId" in result && "identityRequest" in result && result.identityRequest === true
+    ? "Keep this tab open. Check the Inbox to continue." +
+      ("code" in result && typeof result.code === "string" && /^[a-f0-9]{8}$/.test(result.code)
+        ? " Matching code " + result.code
+        : "")
+    : "askId" in result
+      ? "This change waits for an approval. It runs once someone approves the Ask." +
+        (result.requestRecovery === "unavailable" ? " " + ASK_RECOVERY_LIMIT : "")
+      : result.error.message;
 
 /** The text for people of a call that did not run, or null when it ran. */
 export const resultNotice = (result: PluginOpResult): string | null =>

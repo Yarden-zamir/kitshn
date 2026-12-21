@@ -187,8 +187,8 @@ async function callWithAsk(
 ): Promise<unknown> {
   const { client, io } = remote;
   if (signal?.aborted) return fail(`cancelled ${label} before sending`);
-  let answer = await client.call(op, input);
-  if (!answer.ok && "askId" in answer) {
+  let answer = await client.call(op, input, { requestWait: { signal, timeoutMs: askTimeoutMs } });
+  if (!answer.ok && "askId" in answer && !answer.identityRequest) {
     const { askId } = answer;
     io.err(`kitshn: ${op} (${label}) waits for approval: ${askLink(client.server, askId)}`);
     const { state } = await pollAsk(remote, askId, askTimeoutMs, signal);

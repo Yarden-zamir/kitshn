@@ -1,0 +1,326 @@
+import {
+  DEFAULT_VERIFICATION_METHODS,
+  VERIFICATION_AGES_MS,
+  type MemberId,
+  type WireRequirement,
+} from "@kitshn/core/client";
+import { useState, type ReactNode } from "react";
+import { Button } from "../primitives/Button.tsx";
+import { Icon } from "../primitives/Icons.tsx";
+import { Field } from "../primitives/Field.tsx";
+import { Checkbox } from "../primitives/Toggle.tsx";
+import { ageLabel, methodLabel, methodLimit, type IdentitySharing } from "./identity-sharing.ts";
+import "./requirements.css";
+
+export function Duration({
+  age,
+  inherit,
+  change,
+}: {
+  age: number | null;
+  inherit?: number;
+  change: (value: number | null) => void;
+}) {
+  const [custom, setCustom] = useState(age !== null && !VERIFICATION_AGES_MS.some((ms) => ms === age));
+  return (
+    <>
+      <span className="label">Accept previous verification for</span>
+      <div className="pick" role="group" aria-label="Accept previous verification for">
+        {inherit !== undefined && (
+          <Button
+            size="sm"
+            pressed={age === null}
+            onClick={() => {
+              setCustom(false);
+              change(null);
+            }}
+          >
+            Installation default · {ageLabel(inherit)}
+          </Button>
+        )}
+        {VERIFICATION_AGES_MS.map((ms) => (
+          <Button
+            key={ms}
+            size="sm"
+            pressed={!custom && age === ms}
+            onClick={() => {
+              setCustom(false);
+              change(ms);
+            }}
+          >
+            {ageLabel(ms)}
+          </Button>
+        ))}
+        <Button
+          size="sm"
+          pressed={custom}
+          onClick={() => {
+            setCustom(true);
+            if (!custom) change(NaN);
+          }}
+        >
+          Custom
+        </Button>
+      </div>
+      {custom && (
+        <Field
+          label="Custom duration in seconds"
+          type="number"
+          min="0.001"
+          step="0.001"
+          value={age !== null && Number.isFinite(age) ? age / 1000 : ""}
+          onChange={(e) => {
+            const n = e.target.valueAsNumber;
+            change(n > 0 ? Math.round(n * 1000) || NaN : NaN);
+          }}
+          error={Number.isSafeInteger(age) ? null : "Enter a positive duration."}
+        />
+      )}
+      {(age ?? inherit) === 0 && <p>Each action needs fresh, one-use verification.</p>}
+    </>
+  );
+}
+
+function toggle(ids: readonly string[], id: string) {
+  return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+}
+
+export function Requirements({
+  identity,
+  rows,
+  change,
+  approvers,
+  error,
+}: {
+  identity: IdentitySharing;
+  rows: readonly WireRequirement[];
+  change: (rows: readonly WireRequirement[]) => void;
+  approvers: (id: MemberId | null, choose: (id: MemberId) => void) => ReactNode;
+  error: string | null;
+}) {
+  const [adding, setAdding] = useState(false);
+  const add = (row: WireRequirement) => {
+    change([...rows, row]);
+    setAdding(false);
+  };
+  const { providers, defaultAgeMs } = identity.trust;
+  return (
+    <div className="identity-stack" role="group" aria-label="Requirements">
+      <div className="share-line requirement-heading">
+        <strong>Requirements</strong>
+        {!rows.length && <span className="muted">None</span>}
+        <button
+          type="button"
+          aria-label="+ Add requirement"
+          aria-expanded={adding}
+          disabled={rows.length >= 32}
+          onClick={() => setAdding(!adding)}
+        >
+          <Icon name="plus" /> Add
+        </button>
+      </div>
+      {rows.filter((r) => r.kind === "approval").length > 1 && (
+        <p>Each row needs a different approver. Any eligible member of a set can approve for it.</p>
+      )}
+      {rows.map((row, index) => {
+        const replace = (next: WireRequirement) => change(rows.map((r, i) => (i === index ? next : r)));
+        const age = row.kind === "verification" ? (row.maxAgeMs ?? defaultAgeMs) : 0;
+        const title =
+          row.kind === "verification"
+            ? "Verify caller"
+            : row.kind === "approval"
+              ? "Approval by Member or set"
+              : "Signed check";
+        return (
+          <div
+            key={index + "-" + row.kind}
+            className="identity-stack identity-row requirement-item"
+            role="group"
+            aria-label={title}
+          >
+            <div className="share-line">
+              <strong>{title}</strong>
+              <Button
+                size="sm"
+                aria-label={"Remove requirement " + (index + 1)}
+                onClick={() => change(rows.filter((_, i) => i !== index))}
+              >
+                <Icon name="x" />
+              </Button>
+            </div>
+            {row.kind === "approval" && (
+              <div className="pick">
+                {approvers(row.memberId || null, (memberId) => replace({ ...row, memberId }))}
+              </div>
+            )}
+            {row.kind === "verification" && (
+              <>
+                <Duration
+                  age={row.maxAgeMs}
+                  inherit={defaultAgeMs}
+                  change={(maxAgeMs) => replace({ ...row, maxAgeMs })}
+                />
+                <span className="label">Any of these methods</span>
+                {[...new Set([...identity.methods.map((m) => m.id), ...row.methods])].map((id) => {
+                  const reason = methodLimit(
+                    identity.methods.find((m) => m.id === id),
+                    age,
+                  );
+                  const checked = row.methods.includes(id);
+                  const changeMethod = () => replace({ ...row, methods: toggle(row.methods, id) });
+                  if (reason)
+                    return (
+                      <div key={id}>
+                        <p>{methodLabel(id)} · Unavailable</p>
+                        {reason !== "Unavailable" && <small>{reason}</small>}
+                        {checked && (
+                          <div className="share-line">
+                            <small>Allowed if supported later</small>
+                            <Button
+                              size="sm"
+                              aria-label={"Exclude " + methodLabel(id)}
+                              onClick={changeMethod}
+                            >
+                              Exclude
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  return (
+                    <Checkbox key={id} label={methodLabel(id)} checked={checked} onChange={changeMethod} />
+                  );
+                })}
+                <p>
+                  Session expiry and revocation can end reuse sooner. External sites still enforce their own
+                  Access policy.
+                </p>
+              </>
+            )}
+            {row.kind === "signed-check" && (
+              <>
+                <strong>
+                  {row.predicate} · {row.subject}
+                </strong>
+                <span className="label">Any trusted issuer</span>
+                {providers
+                  .filter((p) => p.predicate === row.predicate && p.subject === row.subject)
+                  .map((p) => (
+                    <Checkbox
+                      key={p.id}
+                      label={p.id + " · " + p.issuer}
+                      checked={row.issuers.includes(p.id)}
+                      onChange={() => replace({ ...row, issuers: toggle(row.issuers, p.id) })}
+                    />
+                  ))}
+                {row.issuers
+                  .filter(
+                    (id) =>
+                      !providers.some(
+                        (p) => p.id === id && p.subject === row.subject && p.predicate === row.predicate,
+                      ),
+                  )
+                  .map((id) => (
+                    <Button
+                      key={id}
+                      size="sm"
+                      onClick={() => replace({ ...row, issuers: toggle(row.issuers, id) })}
+                    >
+                      Remove unavailable issuer · {id}
+                    </Button>
+                  ))}
+                {Object.entries(row.parameters).map(([key, value], i) => {
+                  const params = Object.entries(row.parameters);
+                  const update = (k: string, v: string) =>
+                    replace({
+                      ...row,
+                      parameters: Object.fromEntries(params.map((pair, j) => (i === j ? [k, v] : pair))),
+                    });
+                  return (
+                    <div className="identity-stack" key={i}>
+                      <Field
+                        label="Parameter name"
+                        value={key}
+                        onChange={(e) => {
+                          const k = e.target.value;
+                          if (!Object.hasOwn(row.parameters, k)) update(k, value);
+                        }}
+                      />
+                      <Field
+                        label="Exact value"
+                        value={value}
+                        onChange={(e) => update(key, e.target.value)}
+                      />
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          replace({
+                            ...row,
+                            parameters: Object.fromEntries(params.filter((_, j) => i !== j)),
+                          })
+                        }
+                      >
+                        Remove parameter
+                      </Button>
+                    </div>
+                  );
+                })}
+                <Button
+                  size="sm"
+                  disabled={Object.hasOwn(row.parameters, "") || Object.keys(row.parameters).length >= 32}
+                  onClick={() => replace({ ...row, parameters: { ...row.parameters, "": "" } })}
+                >
+                  + Add parameter
+                </Button>
+              </>
+            )}
+          </div>
+        );
+      })}
+      {error && (
+        <p role="alert" className="share-warning">
+          {error}
+        </p>
+      )}
+      {rows.length > 0 && (
+        <p className="muted">
+          Every requirement must pass for this Wire. Other Wires can grant access separately.
+        </p>
+      )}
+      {adding && (
+        <div className="identity-stack identity-row">
+          <Button size="sm" onClick={() => add({ kind: "approval", memberId: "" as MemberId })}>
+            Approval by Member or set
+          </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              add({ kind: "verification", methods: DEFAULT_VERIFICATION_METHODS, maxAgeMs: null })
+            }
+          >
+            Verify caller
+          </Button>
+          <span className="label">Signed check</span>
+          {!providers.length && <p>No trusted check providers. An owner can add one in settings.</p>}
+          {providers.map((p) => (
+            <Button
+              key={p.id}
+              size="sm"
+              onClick={() =>
+                add({
+                  kind: "signed-check",
+                  predicate: p.predicate,
+                  subject: p.subject,
+                  issuers: [p.id],
+                  parameters: {},
+                })
+              }
+            >
+              {p.predicate} · {p.subject} · {p.id}
+            </Button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

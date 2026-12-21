@@ -50,6 +50,10 @@ ok() { jq -c '{success: true, errors: [], result: .}'; }
 id='gsub("[^a-z0-9]"; "-")'
 answer=$(jq -c --arg full "$method $full" --arg key "$method $path" '.[$full] // .[$key] // empty' "$FAKE_DIR/routes.json")
 case "$answer" in
+  *'"afterAppUpdate"'*)
+    if grep -q '"method":"PUT","path":"/accounts/acc/access/apps/' "$FAKE_DIR/calls"; then
+      answer=$(printf '%s' "$answer" | jq -c '.afterAppUpdate')
+    fi ;;
   *'"afterAssets"'*)
     if grep -q '/assets-upload-session' "$FAKE_DIR/calls"; then
       answer=$(printf '%s' "$answer" | jq -c '.afterAssets')
@@ -74,7 +78,19 @@ if [ -n "$out" ]; then printf '%s' "$answer" >"$out"; else printf '%s' "$answer"
 [ -z "$code" ] || printf '%s' "$(printf '%s' "$answer" | jq -r '.httpStatus // 200')"
 `;
 
-const ok = (result: unknown) => ({ success: true, errors: [], result });
+const pageInfo = (count: number, page = 1, total = count, size = 50) => ({
+  count,
+  page,
+  total_count: total,
+  per_page: size,
+  total_pages: Math.ceil(total / size),
+});
+const ok = (result: unknown) => ({
+  success: true,
+  errors: [],
+  result,
+  ...(Array.isArray(result) ? { result_info: pageInfo(result.length) } : {}),
+});
 
 /** The routes that both accounts answer the same. */
 const commonRoutes = {
@@ -84,7 +100,7 @@ const commonRoutes = {
   "GET /zones/zone/dns_records": ok([]),
   "GET /zones/zone/workers/routes": ok([]),
   "GET /accounts/acc/access/organizations": ok({ auth_domain: "team.cloudflareaccess.com" }),
-  "GET /accounts/acc/access/identity_providers": ok([{ type: "onetimepin" }]),
+  "GET /accounts/acc/access/identity_providers": ok([{ id: "pin", type: "onetimepin" }]),
   "POST /accounts/acc/workers/scripts/kitshn/assets-upload-session": ok({ jwt: "jwt", buckets: [] }),
 };
 
@@ -133,7 +149,11 @@ const MIGRATED_SECRETS = [
 const migratedRoutes = {
   ...commonRoutes,
   "GET /accounts/acc/access/apps": ok([
-    existingApp(HOST, "kitshn admin", ["kitshn circle Owner"], ["page-kitshn chef"]),
+    {
+      ...existingApp(HOST, "kitshn admin", ["kitshn circle Owner"], ["page-kitshn chef"]),
+      allowed_idps: ["pin", "existing-google"],
+      auto_redirect_to_identity: false,
+    },
     existingApp(`${HOST}/install`, "kitshn install (public)", ["kitshn public paths"]),
     existingApp(`${HOST}/join`, "kitshn join (public)", ["kitshn public paths"]),
     existingApp(`${HOST}/deploy`, "kitshn deploy (public)", ["kitshn public paths"]),
@@ -179,7 +199,12 @@ const migratedRoutes = {
 };
 
 /** Runs the whole bootstrap against the fake Cloudflare and a minimal bundle. */
-function bootstrap(routes: object, env: Record<string, string> = {}, terminal?: string) {
+function bootstrap(
+  routes: object,
+  env: Record<string, string> = {},
+  terminal?: string,
+  mode = "--interactive",
+) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-install-"));
   try {
     writeFileSync(join(dir, "curl"), FAKE_CURL);
@@ -199,7 +224,8 @@ function bootstrap(routes: object, env: Record<string, string> = {}, terminal?: 
       writeFileSync(join(dir, "stty"), '#!/bin/sh\necho "$1" >>"$FAKE_DIR/modes"\necho saved\n', {
         mode: 0o755,
       });
-      args.splice(0, 1, "-s", "--", "--interactive");
+      args.splice(0, 1, "-s", "--", mode);
+      writeFileSync(join(dir, "modes"), "");
     }
     const run = spawnSync("sh", args, {
       input:
@@ -929,6 +955,8 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
       expect.objectContaining({
         name: "kitshn admin",
         custom_pages: ["page-kitshn chef"],
+        allowed_idps: ["pin", "existing-google"],
+        auto_redirect_to_identity: false,
         policies: [
           { id: policyId("kitshn circle Owner"), precedence: 1 },
           { id: policyId("kitshn machines"), precedence: 2 },
@@ -1109,5 +1137,276 @@ describe("a missing tool of the join script", () => {
     expect(run.stderr).toBe(
       `kitshn: joining needs curl, gzip. Install them, then run the join command again:\n  ${command}\n`,
     );
+  });
+});
+
+describe("Google login through Access", { timeout: 30000 }, () => {
+  const apps = "/accounts/acc/access/apps";
+  const providers = "GET /accounts/acc/access/identity_providers";
+  const owner = "owner@example.com";
+  const admin = {
+    ...existingApp(HOST, "kitshn admin", ["kitshn circle Owner"]),
+    allowed_idps: ["pin", "gh"],
+    auto_redirect_to_identity: false,
+  };
+  const passkey = {
+    ...existingApp(HOST + "/op/passkey", "kitshn passkey", ["kitshn fresh passkey"]),
+    allowed_idps: ["pin", "gh"],
+    path_cookie_attribute: true,
+  };
+  const enabledPasskey = { ...passkey, allowed_idps: ["pin", "gh", "g2"] };
+  const trial = {
+    ...existingApp(HOST + "/kitshn-google-check", "kitshn Google check", ["kitshn fresh passkey"]),
+    allowed_idps: ["g2"],
+    path_cookie_attribute: true,
+    session_duration: "10m",
+  };
+  const pin = { id: "pin", type: "onetimepin" };
+  const github = { id: "gh", type: "github" };
+  const google = {
+    id: "g2",
+    type: "google",
+    name: "Personal Google",
+    config: { client_secret: "must-stay-private" },
+  };
+  const routes: Record<string, unknown> = {
+    ...migratedRoutes,
+    "GET /accounts/acc/workers/scripts/kitshn/settings": ok({
+      bindings: [
+        { name: "KITSHN", type: "durable_object_namespace", class_name: "Kitshn" },
+        { name: "KITSHN_HOST", text: HOST },
+        { name: "OWNER_EMAILS", text: owner },
+        { name: "ACCESS_ADMIN_AUD", text: admin.aud },
+        { name: "ACCESS_PASSKEY_AUD", text: passkey.aud },
+        { name: "ACCESS_TEAM_DOMAIN", text: "team.cloudflareaccess.com" },
+      ],
+    }),
+    [providers]: { ...ok([pin, github]), result_info: pageInfo(2, 1, 4, 2) },
+    [providers + "?per_page=50&page=2"]: {
+      ...ok([{ id: "g1", type: "google" }, google]),
+      result_info: pageInfo(2, 2, 4, 2),
+    },
+    ["GET " + apps]: ok([admin, passkey]),
+    ["GET " + apps + "/" + admin.id]: {
+      ...ok(admin),
+      onRefresh: ok({ ...admin, allowed_idps: ["pin", "gh", "g2"] }),
+    },
+    ["GET " + apps + "/" + trial.id]: ok(trial),
+    ["GET " + apps + "/" + passkey.id]: { ...ok(passkey), onRefresh: ok(enabledPasskey) },
+    "GET /accounts/acc/access/policies": ok(
+      ["kitshn fresh passkey", "kitshn circle Owner"].map((name) => ({
+        id: policyId(name),
+        name,
+        decision: "allow",
+        include: [{ email: { email: owner } }],
+        require: [],
+        exclude: [],
+        mfa_config: freshMfa,
+      })),
+    ),
+  };
+  const setup = (changes: object = {}, answers = "g2\n" + owner + "\n") =>
+    bootstrap({ ...routes, ...changes }, {}, answers, "--google-login");
+  it("adds GitHub to pinned map and passkey selections on rerun", () => {
+    const map = {
+      ...existingApp(HOST, "kitshn admin", ["kitshn circle Owner", "kitshn machines"]),
+      allowed_idps: ["pin"],
+    };
+    const proof = { ...passkey, allowed_idps: ["pin"] };
+    const { run, bodies } = bootstrap(
+      {
+        ...migratedRoutes,
+        [providers]: ok([pin, github]),
+        ["GET " + apps]: ok([map, proof]),
+        ...Object.fromEntries(
+          [map, proof].map((item) => [
+            "GET " + apps + "/" + item.id,
+            { ...ok(item), onRefresh: ok({ ...item, allowed_idps: ["pin", "gh"] }) },
+          ]),
+        ),
+      },
+      { KITSHN_GITHUB_CLIENT_ID: "fixture", KITSHN_GITHUB_CLIENT_SECRET: "fixture" },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    for (const item of [map, proof])
+      expect(bodies("PUT", apps + "/" + item.id)).toMatchObject([{ allowed_idps: ["pin", "gh"] }]);
+  });
+  it("pins non-Google login methods on new applications even when Google is on page two", () => {
+    const { run, bodies } = bootstrap({
+      ...freshRoutes,
+      [providers]: routes[providers],
+      [providers + "?per_page=50&page=2"]: routes[providers + "?per_page=50&page=2"],
+    });
+    expect(run.status, run.stderr).toBe(0);
+    const created = bodies("POST", apps);
+    expect(created.length).toBeGreaterThan(0);
+    for (const app of created) expect(app).toMatchObject({ allowed_idps: ["pin", "gh"] });
+  });
+  it("tests the selected provider alone, removes the trial, then enables the passkey path before admin", () => {
+    const { run, calls, bodies } = setup();
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout + run.stderr).not.toContain("must-stay-private");
+    expect(calls.filter((c) => c.method !== "GET").map((c) => [c.method, c.path])).toEqual([
+      ["POST", apps],
+      ["DELETE", apps + "/" + trial.id],
+      ["PUT", apps + "/" + passkey.id],
+      ["PUT", apps + "/" + admin.id],
+    ]);
+    expect(bodies("POST", apps)).toMatchObject([
+      {
+        allowed_idps: ["g2"],
+        policies: [{ id: policyId("kitshn fresh passkey") }],
+        path_cookie_attribute: true,
+      },
+    ]);
+    expect(bodies("PUT", apps + "/" + passkey.id)).toMatchObject([
+      {
+        allowed_idps: enabledPasskey.allowed_idps,
+        session_duration: "10m",
+        path_cookie_attribute: true,
+        policies: [{ id: policyId("kitshn fresh passkey") }],
+      },
+    ]);
+    expect(bodies("PUT", apps + "/" + admin.id)).toMatchObject([
+      { allowed_idps: ["pin", "gh", "g2"], policies: [{ id: policyId("kitshn circle Owner") }] },
+    ]);
+  });
+  it("resumes an interrupted trial and cancels on wrong account without touching admin", () => {
+    const { run, calls } = setup({ ["GET " + apps]: ok([admin, passkey, trial]) }, "g2\nwrong@example.com\n");
+    expect(run.stderr).toContain("Cancelled");
+    expect(calls.filter((c) => c.method !== "GET").map((c) => c.method)).toEqual(["DELETE"]);
+  });
+  it("rechecks the provider after the test", () => {
+    const { run, calls } = setup({
+      [providers]: { ...ok([pin, github, google]), onRefresh: ok([pin, github]) },
+    });
+    expect(run.stderr).toContain("Access changed");
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+  it("reconciles a lost activation response without another write", () => {
+    const lost = setup({ ["PUT " + apps + "/" + admin.id]: { success: false, httpStatus: 503 } });
+    expect(lost.run.status).not.toBe(0);
+    expect(lost.bodies("PUT", apps + "/" + admin.id)).toHaveLength(1);
+    const { run, calls } = setup({
+      ["GET " + apps]: ok([{ ...admin, allowed_idps: ["pin", "gh", "g2"] }, enabledPasskey]),
+    });
+    expect(run.stdout).toContain("already allows");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+  it("recognizes the installed passkey route when a migrated Worker masks its audience", () => {
+    const { run, calls } = setup({
+      "GET /accounts/acc/workers/scripts/kitshn/settings": ok({
+        bindings: [
+          { name: "KITSHN", type: "durable_object_namespace", class_name: "Kitshn" },
+          { name: "KITSHN_HOST", text: HOST },
+          { name: "OWNER_EMAILS", text: owner },
+          { name: "ACCESS_ADMIN_AUD", text: admin.aud },
+          { name: "ACCESS_TEAM_DOMAIN", text: "team.cloudflareaccess.com" },
+          { name: "ACCESS_PASSKEY_AUD", type: "secret_text" },
+        ],
+      }),
+      ["GET " + apps]: ok([{ ...admin, allowed_idps: ["pin", "g2"] }, enabledPasskey]),
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("already allows");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+  it("resumes a partial activation without writing the passkey application again", () => {
+    const { run, bodies } = setup({ ["GET " + apps]: ok([admin, enabledPasskey]) });
+    expect(run.status, run.stderr).toBe(0);
+    expect(bodies("PUT", apps + "/" + passkey.id)).toHaveLength(0);
+    expect(bodies("PUT", apps + "/" + admin.id)).toHaveLength(1);
+  });
+  it("refuses an unrelated inheritor on the last page", () => {
+    const { run, calls } = setup({
+      [providers]: ok([pin, github]),
+      ["GET " + apps]: { ...ok([admin, passkey]), result_info: pageInfo(2, 1, 3, 2) },
+      ["GET " + apps + "?per_page=50&page=2"]: {
+        ...ok([existingApp("elsewhere.example.org", "Not ours", [])]),
+        result_info: pageInfo(1, 2, 3, 2),
+      },
+    });
+    expect(run.stderr).toContain("inherits all providers");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+  it("aborts before pinning if another inheritor appears during confirmation", () => {
+    const inherited = { ...admin, allowed_idps: [] };
+    const { run, calls } = setup(
+      {
+        [providers]: ok([pin, github]),
+        ["GET " + apps]: {
+          ...ok([inherited, passkey]),
+          onRefresh: ok([inherited, passkey, existingApp("elsewhere.example.org", "Corp", [])]),
+        },
+        ["GET " + apps + "/" + admin.id]: ok(inherited),
+      },
+      "pin\n",
+    );
+    expect(run.stderr).toContain("Access changed before pinning");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+  it("normalizes the login input and accepts an explicit false redirect default", () => {
+    const { run, bodies } = bootstrap(
+      {
+        ...routes,
+        ["GET " + apps + "/" + passkey.id]: {
+          ...ok(passkey),
+          onRefresh: ok({ ...enabledPasskey, auto_redirect_to_identity: false }),
+        },
+      },
+      { KITSHN_HOST: " " + HOST.toUpperCase() + " ", KITSHN_OWNER_EMAILS: " Owner@Example.com " },
+      "g2\nOWNER@EXAMPLE.COM\n",
+      "--google-login",
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(bodies("PUT", apps + "/" + admin.id)).toHaveLength(1);
+  });
+  it("pins an inherited admin selection before giving external setup instructions", () => {
+    const inherited = { ...admin, allowed_idps: [] };
+    const { run, bodies } = setup(
+      {
+        [providers]: ok([pin, github]),
+        ["GET " + apps]: { ...ok([inherited, passkey]), afterAppUpdate: ok([admin, passkey]) },
+        ["GET " + apps + "/" + admin.id]: { ...ok(inherited), onRefresh: ok(admin) },
+      },
+      "pin\n",
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("https://team.cloudflareaccess.com/cdn-cgi/access/callback");
+    expect(bodies("PUT", apps + "/" + admin.id)).toMatchObject([{ allowed_idps: ["pin", "gh"] }]);
+  });
+  it.each([
+    { [providers]: { success: false, httpStatus: 403, errors: [{ message: "must-stay-private" }] } },
+    { [providers]: { ...ok([pin, google]), result_info: pageInfo(2, 2) } },
+    { ["GET " + apps]: ok([admin]) },
+    { ["GET " + apps]: ok([admin, { ...passkey, path_cookie_attribute: false }]) },
+    { ["GET " + apps]: ok([admin, { ...passkey, allow_authenticate_via_warp: true }]) },
+    {
+      "GET /accounts/acc/access/policies": ok(
+        ["kitshn fresh passkey", "kitshn circle Owner"].map((name) => ({
+          id: policyId(name),
+          name,
+          decision: "allow",
+          include: [{ email: { email: owner } }, { everyone: {} }],
+          require: [],
+          exclude: [],
+          mfa_config: freshMfa,
+        })),
+      ),
+    },
+    { ["GET " + apps]: ok([admin, { ...passkey, aud: "unknown" }]) },
+    { ["GET " + apps]: ok([{ ...admin, name: "foreign" }, passkey]) },
+    { ["GET " + apps]: ok([{ ...admin, destinations: [{ uri: "outside.example.com" }] }, passkey]) },
+    { ["GET " + apps]: ok([{ ...admin, aud: "foreign-aud" }, passkey]) },
+    { ["GET " + apps]: ok([{ ...admin, allowed_idps: ["gh"] }, passkey]) },
+    {
+      ["GET " + apps]: ok([admin, passkey, trial]),
+      ["GET " + apps + "/" + trial.id]: ok({ ...trial, name: "foreign" }),
+    },
+  ])("stops before unsafe writes on bad permission, inventory, ownership or fallback %#", (changes) => {
+    const { run, calls } = setup(changes);
+    expect(run.status).not.toBe(0);
+    expect(run.stdout + run.stderr).not.toContain("must-stay-private");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
   });
 });

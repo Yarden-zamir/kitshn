@@ -1,0 +1,344 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { expect, it } from "vitest";
+import { CONTENT_MFA_MS, LEASE_MS, type CardId, type MemberId } from "@kitshn/core/client";
+import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
+import { Schema } from "effect";
+import { WorkerMessage } from "../../daemon/src/v3/protocol.ts";
+import type { V3Env } from "../src/v3/worker.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { migrateV3 } from "../src/v3/db/schema.ts";
+import {
+  markCapabilityDesired,
+  pendingCapabilitySync,
+  putCard,
+  putMember,
+  putMeta,
+  putCfObject,
+} from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { clientGrants } from "../src/v3/kernel/client-grants.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { beginProjectionDrain, currentProjection } from "../src/v3/kernel/external-projection.ts";
+import { resolveActiveSite, resolveContent, SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
+import { planDesired, appKey, freshPasskeyPolicy } from "../src/v3/reconcile/plan.ts";
+
+const db = () => (env as unknown as V3Env).KITSHN.getByName(crypto.randomUUID());
+const host = "site.example.com";
+const id = "site" as CardId;
+const place = "box" as CardId;
+const email = "ana@example.com";
+const policy = { extendedWrites: true, supported: () => true, authorize: () => true };
+const wire = {
+  id: "w",
+  who: "ana",
+  targetKind: "card",
+  targetId: id,
+  level: "use",
+  ops: null,
+  endsAt: null,
+  requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: null }],
+} as const;
+function seed(storage: DurableObjectStorage) {
+  const { sql } = storage;
+  migrateV3(storage);
+  putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: email, body: {} });
+  putCard(sql, card(place, { capabilities: { place: { kind: "machine", ingress: "tunnel" } } }));
+  putCard(
+    sql,
+    card(id, { capabilities: { workload: { driver: "site", hostname: host }, data: { state: true } } }),
+  );
+  putCard(
+    sql,
+    card("app", {
+      placeId: place,
+      capabilities: { workload: { driver: "site", hostname: "app.example.com" } },
+    }),
+  );
+  return loadGraph(sql);
+}
+it("interrupts split sends at the fence and rechecks resumed and refresh sockets", async () => {
+  await runInDurableObject(db(), async (_, { storage }) => {
+    const graph = seed(storage);
+    const { sql } = storage;
+    const now = Date.now();
+    let attachment = { phase: "v3", placeId: place, protocol: "4.3.0", plugins: [], version: "dev" };
+    const sent: WorkerMessage[] = [];
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => attachment,
+      serializeAttachment: (a: typeof attachment) => (attachment = a),
+      send: (text: string) => sent.push(Schema.decodeUnknownSync(WorkerMessage)(JSON.parse(text))),
+    } as unknown as WebSocket;
+    const bridge = () =>
+      new ConnectBridge(
+        { storage, getWebSockets: () => [socket] } as unknown as DurableObjectState,
+        { hosts: [], release: "local", teamDomain: "example.com" },
+        () => {},
+      );
+    await bridge().pushGrants(graph, now);
+    expect(sent.map((f) => f.type)).toEqual(["grants", "access", "reach"]);
+    sent.length = 0;
+    markCapabilityDesired(sql, place, "place", 1);
+    const pendingPlace = () => pendingCapabilitySync(sql).filter((row) => row.cardId === place);
+    attachment = { ...attachment, protocol: "4.8.0" };
+    const beforeDrain = bridge();
+    await beforeDrain.pushGrants(graph, now);
+    const old = sent[0]!;
+    if (old.type !== "grants") throw Error("missing legacy lease");
+    const oldAttachment = attachment;
+    sent.length = 0;
+    attachment = { phase: "v3", placeId: place, protocol: "4.3.0", plugins: [], version: "dev" };
+    const pending = bridge().pushGrants(graph, now);
+    beginProjectionDrain(sql, now - LEASE_MS - 5001, true);
+    await pending;
+    expect(sent).toEqual([]);
+    attachment = oldAttachment;
+    await beforeDrain.message(
+      socket,
+      JSON.stringify({ type: "policy-applied", revision: old.policy!.revision }),
+      () => graph,
+    );
+    expect(pendingPlace()).toHaveLength(1);
+    migrateV3(storage, "activate-identity");
+    changeIdentity(
+      storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        wires: [
+          { ...wire, targetId: "app" },
+          { ...wire, id: "short", level: "view", targetId: "app", requirements: [], endsAt: now + 5000 },
+        ],
+      },
+      policy,
+    );
+    for (const protocol of ["", "4.3.0", "4.6.0", "4.7.99", "5.0.0"]) {
+      attachment = { ...attachment, protocol };
+      const resumed = bridge();
+      await resumed.pushGrants(graph, now);
+      await resumed.message(socket, JSON.stringify({ type: "policy-refresh" }), () => graph);
+      expect(resumed.connected(place)).toBe(false);
+      expect(sent).toEqual([]);
+    }
+    attachment = { ...attachment, protocol: "4.8.0" };
+    const active = bridge();
+    const message = (body: object) => active.message(socket, JSON.stringify(body), () => loadGraph(sql));
+    await message({ type: "policy-refresh" });
+    expect(sent).toHaveLength(1);
+    const first = sent[0]!;
+    if (first.type !== "grants") throw Error("missing lease");
+    expect(first.policy?.identityProjection).toBe(true);
+    expect(first.tables.find((t) => t.cardId === "app")).toMatchObject({
+      siteRoute: true,
+      rows: [{ level: "view", needsPasskey: false }],
+    });
+    expect(first.policy?.transitions[0]?.value.tables.find((t) => t.cardId === "app")?.rows).toEqual([]);
+    const ack = (revision: number) => message({ type: "policy-applied", revision });
+    markCapabilityDesired(sql, place, "place", 1);
+    await ack(first.policy!.revision);
+    expect(pendingPlace()).toHaveLength(1);
+    await message({ type: "policy-refresh" });
+    const next = sent.at(-1)!;
+    if (next.type !== "grants") throw Error("missing renewed lease");
+    await ack(first.policy!.revision);
+    expect(pendingPlace()).toHaveLength(1);
+    changeIdentity(
+      storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        trust: { defaultAgeMs: CONTENT_MFA_MS, providers: [] },
+      },
+      policy,
+    );
+    await ack(next.policy!.revision);
+    expect(pendingPlace()).toHaveLength(1);
+    await message({ type: "policy-refresh" });
+    const latest = sent.at(-1)!;
+    if (latest.type !== "grants") throw Error("missing current lease");
+    await ack(latest.policy!.revision);
+    expect(pendingPlace()).toEqual([]);
+  });
+});
+it("keeps kernel discovery separate from Access and rechecks actual and hypothetical site levels", async () => {
+  await runInDurableObject(db(), async (_, { storage }) => {
+    const graph = seed(storage);
+    const { sql } = storage;
+    migrateV3(storage, "activate-identity");
+    const now = Date.now();
+    const iat = Math.floor(now / 1000) - 30;
+    const token = "e30." + btoa(JSON.stringify({ aud: "aud" })) + ".x";
+    const login = { email, issuedAt: iat, expiresAt: iat + 300, token, passkey: true };
+    const view = (proofs?: MachineAccess) => resolveActiveSite(sql, host, { login, now, proofs });
+    const read = () => resolveContent(sql, { kind: "host", hostname: host, pathname: "/" }, { login, now });
+    const plan = () =>
+      planDesired({
+        graph,
+        projection: currentProjection(sql),
+        exposures: [{ cardId: id, hostname: host, zoneId: "z", target: { kind: "r2" } }],
+        now,
+        edgeScript: "edge",
+        serviceTokenId: () => null,
+        pauseMode: "off",
+        teamName: null,
+        accessApps: [],
+        tunnels: new Map(),
+      });
+    const snapshot = changeIdentity(
+      storage,
+      { revision: identitySnapshot(sql).revision, wires: [wire] },
+      policy,
+    );
+    expect(view()).toMatchObject({ kind: "site", caller: { level: null, passkeyLevel: null } });
+    expect(read()).toMatchObject({ kind: "private", passkeyLogin: false });
+    expect(JSON.stringify(plan().objects)).not.toContain(email);
+    expect(JSON.stringify(freshPasskeyPolicy(graph, now, currentProjection(sql)))).toContain(email);
+    changeIdentity(
+      storage,
+      { revision: snapshot.revision, trust: { defaultAgeMs: CONTENT_MFA_MS, providers: [] } },
+      policy,
+    );
+    expect(view()).toMatchObject({ caller: { level: null, passkeyLevel: "use", passkey: false } });
+    expect(
+      plan()
+        .objects.filter((o) => o.kind === "access_app")
+        .map((o) => o.body.session_duration),
+    ).toEqual(["24h", "24h"]);
+    const domain = host + LOGIN_PASSKEY_PATH;
+    const role = "login-passkey-people-passkey";
+    const app = {
+      kind: "access_app",
+      key: appKey(id, domain),
+      error: null,
+      retryAt: null,
+      desired: { domain, policyKeys: [id + ":" + role] },
+      applied: {
+        id: "a",
+        aud: "aud",
+        revoke: false,
+        body: { domain, policies: [{ id: "p", precedence: 1 }] },
+      },
+    };
+    putCfObject(sql, app);
+    const updated_at = new Date(now - 60000).toISOString();
+    for (const session_duration of ["48h", "24h"]) {
+      const proofs = new MachineAccess(
+        sql,
+        async () => [
+          {
+            domain,
+            id: "a",
+            aud: "aud",
+            updated_at,
+            name: "kitshn " + domain,
+            session_duration,
+            policies: [
+              {
+                id: "p",
+                name: "kitshn site " + role,
+                updated_at,
+                decision: "allow",
+                mfa_config: {
+                  session_duration: "24h",
+                  mfa_disabled: false,
+                  allowed_authenticators: ["security_key"],
+                },
+              },
+            ],
+          },
+        ],
+        () => {},
+      );
+      expect(view(proofs)).toMatchObject({ caller: { level: null } });
+      await proofs.pending;
+      expect(view(proofs)).toMatchObject({ caller: { level: session_duration === "24h" ? "use" : null } });
+    }
+    putMeta(sql, SIGNED_OUT_KEY, String(now));
+    expect(view()).toMatchObject({ caller: { signedIn: false, level: null } });
+  });
+});
+
+it("requires a complete unprotected Wire for an offline slot, a job and a named door", async () => {
+  await runInDurableObject(db(), async (_, ctx) => {
+    const { storage } = ctx;
+    const graph = seed(storage);
+    const { sql } = storage;
+    migrateV3(storage, "activate-identity");
+    const now = Date.now();
+    const targetId = "port" as CardId;
+    const ana = "ana" as MemberId;
+    putCard(sql, card(targetId, { placeId: place, capabilities: { workload: { driver: "port" } } }));
+    putCard(
+      sql,
+      card("accounts", {
+        placeId: place,
+        capabilities: {
+          accounts: { slots: [{ id: "example", provider: "example", label: "Example", required: true }] },
+          "external:accounts": {},
+        },
+      }),
+    );
+    putMember(sql, {
+      id: "worker",
+      kind: "leaf",
+      verifier: "place",
+      externalId: "box/example:worker",
+      body: {},
+    });
+    const bridge = new ConnectBridge(ctx, { hosts: [], release: "local" }, () => {});
+    const door = () =>
+      bridge.call(place, {
+        op: "ports.open_door",
+        cardId: targetId,
+        caller: { leafId: ana, externalId: email, verifier: "person" },
+        input: {},
+      });
+    const requires = [{ kind: "approval", memberId: ana }] as const;
+    const slot = {
+      ...wire,
+      id: "slot",
+      who: "worker",
+      targetId: "accounts",
+      ops: ["accounts.use.example"],
+      endsAt: now + 3000,
+    };
+    const port = { ...wire, targetId };
+    const required = [{ targetKind: "card", targetId, level: "use", op: "ports.open_door" }] as const;
+    const blocked = changeIdentity(
+      storage,
+      {
+        revision: identitySnapshot(sql).revision,
+        wires: [
+          { ...slot, requirements: requires },
+          { ...port, id: "view", level: "view", requirements: [] },
+          {
+            ...port,
+            requirements: [{ kind: "verification", methods: ["access-passkey"], maxAgeMs: CONTENT_MFA_MS }],
+          },
+        ],
+      },
+      policy,
+    );
+    expect(clientGrants(sql, graph, place, now).size).toBe(0);
+    expect(currentProjection(sql)?.permits(ana, required, now)).toBe(false);
+    await expect(door()).rejects.toThrow("unprotected use");
+    changeIdentity(
+      storage,
+      {
+        revision: blocked.revision,
+        wires: [
+          { ...port, requirements: [] },
+          { ...slot, requirements: [] },
+        ],
+      },
+      policy,
+    );
+    expect(clientGrants(sql, graph, place, now).get("accounts")).toMatchObject([
+      { op: "accounts.use.example", endsAt: now + 3000 },
+    ]);
+    expect(clientGrants(sql, graph, place, now + 3000).size).toBe(0);
+    expect(currentProjection(sql)?.permits(ana, required, now)).toBe(true);
+    await expect(door()).rejects.toThrow("not connected");
+  });
+});

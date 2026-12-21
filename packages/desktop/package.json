@@ -1,0 +1,31 @@
+{
+  "name": "@kitshn/desktop",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test tests",
+    "tauri": "tauri",
+    "prepare:sidecar": "node scripts/sidecar.mjs",
+    "test:native": "pnpm build && cargo test -j 3 --manifest-path src-tauri/Cargo.toml --features identity",
+    "capture": "pnpm build && node tests/capture.mjs"
+  },
+  "dependencies": {
+    "@kitshn/core": "workspace:*",
+    "@kitshn/ui": "workspace:*",
+    "@tauri-apps/api": "2.13.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "playwright": "1.66.0"
+  }
+}

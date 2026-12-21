@@ -55,7 +55,7 @@ class Cloudflare(BaseHTTPRequestHandler):
                 "/workers/subdomain": {"subdomain": "studio"},
                 "/zones": [{"id": "zone", "name": "example.com"}],
                 "/access/organizations": {"auth_domain": "team.cloudflareaccess.com"},
-                "/access/identity_providers": [{"type": "onetimepin"}],
+                "/access/identity_providers": [{"id": "pin", "type": "onetimepin"}],
                 "/r2/buckets": {"buckets": []},
                 "/r2/buckets/kitshn/lifecycle": {"rules": []},
                 "/workers/scripts/kitshn/assets-upload-session": {"jwt": "upload-jwt", "buckets": [[digest]]},
@@ -71,7 +71,10 @@ class Cloudflare(BaseHTTPRequestHandler):
                     writes.append("stored token")
             if path in ("/access/apps", "/access/policies", "/access/custom_pages") and self.command == "POST":
                 result = dict(json.loads(body), id=str(len(writes)), aud="aud", uid="page")
-            data = json.dumps({"success": True, "result": result}).encode()
+            reply = {"success": True, "result": result}
+            if isinstance(result, list):
+                reply["result_info"] = dict(count=len(result), page=1, total_count=len(result), per_page=50)
+            data = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

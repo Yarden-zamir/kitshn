@@ -257,6 +257,22 @@ describe("scoped Action discovery", () => {
     expect((await cli("draft", "groceries", "search", "--detach")).code).toBe(EXIT.failed);
     expect(server.calls.map((c) => c.path)).toEqual(["/mcp", "/op/state.read", "/mcp"]);
   });
+  it("discovers personal map reads without sending login headers to the version route", async () => {
+    const catalog = await discoverySupport({
+      server: "https://example.invalid",
+      credentials: async () => ({ "Kitshn-Login": "synthetic" }),
+      fetch: async (url, init) => {
+        expect(String(url)).toBe("https://example.invalid/deploy/version");
+        expect(init?.headers).toBeUndefined();
+        return new Response(null, {
+          headers: { "x-kitshn-passive-state": "1", "x-kitshn-passive-ops": "state.access,state.readiness" },
+        });
+      },
+    });
+    expect(catalog.passive).toBe(true);
+    expect(supportsPassive(catalog, "state.access")).toBe(true);
+    expect(supportsPassive(catalog, "state.readiness")).toBe(false);
+  });
   it.each(["state.access", "state.file_destination", ""])(
     "only enables advertised deploy operations (%s)",
     async (name) => {

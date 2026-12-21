@@ -29,6 +29,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("opts in only marked HTTPS map reads to identity dispatch", async () => {
+  const fetch = mockFetch({ ok: true, data: {} });
+  vi.stubGlobal("location", { protocol: "https:" });
+  let enabled = false;
+  vi.stubGlobal("document", { querySelector: () => (enabled ? { getAttribute: () => "1" } : null) });
+  await callPluginOp("state.read", {});
+  enabled = true;
+  await callPluginOp("state.read", {});
+  await callPluginOp("state.access", { _passive: true, roomId: "work" });
+  await callPluginOp("diagnostics.read", {});
+  expect(fetch.mock.calls.map(([, init]) => new Headers(init.headers).get("Kitshn-Identity"))).toEqual([
+    null,
+    "1",
+    "1",
+    null,
+  ]);
+});
+
 describe("callOp", () => {
   it("reads the receipt instead of resending a mutation after a lost response", async () => {
     const fetch = mockFetch({
@@ -41,6 +59,13 @@ describe("callOp", () => {
     expect(jsonBody(fetch.mock.calls[1]![1].body)).toEqual({
       requestId: new Headers(fetch.mock.calls[0]![1].headers).get("x-kitshn-request-id"),
     });
+  });
+
+  it("reports confirmation without inventing a result or resending", async () => {
+    const fetch = mockFetch({ ok: true, data: { op: "pause.set", outcome: "confirmed", result: null } });
+    fetch.mockRejectedValueOnce(new TypeError("connection lost"));
+    await expect(callOp("pause.set", { paused: true })).rejects.toThrow("pause.set was confirmed");
+    expect(fetch.mock.calls.map((c) => c[0])).toEqual(["/op/pause.set", "/op/command.status"]);
   });
 
   it("recovers the original Ask without submitting a second change", async () => {
@@ -512,4 +537,66 @@ describe("raw body input", () => {
       expect(JSON.parse(header)).toEqual({ cardId: "site", path });
     }
   });
+});
+
+it("retries a ready map operation once with the exact parent, body and command id", async () => {
+  const { watchMapRequests } = await import("./map-requests.ts");
+  const fetch = mockFetch({ ok: false, identityRequest: true, askId: "one" });
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("document", { querySelector: () => ({ getAttribute: () => "1" }) });
+  const refresh = vi.fn(),
+    finish = vi.fn();
+  const watcher = watchMapRequests("sam", refresh, finish);
+  onTestFinished(() => watcher.close());
+  await callOp("room.rename", { roomId: "room" as RoomId, name: "Garden" });
+  expect(refresh).toHaveBeenCalledOnce();
+  const ready = {
+    id: "one",
+    op: "room.rename",
+    caller: "sam",
+    state: "ready",
+    expiresAt: Date.now() + 60000,
+  } as import("@kitshn/core/client").RequestView;
+  watcher.update([{ ...ready, state: "pending" }]);
+  expect(fetch).toHaveBeenCalledOnce();
+  fetch.mockImplementationOnce(async () => Response.json({ ok: true, data: {} }));
+  watcher.update([ready]);
+  watcher.update([ready]);
+  await vi.waitFor(() => expect(finish).toHaveBeenCalledWith("Change applied."));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  const first = fetch.mock.calls[0]![1],
+    last = fetch.mock.calls[1]![1];
+  expect(last.body).toBe(first.body);
+  const headers = new Headers(last.headers);
+  expect(headers.get("x-kitshn-request-parent")).toBe("one");
+  expect(headers.get("Kitshn-Identity")).toBe("1");
+  expect(headers.get("x-kitshn-request-id")).toBe(new Headers(first.headers).get("x-kitshn-request-id"));
+});
+
+it("drops pending map edits after an account switch or mismatched request", async () => {
+  const { watchMapRequests, mapRequestWatcher } = await import("./map-requests.ts");
+  const finish = vi.fn(),
+    retry = vi.fn();
+  const first = watchMapRequests("ana", vi.fn(), finish);
+  const late = mapRequestWatcher()!;
+  const op = { op: "room.rename", retry };
+  late("one", op);
+  first.close();
+  const second = watchMapRequests("sam", vi.fn(), finish);
+  onTestFinished(() => second.close());
+  late("one", op);
+  const ready = {
+    id: "one",
+    op: "room.rename",
+    caller: "sam",
+    state: "ready",
+    expiresAt: Date.now() + 60000,
+  } as import("@kitshn/core/client").RequestView;
+  second.update([ready]);
+  expect(finish).not.toHaveBeenCalled();
+  mapRequestWatcher()!("one", op);
+  second.update([{ ...ready, caller: "ana" }]);
+  second.update([ready]);
+  expect(finish).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
 });

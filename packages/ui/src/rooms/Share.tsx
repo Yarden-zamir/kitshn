@@ -12,6 +12,7 @@ import {
   type AskId,
 } from "@kitshn/core/client";
 import { useEffect, useState, useLayoutEffect, useRef } from "react";
+import { hashOfRoute } from "../app/views.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -36,9 +37,12 @@ import {
   type Impact,
   type ReadAccess,
 } from "./sharing.ts";
+import { useIdentityReview } from "./IdentityReview.tsx";
+import { describeRows, matchesSource, type IdentitySharing } from "./identity-sharing.ts";
 import "./share.css";
 
 interface Props {
+  identity?: IdentitySharing | undefined;
   graph: Graph;
   snapshot: RoomsSnapshot;
   target: Target;
@@ -66,6 +70,41 @@ function SitePolicy({ site, graph }: { site: Lookup["site"]; graph: Graph }) {
           {entry.publicRead ? "Anyone can read" : "Restricted"}
         </p>
       ))}
+    </div>
+  );
+}
+
+/** Invitations carry only a destination. A forwarded message cannot grant a Wire. */
+function Invitation({ target, recipient }: { target: Target; recipient: string }) {
+  const [failed, setFailed] = useState(false);
+  const url = new URL("/", window.location.origin);
+  if (target.targetKind === "card") url.hash = hashOfRoute({ view: "map", cardId: target.targetId });
+  const text =
+    target.targetKind === "card"
+      ? "I shared a Card with you in Kitshn. Sign in with the invited email address."
+      : "I shared a Room with you in Kitshn. Sign in with the invited email address to see it on the map.";
+  const share = async () => {
+    setFailed(false);
+    try {
+      await navigator.share({ text, url: url.href });
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) setFailed(true);
+    }
+  };
+  return (
+    <div className="share-note share-invitation">
+      <p>
+        Send the invitation to <bdi>{recipient}</bdi>. Kitshn doesn’t email invitations.
+      </p>
+      <div className="share-line">
+        <CopyButton idle="Copy invitation" label="Copy invitation" text={text + "\n" + url.href} />
+        {typeof navigator.share === "function" && (
+          <Button size="sm" onClick={() => void share()}>
+            Share invitation…
+          </Button>
+        )}
+      </div>
+      {failed && <p role="alert">Sharing unavailable. Copy the invitation instead.</p>}
     </div>
   );
 }
@@ -231,7 +270,7 @@ export function useSharing(props: Props) {
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(false);
   const [version, setVersion] = useState(0);
-  const [committed, setCommitted] = useState(false);
+  const [committed, setCommitted] = useState<MemberId | null>(null);
   const installation = target.targetKind === "room" && target.targetId === KITSHN_ROOM_ID;
   const privateRoom = target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID;
   const refresh = () => {
@@ -243,6 +282,76 @@ export function useSharing(props: Props) {
     setEditor(null);
     setVersion((v) => v + 1);
   };
+  const identity = props.identity;
+  const changes = useIdentityReview(
+    identity,
+    (proposal) => {
+      const edited = "wires" in proposal ? proposal.wires[0] : null;
+      setCommitted(edited && !("delete" in edited) ? edited.who : null);
+      setStatus("Map updated. The destination has not confirmed the change.");
+      refresh();
+    },
+    (proposal) => {
+      if (!identity || !("wires" in proposal)) return null;
+      const next = proposal.wires[0];
+      const before = identity.wires.get(next.id);
+      const summary = (wire: typeof before) =>
+        wire && (
+          <p>
+            <strong>
+              {nameOf(graph, wire.who)} · {wire.level} · {titleOf(graph, wire)}
+            </strong>
+            <br />
+            {wire.ops?.join(", ") || "All operations at this level"} · {lifetime(wire.endsAt)}
+            <br />
+            {describeRows(wire, identity.trust.defaultAgeMs, (id) => nameOf(graph, id), identity.methods)}
+          </p>
+        );
+      return (
+        <>
+          {before && (
+            <>
+              <strong>Before</strong>
+              {summary(before)}
+            </>
+          )}
+          {"delete" in next ? (
+            <p className="share-warning">Remove this Wire. Other Wires can still apply.</p>
+          ) : (
+            <>
+              <strong>After</strong>
+              {summary(next)}
+            </>
+          )}
+        </>
+      );
+    },
+    (proposal) => {
+      if (
+        !lookup ||
+        !identity ||
+        !("wires" in proposal) ||
+        snapshot.viewer !== identity.viewer ||
+        snapshot.pauseMode !== "off" ||
+        error
+      )
+        return false;
+      const next = proposal.wires[0];
+      const before = lookup.wires.find((w) => w.id === next.id);
+      if (typeof editor === "object" && editor && canonicalJson(editor) !== canonicalJson(before ?? null))
+        return false;
+      if ("delete" in next) return lookup.canRemove && !!before;
+      return (
+        !!lookup.canInvite &&
+        !installation &&
+        !privateRoom &&
+        (!lookup.partial ||
+          graph.members.get(next.who)?.kind === "leaf" ||
+          (identity.manageTrust && editor === "invite" && !graph.members.has(next.who))) &&
+        (next.endsAt === null || next.endsAt > Date.now())
+      );
+    },
+  );
   useEffect(() => {
     let active = true;
     if (!read || error || (intent && review)) return;
@@ -288,12 +397,21 @@ export function useSharing(props: Props) {
     pending?.impactId,
     intent ? null : snapshot.graph,
   ]);
+  // A previously reviewed or resumed legacy call can outlive a conversion to explicit requirements.
+  const legacySafe = (before: Wire | null) => {
+    if (!identity) return true;
+    if (identity.viewer !== snapshot.viewer) return false;
+    if (!before) return true;
+    const source = identity.wires.get(before.id);
+    return matchesSource(before, source) && source?.requirements === undefined;
+  };
   const start = (call: Call) => {
     if (call.name !== "wire.set" && call.name !== "wire.delete") return;
     const id = call.input.wireId;
     const before = id === null ? null : (lookup?.wires.find((w) => w.id === id) as Wire | undefined);
     if (
       before === undefined ||
+      !legacySafe(before) ||
       (editor && typeof editor !== "string" && canonicalJson(editor) !== canonicalJson(before))
     ) {
       setError("This Wire changed. Check access again.");
@@ -397,6 +515,10 @@ export function useSharing(props: Props) {
   };
   const commit = async () => {
     if (!intent || !review || busy) return;
+    if (!legacySafe(intent.before)) {
+      setError("This Wire changed. Check access again.");
+      return;
+    }
     setBusy(true);
     try {
       const answer = await runCall(intent.call, {
@@ -422,7 +544,7 @@ export function useSharing(props: Props) {
         return;
       }
       remember(null);
-      setCommitted(intent.call.name === "wire.set");
+      setCommitted(intent.call.name === "wire.set" ? (intent.call.input.who as MemberId) : null);
       setStatus("Map updated. The destination has not confirmed the change.");
       refresh();
     } catch {
@@ -454,6 +576,10 @@ export function useSharing(props: Props) {
   const openAsk = pending?.askId ?? review?.pendingProposals?.[0];
   const canRevise = editor && intent && !review && !pending;
   const back = () => {
+    if (changes.active) {
+      changes.back();
+      return;
+    }
     if (busy) return;
     setStatus("");
     if (pending || (error && !canRevise) || openAsk) refresh();
@@ -464,7 +590,17 @@ export function useSharing(props: Props) {
     } else setEditor(null);
   };
   const section = useRef<HTMLDivElement>(null);
-  const step = error ? "error" : intent ? (review ? "review" : "checking") : editor ? "editing" : "idle";
+  const step = changes.active
+    ? "identity"
+    : error
+      ? "error"
+      : intent
+        ? review
+          ? "review"
+          : "checking"
+        : editor
+          ? "editing"
+          : "idle";
   const previous = useRef(step);
   useLayoutEffect(() => {
     if (previous.current === step) return;
@@ -487,8 +623,10 @@ export function useSharing(props: Props) {
       g.leafId === EVERYONE_MEMBER_ID &&
       g.ops === null &&
       g.asks === null &&
+      !identity?.wires.get(g.wireId as Wire["id"])?.requirements?.length &&
       (g.endsAt === null || g.endsAt > now),
   );
+  const recipient = committed && graph.members.get(committed);
   const controls = read && (
     <div className="share-inline" ref={section} tabIndex={-1} aria-label="Sharing" role="region">
       {(review?.partial ?? lookup?.partial) && <p className="share-warning">Some access is hidden</p>}
@@ -497,7 +635,9 @@ export function useSharing(props: Props) {
           {status}
         </p>
       )}
-      {error ? (
+      {changes.active ? (
+        changes.controls
+      ) : error ? (
         <>
           <p role="alert" className="share-warning">
             {error}
@@ -594,9 +734,22 @@ export function useSharing(props: Props) {
         <p role="status">Checking access…</p>
       ) : null}
       {lookup && editor && (
-        <div hidden={!!intent || !!error}>
-          {selected && <WireInfo graph={graph} lookup={lookup} wire={selected} now={now} />}
+        <div hidden={!!intent || !!error || changes.active}>
           <WireEditor
+            currentAccess={
+              selected && (
+                <WireInfo identity={identity} graph={graph} lookup={lookup} wire={selected} now={now} />
+              )
+            }
+            identity={identity}
+            stale={
+              !!identity &&
+              (identity.viewer !== snapshot.viewer ||
+                (!!selected &&
+                  canonicalJson(selected) !==
+                    canonicalJson(lookup.wires.find((w) => w.id === selected.id) ?? null)))
+            }
+            onReviewIdentity={changes.start}
             key={typeof editor === "string" ? editor : editor.id}
             graph={graph}
             target={target}
@@ -632,6 +785,16 @@ export function useSharing(props: Props) {
       )}
       {lookup && !intent && !error && !editor && (
         <>
+          {recipient &&
+            recipient.kind === "leaf" &&
+            recipient.verifier === "person" &&
+            lookup.grants.some(
+              (g) =>
+                g.leafId === recipient.id &&
+                g.who === recipient.id &&
+                !g.inherited &&
+                (g.endsAt === null || g.endsAt > now),
+            ) && <Invitation key={recipient.id} target={target} recipient={recipient.name || recipient.id} />}
           {requests.map((request) => (
             <div className="share-note" key={request.askId}>
               <p>
@@ -702,7 +865,7 @@ export function useSharing(props: Props) {
           {target.targetKind === "card" && snapshot.siteReleases[target.targetId]?.state === "routing" ? (
             <p className="share-note">Kitshn is checking this Site’s address. You can share access now.</p>
           ) : (
-            <Address graph={graph} target={target} committed={committed} />
+            <Address graph={graph} target={target} committed={committed !== null} />
           )}
         </>
       )}
@@ -711,7 +874,7 @@ export function useSharing(props: Props) {
   return {
     lookup,
     canInvite,
-    busy,
+    busy: busy || changes.busy,
     active,
     publicAccess,
     controls,
@@ -735,6 +898,7 @@ export function useSharing(props: Props) {
 }
 
 export function WireInfo({
+  identity,
   graph,
   lookup,
   wire,
@@ -742,9 +906,11 @@ export function WireInfo({
 }: {
   graph: Graph;
   lookup: Lookup;
+  identity?: IdentitySharing | undefined;
   wire: Wire;
   now: number;
 }) {
+  const source = identity?.wires.get(wire.id);
   const recipients = lookup.grants.filter((g) => g.wireId === wire.id);
   const names = recipients.filter((g) => g.leafId !== wire.who).map((g) => nameOf(graph, g.leafId));
   return (
@@ -753,6 +919,16 @@ export function WireInfo({
         {nameOf(graph, wire.who)} · {wire.level}
       </strong>
       <p>{conditions(graph, wire)}</p>
+      {source && identity && (
+        <p>
+          {describeRows(source, identity.trust.defaultAgeMs, (id) => nameOf(graph, id), identity.methods)}
+        </p>
+      )}
+      {source?.needsPasskey && (
+        <p>
+          Content hosts use Access MFA for up to 24 hours. Kitshn operations use a 10-minute passkey session.
+        </p>
+      )}
       {names.length > 0 && <p>{names.join(", ")}</p>}
       {wire.endsAt !== null && wire.endsAt <= now ? (
         <strong>Expired</strong>

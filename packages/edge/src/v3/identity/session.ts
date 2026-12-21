@@ -1,0 +1,279 @@
+import { createHash, randomBytes } from "node:crypto";
+import { base64url, jwtVerify, type JWTVerifyGetKey } from "jose";
+
+export const randomId = () => randomBytes(32).toString("base64url");
+export const digest = (text: string) => createHash("sha256").update(text).digest("base64url");
+export class IdentityUnavailable extends Error {}
+export function requireValid(condition: unknown): asserts condition {
+  if (!condition) throw new IdentityUnavailable("Identity verification unavailable or expired");
+}
+export const accessWindow = 600_000;
+
+export interface Authority {
+  readonly installation: string;
+  readonly origin: string;
+  readonly issuer: string;
+  readonly adminAudience: string;
+  readonly passkeyAudience: string;
+  readonly keys: JWTVerifyGetKey;
+  // Read the current person leaf and membership generation. Apply cutoff in milliseconds.
+  person(email: string, issued: number): { member: string; generation: string } | null;
+  // Version must change on trust revocation or replacement, including restoration after drift.
+  trustVersion(): string;
+  preparePolicy?(): Promise<void>;
+  // Planning may keep an existing route pending during a provider outage.
+  // Only passkeyPolicyConfirmed can authorize proof or an enrollment.
+  passkeyPolicyPossible?(): boolean;
+  passkeyPolicyConfirmed(): boolean;
+}
+export type IdentityStore = Pick<DurableObjectStorage, "sql" | "transactionSync">;
+type Login = {
+  id: string;
+  handle_hash: string;
+  digest: string;
+  member: string;
+  email: string;
+  authority: string;
+  issued: number;
+  expires: number;
+  device: string | null;
+  active: number;
+};
+export type Session = Pick<Login, "id" | "member" | "expires" | "device">;
+const publicSession = ({ id, member, expires, device }: Login): Session => ({ id, member, expires, device });
+
+export class Sessions {
+  constructor(
+    readonly store: IdentityStore,
+    readonly auth: Authority,
+    readonly now: () => number = Date.now,
+  ) {
+    const url = new URL(auth.origin);
+    requireValid(
+      url.protocol === "https:" &&
+        url.origin === auth.origin &&
+        auth.installation &&
+        auth.adminAudience &&
+        auth.adminAudience !== auth.passkeyAudience,
+    );
+  }
+  get sql() {
+    return this.store.sql;
+  }
+  private subject(email: string, issued: number) {
+    const a = this.auth;
+    const person = a.person(email, issued);
+    requireValid(person?.member && person.generation && a.trustVersion());
+    return {
+      member: person.member,
+      authority: digest(
+        JSON.stringify([
+          a.installation,
+          a.origin,
+          a.issuer,
+          a.adminAudience,
+          a.passkeyAudience,
+          email,
+          person.generation,
+          a.trustVersion(),
+        ]),
+      ),
+    };
+  }
+  /** Resolve enrollment eligibility for a different person without authenticating as them. */
+  keyAuthority(member: string): string | null {
+    const row = this.sql
+      .exec<{ external_id: string }>(
+        "SELECT external_id FROM members WHERE id=? AND verifier='person'",
+        member,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    try {
+      const subject = this.subject(row.external_id, this.now());
+      return subject.member === member ? subject.authority : null;
+    } catch (error) {
+      if (error instanceof IdentityUnavailable) return null;
+      throw error;
+    }
+  }
+  signedOut(hash: string) {
+    return this.sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", hash).toArray().length !== 0;
+  }
+  private async verify(token: string, passkey: boolean) {
+    const a = this.auth;
+    const audience = passkey ? a.passkeyAudience : a.adminAudience;
+    requireValid(audience);
+    const { payload } = await jwtVerify(token, a.keys, {
+      issuer: a.issuer,
+      audience,
+      algorithms: ["RS256"],
+      currentDate: new Date(this.now()),
+      requiredClaims: ["iat", "exp", "email"],
+    });
+    const signature = token.split(".")[2];
+    requireValid(signature && base64url.encode(base64url.decode(signature)) === signature);
+    const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    const issued = Number(payload.iat) * 1000,
+      expires = Number(payload.exp) * 1000;
+    requireValid(
+      aud.length === 1 &&
+        typeof payload.email === "string" &&
+        payload.email.trim() &&
+        Number.isSafeInteger(issued) &&
+        Number.isSafeInteger(expires) &&
+        issued > 0 &&
+        issued <= this.now() &&
+        expires > this.now() &&
+        (!passkey || expires - issued <= accessWindow),
+    );
+    const email = payload.email.toLowerCase();
+    return { email, issued, expires, digest: digest(token), ...this.subject(email, issued) };
+  }
+  async preparePlanning() {
+    try {
+      await this.auth.preparePolicy?.();
+    } catch (error) {
+      if (!(error instanceof IdentityUnavailable) || !this.auth.passkeyPolicyPossible) throw error;
+    }
+  }
+  canPlanPasskey() {
+    return this.auth.passkeyPolicyPossible?.() ?? this.auth.passkeyPolicyConfirmed();
+  }
+  async passkey(token: string, session: string) {
+    const evidence = await this.verify(token, true);
+    await this.auth.preparePolicy?.();
+    this.checkPasskey(evidence, session);
+    return evidence;
+  }
+  checkPasskey(evidence: Awaited<ReturnType<Sessions["passkey"]>>, session: string) {
+    const login = this.live(session);
+    requireValid(
+      evidence.member === login.member &&
+        evidence.authority === login.authority &&
+        evidence.expires > this.now() &&
+        this.auth.passkeyPolicyConfirmed() &&
+        !this.signedOut(evidence.digest) &&
+        this.subject(evidence.email, evidence.issued).authority === login.authority,
+    );
+  }
+  current(id: string): Session {
+    return publicSession(this.live(id));
+  }
+  // Private authority state for challenge and proof validation. Never serialize this row.
+  live(id: string): Login {
+    const row = this.sql.exec<Login>("SELECT * FROM auth_sessions WHERE id=? AND active=1", id).toArray()[0];
+    requireValid(row && row.issued <= this.now() && row.expires > this.now() && !this.signedOut(row.digest));
+    const current = this.subject(row.email, row.issued);
+    requireValid(row.member === current.member && row.authority === current.authority);
+    if (row.device) this.key(row, row.device);
+    return row;
+  }
+  key(login: Login, id: string) {
+    const key = this.sql
+      .exec<{ method: string; material: string; counter: number }>(
+        "SELECT method,material,counter FROM verification_keys WHERE id=? AND member=? AND authority=? AND revoked=0",
+        id,
+        login.member,
+        login.authority,
+      )
+      .toArray()[0];
+    requireValid(key);
+    return key;
+  }
+  // Call lazily with the verified transport's Access assertion. Only a new login returns a handle.
+  // A supplied handle must already exist. Never adopt a client-chosen value.
+  async authenticate(token: string, handle?: string, onRotate?: (oldId: string, next: Session) => undefined) {
+    const verified = await this.verify(token, false);
+    const secret = handle ?? randomId();
+    const hash = digest(secret);
+    return this.store.transactionSync(() => {
+      requireValid(!this.signedOut(verified.digest) && verified.expires > this.now());
+      const old = this.sql
+        .exec<Login>("SELECT * FROM auth_sessions WHERE handle_hash=? AND active=1", hash)
+        .toArray()[0];
+      if (handle !== undefined) {
+        requireValid(
+          old &&
+            !this.signedOut(old.digest) &&
+            old.member === verified.member &&
+            old.authority === verified.authority,
+        );
+        if (old.digest === verified.digest)
+          return { session: publicSession(this.live(old.id)), handle: null };
+        requireValid(
+          verified.issued >= old.issued &&
+            !this.sql
+              .exec("SELECT 1 FROM auth_sessions WHERE handle_hash=? AND digest=?", hash, verified.digest)
+              .toArray().length,
+        );
+        if (old.device) this.key(old, old.device);
+        this.sql.exec("UPDATE auth_sessions SET active=0 WHERE id=?", old.id);
+      } else requireValid(!old);
+      const id = randomId();
+      this.sql.exec(
+        `INSERT INTO auth_sessions(id,handle_hash,digest,member,email,authority,issued,expires,device,active)
+        VALUES(?,?,?,?,?,?,?,?,?,1)`,
+        id,
+        hash,
+        verified.digest,
+        verified.member,
+        verified.email,
+        verified.authority,
+        verified.issued,
+        verified.expires,
+        old?.device ?? null,
+      );
+      const session = publicSession(this.live(id));
+      if (old) requireValid(onRotate?.(old.id, session) === undefined);
+      return { session, handle: handle === undefined ? secret : null };
+    });
+  }
+  // Invoke with the authenticated assertion, even when this client never needed a protected session.
+  async signOut(token: string, audience: "admin" | "passkey" = "admin", handle?: string) {
+    const login = await this.verify(token, audience === "passkey");
+    this.store.transactionSync(() => {
+      this.sql.exec(
+        "INSERT INTO auth_signouts VALUES(?,?) ON CONFLICT DO NOTHING",
+        login.digest,
+        login.expires,
+      );
+      if (handle && audience === "admin")
+        this.sql.exec(
+          "UPDATE auth_sessions SET active=0 WHERE handle_hash=? AND active=1 AND member=? AND authority=?",
+          digest(handle),
+          login.member,
+          login.authority,
+        );
+    });
+  }
+  revokeKey(session: string, id: string) {
+    const login = this.live(session);
+    this.key(login, id);
+    this.sql.exec("UPDATE verification_keys SET revoked=1 WHERE id=?", id);
+  }
+  nextExpiry() {
+    return this.sql
+      .exec<{ due: number | null }>(
+        `SELECT min(due) AS due FROM (
+      SELECT min(expires) AS due FROM auth_signouts UNION ALL SELECT min(expires) FROM auth_sessions
+      UNION ALL SELECT min(expires) FROM verification_challenges UNION ALL SELECT min(expires) FROM verification_proofs
+    )`,
+      )
+      .one().due;
+  }
+  sweep() {
+    for (const table of [
+      "auth_sessions",
+      "auth_signouts",
+      "verification_challenges",
+      "verification_proofs",
+    ]) {
+      this.sql.exec(
+        `DELETE FROM ${table} WHERE rowid IN
+        (SELECT rowid FROM ${table} WHERE expires<=? ORDER BY expires LIMIT 32)`,
+        this.now(),
+      );
+    }
+  }
+}

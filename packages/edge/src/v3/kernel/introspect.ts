@@ -47,10 +47,12 @@ import {
   JobView,
   MachineInfo,
   PluginsList,
+  PolicyFields,
   RoomView,
   StateSummary,
   WireView,
 } from "../shared/reads.ts";
+import type { PolicyMap } from "../sharing/map.ts";
 import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import {
@@ -189,7 +191,8 @@ export function listPlugins(
 
 // ── state.read ──────────────────────────────────────────────────────────────
 
-const wireView = (graph: Graph, wire: Wire): typeof WireView.Type => ({
+const wireView = (graph: Graph, wire: Wire, map?: PolicyMap): typeof WireView.Type => ({
+  ...map?.conditions(wire.id),
   id: wire.id,
   targetKind: wire.targetKind,
   targetId: wire.targetId,
@@ -222,6 +225,7 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
 }
 
 interface Scope {
+  readonly map?: PolicyMap;
   readonly graph: Graph;
   readonly viewer: MemberId;
   readonly admin: boolean;
@@ -231,19 +235,21 @@ interface Scope {
 }
 
 /** What the caller of `op` sees: the whole map when its Wire on the top Room covers that op, else what it reaches. */
-function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number) {
+function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number, map?: PolicyMap) {
   const admin = holdsTopRoom(graph, viewer, op, now);
-  const visible = admin
-    ? {
-        rooms: [...graph.rooms.values()],
-        cards: [...graph.cards.values()],
-        wires: [...graph.wires.values()],
-        members: [...graph.members.values()],
-      }
-    : visibleGraph(graph, viewer, now);
+  const visible =
+    map?.visible ??
+    (admin
+      ? {
+          rooms: [...graph.rooms.values()],
+          cards: [...graph.cards.values()],
+          wires: [...graph.wires.values()],
+          members: [...graph.members.values()],
+        }
+      : visibleGraph(graph, viewer, now));
   const wires = new Map<string, Wire[]>();
   for (const wire of visible.wires) wires.set(targetKey(wire), [...(wires.get(targetKey(wire)) ?? []), wire]);
-  return { visible, scope: { graph, viewer, admin, now, wires } satisfies Scope };
+  return { visible, scope: { graph, viewer, admin, now, wires, ...(map && { map }) } satisfies Scope };
 }
 
 /** Whether the caller controls the target in full (no op list, no Ask): then it sees every grant on it. */
@@ -256,9 +262,14 @@ const controls = (scope: Scope, target: Target) =>
       grant.asks === null,
   );
 
-function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView.Type {
+function cardView(
+  registry: Registry,
+  scope: Scope,
+  card: Card,
+  pauseMode: StateSummary["pauseMode"] = "off",
+): typeof CardView.Type {
   const target = cardTarget(card.id);
-  const audience = effectiveAudience(scope.graph, target, scope.now);
+  const audience = effectiveAudience(scope.map?.display ?? scope.graph, target, scope.now);
   const all = controls(scope, target);
   return {
     id: card.id,
@@ -271,17 +282,28 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
     ...(card.capabilities.workload && machinePlace(card)
       ? { ingress: workloadIngress(scope.graph, card) }
       : {}),
-    publicView: everyoneViews(audience),
+    publicView: scope.map
+      ? scope.map.projection.access(card.id, scope.now, pauseMode).bypass
+      : everyoneViews(audience),
     capabilities: capabilityRecord(
       scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now),
     ),
     links: card.links,
     tags: card.tags,
     status: cardStatus(registry, card),
-    wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope.graph, wire)),
+    wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope.graph, wire, scope.map)),
     grants: audience.grants
-      .filter((grant) => all || callerLeaves(scope.graph, scope.viewer).has(grant.leafId))
+      .filter((grant) => {
+        if (!scope.map || scope.admin)
+          return all || callerLeaves(scope.graph, scope.viewer).has(grant.leafId);
+        const { source, leafId } = grant;
+        return (
+          (leafId === scope.viewer || leafId === source.who) &&
+          scope.wires.get(targetKey(source.on))?.some((w) => w.id === source.wireId)
+        );
+      })
       .map((grant) => ({
+        ...scope.map?.conditions(grant.source.wireId),
         leafId: grant.leafId,
         name: nameOf(scope.graph, grant.leafId),
         verifier: grant.verifier,
@@ -297,7 +319,9 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
 }
 
 const roomWires = (scope: Scope, room: Room) =>
-  (scope.wires.get(targetKey(roomTarget(room.id))) ?? []).map((wire) => wireView(scope.graph, wire));
+  (scope.wires.get(targetKey(roomTarget(room.id))) ?? []).map((wire) =>
+    wireView(scope.graph, wire, scope.map),
+  );
 
 const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   id: room.id,
@@ -324,20 +348,22 @@ const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId)
 };
 
 export function readStateSummary(
-  source: IntrospectSource,
+  source: Pick<IntrospectSource, "sql" | "registry" | "deployment" | "machine">,
   graph: Graph,
   viewer: MemberId,
   now: number,
+  map?: PolicyMap,
 ): StateSummary {
   const registry = source.registry();
-  const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now);
+  const { visible, scope } = scopeOf(graph, viewer, READ_MAP, now, map);
+  const pauseMode = pauseModeOf(source.sql);
   return {
     viewer: { memberId: viewer, name: nameOf(graph, viewer) },
     admin: scope.admin,
     zone: source.deployment()?.zone || null,
-    pauseMode: pauseModeOf(source.sql),
+    pauseMode,
     rooms: visible.rooms.map((room) => roomView(scope, room)),
-    cards: visible.cards.map((card) => cardView(registry, scope, card)),
+    cards: visible.cards.map((card) => cardView(registry, scope, card, pauseMode)),
     places: visible.cards
       .filter((card) => isMachineCard(card))
       .map((card) => {
@@ -437,12 +463,16 @@ const approvalFields = {
   approverNeedsPasskey: Schema.Boolean,
 };
 const directFields = { kind: Schema.Literal("direct") };
+const ListedWire = Schema.Union([
+  Schema.Struct({ ...WireRecord.members[0].fields, ...PolicyFields }),
+  Schema.Struct({ ...WireRecord.members[1].fields, ...PolicyFields }),
+]);
 const lookup = {
   ...accessScope,
   name: Schema.String,
   directWiresComplete: Schema.Boolean,
-  wires: Schema.Array(WireRecord),
-  inheritedWires: Schema.Array(WireRecord),
+  wires: Schema.Array(ListedWire),
+  inheritedWires: Schema.Array(ListedWire),
   ...Audience.fields,
   canInvite: Schema.Boolean,
   canRemove: Schema.Boolean,
@@ -481,12 +511,24 @@ const AccessResult = Schema.Union([
   }),
 ]);
 
+export function policyAccess(
+  sql: SqlStorage,
+  caller: OpContext["caller"],
+  now: number,
+  input: unknown,
+  map: PolicyMap,
+) {
+  const decoded = Schema.decodeUnknownSync(AccessInput, { onExcessProperty: "error" })(input);
+  return readAccess(sql, { caller, now, body: null }, decoded, map);
+}
+
 function readAccess(
   sql: SqlStorage,
   { caller, now }: OpContext,
   input: typeof AccessInput.Type,
+  map?: PolicyMap,
 ): typeof AccessResult.Type {
-  const graph = loadGraph(sql);
+  const graph = map?.authority ?? loadGraph(sql);
   const { memberId, preview, passkey = false } = caller;
   const identity = { caller: memberId, partial: !holdsTopRoom(graph, memberId, READ_MAP, now) };
   const unavailable = { kind: "unavailable", ...identity } as const;
@@ -495,6 +537,8 @@ function readAccess(
   // Passive dispatch excludes plugin and Site-button callers before invoking this handler.
   const context = { memberId, preview, passkey, plugin: null, now, pauseMode: pauseModeOf(sql) };
   if ("call" in input) {
+    // A legacy preview cannot express the conditions or review binding of a sharing edit.
+    if (map) return unavailable;
     const result = previewWire(graph, input.call, {
       ...context,
       pending: callerAsks(sql, memberId, now),
@@ -519,7 +563,7 @@ function readAccess(
     }
     return { ...identity, ...result };
   }
-  const { visible, scope } = scopeOf(graph, memberId, READ_MAP, now);
+  const { visible, scope } = scopeOf(graph, memberId, READ_MAP, now, map);
   const room = "roomId" in input ? visible.rooms.find((r) => r.id === input.roomId) : undefined;
   const card = "cardId" in input ? visible.cards.find((c) => c.id === input.cardId) : undefined;
   if (!room && !card) return unavailable;
@@ -535,23 +579,30 @@ function readAccess(
       now,
     ).verdict;
   const ids = new Set(visible.wires.map((wire) => wire.id));
-  const audience = (on: Target) => accessAudience(graph, on, context, scope.admin, ids);
+  const audience = (on: Target) =>
+    accessAudience(map?.display ?? graph, on, context, scope.admin, ids, undefined, map);
+  const listed = (w: Wire) => ({ ...w, ...map?.conditions(w.id) });
   const wires = scope.wires.get(targetKey(target)) ?? [];
   const inheritedWires = inheritanceChain(graph, target)
     .slice(1)
     .flatMap((link) => scope.wires.get(targetKey(link)) ?? []);
-  const removal = allowed("wire.delete", target);
+  const removal = map ? null : allowed("wire.delete", target);
   const common = {
     ...identity,
     canInvite:
-      context.pauseMode === "off" && room?.id !== PRIVATE_ROOM_ID && allowed("wire.set", target) !== "refuse",
+      context.pauseMode === "off" &&
+      room?.id !== PRIVATE_ROOM_ID &&
+      (map ? map.canReview(target, "wire.set") : allowed("wire.set", target) !== "refuse"),
     canRemove:
       room?.id !== PRIVATE_ROOM_ID &&
-      (removal === "run" || (context.pauseMode === "off" && removal === "ask")),
-    canEnroll: context.pauseMode === "off" && allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run",
+      (removal === "run" ||
+        (context.pauseMode === "off" && (map ? map.canReview(target, "wire.delete") : removal === "ask"))),
+    canEnroll:
+      context.pauseMode === "off" &&
+      (map ? map.canEnroll : allowed("member.set", roomTarget(KITSHN_ROOM_ID)) === "run"),
     directWiresComplete: controls(scope, target),
-    wires,
-    inheritedWires,
+    wires: wires.map(listed),
+    inheritedWires: inheritedWires.map(listed),
     ...audience(target),
   };
   if (room)
@@ -655,7 +706,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
     inheritedWires: inheritanceChain(graph, cardTarget(card.id))
       .slice(1)
       .flatMap((link) => scope.wires.get(targetKey(link)) ?? [])
-      .map((wire) => wireView(scope.graph, wire)),
+      .map((wire) => wireView(scope.graph, wire, scope.map)),
     cloudflare,
     machine:
       place === undefined || !visible.cards.some((item) => item.id === place.id)

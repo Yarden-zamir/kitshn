@@ -2,6 +2,8 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { isLocalCall, supportsOperation, type LocalCall } from "./operation-references.ts";
+import { runOperationRequest, type OperationRequest } from "./operation-requests.ts";
 import { routeApproval, routesMatch, routeReview, routeSource, writeRoutes } from "./gateway-routes.ts";
 import { previewCardId } from "./deploy.ts";
 import { teardownProblem, moveProblem, checkSiteMoves, type CheckSiteFiles } from "./workload-placement.ts";
@@ -74,6 +76,7 @@ import {
   validateGraph,
   type AskDuration,
   type AskId,
+  type RequestReceipt,
   type CardId,
   type ChangeId,
   type Graph,
@@ -417,12 +420,24 @@ export type AnyOpResult =
 export interface OpOutcome {
   /** A new Ask reference needs the receipt cleanup alarm even if no command ran. */
   readonly storedAskReference?: true;
-  readonly result: AnyOpResult;
+  readonly result:
+    | AnyOpResult
+    | { readonly ok: false; readonly error: OpError; readonly receipt: RequestReceipt }
+    | {
+        readonly ok: false;
+        readonly askId: AskId;
+        readonly identityRequest: true;
+        readonly code?: string;
+        readonly continuation?: string;
+        readonly requestRecovery?: "unavailable";
+      };
   readonly events: readonly Broadcast[];
 }
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  /** Installed only by authenticated identity transport. */
+  readonly identityRequest?: OperationRequest;
   readonly checkSiteFiles?: CheckSiteFiles;
   readonly requestId?: string | undefined;
   readonly command?: Command;
@@ -531,6 +546,8 @@ export async function runOp(
   plugins: PluginRun | PassiveRun,
 ): Promise<OpOutcome> {
   try {
+    if ("identityRequest" in plugins && plugins.identityRequest && requestsPassive(rawInput, name))
+      throw new OpFailure("refused", "Identity requests do not support passive discovery.");
     // Before receipts, gates, Jobs and even dynamic machine resolution. A readOnlyHint alone promises none of this.
     if ("passive" in plugins || requestsPassive(rawInput, name)) {
       if (!isRecord(rawInput) || rawInput["_passive"] !== true) throw invalid("_passive must be true.");
@@ -545,6 +562,22 @@ export async function runOp(
       });
       return pluginResult(call, output);
     }
+    const identity = plugins.identityRequest;
+    if (identity) {
+      if (
+        identity.sessions.sql !== storage.sql ||
+        !identity.enabled() ||
+        (identity.parentId !== undefined && !identity.parentId) ||
+        !store.identityEnabled(storage.sql) ||
+        caller.plugin ||
+        caller.siteButton ||
+        caller.cause ||
+        caller.preview ||
+        plugins.body ||
+        (name !== "command.status" && !supportsOperation(name))
+      )
+        throw new OpFailure("refused", "This operation or caller does not support identity requests.");
+    }
     const command = await prepareCommand(
       storage.sql,
       caller,
@@ -555,7 +588,10 @@ export async function runOp(
       plugins.requestId,
     );
     const replay = command?.replay();
+    if (replay && identity?.parentId !== undefined)
+      throw new OpFailure("refused", "This command already has a separate receipt.");
     if (replay) return replay;
+    if (identity) caller = { ...caller, passkey: false };
     const outcome = await dispatch(
       storage,
       command ? { ...caller, commandId: command.id } : caller,
@@ -590,7 +626,10 @@ async function dispatch(
       Object.hasOwn(rawInput, CONTINUATION_ARG)
     ) {
       const { [CONTINUATION_ARG]: continuation, ...input } = rawInput;
-      if (typeof continuation !== "string" || continuation.length !== 36)
+      if (
+        typeof continuation !== "string" ||
+        (continuation.length !== 36 && !(plugins.identityRequest && /^[A-Za-z0-9_-]{43}$/.test(continuation)))
+      )
         throw invalid("Invalid continuation.");
       caller = { ...caller, ask: { ...caller.ask, continuation } };
       rawInput = input;
@@ -669,11 +708,12 @@ async function run(
   const planned = binding?.plan ?? null;
   const text =
     planned === null
-      ? renderText(
-          kernelOps[call.op].ask ?? { text: call.op },
-          call.input,
-          kernelAskContext(call.op, call.input),
-        )
+      ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {
+          ...kernelAskContext(call.op, call.input),
+          ...(plugins.identityRequest && call.op === "card.set_data" && call.input.notes !== undefined
+            ? { notes: "[hidden]" }
+            : {}),
+        })
       : organizeText(planned);
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
@@ -697,8 +737,34 @@ async function run(
     moves.length ? checkSiteMoves(storage.sql, plugins.checkSiteFiles, moves) : null,
   ]);
   const replay = plugins.command?.replay();
+  if (replay && plugins.identityRequest?.parentId !== undefined)
+    throw new OpFailure("refused", "This command already has a separate receipt.");
   if (replay) return replay;
   const sql = storage.sql;
+  if (plugins.identityRequest && isLocalCall(call)) {
+    const identity = plugins.identityRequest;
+    const outcome = runOperationRequest(identity, caller, call, hash, plugins, () => {
+      const at = identity.sessions.now();
+      if (call.op === "card.stage_icon") {
+        if (!image) throw invalid("Invalid image.");
+        const data = stageIcon(sql, call.input, image, at);
+        if (!data) throw invalid("Icon storage is full. Images in use or in History stay available.");
+        return { result: { ok: true, data }, events: [] };
+      }
+      const writer = new Writer(sql);
+      // Only metadata rows can change here. The policy guard checked owner viability in this transaction.
+      const data = writeMetadata(sql, writer, call, (summary) => {
+        if (writer.patch.some((row) => row.table !== "cards" && row.table !== "rooms"))
+          throw new Error("Unexpected metadata patch");
+        return recordChange(sql, writer, caller.memberId, summary, at, null, null);
+      });
+      return {
+        result: { ok: true, data },
+        events: [{ event: { type: "graph.changed", changeId: data.changeId }, to: "all" }],
+      };
+    });
+    if (outcome) return outcome;
+  }
   const graph = loadGraph(sql);
   if (route && route.revision !== store.getMeta(sql, "graph_revision"))
     throw invalid("The map changed. Review gateway routes again.");
@@ -3057,6 +3123,18 @@ export function commit(
   if (oauth === "invalid") throw invalid(oauthRefusal);
   if (oauth === "reduced") undoBlocked ??= "Undo cannot restore OAuth access.";
   if (retireChangedGrants(sql, graph, writer)) undoBlocked ??= "Reconnect the app to grant access again.";
+  return recordChange(sql, writer, caller, summary, now, undoes, undoBlocked);
+}
+
+function recordChange(
+  sql: SqlStorage,
+  writer: Writer,
+  caller: MemberId,
+  summary: string,
+  now: number,
+  undoes: number | null,
+  undoBlocked: string | null,
+) {
   const id = store.addChange(sql, {
     at: now,
     member: caller,
@@ -3160,6 +3238,44 @@ function creatorWire(
   return { needsPasskey: best.needsPasskey, endsAt: best.endsAt };
 }
 
+function writeMetadata(
+  sql: SqlStorage,
+  writer: Writer,
+  call: Exclude<LocalCall, { op: "card.stage_icon" }>,
+  done: (summary: string) => ChangeId,
+) {
+  switch (call.op) {
+    case "card.set_data": {
+      // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
+      const { cardId, ...fields } = call.input;
+      const card = found(store.getCard(sql, cardId), "card", cardId);
+      const choice = parseCardIcon(fields.icon ?? null);
+      if (choice?.kind === "cap" && !suppliedIcon(card, choice.key))
+        throw invalid("This capability no longer supplies an icon.");
+      if (fields.icon?.startsWith("image:") && !hasCardIcon(sql, cardId, fields.icon))
+        throw invalid("Stage this image for this card first.");
+      writer.cardRow(cardId, {
+        ...card,
+        ...(fields.name === undefined ? {} : { name: fields.name }),
+        ...(fields.icon === undefined ? {} : { icon: fields.icon }),
+        ...(fields.notes === undefined ? {} : { notes: fields.notes }),
+      });
+      return { changeId: done(`card.set_data ${cardId} ${Object.keys(fields).sort().join(",")}`) };
+    }
+    case "card.set_tags": {
+      const { cardId, tags } = call.input;
+      const card = found(store.getCard(sql, cardId), "card", cardId);
+      writer.cardRow(cardId, { ...card, tags: [...tags].sort() });
+      return { changeId: done(`card.set_tags ${cardId} ${tags.join(",") || "none"}`) };
+    }
+    case "room.rename": {
+      const { roomId, name } = call.input;
+      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room keeps its name.");
+      writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), name });
+      return { changeId: done(`room.rename ${roomId}`) };
+    }
+  }
+}
 // The Changed contract requires a string. SQLite change ids start at one, and Undo rejects zero.
 const NO_CHANGE = "0" as ChangeId;
 export const unchanged = (data: unknown) => isRecord(data) && data["changeId"] === NO_CHANGE;
@@ -3302,23 +3418,10 @@ function execute(
       writer.card(cardId, null);
       return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
     }
-    case "card.set_data": {
-      // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
-      const { cardId, ...fields } = call.input;
-      const card = found(store.getCard(sql, cardId), "card", cardId);
-      const choice = parseCardIcon(fields.icon ?? null);
-      if (choice?.kind === "cap" && !suppliedIcon(card, choice.key))
-        throw invalid("This capability no longer supplies an icon.");
-      if (fields.icon?.startsWith("image:") && !hasCardIcon(sql, cardId, fields.icon))
-        throw invalid("Stage this image for this card first.");
-      writer.cardRow(cardId, {
-        ...card,
-        ...(fields.name === undefined ? {} : { name: fields.name }),
-        ...(fields.icon === undefined ? {} : { icon: fields.icon }),
-        ...(fields.notes === undefined ? {} : { notes: fields.notes }),
-      });
-      return { changeId: done(`card.set_data ${cardId} ${Object.keys(fields).sort().join(",")}`) };
-    }
+    case "card.set_data":
+    case "card.set_tags":
+    case "room.rename":
+      return writeMetadata(sql, writer, call, done);
     case "card.set_capability": {
       const { cardId, capability } = call.input;
       found(store.getCard(sql, cardId), "card", cardId);
@@ -3374,12 +3477,6 @@ function execute(
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
     }
-    case "card.set_tags": {
-      const { cardId, tags } = call.input;
-      const card = found(store.getCard(sql, cardId), "card", cardId);
-      writer.cardRow(cardId, { ...card, tags: [...tags].sort() });
-      return { changeId: done(`card.set_tags ${cardId} ${tags.join(",") || "none"}`) };
-    }
     case "place.set_ingress": {
       const { placeId, ingress } = call.input;
       if (placeId === PLACE_EDGE_ID)
@@ -3405,12 +3502,6 @@ function execute(
         grantedBy: place.grantedBy,
       });
       return { changeId: done(`place.set_mesh ${placeId} ${mesh}`) };
-    }
-    case "room.rename": {
-      const { roomId, name } = call.input;
-      if (roomId === PRIVATE_ROOM_ID) throw invalid("The Private room keeps its name.");
-      writer.room(roomId, { ...found(store.getRoom(sql, roomId), "room", roomId), name });
-      return { changeId: done(`room.rename ${roomId}`) };
     }
     case "room.delete": {
       const { roomId } = call.input;

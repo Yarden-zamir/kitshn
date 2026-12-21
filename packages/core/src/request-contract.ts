@@ -1,0 +1,57 @@
+// The same projection goes to mobile, Desktop, CLI and web. A notification only asks them to refresh.
+import { Schema } from "effect";
+
+export const RequestAction = Schema.Literals(["approve", "deny", "verify", "attest"]);
+export type RequestAction = typeof RequestAction.Type;
+export const RequestResponse = Schema.Struct({
+  requestId: Schema.String,
+  rowId: Schema.String,
+  nonce: Schema.String,
+  action: RequestAction,
+});
+export type RequestResponse = typeof RequestResponse.Type;
+
+export const RequestState = Schema.Literals([
+  "pending",
+  "ready",
+  "denied",
+  "cancelled",
+  "stale",
+  "expired",
+  "consumed",
+]);
+export type RequestState = typeof RequestState.Type;
+
+export const RequestView = Schema.Struct({
+  id: Schema.String,
+  installation: Schema.String,
+  caller: Schema.String,
+  originDevice: Schema.NullOr(Schema.String),
+  op: Schema.String,
+  target: Schema.String,
+  text: Schema.String,
+  effects: Schema.Array(Schema.String),
+  expiresAt: Schema.Number,
+  state: RequestState,
+  rows: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      kind: Schema.Literals(["approval", "verification", "signed-check"]),
+      label: Schema.String,
+      answered: Schema.Boolean,
+      validUntil: Schema.NullOr(Schema.Number),
+      actions: Schema.Array(RequestAction),
+      nonce: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+export type RequestView = typeof RequestView.Type;
+
+export type RequestReceipt = {
+  readonly requestId: string;
+  readonly acceptedAt: number;
+  readonly outcome: "committed" | "confirmed";
+};
+
+export type RequestRetry =
+  { state: Exclude<RequestState, "consumed"> } | { state: "consumed"; receipt: RequestReceipt };

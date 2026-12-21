@@ -34,6 +34,7 @@ export async function answerAsk(source: AskSource, input: AskAnswer, options: An
 }
 
 export interface AskSource {
+  readonly requests?: import("./RequestInbox.tsx").RequestSource;
   /** The approver's queue of Asks. It holds `askId` when that Ask still exists. */
   readonly load: (askId: AskId) => Promise<readonly AskView[]>;
   readonly answer: (input: AskAnswer, options: AnswerOptions) => Promise<OpResult<"ask.answer">>;

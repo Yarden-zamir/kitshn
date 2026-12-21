@@ -22,6 +22,7 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import {
+  Activity,
   memo,
   useLayoutEffect,
   useImperativeHandle,
@@ -75,6 +76,8 @@ import { RoomLine, RoomPicker, movePreview, roomLabel } from "./MoveTo.tsx";
 import type { PendingAction } from "./pending-actions.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
+import { matchesSource, type IdentitySharing } from "./identity-sharing.ts";
+import { useSharingSurface } from "./MapSharing.tsx";
 import { useSharing, WireInfo } from "./Share.tsx";
 import { nameOf } from "./sharing.ts";
 import { WireEditor } from "./WireEditor.tsx";
@@ -199,6 +202,7 @@ interface Preview {
 }
 
 export interface AccessMatrixProps {
+  readonly identity?: IdentitySharing | undefined;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly target: Target;
@@ -220,7 +224,7 @@ export interface AccessMatrixProps {
   /** Adds `+ New Member…` to the Who picker of a new Wire. */
   readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
   readonly style?: CSSProperties;
-  readonly ref?: Ref<HTMLDivElement>;
+  readonly ref?: Ref<HTMLDivElement> | undefined;
   /**
    * A change of the Wires of `target` under way (`accessPending`): the matrix says that it waits, and shows the Wires
    * as they are until the Worker answers.
@@ -228,8 +232,52 @@ export interface AccessMatrixProps {
   readonly pending?: PendingAction | null | undefined;
 }
 
-export const AccessMatrix = memo(function AccessMatrix(props: AccessMatrixProps) {
-  return <MatrixNavigation key={props.snapshot.viewer + ":" + targetKey(props.target)} {...props} />;
+export const AccessMatrix = memo(function AccessMatrix({ ref, ...props }: AccessMatrixProps) {
+  const surface = useSharingSurface(props.store?.access);
+  if (surface) {
+    const status = (
+      <div
+        className="matrix"
+        role="dialog"
+        aria-label="Sharing"
+        ref={ref}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        {surface.message ?? (
+          <p role="status">{surface.refreshing ? "Checking sharing…" : "Access unavailable."}</p>
+        )}
+        {props.onClose && <Button onClick={props.onClose}>Close access</Button>}
+      </div>
+    );
+    if (
+      !surface.identity ||
+      !props.store ||
+      !surface.access ||
+      surface.identity.viewer !== props.snapshot.viewer
+    )
+      return status;
+    // A graph reload must preserve the invitation, draft and pending result without
+    // displaying a legacy projection while the matching source is unavailable.
+    return (
+      <>
+        {surface.refreshing && status}
+        <Activity mode={surface.refreshing ? "hidden" : "visible"}>
+          <MatrixNavigation
+            key={surface.key + targetKey(props.target)}
+            ref={ref}
+            {...props}
+            identity={surface.identity}
+            store={{ ...props.store, access: surface.access }}
+          />
+        </Activity>
+      </>
+    );
+  }
+  if (props.identity && props.identity.viewer !== props.snapshot.viewer)
+    return <p role="alert">Access changed. Reload the map.</p>;
+  return (
+    <MatrixNavigation ref={ref} key={props.snapshot.viewer + ":" + targetKey(props.target)} {...props} />
+  );
 });
 
 function MatrixNavigation(props: AccessMatrixProps) {
@@ -248,6 +296,7 @@ function MatrixNavigation(props: AccessMatrixProps) {
 }
 
 function MatrixBody({
+  identity,
   navigate,
   back,
   reviewDrop,
@@ -268,7 +317,13 @@ function MatrixBody({
   ref,
   pending,
 }: AccessMatrixProps & { navigate: (source: Target) => void; back: (() => void) | null }) {
+  const protectedWire = (w: Wire) =>
+    !!identity &&
+    (identity.viewer !== snapshot.viewer ||
+      !matchesSource(w, identity.wires.get(w.id)) ||
+      identity.wires.get(w.id)?.requirements !== undefined);
   const share = useSharing({
+    identity,
     graph,
     snapshot,
     target,
@@ -333,18 +388,25 @@ function MatrixBody({
     (wire) => isActive(wire, now) && opensToAnyone(graph, wire.who, wire.level, wire),
   );
   const inside = room ? rollup(graph, room.id) : null;
-  const hoists = room
-    ? hoistable(graph, room.id, now).sort((a, b) => {
-        const aFull = new Set(a.wires.map((w) => w.targetId)).size === a.reach;
-        const bFull = new Set(b.wires.map((w) => w.targetId)).size === b.reach;
-        return Number(bFull) - Number(aFull);
-      })
-    : [];
+  const hoists =
+    room && !direct.some(protectedWire)
+      ? hoistable(graph, room.id, now)
+          .filter((group) => !group.wires.some(protectedWire))
+          .sort((a, b) => {
+            const aFull = new Set(a.wires.map((w) => w.targetId)).size === a.reach;
+            const bFull = new Set(b.wires.map((w) => w.targetId)).size === b.reach;
+            return Number(bFull) - Number(aFull);
+          })
+      : [];
   const memberName = (id: MemberId) => nameOf(graph, id);
 
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
   const send = async (call: Call, partOfHoist = false) => {
     if (pending) return false;
+    if (identity && (call.name === "wire.set" || call.name === "wire.delete") && call.input.wireId !== null) {
+      const wire = graph.wires.get(call.input.wireId as WireId);
+      if (!wire || protectedWire(wire)) return false;
+    }
     if (!partOfHoist && store?.access && (call.name === "wire.set" || call.name === "wire.delete")) {
       share.start(call);
       return false;
@@ -401,20 +463,27 @@ function MatrixBody({
   // --- Hoist and New Room of a card ---------------------------------------------------------------------------
   const cardRoomNow = card ? graph.rooms.get(card.roomId) : undefined;
   /** The direct Wires of the card that can go up to its Room. Private holds no Wires. */
-  const hoistPlan = card && store ? hoistToParentPlan(graph, [card.id], now) : null;
-  const canHoist = hoistPlan?.kind === "ready" && hoistPlan.items.length > 0 ? hoistPlan : null;
+  const protectedCard = direct.some(protectedWire) || directWires(graph, target).some(protectedWire);
+  const hoistPlan = card && store && !protectedCard ? hoistToParentPlan(graph, [card.id], now) : null;
+  const canHoist =
+    hoistPlan?.kind === "ready" &&
+    hoistPlan.items.length > 0 &&
+    !hoistPlan.items.some((item) => item.wires.some(protectedWire)) &&
+    !inherited.some(protectedWire)
+      ? hoistPlan
+      : null;
   const hoistGate = canHoist
     ? worstGate(hoistOptionsCalls(graph, canHoist.room.id, canHoist.items, now).map(gateOf))
     : null;
   const roomName = card ? cardFace(card).title.slice(0, MAX_ROOM_NAME) : "";
   /** The new Room as the footer would make it now: with the Wires that a preview took, else with none. */
   const roomMade =
-    card && store
+    card && store && !protectedCard
       ? cardRoom(snapshot, graph, card, roomName, action?.kind === "room" ? action.taken : NO_WIRES, now)
       : null;
   const roomGate = roomMade ? cardRoomGate(snapshot, graph, roomMade, now, gateOpts) : null;
   const hoisting =
-    card && action?.kind === "hoist"
+    card && canHoist && action?.kind === "hoist"
       ? cardHoist(snapshot, graph, card, action.keys === null ? null : new Set(action.keys), now)
       : null;
   const making = action?.kind === "room" ? roomMade : null;
@@ -483,7 +552,7 @@ function MatrixBody({
    * Confirm bar first; one that keeps access (the ↑ of one chip, a drop on the Room) runs at once.
    */
   const runHoist = (keys: readonly string[] | null, confirmed: boolean) => {
-    if (!card || !store) return;
+    if (!card || !store || !canHoist) return;
     const plan = cardHoist(snapshot, graph, card, keys === null ? null : new Set(keys), now);
     if (plan === null) return;
     if (plan.widens && !confirmed) {
@@ -687,7 +756,13 @@ function MatrixBody({
   const pressChip = (wire: Wire, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
     dragged.current = false;
-    if (!editable || !graph.members.has(wire.who) || isConnectedApp(graph.members.get(wire.who))) return;
+    if (
+      protectedWire(wire) ||
+      !editable ||
+      !graph.members.has(wire.who) ||
+      isConnectedApp(graph.members.get(wire.who))
+    )
+      return;
     // The chip keeps the pointer while it leaves its row. jsdom has no pointer capture.
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setWireDrag({
@@ -748,7 +823,7 @@ function MatrixBody({
         else setSelected(wire.id);
       },
     },
-    ...TIERS.filter((level) => level !== wire.level).map((level): MenuItem => {
+    ...TIERS.filter((level) => !protectedWire(wire) && level !== wire.level).map((level): MenuItem => {
       const call = wireLevelCall(wire, level);
       const refusal = localRefusal(snapshot, call, now);
       const gate = gateOf(call);
@@ -770,7 +845,10 @@ function MatrixBody({
       id: "delete",
       label: "Delete Wire",
       danger: true,
-      onSelect: () => void send({ name: "wire.delete", input: { wireId: wire.id } }),
+      onSelect: () =>
+        protectedWire(wire)
+          ? share.edit(wire)
+          : void send({ name: "wire.delete", input: { wireId: wire.id } }),
     },
   ];
 
@@ -961,7 +1039,7 @@ function MatrixBody({
                         style={lifted ? { translate: `${wireDrag.dx}px ${wireDrag.dy}px` } : undefined}
                         disabled={!!pending || (!!store?.access && !share.lookup)}
                         aria-pressed={wire.id === selected}
-                        aria-roledescription={managed ? undefined : "draggable Wire"}
+                        aria-roledescription={managed || protectedWire(wire) ? undefined : "draggable Wire"}
                         onPointerDown={(event) => pressChip(wire, event)}
                         onPointerMove={moveChip}
                         onPointerUp={releaseChip}
@@ -990,6 +1068,9 @@ function MatrixBody({
                         )}
                         <span className="clip">{memberName(wire.who)}</span>
                         <WireTags graph={graph} wire={wire} via={null} now={now} />
+                        {identity?.wires.get(wire.id)?.requirements?.length ? (
+                          <span className="chip-tag">Requires checks</span>
+                        ) : null}
                       </button>
                       {up && (
                         <Tooltip
@@ -1014,6 +1095,9 @@ function MatrixBody({
                       {graph.members.has(wire.who) && <Icon name={memberIcon(getMember(graph, wire.who))} />}
                       <span className="clip">{memberName(wire.who)}</span>
                       <WireTags graph={graph} wire={wire} via={targetName(graph, wire)} now={now} />
+                      {identity?.wires.get(wire.id)?.requirements?.length ? (
+                        <span className="chip-tag">Requires checks</span>
+                      ) : null}
                     </>
                   );
                   const className = cx("chip", "inherited", holdsEveryone(graph, wire.who) && "everyone");
@@ -1029,7 +1113,13 @@ function MatrixBody({
                       </button>
                       {via === wire.id && (
                         <>
-                          <WireInfo graph={graph} lookup={share.lookup} wire={wire} now={now} />
+                          <WireInfo
+                            identity={identity}
+                            graph={graph}
+                            lookup={share.lookup}
+                            wire={wire}
+                            now={now}
+                          />
                           {wire.targetId !== KITSHN_ROOM_ID && (
                             <Button size="sm" onClick={() => navigate(wire)}>
                               Open {targetName(graph, wire)}
@@ -1077,6 +1167,7 @@ function MatrixBody({
 
       {!shown && (adding !== null || selectedWire !== null) && (
         <WireEditor
+          identity={identity}
           key={selectedWire ? JSON.stringify(selectedWire) : `new-${adding}`}
           graph={graph}
           target={target}

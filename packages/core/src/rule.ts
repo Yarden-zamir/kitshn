@@ -1,9 +1,8 @@
 // The one rule (docs/v3/architecture.md section 2.2): Run, Ask or Refuse. It reads only `effectiveAudience`.
 // There is no branch for agents or humans: every caller is a leaf Member.
-import { effectiveAudience, isActive, type Audience, type Grant } from "./audience.ts";
+import { effectiveAudience, isActive, type Grant } from "./audience.ts";
 import {
   asTarget,
-  atLeast,
   callerLeaves,
   cardTarget,
   effectiveWires,
@@ -12,7 +11,6 @@ import {
   getWire,
   isRestrictedVerifier,
   leavesOf,
-  opPatternCovers,
   roomTarget,
   targetKey,
   type CardId,
@@ -27,7 +25,11 @@ import {
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
+import { coversScope, isApprover, ruleScope } from "./rule-scope.ts";
+import { preservesRequirements } from "./wire-requirements.ts";
 import { organizeRequirements } from "./organize.ts";
+
+export { covers } from "./rule-scope.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -63,39 +65,21 @@ export type Refuse =
   | { readonly verdict: "refuse"; readonly reason: "approver-lacks-level" | "grant-above-approver" }
   | { readonly verdict: "refuse"; readonly reason: "grant-above-caller" };
 
-/** `op: null` is the full level, which only an `ops: null` Wire covers: `ops: ["*"]` covers every op, not the level. */
-const opsCover = (ops: readonly string[] | null, op: string | null) =>
-  op === null ? ops === null : ops === null || ops.some((pattern) => opPatternCovers(pattern, op));
-
-export const covers = (grant: Grant, requirement: Requirement, passkey: boolean) =>
-  atLeast(grant.level, requirement.level) &&
-  opsCover(grant.ops, requirement.op) &&
-  (!grant.needsPasskey || passkey);
-
-/** An audience cache for one evaluation, so a call with many requirements on one target reads it once. */
-function audiences(graph: Graph, now: number) {
-  const cache = new Map<string, Audience>();
-  return (target: Target) => {
-    const key = targetKey(target);
-    const cached = cache.get(key);
-    if (cached) return cached;
-    const audience = effectiveAudience(graph, asTarget(target), now);
-    cache.set(key, audience);
-    return audience;
-  };
-}
-
-/** The shape of a connection grant. Map reach and connection checks use the same scope. */
-export const isOAuthCardRead = (wire: Wire, now: number) =>
+/** Restricted verifiers only receive direct, expiring access to one Card operation. */
+const restrictedCardWire = (wire: Wire, now: number, level: Level, op: string) =>
+  !("requirements" in wire) &&
   wire.targetKind === "card" &&
-  wire.level === "view" &&
+  wire.level === level &&
   wire.ops?.length === 1 &&
-  wire.ops[0] === "card.read" &&
+  wire.ops[0] === op &&
   wire.asks === null &&
   !wire.needsPasskey &&
   wire.endsAt !== null &&
   wire.endsAt > 0 &&
   isActive(wire, now);
+
+export const isOAuthCardRead = (wire: Wire, now: number) =>
+  restrictedCardWire(wire, now, "view", "card.read");
 
 /** Access displays include consented app reads without expanding ordinary kernel authority. */
 export function* mapGrants(graph: Graph, target: Target, now: number): Iterable<Grant> {
@@ -130,15 +114,7 @@ export function evaluateOAuthRule(graph: Graph, request: CallRequest, now: numbe
 
 /** Only a direct, expiring `use` (`proxy.call`) Wire on the proxy card, with no passkey or Ask. */
 export const isProxyTokenCallWire = (wire: Wire, now: number) =>
-  wire.targetKind === "card" &&
-  wire.level === "use" &&
-  wire.ops?.length === 1 &&
-  wire.ops[0] === "proxy.call" &&
-  wire.asks === null &&
-  !wire.needsPasskey &&
-  wire.endsAt !== null &&
-  wire.endsAt > 0 &&
-  isActive(wire, now);
+  restrictedCardWire(wire, now, "use", "proxy.call");
 
 /** Only a direct, expiring `proxy.call` Wire on `proxyCardId` lets a `proxy_token` leaf call the proxy. */
 export function evaluateProxyTokenRule(
@@ -170,16 +146,13 @@ export function evaluateRule(graph: Graph, request: CallRequest, now: number): R
   getLeaf(graph, request.caller);
   // A call with no requirement would run unchecked.
   if (request.requirements.length === 0) throw new Error("A call needs at least one requirement");
-  const audienceOf = audiences(graph, now);
-  const leaves = callerLeaves(graph, request.caller);
-  if (leaves.size === 0) return refuseWithoutHints(request.requirements);
+  if (!callerLeaves(graph, request.caller).size) return refuseWithoutHints(request.requirements);
   const pending: { requirement: Requirement; approvers: MemberId[] }[] = [];
   const missing: Missing[] = [];
 
-  for (const requirement of request.requirements) {
-    const mine = audienceOf(requirement).grants.filter(
-      (grant) => leaves.has(grant.leafId) && covers(grant, requirement, request.passkey),
-    );
+  const candidates = ruleScope(graph, request.requirements, now, request.passkey).candidates(request.caller);
+  for (const [i, mine] of candidates.entries()) {
+    const requirement = request.requirements[i]!;
     if (mine.some((grant) => grant.asks === null)) continue;
     // An approver set with no leaf can never answer, so it does not count.
     const approvers = [...new Set(mine.flatMap((grant) => (grant.asks === null ? [] : [grant.asks])))].filter(
@@ -205,10 +178,7 @@ function conferringWires(graph: Graph, requirement: Requirement, now: number): W
       const recipient = graph.members.get(wire.who);
       return recipient?.kind !== "leaf" || !isRestrictedVerifier(recipient.verifier);
     })
-    .filter(
-      (wire) =>
-        isActive(wire, now) && atLeast(wire.level, requirement.level) && opsCover(wire.ops, requirement.op),
-    )
+    .filter((wire) => isActive(wire, now) && coversScope(wire, requirement.level, requirement.op))
     .map((wire) => wire.id);
 }
 
@@ -234,20 +204,25 @@ export function holdsGrant(
   grant: WireGrant,
   now: number,
 ): boolean {
-  const target = asTarget(grant);
-  const leaves = callerLeaves(graph, holder);
-  if (leaves.size === 0) return false;
-  const mine = effectiveAudience(graph, target, now).grants.filter((held) => leaves.has(held.leafId));
-  const ops: readonly (string | null)[] = grant.ops ?? [null];
-  return ops.every((op) =>
-    mine.some(
-      (held) =>
-        atLeast(held.level, grant.level) &&
-        opsCover(held.ops, op) &&
-        (!held.needsPasskey || grant.needsPasskey || passkey) &&
-        (held.asks === null || held.asks === grant.asks) &&
-        (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
-    ),
+  if ("requirements" in grant) return false;
+  return coversGrant(graph, holder, grant, now, (held) => preservesRequirements(held, grant, () => passkey));
+}
+
+/** Scope, operation patterns and lifetime are common to both condition formats. */
+export function coversGrant(
+  graph: Graph,
+  holder: MemberId,
+  grant: Target & Pick<Wire, "level" | "ops" | "endsAt">,
+  now: number,
+  accepts: (held: Grant) => boolean,
+) {
+  const ops = grant.ops ?? [null];
+  if (!ops.length || !callerLeaves(graph, holder).size) return false;
+  const needs = ops.map((op) => ({ ...asTarget(grant), level: grant.level, op }));
+  return ruleScope(graph, needs, now, "defer").canRun(
+    holder,
+    (held) =>
+      accepts(held) && (held.endsAt === null || (grant.endsAt !== null && grant.endsAt <= held.endsAt)),
   );
 }
 
@@ -286,21 +261,15 @@ export interface AnswerRequest {
 export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number): Run | Refuse {
   getLeaf(graph, request.approver);
   if (!callerLeaves(graph, request.ask.caller).size) return refuseWithoutHints(request.ask.requirements);
-  const approvers = leavesOf(graph, request.ask.approverId);
-  if (![...callerLeaves(graph, request.approver)].some((leaf) => approvers.has(leaf)))
+  if (!isApprover(graph, request.approver, request.ask.approverId))
     return { verdict: "refuse", reason: "not-approver" };
-  const asApprover = (requirements: readonly Requirement[]) =>
-    evaluateRule(graph, { caller: request.approver, passkey: request.passkey, requirements }, now).verdict ===
-    "run";
-  if (!asApprover(request.ask.requirements)) return { verdict: "refuse", reason: "approver-lacks-level" };
+  const scope = ruleScope(graph, request.ask.requirements, now, request.passkey);
+  if (!scope.canRun(request.approver, (grant) => grant.asks === null))
+    return { verdict: "refuse", reason: "approver-lacks-level" };
+  const holds = (grant: WireGrant) => holdsGrant(graph, request.approver, request.passkey, grant, now);
   if (
-    request.ask.requestedWire &&
-    !holdsGrant(graph, request.approver, request.passkey, request.ask.requestedWire, now)
-  )
-    return { verdict: "refuse", reason: "grant-above-approver" };
-  if (
-    request.grant !== null &&
-    !holdsGrant(graph, request.approver, request.passkey, { ...request.grant, asks: null }, now)
+    (request.ask.requestedWire && !holds(request.ask.requestedWire)) ||
+    (request.grant !== null && !holds({ ...request.grant, asks: null }))
   )
     return { verdict: "refuse", reason: "grant-above-approver" };
   return { verdict: "run" };

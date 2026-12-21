@@ -1,3 +1,4 @@
+import { currentProjection, type Projection } from "./external-projection.ts";
 // A proposal carries display metadata only. The app keeps OAuth, its browser binding and its credentials.
 // The lease also carries op-scoped `accounts.use.<slotId>` grants of Wires (`accountUseGrants`), so a local manager
 // answers each use of a slot from `plugins.sock` `check` with no call to the Worker.
@@ -316,6 +317,7 @@ export function accountUseGrants(
   graph: Graph,
   placeId: CardId,
   at: number,
+  projection?: Projection,
 ): ReadonlyMap<string, readonly ClientGrant[]> {
   const map = new Map<string, ClientGrant[]>();
   const prefix = `${placeId}/`;
@@ -341,7 +343,7 @@ export function accountUseGrants(
         rows.set(key, grant);
     };
     for (const wire of effectiveWires(graph, cardTarget(card.id))) {
-      if (!localUseWire(wire, at)) continue;
+      if ((projection && !projection.unconditional(wire.id)) || !localUseWire(wire, at)) continue;
       const covered = ops.filter(
         (op) => wire.ops === null || wire.ops.some((pattern) => opPatternCovers(pattern, op)),
       );
@@ -408,9 +410,17 @@ export function clientGrants(
   graph: Graph,
   placeId: CardId,
   at: number,
+  projection?: Projection,
 ): ReadonlyMap<string, readonly ClientGrant[]> {
+  projection ??= currentProjection(sql);
+  if (projection)
+    return projection.compileOffline((index) => compileClients(sql, index, placeId, at, projection));
+  return compileClients(sql, graph, placeId, at);
+}
+function compileClients(sql: SqlStorage, graph: Graph, placeId: CardId, at: number, projection?: Projection) {
   const map = new Map<string, ClientGrant[]>();
-  for (const [cardId, grants] of accountUseGrants(graph, placeId, at)) map.set(cardId, [...grants]);
+  for (const [cardId, grants] of accountUseGrants(graph, placeId, at, projection))
+    map.set(cardId, [...grants]);
   let approved = approvedByGraph.get(graph);
   if (!approved) {
     approved = sql
@@ -423,6 +433,7 @@ export function clientGrants(
     const s = c.selection;
     if (!s) continue;
     for (const wire of live(graph, c, at)) {
+      if (projection && !projection.unconditional(wire.id)) continue;
       const t = s.targets.find((row) => row.wireId === wire.id)!;
       const local = placeId === c.entryPlaceId ? c.request.cardId : placeId === t.placeId ? t.cardId : null;
       if (!local) continue;

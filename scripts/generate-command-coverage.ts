@@ -143,6 +143,11 @@ const coverage: Record<string, Coverage> = {
     "Check the viewer returned by `state.read` on the intended server.",
     "Login grants no additional card permissions.",
   ],
+  "app:requests": [
+    "Lists requests, shows the reviewed effects or records an approval or denial for one requirement.",
+    "Read the request again and check the result on the originating client.",
+    "Requires an identity-enabled installation. Complete any verification in the browser.",
+  ],
   "app:op": [
     "Calls a named operation with its declared effects.",
     "Inspect the typed result and check the affected target or returned work ID.",

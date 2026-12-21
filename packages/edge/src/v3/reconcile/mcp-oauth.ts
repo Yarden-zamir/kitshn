@@ -389,6 +389,7 @@ async function reconcileMcpAccess(input: {
     // Checkpoint the first effect before another can start. The next run re-reads
     // ownership and settings, including disable and Lockdown during the first call.
     maxCalls: Math.min(1, limit - calls),
+    maxWithReads: limit - calls,
     beforeCreate(request) {
       const object = plan.objects.find((item) => item.key === request.key && item.kind === request.kind);
       if (!object) throw new Error("Missing managed Access plan");
@@ -403,7 +404,7 @@ async function reconcileMcpAccess(input: {
     },
   });
   const changed = !sameJson(before.settings, input.settings());
-  const deferred = result.calls === 0 && result.nextRetryAt !== null && result.nextRetryAt <= input.now;
+  const deferred = result.effects === 0 && result.nextRetryAt !== null && result.nextRetryAt <= input.now;
   return {
     status: "reconciled" as const,
     calls: calls + result.calls,

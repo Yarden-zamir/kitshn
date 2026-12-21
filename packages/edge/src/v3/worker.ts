@@ -1,3 +1,7 @@
+import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
+import type { RuntimePolicy } from "./identity/runtime.ts";
+import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
+import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
 import { siteNavigation } from "@kitshn/core/paths";
@@ -246,7 +250,72 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
     : [env.KITSHN_HOST];
 }
 
+type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
+  // The compatible reader release has no production write switch.
+  protected installationPolicy(): RuntimePolicy | null {
+    return null;
+  }
+  private observedPasskey?: AccessPolicy;
+  protected identityActivation(): Activation | null {
+    const runtime = this.installationPolicy();
+    const sql = this.ctx.storage.sql;
+    if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
+    const audiences = audTags(this.env.ACCESS_PASSKEY_AUD);
+    if (audiences.length !== 1) return null;
+    if (!this.observedPasskey) {
+      if (!this.env.CLOUDFLARE_API_TOKEN || !this.env.CLOUDFLARE_ACCOUNT_ID || !this.createCloudflare())
+        return null;
+      this.observedPasskey = new AccessPolicy(
+        policyInventory(tokenApi(this.env.CLOUDFLARE_API_TOKEN), this.env.CLOUDFLARE_ACCOUNT_ID),
+        this.env.KITSHN_HOST,
+        audiences[0]!,
+      );
+    }
+    const policy = this.observedPasskey;
+    return {
+      installation: this.ctx.id.toString(),
+      runtime,
+      preparePolicy: () => policy.prepare(),
+      passkeyPolicyPossible: () => policy.possible(),
+      passkeyPolicyConfirmed: () => policy.confirmed(),
+      authorizeKey: (actor, action, id) => {
+        // Enrollment has already checked possession and an independent Access
+        // proof. Sessions.revokeKey checks same-person ownership transactionally.
+        if (action === "revoke") return true;
+        return (
+          pauseModeOf(sql) === "off" &&
+          runtime.enabled() &&
+          policy.confirmed() &&
+          /^[A-Za-z0-9_-]{43}$/.test(id) &&
+          sql.exec("SELECT 1 FROM members WHERE id=? AND verifier='person'", actor.member).toArray()
+            .length === 1
+        );
+      },
+    };
+  }
+  private identityKeys?: ReturnType<typeof accessKeys>;
+  protected override identityBindings(): IdentityBindings | null {
+    const activation = this.identityActivation();
+    if (
+      !activation ||
+      adminHosts(this.env).length !== 1 ||
+      (activation.runtime && !activation.runtime.enabled())
+    )
+      return null;
+    const { ACCESS_TEAM_DOMAIN: team, KITSHN_HOST: host } = this.env;
+    const admin = audTags(this.env.ACCESS_ADMIN_AUD),
+      proof = audTags(this.env.ACCESS_PASSKEY_AUD);
+    if (!team || !host || admin.length !== 1 || proof.length !== 1 || admin[0] === proof[0]) return null;
+    return {
+      ...activation,
+      origin: "https://" + host,
+      issuer: "https://" + team,
+      adminAudience: admin[0]!,
+      passkeyAudience: proof[0]!,
+      keys: (this.identityKeys ??= accessKeys(team)),
+    };
+  }
   /**
    * Each built-in edge plugin: on when its bindings are set, else off with the binding that it misses. A plugin without
    * its secret stays off, so its ops are unknown (fail closed).
@@ -399,7 +468,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
       )
         return null;
     }
-    const machines = () => placeMachines(loadGraph(this.ctx.storage.sql));
+    const machines = () => placeMachines(externalFacts(this.ctx.storage.sql));
     return {
       client: cloudflareClient(tokenApi(env.CLOUDFLARE_API_TOKEN), env.CLOUDFLARE_ACCOUNT_ID),
       zoneId: env.CLOUDFLARE_ZONE_ID,
@@ -996,7 +1065,11 @@ export const JOIN_DEVICE_PAGE = "/join/join.html";
  * or `index.html` through the SPA fallback of `wrangler.v3.jsonc`. No other site may frame the map or these pages, so
  * a click on them cannot be hijacked.
  */
-export async function serveAssets(request: Request, assets: Fetcher | undefined): Promise<Response> {
+export async function serveAssets(
+  request: Request,
+  assets: Fetcher | undefined,
+  identityUi?: () => Promise<boolean>,
+): Promise<Response> {
   if (assets === undefined) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
   const joinPage = url.pathname === DEVICE_JOIN_PATH && request.method === "GET";
@@ -1013,6 +1086,26 @@ export async function serveAssets(request: Request, assets: Fetcher | undefined)
     // The invite code is in the fragment, which no request carries; these keep the page out of caches and referrers.
     framed.headers.set("cache-control", "no-store");
     framed.headers.set("referrer-policy", "no-referrer");
+  }
+  if (
+    identityUi &&
+    request.method === "GET" &&
+    asset.status === 200 &&
+    !/^\/join(?:\/|$)/.test(url.pathname) &&
+    /^text\/html(?:;|$)/i.test(framed.headers.get("content-type") ?? "") &&
+    (await identityUi())
+  ) {
+    framed.headers.set("cache-control", "no-store");
+    framed.headers.delete("etag");
+    framed.headers.delete("last-modified");
+    framed.headers.delete("content-length");
+    return new HTMLRewriter()
+      .on("head", {
+        element(head) {
+          head.prepend('<meta name="kitshn-identity" content="1">', { html: true });
+        },
+      })
+      .transform(framed);
   }
   return framed;
 }

@@ -6,10 +6,11 @@
     "dev:v3": "wrangler dev -c wrangler.v3.jsonc",
     "build": "node scripts/bundle-v3.ts",
     "typecheck": "bun check --no-script -p tsconfig.json && bun check --no-script -p scripts/tsconfig.e2e.json",
-    "test": "vitest run"
+    "test": "node scripts/test.mjs"
   },
   "dependencies": {
     "@kitshn/core": "workspace:*",
+    "@simplewebauthn/server": "14.2.1",
     "effect": "4.2.1",
     "jose": "6.3.1",
     "kitshn": "workspace:*"

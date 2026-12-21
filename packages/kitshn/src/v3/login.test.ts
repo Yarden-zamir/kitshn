@@ -31,7 +31,8 @@ describe("systemStore", () => {
   /** A keychain that holds one login and takes a new one only when `takes`. */
   const keychain = (held: LoginTokens, takes: boolean): Keychain => ({
     name: "the test keychain",
-    get: async (account) => held[account.slice(account.indexOf("#") + 1) as keyof LoginTokens],
+    get: async (account) =>
+      held[account.slice(account.indexOf("#") + 1) as "kitshn" | "passkey" | "sessions"],
     set: async () => takes,
   });
 
@@ -80,3 +81,37 @@ describe.skipIf(process.platform === "win32")("cloudflaredLogin", () => {
     );
   });
 });
+
+it.each([true, false])(
+  "keeps the verified login and Access token together (keychain available %s)",
+  async (available) => {
+    let held: LoginTokens = { kitshn: jwt(3600), sessions: null, passkey: null };
+    const keychain: Keychain = {
+      name: "memory",
+      get: async (name) => (name.endsWith("#kitshn") ? held.kitshn : null),
+      set: async (_, values) => {
+        if (available) held = values;
+        return available;
+      },
+    };
+    const store = systemStore({ XDG_CONFIG_HOME: dir }, keychain);
+    const tokens: LoginTokens = {
+      kitshn: jwt(600),
+      sessions: null,
+      passkey: null,
+      identity: {
+        handle: "a".repeat(43),
+        person: {
+          kind: "person",
+          origin,
+          installation: "installation",
+          member: "me",
+          email: "me@example.com",
+        },
+        expiresAt: Date.now() + 600000,
+      },
+    };
+    await store.write(origin, tokens);
+    expect(await store.read(origin)).toEqual(tokens);
+  },
+);

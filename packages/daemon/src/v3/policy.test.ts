@@ -55,6 +55,55 @@ function setup(sync = async () => {}, renewDoors = async () => {}) {
   return { grants, access, reach, policy, initial, snapshot, closed, clock };
 }
 describe("machine policy", () => {
+  it("requires a new projection instead of extending a marked lease", async () => {
+    const { policy, snapshot, initial, clock } = setup();
+    expect(await policy.apply({ ...snapshot, identityProjection: true, transitions: [] }, initial)).toBe(
+      true,
+    );
+    clock.elapsed += 60000;
+    expect(policy.extend(1, snapshot.expiresAt + 60000)).toBe(false);
+  });
+  it("checks future identity views before admission and closes a superseded lease on failure", async () => {
+    const { policy, initial, snapshot, grants, clock } = setup();
+    const marked = { ...snapshot, identityProjection: true as const };
+    expect(await policy.apply(marked, initial)).toBe(true);
+    expect(grants.check(cardId, visitor, "control").allowed).toBe(true);
+    const invalid = { ...initial, tables: initial.tables.map((table) => ({ ...table, public: false })) };
+    expect(
+      await policy.apply(
+        { ...marked, revision: 2, transitions: [{ at: clock.now + 100, value: invalid }] },
+        initial,
+      ),
+    ).toBe(false);
+    expect(grants.check(cardId, visitor, "view").allowed).toBe(false);
+    expect(await policy.apply(marked, initial)).toBe(false);
+    expect(await policy.apply({ ...marked, revision: 3 }, initial)).toBe(true);
+    clock.elapsed = LEASE_MS;
+    expect(grants.check(cardId, visitor, "view").allowed).toBe(false);
+  });
+  it("rejects bare MFA and leases outliving their observed Access evidence", async () => {
+    const { policy, initial, snapshot } = setup();
+    const before = Math.floor(snapshot.issuedAt / 1000);
+    const bounded = { aud: "active", passkey: false, passkeyAfter: before - 100, passkeyBefore: before };
+    const marked = { ...snapshot, identityProjection: true as const, expiresAt: before * 1000 + LEASE_MS };
+    expect(await policy.apply({ ...marked, cards: [{ cardId, audiences: [bounded] }] }, initial)).toBe(true);
+    expect(
+      await policy.apply(
+        {
+          ...marked,
+          revision: 2,
+          cards: [{ cardId, audiences: [{ ...bounded, passkeyBefore: before - 1 }] }],
+        },
+        initial,
+      ),
+    ).toBe(false);
+    expect(
+      await policy.apply(
+        { ...marked, revision: 3, cards: [{ cardId, audiences: [{ aud: "active", passkey: true }] }] },
+        initial,
+      ),
+    ).toBe(false);
+  });
   it("extends only applied live policies, without replacing tables, and expires on monotonic time", async () => {
     const sync = vi.fn(async () => {});
     const { policy, snapshot, initial, clock, grants, closed } = setup(sync);

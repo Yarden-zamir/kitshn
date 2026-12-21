@@ -1,9 +1,13 @@
+import { SharingReceipts } from "../rooms/MapSharing.tsx";
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
 // window, auto-advance, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
 import type { Graph, GraphInput } from "@kitshn/core/client";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
+import { WebInbox } from "../ask/WebInbox.tsx";
+import type { IdentityState } from "../ask/use-identity.ts";
+import { RequestInbox } from "../ask/RequestInbox.tsx";
 import type { AskNav } from "../ask/AskParts.tsx";
 import DeployAsk from "../ask/DeployAsk.tsx";
 import { targetName, type AskView } from "../ask/model.ts";
@@ -12,6 +16,7 @@ import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
 import { Toast } from "../primitives/Toast.tsx";
 
 export interface InboxPanelProps {
+  readonly identity?: IdentityState | null;
   readonly asks: readonly AskView[];
   readonly source: AskSource;
   /** The map, for the matrix diff of an Ask that moves a card or Folder. */
@@ -25,7 +30,7 @@ export interface InboxPanelProps {
   readonly nav?: AskNav;
 }
 
-export function InboxPanel({ asks, source, graph, onClose, nav }: InboxPanelProps) {
+export function InboxPanel({ asks, source, graph, onClose, identity, nav }: InboxPanelProps) {
   // Link only what this viewer's map holds; the Worker names callers and targets from the whole graph.
   const links: AskNav | undefined = nav && {
     ...nav,
@@ -38,6 +43,12 @@ export function InboxPanel({ asks, source, graph, onClose, nav }: InboxPanelProp
 
   return (
     <OverlayPanel heading="Inbox" onClose={onClose}>
+      <SharingReceipts />
+      {identity ? (
+        <WebInbox connection={identity} />
+      ) : (
+        source.requests && <RequestInbox source={source.requests} />
+      )}
       {first ? (
         <div className="inbox">
           <AskApp
@@ -49,7 +60,7 @@ export function InboxPanel({ asks, source, graph, onClose, nav }: InboxPanelProp
             deployOf={(props) => <DeployAsk {...props} />}
           />
         </div>
-      ) : (
+      ) : identity || source.requests ? null : (
         <p className="muted">No asks wait for you.</p>
       )}
     </OverlayPanel>
@@ -63,14 +74,20 @@ export function AskToast({
   onOpen,
   onDismiss,
 }: {
-  readonly ask: AskView;
+  readonly ask?: AskView;
   readonly onOpen: () => void;
   readonly onDismiss: () => void;
 }) {
   return createPortal(
     <div className="ask-toasts" aria-live="polite">
       <Toast action={{ label: "Review", onClick: onOpen }} onDismiss={onDismiss}>
-        <span className="label">New ask</span> {askLine(ask)}
+        {ask ? (
+          <>
+            <span className="label">New ask</span> {askLine(ask)}
+          </>
+        ) : (
+          "A request needs your review."
+        )}
       </Toast>
     </div>,
     document.body,

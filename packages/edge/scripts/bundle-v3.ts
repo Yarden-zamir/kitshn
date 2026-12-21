@@ -15,9 +15,19 @@ run("pnpm", ["--filter", "@kitshn/ui", "build"]);
 run("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", built, "-c", "wrangler.v3.jsonc"]);
 const worker = join(built, "worker.js");
 // `public/install` binds `KITSHN` to the class `Kitshn` and `SITE_DO` to `SiteDO`; an upload without them would fail.
-const exports = readFileSync(worker, "utf8").slice(-2000);
-for (const name of ["as Kitshn", "ProductionKitshnV3", "SiteDO", "as default"])
-  if (!exports.includes(name)) throw new Error(`${worker} does not export ${name}.`);
+// Wrangler can append arbitrarily long license notices after the module's export list.
+const exports = new Set(
+  [...readFileSync(worker, "utf8").matchAll(/^export\s*\{([^{}]*)\};/gm)]
+    .flatMap((block) => block[1]!.split(","))
+    .map((entry) =>
+      entry
+        .trim()
+        .split(/\s+as\s+/)
+        .at(-1),
+    ),
+);
+for (const name of ["Kitshn", "ProductionKitshnV3", "SiteDO", "default"])
+  if (!exports.has(name)) throw new Error(`${worker} does not export ${name}.`);
 
 const publicDir = join(root, "public");
 packRelease({

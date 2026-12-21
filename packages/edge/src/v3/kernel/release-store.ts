@@ -7,11 +7,12 @@ import {
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
+import { currentProjection, type Projection } from "./external-projection.ts";
 import { loadGraph } from "./graph.ts";
 import { ingressOf, type daemonTunnels } from "./hosts.ts";
 import { routesSite, lanCardsOf, type Plan } from "../reconcile/plan.ts";
 
-export function routeEvidence(graph: Graph, id: CardId, now: number) {
+export function routeEvidence(graph: Graph, id: CardId, now: number, projection?: Projection) {
   const card = graph.cards.get(id)!;
   const place = card.placeId && graph.cards.get(card.placeId);
   return canonicalJson({
@@ -19,7 +20,7 @@ export function routeEvidence(graph: Graph, id: CardId, now: number) {
     ingress: place ? workloadIngress(graph, card) : null,
     workload: card.capabilities.workload?.version,
     data: card.capabilities.data?.version,
-    access: compileAccess(graph, id, now),
+    access: projection?.access(id, now, "off") ?? compileAccess(graph, id, now),
   });
 }
 
@@ -93,9 +94,12 @@ export function observeSiteRoutes(
   edgeScript: string,
   now: number,
   settled: (hosts: readonly string[]) => boolean,
+  projection?: Projection,
 ) {
   let confirmed = false;
-  const fresh = pending.length ? loadGraph(sql) : null;
+  if (!pending.length) return false;
+  const current = currentProjection(sql);
+  const fresh = current?.facts ?? loadGraph(sql);
   for (const row of pending) {
     const { hostnames, retire, tunnelId, placeId, managesData } = JSON.parse(row.plan) as {
       hostnames: string[];
@@ -127,9 +131,11 @@ export function observeSiteRoutes(
           approvedTunnel &&
           (row.socket === null || endpoint !== null) &&
           routesSite(plan, row.card_id, hostnames, edgeScript, endpoint)));
-    const observed = verified ? routeEvidence(graph, row.card_id, now) : null;
+    const observed = verified ? routeEvidence(graph, row.card_id, now, projection) : null;
     const evidence =
-      observed && fresh?.cards.has(row.card_id) && routeEvidence(fresh, row.card_id, Date.now()) === observed
+      observed &&
+      fresh.cards.has(row.card_id) &&
+      routeEvidence(fresh, row.card_id, Date.now(), current) === observed
         ? observed
         : null;
     // A provider reply can arrive after a Wire edit. Never confirm the old audience.
@@ -139,7 +145,7 @@ export function observeSiteRoutes(
       !retire &&
       !managesData &&
       placeId === PLACE_EDGE_ID &&
-      fresh?.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
+      fresh.cards.get(row.card_id)?.placeId === PLACE_EDGE_ID &&
       activeSiteRevision(sql, row.card_id) === row.revision
     ) {
       if (

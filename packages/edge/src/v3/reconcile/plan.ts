@@ -5,6 +5,8 @@ import {
   type RoutingAdapter,
   type HostClaim,
   accessPathOrder,
+  CONTENT_MFA_MS,
+  workloadDriver,
   hasFullControl,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -23,7 +25,15 @@ import {
   type Graph,
   type PauseMode,
 } from "@kitshn/core/client";
-import { LOGIN_PASSKEY_PATH, LOGIN_PATH, hookTokenCards, siteLogins } from "@kitshn/core/active-site";
+import type { Projection } from "../kernel/external-projection.ts";
+import {
+  activeConfigOf,
+  hasActiveFeatures,
+  LOGIN_PASSKEY_PATH,
+  LOGIN_PATH,
+  hookTokenCards,
+  siteLogins,
+} from "@kitshn/core/active-site";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
 export const ACCESS_NAME_PREFIX = "kitshn ";
@@ -58,6 +68,7 @@ export type ServiceTokenLeaf = Pick<AccessAllow, "externalId"> & {
 };
 
 export interface PlanInput {
+  readonly projection?: Projection | undefined;
   readonly graph: Graph;
   readonly exposures: readonly Exposure[];
   readonly now: number;
@@ -317,7 +328,7 @@ const PASSKEY_MFA = {
 } as const;
 
 /** K-1723: the session of the passkey application on `/op/passkey`, so a passkey op asks for the passkey again. */
-const FRESH_PASSKEY_MFA = {
+export const FRESH_PASSKEY_MFA = {
   allowed_authenticators: ["biometrics", "security_key"],
   session_duration: "10m",
 } as const;
@@ -399,6 +410,14 @@ export function sessionDuration(access: AccessPolicy, now: number, base = SESSIO
   return formatDuration(Math.min(base, capped));
 }
 
+export function projectedSessionDuration(access: AccessPolicy, now: number) {
+  return sessionDuration(
+    access,
+    now,
+    access.allow.some((entry) => entry.needsPasskey) ? CONTENT_MFA_MS : undefined,
+  );
+}
+
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const unique = (values: readonly string[]) => [...new Set(values)].sort(byText);
 
@@ -468,17 +487,23 @@ function policiesOf(
  * each person with a full `control` grant on the top Room, whose owner routes also answer there. null with no such person,
  * so the policy never gets an empty include list.
  */
-export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody | null {
+export function freshPasskeyPolicy(
+  graph: Graph,
+  now: number,
+  projection?: Projection,
+): AccessPolicyBody | null {
   const emails: string[] = [];
-  for (const wire of graph.wires.values()) {
-    if (!wire.needsPasskey || !isActive(wire, now)) continue;
+  for (const wire of projection?.freshPasskey ?? [...graph.wires.values()].filter((w) => w.needsPasskey)) {
+    if (!isActive(wire, now)) continue;
     for (const leafId of leavesOf(graph, wire.who)) {
       const leaf = getLeaf(graph, leafId);
       if (leaf.verifier === "person") emails.push(leaf.externalId.toLowerCase());
     }
   }
+  // The facts graph has no Wires. Plain owners still need the independent passkey route.
+  const owners = (index: Graph) => effectiveAudience(index, roomTarget(KITSHN_ROOM_ID), now).grants;
   if (graph.rooms.has(KITSHN_ROOM_ID))
-    for (const grant of effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants)
+    for (const grant of projection ? projection.compileOffline(owners) : owners(graph))
       if (grant.verifier === "person" && hasFullControl(grant) && grant.asks === null)
         emails.push(grant.externalId.toLowerCase());
   if (emails.length === 0) return null;
@@ -572,6 +597,7 @@ export function planDesired({ exposures, ...config }: PlanInput): Plan {
 
 function planCloudflare(
   {
+    projection,
     graph,
     now,
     edgeScript,
@@ -586,9 +612,12 @@ function planCloudflare(
   }: Omit<PlanInput, "exposures">,
   exposures: readonly Exposure[],
 ): Plan {
+  const publicOps = (index: Graph) => opensPublicOps(index, now, pauseMode);
   const objects: DesiredCfObject[] = [
     ...(sessions === null ? [] : sessionsObjects(sessions)),
-    ...(adminHost !== null && opensPublicOps(graph, now, pauseMode) ? publicOpObjects(adminHost) : []),
+    ...(adminHost !== null && (projection ? projection.compileOffline(publicOps) : publicOps(graph))
+      ? publicOpObjects(adminHost)
+      : []),
   ];
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const lanCards = lanCardsOf(graph);
@@ -599,7 +628,11 @@ function planCloudflare(
       for (const host of cardHostnames(card)) lanHosts.add(host.toLowerCase());
   const missingTokens = new Set<string>();
   const heldCards = new Map<CardId, string>();
-  const hookTargets = new Set<CardId>(hookTokenCards(graph, now, pauseMode));
+  const hookTargets = new Set<CardId>(
+    projection
+      ? projection.compileOffline((index) => hookTokenCards(index, now, pauseMode))
+      : hookTokenCards(graph, now, pauseMode),
+  );
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
   const loginPolicyKeys = new Map<string, string[]>();
   /** The host rule of each tunnel exposure; the path rules come later. */
@@ -611,7 +644,8 @@ function planCloudflare(
   const guard = (cardId: CardId, hostname: string): AccessPolicy => {
     let compiled = accessOf.get(cardId);
     if (compiled === undefined) {
-      const access = compileAccess(graph, cardId, now, pauseMode);
+      const access =
+        projection?.access(cardId, now, pauseMode) ?? compileAccess(graph, cardId, now, pauseMode);
       const hookTokenId = hookTargets.has(cardId) ? hookTokenIds.get(cardId) : undefined;
       const hookToken = hookTokenId === undefined ? [] : [hookTokenId];
       const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, heldCards, "", hookToken);
@@ -626,12 +660,17 @@ function planCloudflare(
         name: `${ACCESS_NAME_PREFIX}${hostname}`,
         type: "self_hosted",
         domain: hostname,
-        session_duration: sessionDuration(compiled.access, now),
+        session_duration: (projection ? projectedSessionDuration : sessionDuration)(compiled.access, now),
         same_site_cookie_attribute: "lax",
         policyKeys: compiled.policyKeys,
       },
     });
-    const logins = siteLogins(graph, cardId, compiled.access, now);
+    const card = graph.cards.get(cardId);
+    const logins = projection
+      ? card && workloadDriver(card) === "site" && hasActiveFeatures(activeConfigOf(card))
+        ? projection.siteLogins(cardId, now, pauseMode)
+        : { plain: null, passkey: null }
+      : siteLogins(graph, cardId, compiled.access, now);
     /** A second app of the card on a path of its host, with policies of their own role prefix. */
     const loginApp = (
       path: string,
@@ -667,7 +706,8 @@ function planCloudflare(
       });
     };
     // The plain app's cookie covers the host, so the Worker reads it on every `/_kitshn/*` route.
-    if (logins.plain !== null) loginApp(LOGIN_PATH, logins.plain, "login-", SESSION_MS, false);
+    if (logins.plain !== null)
+      loginApp(LOGIN_PATH, logins.plain, "login-", projection ? PASSKEY_LOGIN_MS : SESSION_MS, false);
     // The passkey app keeps its cookie on its path, so it never replaces the host app's cookie of a private site;
     // the Worker copies its token to a host cookie of its own (`shared/site-router.ts`).
     if (logins.passkey !== null)

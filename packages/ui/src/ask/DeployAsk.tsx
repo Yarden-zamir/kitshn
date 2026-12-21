@@ -381,6 +381,7 @@ function MoveAsk({
     <>
       <div className="ask-body move-review">
         {stamp}
+        <RecipeProposal deploy={deploy} />
         <section className="ask-part" aria-label="Move">
           <div className="deploy-row">
             <h2>Move {targetName(ask)}</h2>
@@ -484,6 +485,70 @@ function MoveAsk({
         </div>
       </footer>
     </>
+  );
+}
+
+// Only the request projection is authorized here. Stored deployments are unrelated to this pending proposal.
+function RecipeProposal({ deploy }: { deploy: DeployPart }) {
+  const [show, setShow] = useState(false);
+  const move = deploy.transition;
+  const added = move
+    ? [
+        "Site on " + move.toPlaceName,
+        ...move.hostnames.map((host) => "Host · " + host),
+        ...move.additionalEffects,
+      ]
+    : [
+        "Room · " + (deploy.missingRoom ?? deploy.roomName),
+        ...deploy.wires
+          .filter((w) => !w.skipped)
+          .map((w) =>
+            [
+              w.label,
+              w.level,
+              w.ops?.join(", "),
+              w.needsPasskey ? "passkey" : null,
+              w.asks ? "approval by " + (w.asksName ?? w.asks) : null,
+              w.expiresIn,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        ...deploy.envSummary.map((e) => [e.key, e.kind, e.optional ? "optional" : "required"].join(" · ")),
+        ...(deploy.hostAccess ?? []).map((h) => "Host access · " + h),
+        ...(deploy.proxies ?? []).map((p) => "Proxy · " + p.name + (p.publicSpend ? " · public spend" : "")),
+      ];
+  return (
+    <details className="recipe-proposal" onToggle={(e) => setShow(e.currentTarget.open)}>
+      <summary>Proposed recipe changes</summary>
+      {show && (
+        <>
+          <p>
+            Original request only. Review your selections below before approving. Source code and environment
+            values are omitted.
+          </p>
+          {move &&
+            [move.retire, ...move.deletes].map((line, i) => (
+              <div className="retire" key={i}>
+                − <bdi>{line}</bdi>
+              </div>
+            ))}
+          {added.map((line, i) => (
+            <div key={i}>
+              + <bdi>{line}</bdi>
+            </div>
+          ))}
+          {!move &&
+            deploy.wires
+              .filter((w) => w.skipped)
+              .map((w) => (
+                <p key={w.index}>
+                  Skipped · {w.label} · {w.skipped}
+                </p>
+              ))}
+        </>
+      )}{" "}
+    </details>
   );
 }
 
@@ -620,6 +685,7 @@ function FirstDeployAsk(props: DeployAskProps) {
       <div className="ask-body">
         {intro}
         {stamp}
+        <RecipeProposal deploy={deploy} />
         <section className="ask-part deploy-room" aria-label="Room">
           <div className="deploy-row">
             <span className="label">Room</span>

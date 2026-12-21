@@ -43,6 +43,7 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`op`](#op-npm-and-daemon) | npm and daemon | Calls a named operation with its declared effects. | Inspect the typed result and check the affected target or returned work ID. | A receipt alone cannot prove the target applied a change. |
 | [`tool`](#tool-npm-and-daemon) | npm and daemon | Lists remote MCP tools or calls one with JSON input. | Check the tool result, any Ask and the target state. | No raw file transfer or interactive Session. |
 | [`mcp`](#mcp-npm-and-daemon) | npm and daemon | Serves MCP over stdio, including local mesh tools when enabled. | Check the client's tool list and the result of each requested tool. | Remote MCP alone cannot reach the local mesh. |
+| [`requests`](#requests-npm-and-daemon) | npm and daemon | Lists requests, shows the reviewed effects or records an approval or denial for one requirement. | Read the request again and check the result on the originating client. | Requires an identity-enabled installation. Complete any verification in the browser. |
 | [`asks`](#asks-npm-and-daemon) | npm and daemon | Lists pending Asks or waits for a decision. | Read `ask.read` for the exact Ask and follow any work it identifies. | Waiting neither grants approval nor retries the original call. |
 | [`state`](#state-daemon) | daemon | Reads the caller's view of the graph. | Check the viewer and exact resource IDs in the result. | Missing entries can be outside the caller's view. |
 | [`inspect`](#inspect-daemon) | daemon | Reads diagnostics for one card or the installation. | Check the target ID and reported health or failures. | No automatic repair. |
@@ -333,7 +334,7 @@ kitshn access edit <wire-id> [flags]
 kitshn access revoke <wire-id> [--preview] [--json]
 ~~~
 
-**Flags**  `--json`, `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
+**Flags**  `--json`, `--confirm <review>` (grant, edit, revoke only), `--preview` (grant, edit, revoke only), `--level <level>` (grant, edit only), `--until <time>` (grant, edit only), `--permanent` (grant, edit only), `--op <pattern>...` (grant, edit only), `--unrestricted` (grant, edit only), `--approver <member>` (grant, edit only), `--no-approver` (grant, edit only), `--require-passkey` (grant, edit only), `--no-require-passkey` (grant, edit only), `--intent <text>` (grant, edit, revoke only), `--server <url>`, `--passkey`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -709,6 +710,32 @@ kitshn mcp
 
 ~~~text
 {"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"]}}}
+~~~
+
+### `requests` (npm and daemon)
+
+~~~text
+kitshn requests [inbox] [--json]
+kitshn requests read <id> [--json]
+kitshn requests sharing-status <id> [--json]
+kitshn requests answer <id> <row> <approve|deny> [--json]
+~~~
+
+**Flags**  `--json`, `--server <url>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+- `inbox` — list your requests
+- `sharing-status` — check a sharing receipt under the original login
+- `read` — review one request and its effects
+- `answer` — approve or deny one eligible row
+
+**Examples**
+
+~~~text
+kitshn requests
+kitshn requests read request-123
+kitshn requests answer request-123 row-1 approve
 ~~~
 
 ### `asks` (npm and daemon)

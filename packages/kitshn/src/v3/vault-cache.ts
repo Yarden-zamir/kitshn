@@ -441,6 +441,10 @@ export async function cacheIdentity(
   if (token !== null) return io.env["KITSHN_ATTEST"] ? null : `token:${token["cf-access-client-id"]}`;
   if (hasOidc(io.env)) return null;
   const tokens = await login.read(origin);
+  if (tokens?.identity) {
+    const { installation, member } = tokens.identity.person;
+    return "person:" + JSON.stringify([installation, member]);
+  }
   const email = tokens === null ? null : jwtClaims(tokens.kitshn).email;
   return email === null ? null : `login:${email.toLowerCase()}`;
 }
@@ -488,8 +492,20 @@ export async function readThrough(
   now: number,
 ): Promise<StoreValues> {
   let answer;
+  let reviewed = false;
   try {
-    answer = await client.call("secrets.inject", { cardId: card.id, keys });
+    answer = await client.call(
+      "secrets.inject",
+      { cardId: card.id, keys },
+      {
+        requestWait: {
+          pending: async () => {
+            reviewed = true;
+            await cache?.drop(card.id);
+          },
+        },
+      },
+    );
   } catch (error) {
     if (error instanceof HttpAnswerError) await cache?.drop(card.id);
     throw error;
@@ -506,6 +522,7 @@ export async function readThrough(
     values,
     secretKeys: new Set(Array.isArray(named) ? named.map(String) : Object.keys(values)),
   };
+  if (reviewed) return read;
   const ttl = data["offlineCacheTtlMs"];
   const bounds = data["offlineCacheUntil"];
   const until: Record<string, number> = Object.create(null);

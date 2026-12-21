@@ -1,0 +1,268 @@
+import type { RequestResponse, RequestView } from "@kitshn/core/client";
+import { isRecord } from "../lib/kernel.ts";
+import { identityLogin } from "../lib/op.ts";
+import { connectLive } from "../lib/ws.ts";
+
+import { identityEnabled } from "../lib/identity-enabled.ts";
+export { identityEnabled };
+
+export function check(ok: unknown): asserts ok {
+  if (!ok) throw new Error("Identity unavailable");
+}
+
+function string(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim();
+}
+
+function time(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function person(value: unknown) {
+  check(
+    isRecord(value) &&
+      value.kind === "person" &&
+      value.origin === location.origin &&
+      string(value.installation) &&
+      string(value.member) &&
+      string(value.email),
+  );
+  return {
+    origin: location.origin,
+    installation: value.installation,
+    member: value.member,
+    email: value.email,
+  };
+}
+type Person = ReturnType<typeof person>;
+
+function unique(items: readonly { id: string }[]) {
+  return new Set(items.map((item) => item.id)).size === items.length;
+}
+
+// Effect stays out of the standalone approval bundle. Validate the core request projection here.
+function request(value: unknown, installation: string): value is RequestView {
+  return (
+    isRecord(value) &&
+    string(value.id) &&
+    value.installation === installation &&
+    typeof value.caller === "string" &&
+    (value.originDevice === null || typeof value.originDevice === "string") &&
+    string(value.op) &&
+    typeof value.target === "string" &&
+    typeof value.text === "string" &&
+    Array.isArray(value.effects) &&
+    value.effects.every((effect) => typeof effect === "string") &&
+    time(value.expiresAt) &&
+    string(value.state) &&
+    ["pending", "ready", "denied", "cancelled", "stale", "expired", "consumed"].includes(value.state) &&
+    Array.isArray(value.rows) &&
+    value.rows.every(
+      (row: unknown) =>
+        isRecord(row) &&
+        string(row.id) &&
+        string(row.kind) &&
+        ["approval", "verification", "signed-check"].includes(row.kind) &&
+        typeof row.label === "string" &&
+        typeof row.answered === "boolean" &&
+        (row.validUntil === null || time(row.validUntil)) &&
+        (row.nonce === null || string(row.nonce)) &&
+        Array.isArray(row.actions) &&
+        row.actions.every((action) => ["approve", "deny", "verify", "attest"].includes(action)),
+    ) &&
+    unique(value.rows)
+  );
+}
+
+export interface Device {
+  id: string;
+  label: string;
+  expiresAt: number | null;
+}
+function devices(value: unknown): value is Device[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (d: unknown) =>
+        isRecord(d) && string(d.id) && string(d.label) && (d.expiresAt === null || time(d.expiresAt)),
+    ) &&
+    unique(value)
+  );
+}
+
+const api = "/api/identity/";
+const protectedApi = "/op/passkey/identity/";
+class Refused extends Error {}
+
+// Mutations never go through a redirect or automatic retry, even after Access renewal.
+async function post(path: string, body: unknown, signal: AbortSignal) {
+  signal.throwIfAborted();
+  signal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+  const result = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    mode: "same-origin",
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    signal,
+  });
+  if (result.status === 401 || result.status === 403) throw new Refused();
+  check(result.ok && !result.redirected);
+  const data: unknown = await result.json();
+  signal.throwIfAborted();
+  check(isRecord(data));
+  return data;
+}
+
+export async function passkeyLogin(signal: AbortSignal) {
+  await identityLogin("passkey", signal);
+  const ready = await fetch(protectedApi + "ready", {
+    mode: "same-origin",
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    signal,
+  });
+  check(ready.ok && !ready.redirected);
+}
+
+export class Identity {
+  readonly account: Person;
+  private expires: number;
+  private readonly lifetime = new AbortController();
+  private listeners = new Set<() => void>();
+  private readonly lost: () => void;
+  private timer?: ReturnType<typeof setTimeout>;
+  private socket?: ReturnType<typeof connectLive>;
+
+  constructor(account: Person, expires: number, lost: () => void) {
+    this.account = account;
+    this.expires = expires;
+    this.lost = lost;
+  }
+
+  static async connect(signal: AbortSignal, lost: () => void, expected?: Person, viewer?: string) {
+    check(identityEnabled());
+    let login;
+    try {
+      login = await post(api + "refresh", {}, signal);
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      login = await post(api + "capabilities", { version: 1 }, signal);
+    }
+    const account = person(login.person);
+    check(
+      (!viewer || viewer === account.member) &&
+        (!expected || JSON.stringify(expected) === JSON.stringify(account)),
+    );
+    check(time(login.expiresAt) && login.expiresAt > Date.now());
+    return new Identity(account, login.expiresAt, lost);
+  }
+
+  start() {
+    const notify = () => {
+      if (!this.lifetime.signal.aborted) this.invalidate();
+    };
+    this.socket = connectLive({
+      url: "wss://" + location.host + api + "events",
+      onMessage: notify,
+      onStatus: (status) => {
+        if (status !== "connecting") notify();
+      },
+    });
+    this.schedule();
+    window.addEventListener("focus", this.renew);
+  }
+  private renew = () => {
+    // Access may rotate on another tab. Never create a login during renewal.
+    void this.refresh(this.lifetime.signal).catch(() => this.invalidate());
+  };
+  private schedule() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.expire(), Math.max(0, this.expires - Date.now()));
+  }
+  close() {
+    window.removeEventListener("focus", this.renew);
+    this.lifetime.abort();
+    clearTimeout(this.timer);
+    this.socket?.close();
+    this.listeners.clear();
+  }
+  private expire() {
+    if (this.lifetime.signal.aborted) return;
+    this.close();
+    this.lost();
+  }
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  };
+  invalidate = () => this.listeners.forEach((fn) => fn());
+
+  private assertAccount(data: Record<string, unknown>) {
+    try {
+      check(JSON.stringify(person(data.person)) === JSON.stringify(this.account));
+    } catch (error) {
+      this.expire();
+      throw error;
+    }
+  }
+  async send(route: string, body: unknown, signal: AbortSignal, protectedRoute = false) {
+    if (this.expires <= Date.now()) this.expire();
+    const active = AbortSignal.any([this.lifetime.signal, signal]);
+    try {
+      return await post((protectedRoute ? protectedApi : api) + route, body, active);
+    } catch (error) {
+      if (error instanceof Refused && !protectedRoute && (route === "refresh" || route === "inbox"))
+        this.expire();
+      throw error;
+    }
+  }
+  async refresh(signal: AbortSignal) {
+    const login = await this.send("refresh", {}, signal);
+    this.lifetime.signal.throwIfAborted();
+    this.assertAccount(login);
+    check(time(login.expiresAt) && login.expiresAt > Date.now());
+    this.expires = login.expiresAt;
+    this.schedule();
+  }
+  load = async (opened?: string) => {
+    const data = await this.send("inbox", opened ? { opened } : {}, this.lifetime.signal);
+    this.assertAccount(data);
+    const { origin, installation, member } = this.account;
+    check(data.origin === origin && data.installation === installation && data.member === member);
+    const { requests, devices: list } = data;
+    check(
+      Array.isArray(requests) &&
+        requests.every((item): item is RequestView => request(item, installation)) &&
+        unique(requests) &&
+        devices(list),
+    );
+    return { origin, installation, member, requests, devices: list };
+  };
+  async challenge(purpose: string, response: RequestResponse | null, extra: object, signal: AbortSignal) {
+    const data = await this.send("challenge", { purpose, response, ...extra }, signal);
+    check(
+      data.purpose === purpose &&
+        string(data.nonce) &&
+        /^[\w-]{43}$/.test(data.nonce) &&
+        time(data.expires) &&
+        data.expires > Date.now(),
+    );
+    return { nonce: data.nonce, expires: data.expires };
+  }
+  async logout(signal: AbortSignal) {
+    try {
+      await this.refresh(signal);
+      const passkey = await this.send("logout", {}, signal, true).catch(() => null);
+      const result = await this.send("logout", {}, signal);
+      check(result.accepted === true && passkey?.accepted === true);
+    } finally {
+      this.close();
+    }
+  }
+}

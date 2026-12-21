@@ -1,3 +1,5 @@
+import { base64url, unbase64url } from "@kitshn/core/client";
+
 /**
  * K-1907: Web Push with the Web Crypto API, from `packages/shared/src/webPush.ts` of the T3 Code fork (MM-1807). It
  * signs the VAPID JWT (RFC 8292) and encrypts the message with `aes128gcm` (RFC 8291, RFC 8188). The key is a P-256
@@ -31,15 +33,6 @@ const JWT_SECONDS = 12 * 60 * 60;
 const textEncoder = new TextEncoder();
 /** `TextEncoder.encode` with the buffer type that Web Crypto takes. */
 const encoder = { encode: (text: string) => new Uint8Array(textEncoder.encode(text)) };
-
-const toBase64Url = (bytes: Uint8Array): string =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-
-const fromBase64Url = (text: string): Uint8Array<ArrayBuffer> =>
-  Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 
 const concat = (...parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> => {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
@@ -95,13 +88,13 @@ export async function vapidKey(jwkText: string | undefined): Promise<VapidKey | 
     false,
     ["sign"],
   );
-  const point = concat(new Uint8Array([4]), fromBase64Url(jwk.x), fromBase64Url(jwk.y));
-  return { privateKey, publicKey: toBase64Url(point) };
+  const point = concat(new Uint8Array([4]), unbase64url(jwk.x), unbase64url(jwk.y));
+  return { privateKey, publicKey: base64url(point) };
 }
 
 /** RFC 8292: the push service checks that the owner of the key sent the message. */
 async function vapidHeader(endpoint: string, key: VapidKey, subject: string): Promise<string> {
-  const part = (value: object) => toBase64Url(encoder.encode(JSON.stringify(value)));
+  const part = (value: object) => base64url(encoder.encode(JSON.stringify(value)));
   const claims = {
     aud: new URL(endpoint).origin,
     exp: Math.floor(Date.now() / 1000) + JWT_SECONDS,
@@ -114,13 +107,13 @@ async function vapidHeader(endpoint: string, key: VapidKey, subject: string): Pr
     key.privateKey,
     encoder.encode(unsigned),
   );
-  return `vapid t=${unsigned}.${toBase64Url(new Uint8Array(signature))}, k=${key.publicKey}`;
+  return `vapid t=${unsigned}.${base64url(new Uint8Array(signature))}, k=${key.publicKey}`;
 }
 
 /** RFC 8291: only the browser of the subscription can read the message. */
 async function encrypt(target: PushTarget, plain: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
-  const browserKey = fromBase64Url(target.p256dh);
-  const authSecret = fromBase64Url(target.auth);
+  const browserKey = unbase64url(target.p256dh);
+  const authSecret = unbase64url(target.auth);
   const browserPublic = await crypto.subtle.importKey(
     "raw",
     browserKey,
@@ -206,5 +199,5 @@ export async function sendPush(
 /** A `Topic` header from any text: the first 24 bytes of its SHA-256, which are 32 base64url characters. */
 export async function pushTopic(text: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
-  return toBase64Url(digest.slice(0, 24));
+  return base64url(digest.slice(0, 24));
 }

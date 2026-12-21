@@ -1,6 +1,7 @@
+import { LOGIN_PASSKEY_PATH } from "@kitshn/core/active-site";
 // One fresh application listing supplies the passkey intervals and tunnel path policies.
 import { Schema } from "effect";
-import { LEASE_MS } from "@kitshn/core";
+import { CONTENT_MFA_MS, LEASE_MS } from "@kitshn/core";
 import { T3_MCP_POST_PATHS } from "../../../../daemon/src/v3/protocol.ts";
 import { getMeta, putMeta } from "../db/store.ts";
 import { ACCESS_NAME_PREFIX, foreignPaths } from "../reconcile/plan.ts";
@@ -14,6 +15,12 @@ const mfa = Schema.is(
     ),
   }),
 );
+const boundedMfa = Schema.is(Schema.Struct({ session_duration: Schema.Literal("24h") }));
+// Accept the same duration units the reconciler writes. A short Wire can lower the app bound.
+function boundedSession(duration: unknown) {
+  const match = typeof duration === "string" && /^([1-9]\d*)([hm])$/.exec(duration);
+  return !!match && Number(match[1]) * (match[2] === "h" ? 3_600_000 : 60_000) <= CONTENT_MFA_MS;
+}
 const passkeyApp = Schema.decodeUnknownOption(
   Schema.Struct({
     id: Schema.String,
@@ -22,6 +29,7 @@ const passkeyApp = Schema.decodeUnknownOption(
     aud: Schema.String,
     type: Schema.optionalKey(Schema.String),
     self_hosted_domains: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+    session_duration: Schema.optionalKey(Schema.Unknown),
     updated_at: Schema.String,
     policies: Schema.Array(
       Schema.Struct({
@@ -74,6 +82,7 @@ export type PasskeyHost = {
 };
 
 type Proof = {
+  bounded: boolean;
   after: number;
   policies: { id: string; name: string; role: string }[];
   emails: string[] | null;
@@ -101,13 +110,16 @@ function passkeyEvidence(apps: readonly unknown[], now: number) {
     const app = parsed.value;
     const { policies } = app;
     const shared = policies.length > 1;
+    const site =
+      app.domain.endsWith(LOGIN_PASSKEY_PATH) &&
+      !app.domain.slice(0, -LOGIN_PASSKEY_PATH.length).includes("/");
     if (
       !app.id ||
       !app.aud ||
       duplicates.has("id" + app.id) ||
       duplicates.has("aud" + app.aud) ||
       !app.domain ||
-      app.domain.includes("/") ||
+      (app.domain.includes("/") && (!site || shared)) ||
       app.name !== ACCESS_NAME_PREFIX + app.domain ||
       !policies.length ||
       policies.length > 3 ||
@@ -148,8 +160,15 @@ function passkeyEvidence(apps: readonly unknown[], now: number) {
     });
     if (valid)
       proofs.set(JSON.stringify([app.id, app.aud, app.domain]), {
+        bounded:
+          boundedSession(app.session_duration) &&
+          boundedMfa(policies[roles.indexOf("people-passkey")]!.mfa_config),
         after: Math.floor(Math.max(...updates) / 1000),
-        policies: policies.map(({ id, name }, index) => ({ id, name, role: roles[index]! })),
+        policies: policies.map(({ id, name }, index) => ({
+          id,
+          name,
+          role: (site ? "login-passkey-" : "") + roles[index]!,
+        })),
         emails: shared ? eligible.sort() : null,
       });
   }
@@ -417,11 +436,11 @@ export class MachineAccess {
     return evidence.rules.map((rule) => ({ ...rule, t3McpSite: site }));
   }
 
-  interval(host: PasskeyHost, now: number) {
+  interval(host: PasskeyHost, now: number, requireBound = false) {
     this.refresh(now);
     const proof = this.proofs.get(JSON.stringify([host.id, host.aud, host.domain]));
     const before = Math.floor(this.observedAt / 1000);
-    if (!proof || !this.current(now)) return null;
+    if (!proof || (requireBound && !proof.bounded) || !this.current(now)) return null;
     const applied = appliedPolicies(host.policies);
     const keys = desiredKeys(host.keys);
     if (

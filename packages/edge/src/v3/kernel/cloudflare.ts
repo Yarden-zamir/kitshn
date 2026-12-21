@@ -1,3 +1,4 @@
+import { currentProjection, type Projection, type TimedWire } from "./external-projection.ts";
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import {
@@ -6,6 +7,7 @@ import {
   workloadIngress,
   type Card,
   type CardId,
+  type WireId,
   type Graph,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -17,6 +19,7 @@ import { partitionMcpStore } from "../reconcile/mcp-oauth.ts";
 import { sqlCfObjectStore } from "../reconcile/client.ts";
 import {
   BACKOFF_BASE_MS,
+  cardsReachedBy,
   reconcile,
   revokeSessionsForExpiredWires,
   type CfApiClient,
@@ -425,7 +428,7 @@ async function reconcileFreshPasskey(
 ): Promise<boolean> {
   const text = store.getMeta(sql, FRESH_PASSKEY_KEY);
   const { known, settled } = await syncFreshPasskey({
-    desired: freshPasskeyPolicy(graph, now),
+    desired: freshPasskeyPolicy(graph, now, currentProjection(sql)),
     known: text === null ? null : Option.getOrNull(decodeFreshPasskey(text)),
     client,
     now,
@@ -584,6 +587,29 @@ export function sessionsAccess(
   return { hostnames, people, tokenIds };
 }
 
+// Only the scope leaves the policy reader. A stricter inherited default can
+// omit a formerly projected Wire while its old Access sessions still exist.
+function expiryScopes(wires: readonly TimedWire[], projection: Projection | undefined) {
+  return wires.flatMap((wire) => {
+    if ("requirements" in wire) {
+      if (!projection) throw new Error("Extended expiry requires a projection");
+      const omitted = projection.omitted.get(wire.id as WireId);
+      if (omitted && omitted !== "freshness") return [];
+    }
+    return [{ targetKind: wire.targetKind, targetId: wire.targetId, ops: wire.ops, asks: wire.asks ?? null }];
+  });
+}
+
+/** A missing provider cannot confirm retirement of a previously managed application. */
+export function needsAccessRevocation(sql: SqlStorage, wires: readonly TimedWire[]) {
+  const projection = currentProjection(sql);
+  if (!projection) return false;
+  const cards = cardsReachedBy(projection.facts, expiryScopes(wires, projection));
+  return store
+    .cfObjectsOfKind(sql, "access_app")
+    .some((row) => row.applied !== null && cards.some((id) => row.key.startsWith(id + ":")));
+}
+
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
   readonly pending?: ReturnType<typeof pendingSiteRoutes>;
@@ -593,13 +619,19 @@ export async function reconcileCloudflare(input: {
   readonly registry: Registry;
   readonly config: CloudflareConfig;
   readonly now: number;
-  readonly expired: readonly store.Wire[];
+  readonly expired: readonly TimedWire[];
   /** The Access service token id of the Worker's session relay; null while it has none. */
   readonly relayTokenId?: string | null;
   /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
 }): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
-  const { sql, graph, registry, config, now, expired } = input;
+  const { sql, registry, config, now } = input;
+  const projection = currentProjection(sql);
+  const graph = projection?.facts ?? input.graph;
+  const checkSnapshot = () => {
+    if (currentProjection(sql) !== projection) throw new Error("Projection changed during reconciliation");
+  };
+  const expired = expiryScopes(input.expired, projection);
   const publishing = Boolean(config.zoneId || config.extraZones?.length);
   const pending = input.pending ?? pendingSiteRoutes(sql);
   const reports = publishing ? daemonTunnels(sql, graph) : [];
@@ -614,7 +646,9 @@ export async function reconcileCloudflare(input: {
       ? await listedAccessApps(sql, config.client, now)
       : { foreign: [], kitshn: [] };
   const accessApps = listed?.foreign ?? null;
+  checkSnapshot();
   const plan = planDesired({
+    projection,
     graph,
     exposures,
     now,
@@ -725,8 +759,11 @@ export async function reconcileCloudflare(input: {
     ? reconcile(run)
     : revokeSessionsForExpiredWires({ ...run, graph, expired }));
   // K-1723: after the run, so a failure of this policy never stops the K-409 run of expired Wires.
+  checkSnapshot();
   const freshPasskey = await reconcileFreshPasskey(sql, graph, config.client, now);
+  checkSnapshot();
   const admin = await reconcileAdmin(sql, graph, config, now);
+  checkSnapshot();
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
   if (
@@ -741,6 +778,7 @@ export async function reconcileCloudflare(input: {
       freshPasskey && admin && listed !== null && pauseModeOf(sql) === "off"
         ? result.routesSettled
         : () => false,
+      projection,
     )
   )
     input.onSiteConfirmed?.();

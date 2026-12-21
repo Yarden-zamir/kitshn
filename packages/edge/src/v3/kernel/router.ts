@@ -8,6 +8,10 @@ import { githubVerifier, type GithubVerifyConfig } from "../plugins/github.ts";
 
 export const CALLER_HEADER = "x-kitshn-v3-caller";
 export const PASSKEY_PREFIX = "/op/passkey/";
+export const IDENTITY_PREFIX = "/api/identity/";
+export const PROOF_PREFIX = PASSKEY_PREFIX + "identity/";
+export const identityPath = (path: string) =>
+  path.startsWith(IDENTITY_PREFIX) || path.startsWith(PROOF_PREFIX);
 export const PASSKEY_START_PATH = `${PASSKEY_PREFIX}start`;
 /** The browser page of the CLI passkey login (passkey-cli.ts), behind the passkey Access app. */
 export const PASSKEY_CLI_PATH = `${PASSKEY_PREFIX}cli`;
@@ -173,6 +177,7 @@ export const isParityPath = (path: string) =>
 export const DEVICE_MACHINES_PATH = "/device/machines";
 
 export const isKernelPath = (path: string) =>
+  path.startsWith(IDENTITY_PREFIX) ||
   path.startsWith("/op/") ||
   path === DEVICE_MACHINES_PATH ||
   path.startsWith(DEPLOY_OP_PREFIX) ||
@@ -291,6 +296,8 @@ export async function routeKernel(
     );
   const passkeyRoute = path.startsWith(PASSKEY_PREFIX);
   // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
+  if (identityPath(path) && (identity.verifier !== "person" || identity.passkeyApp !== passkeyRoute))
+    return refuse(403, "refused", "Use the matching Access application.");
   if (passkeyRoute && !identity.passkeyApp)
     return refuse(403, "passkey", "This route needs a session of the passkey Access app.");
   // Browser handshakes: a top-level GET lets Cloudflare Access finish its login (MFA for the passkey app) and set its

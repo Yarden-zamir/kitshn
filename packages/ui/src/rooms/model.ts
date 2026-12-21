@@ -24,6 +24,7 @@ import {
   type Member,
   type MemberId,
   isSelfReportedSet,
+  isRestrictedVerifier,
   type OpInput,
   type Room,
   type RoomId,
@@ -422,8 +423,9 @@ export const opensToAnyone = (graph: Graph, memberId: MemberId, level: Level, ta
 export const isConnectedApp = (member: Member | undefined) =>
   member?.kind === "leaf" && member.verifier === "oauth";
 
-/** Only the connection flow assigns an app's grants. Place sets are machine selectors. */
-export const canAssignMember = (member: Member) => !isConnectedApp(member) && !isSelfReportedSet(member);
+/** Only credential issuance assigns an app or proxy token. Place sets are machine selectors. */
+export const canAssignMember = (member: Member) =>
+  !(member.kind === "leaf" && isRestrictedVerifier(member.verifier)) && !isSelfReportedSet(member);
 
 export function audienceLeaves(graph: Graph, memberId: MemberId) {
   const leaves = new Set(leavesOf(graph, memberId));
