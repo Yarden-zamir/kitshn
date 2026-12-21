@@ -26,6 +26,7 @@ import {
 } from "@kitshn/core";
 import {
   LOGIN_PASSKEY_PATH,
+  LOGIN_PATH,
   RESERVED_UPLOAD_PREFIX,
   UPLOADS_DIR,
   activeConfigOf,
@@ -48,7 +49,12 @@ import { ACCESS_KIND } from "./kinds.ts";
 
 export type ContentRequest =
   /** A hostname that a card can own, with the raw URL path. */
-  | { readonly kind: "host"; readonly hostname: string; readonly pathname: string }
+  | {
+      readonly kind: "host";
+      readonly hostname: string;
+      readonly pathname: string;
+      readonly recheckAudience?: boolean;
+    }
   /** A v2 page or file: the first path segment of `pages.<zone>` or `files.<zone>`, an address name or an item id. */
   | { readonly kind: "page" | "file"; readonly segment: string };
 
@@ -225,10 +231,35 @@ function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly
   return match;
 }
 
-function hostContent(sql: SqlStorage, hostname: string, viewer: ContentViewer): HostAnswer {
+// K-417: the Worker already verified the signature. Confirm that the app still owns this AUD
+// at the same instant as the Wire check. Normal host and login apps have indexed keys. Adopted
+// apps and passkey proofs need the full classification, including ambiguous AUDs (K-415).
+function currentAudience(sql: SqlStorage, card: Card, hostname: string, login: ContentLogin): boolean {
+  const { aud } = decodeJwt(login.token);
+  const tags = typeof aud === "string" ? [aud] : (aud ?? []);
+  if (!login.passkey) {
+    const apps = sql.exec<{ aud: string }>(
+      "SELECT json_extract(applied, '$.aud') AS aud FROM cf_objects WHERE kind='access_app' AND key IN (?, ?)",
+      appKey(card.id, hostname),
+      appKey(card.id, hostname + LOGIN_PATH),
+    );
+    for (const app of apps) if (app.aud && tags.includes(app.aud)) return true;
+  }
+  const audiences = accessAudiences(sql, hostname);
+  return (login.passkey ? audiences.passkey : audiences.login).some((tag) => tags.includes(tag));
+}
+
+function hostContent(
+  sql: SqlStorage,
+  hostname: string,
+  viewer: ContentViewer,
+  recheckAudience = false,
+): HostAnswer {
   const card = cardOfHost(sql, hostname);
   if (card === null) return NONE;
   if ("broken" in card) return { kind: "broken", reason: card.broken };
+  if (recheckAudience && viewer.login && !currentAudience(sql, card, hostname, viewer.login))
+    viewer = { ...viewer, login: null };
   viewer = observedViewer(sql, card, hostname, viewer);
   const access = readable(sql, card.id, viewer);
   if (access === false) return { kind: "private", passkeyLogin: passkeyLoginOpens(sql, card, viewer) };
@@ -349,7 +380,7 @@ export function resolveContent(
   viewer: ContentViewer,
 ): ContentAnswer {
   if (request.kind !== "host") return libraryContent(sql, request.kind, request.segment, viewer);
-  const host = hostContent(sql, request.hostname, viewer);
+  const host = hostContent(sql, request.hostname, viewer, request.recheckAudience);
   return host.kind === "objects" ? hostObjects(host.source, request.pathname, host.public) : host;
 }
 

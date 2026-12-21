@@ -108,7 +108,6 @@ import {
   routeOp,
   usageSummary,
   usageTick,
-  zonesDue,
   type AnalyticsResult,
   type UsageAnalyticsConfig,
   type UsageTag,
@@ -264,7 +263,7 @@ import {
 } from "../plugins/proxy.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { capabilityRulesFrom } from "./plugin-capabilities.ts";
-import { nextReceiptSweep, receiptSweepAt, sweepReceipts, tracks } from "./commands.ts";
+import { nextReceiptSweep, sweepReceipts, tracks } from "./commands.ts";
 import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { accountsCardProblem, accountsPlugin } from "../plugins/accounts.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
@@ -695,15 +694,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The free-plan counters of this object, in memory until the next usage tick (usage.ts). */
   protected readonly usage = new UsageMeter();
   /**
-   * The earliest retry that `scheduleAlarm` was asked for since the last full alarm run; null: none. The `meta` row
-   * `ALARM_OWED_KEY` keeps it, so an instance after hibernation or eviction still knows it. `unknown` while no row says
-   * it (before the first full run), so that wake runs the full alarm. undefined: not read yet (`owedRetry`).
+   * The earliest retry that `scheduleAlarm` was asked for since the last full alarm run; null: none. `unknown` until
+   * this instance ran one, so a wake after a restart always runs the full alarm.
    */
-  private alarmOwed: number | null | "unknown" | undefined;
-  /** What the row holds, so the row is written only when the owed retry changes. */
-  private alarmOwedStored: number | null | "unknown" | undefined;
-  /** A full alarm runs: until it ends, the row keeps the retry that it serves, so an eviction mid-run loses none. */
-  private alarmRunning = false;
+  private alarmOwed: number | null | "unknown" = "unknown";
   /** The last usage tick (`flushedAt` of the row), read once. */
   private usageTickAt: number | undefined;
   /** When this instance started: the first usage tick waits a whole tick after it, never a wake at once. */
@@ -2247,7 +2241,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const config = this.usageAnalytics();
     const analytics: AnalyticsResult | null =
       config !== null && analyticsDue(stored, now)
-        ? await pollAnalytics(config, now, this.usageFetch(), { zones: zonesDue(stored, now) })
+        ? await pollAnalytics(config, now, this.usageFetch())
         : null;
     const hostCards: ReadonlyMap<string, string> =
       pending.hosts.size > 0 || analytics?.zones === "ok" ? claimedHostnames(sql, graph) : new Map();
@@ -2270,12 +2264,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const targets = new Map<string, readonly PushDeviceTarget[]>();
     for (const alert of alerts) {
       const kind = alertKind(alert);
-      // An anomaly of a card is the Health issue of that card, so an Ignore on that card silences its push too.
-      const culprit = alert.kind === "anomaly" ? alert.anomaly.culprit : null;
-      const cardId = culprit?.kind === "card" && graph.cards.has(culprit.id as CardId) ? culprit.id : null;
-      const key = `${kind}:${cardId ?? ""}`;
-      if (!targets.has(key)) targets.set(key, ownerIssueTargets(sql, graph, kind, now, cardId));
-      const to = targets.get(key)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
+      if (!targets.has(kind)) targets.set(kind, ownerIssueTargets(sql, graph, kind, now));
+      const to = targets.get(kind)!.slice(0, MAX_ISSUE_PUSH_TARGETS);
       if (to.length === 0) continue;
       const message = alertMessage(alert, title);
       try {
@@ -2305,41 +2295,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Whether this wake skips the reconciler and the sweeps and runs only the usage tick: the tick is due, the object
-   * knows every retry that it owes (`alarmOwed`, also after hibernation), none is due, no graph change waits, and no
-   * other work is due now. Past-due work counts at its own time, not a retry time later, so it runs at once with the
-   * full alarm. In doubt, the full alarm runs: a missed reconciler run costs more than its reads.
+   * Whether this wake is only for the usage tick, so the alarm skips the reconciler and the sweeps: this instance
+   * knows every retry that it owes (`alarmOwed`), none is due, no graph change waits, and nothing else is due now.
    */
   private usageOnlyWake(now: number): boolean {
-    const sql = this.ctx.storage.sql;
-    const owed = this.owedRetry(sql);
+    const owed = this.alarmOwed;
     if (owed === "unknown" || (owed !== null && owed <= now) || this.reconcileAgain) return false;
-    // The last tick, not the start of this instance: a fresh instance after hibernation wakes at the tick it set.
-    if (this.usageAnalytics() === null && !(this.usage.dirty && this.usageWakes())) return false;
-    const last = this.usageTickAt ?? decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt ?? 0;
-    if (last + USAGE_TICK_MS > now) return false;
-    const regular = this.nextAlarm(sql, now, owed, { usage: false, clamp: false });
+    const sql = this.ctx.storage.sql;
+    const usage = this.usageDue(sql);
+    if (usage === null || usage > now) return false;
+    const regular = this.nextAlarm(sql, now, owed, false);
     return regular === null || regular > now;
-  }
-
-  /** The owed retry (`alarmOwed`), read from its row once per instance. */
-  private owedRetry(sql: SqlStorage): number | null | "unknown" {
-    if (this.alarmOwed === undefined) {
-      const raw = store.getMeta(sql, store.ALARM_OWED_KEY);
-      const at = raw === null ? NaN : Number(raw);
-      this.alarmOwed = raw === "none" ? null : Number.isFinite(at) ? at : "unknown";
-      this.alarmOwedStored = this.alarmOwed;
-    }
-    return this.alarmOwed;
-  }
-
-  /** Writes the owed retry when it changed. During a full run it only records a retry, never that none is owed. */
-  private storeOwedRetry(sql: SqlStorage): void {
-    const owed = this.owedRetry(sql);
-    if (owed === "unknown" || owed === this.alarmOwedStored) return;
-    if (owed === null && this.alarmRunning) return;
-    store.putMeta(sql, store.ALARM_OWED_KEY, owed === null ? "none" : String(owed));
-    this.alarmOwedStored = owed;
   }
 
   /** The live status of a machine's daemon, for place matching. Offline when this kitshn takes no daemons. */
@@ -5203,30 +5169,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async scheduleAlarm(requested: number | null): Promise<void> {
     const now = Date.now();
     const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
-    const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => {
-      const owed = this.owedRetry(sql);
-      if (due !== null && owed !== "unknown") this.alarmOwed = owed === null ? due : Math.min(owed, due);
-      this.storeOwedRetry(sql);
-      return this.nextAlarm(sql, now, due);
-    });
+    if (due !== null && this.alarmOwed !== "unknown")
+      this.alarmOwed = this.alarmOwed === null ? due : Math.min(this.alarmOwed, due);
+    const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
     if (next === null) return;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
-  /**
-   * The next due time. `clamp` (the default, for the alarm) moves past-due work a retry time later, so a step that keeps
-   * failing cannot spin the alarm; without it, past-due work reads at its own time, to tell whether any is due now.
-   */
-  private nextAlarm(
-    sql: SqlStorage,
-    now: number,
-    due: number | null,
-    options: { readonly usage?: boolean; readonly clamp?: boolean } = {},
-  ): number | null {
-    const { usage = true, clamp = true } = options;
-    const later = (time: number | null) =>
-      time === null || time > now || !clamp ? time : now + ALARM_RETRY_MS;
+  private nextAlarm(sql: SqlStorage, now: number, due: number | null, usage = true): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. A bad row must not fail unrelated scheduling.
@@ -5263,22 +5214,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
-      syncPending ? (due ?? later(now)) : null,
-      later(promptDue),
-      later(sessionDue),
-      later(requestDue),
-      clamp ? nextReceiptSweep(sql, now) : receiptSweepAt(sql),
-      clamp ? Math.max(now + ALARM_RETRY_MS, store.nextRetention(sql, now)) : store.nextRetention(sql, now),
-      later(delivery),
-      later(action),
-      later(keys),
-      later(drop),
-      later(purge),
+      syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
+      promptDue === null ? null : promptDue <= now ? now + ALARM_RETRY_MS : promptDue,
+      sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
+      requestDue === null || requestDue > now ? requestDue : now + ALARM_RETRY_MS,
+      nextReceiptSweep(sql, now),
+      Math.max(now + ALARM_RETRY_MS, store.nextRetention(sql, now)),
+      delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
+      action === null || action > now ? action : now + ALARM_RETRY_MS,
+      keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
+      drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
+      purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
-      later(offline),
-      later(pass),
-      later(passkeyCli),
+      offline === null || offline > now ? offline : now + ALARM_RETRY_MS,
+      pass === null || pass > now ? pass : now + ALARM_RETRY_MS,
+      passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
       join,
       usage ? this.usageDue(sql) : null,
     ].filter((time): time is number => time !== null);
@@ -5392,32 +5343,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       console.error("v3 usage tick failed", tickError);
     }
     try {
-      const owed = this.owedRetry(this.ctx.storage.sql);
-      await this.scheduleAlarm(owed === "unknown" ? null : owed);
+      await this.scheduleAlarm(this.alarmOwed === "unknown" ? null : this.alarmOwed);
     } catch (scheduleError) {
       console.error("v3 alarm after the usage tick not scheduled", scheduleError);
     }
   }
 
   private async fullAlarm(): Promise<void> {
-    // This run serves every retry that was owed; `scheduleAlarm` records the next ones. The row keeps the served retry
-    // until the run ends.
-    this.owedRetry(this.ctx.storage.sql);
+    // This run serves every retry that was owed; `scheduleAlarm` records the next ones.
     this.alarmOwed = null;
-    this.alarmRunning = true;
-    try {
-      await this.fullAlarmRun();
-    } finally {
-      this.alarmRunning = false;
-      try {
-        this.storeOwedRetry(this.ctx.storage.sql);
-      } catch (owedError) {
-        console.error("v3 owed alarm retry not stored", owedError);
-      }
-    }
-  }
-
-  private async fullAlarmRun(): Promise<void> {
     try {
       const now = Date.now();
       try {

@@ -34,6 +34,13 @@ describe("useSyncedLayout", () => {
     expect(x()).toBe(2);
   });
 
+  it("skips saving when an update returns the current layout unchanged", async () => {
+    const { hook, save, wait } = mount(at(0));
+    act(() => hook.result.current[1]((current) => current));
+    await wait();
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("keeps the edits of a viewer who may not write the layout in this tab, with no write", async () => {
     const { save, move, wait, x } = mount(at(0), false);
     move(4);

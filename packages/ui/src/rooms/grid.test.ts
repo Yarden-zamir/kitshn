@@ -6,6 +6,8 @@ import {
   GAP,
   HEAD,
   PAN_KEEP,
+  ROOM_GAP,
+  ROOM_GRID,
   clampView,
   computePushLayout,
   decodeLayout,
@@ -13,6 +15,11 @@ import {
   mobileSnapView,
   packGrid,
   placeBatch,
+  roomWidth,
+  roomsCollide,
+  snapGridStep,
+  snapRoomCoord,
+  snapRoomPosition,
   snapSpan,
   spanPx,
   type GridRect,
@@ -204,5 +211,58 @@ describe("ui_layout", () => {
   it("reads an unknown version or a broken body as empty", () => {
     expect(decodeLayout({ version: 2, rooms: {} })).toBe(EMPTY_LAYOUT);
     expect(decodeLayout("nope")).toBe(EMPTY_LAYOUT);
+  });
+});
+
+describe("room snap-to-grid", () => {
+  it("rounds world coordinates to ROOM_GRID without returning -0", () => {
+    expect(snapRoomCoord(0)).toBe(0);
+    expect(snapRoomCoord(9)).toBe(0);
+    expect(snapRoomCoord(10)).toBe(ROOM_GRID);
+    expect(snapRoomCoord(546)).toBe(540);
+    expect(snapRoomCoord(551)).toBe(560);
+    expect(Object.is(snapRoomCoord(-1), 0)).toBe(true);
+    expect(snapRoomCoord(-11)).toBe(-ROOM_GRID);
+  });
+
+  it("scales the dot grid step and doubles it when zoomed out", () => {
+    expect(snapGridStep(1)).toBe(20);
+    expect(snapGridStep(0.75)).toBe(15);
+    expect(snapGridStep(0.5)).toBe(20);
+    expect(snapGridStep(0.3)).toBe(12);
+    expect(snapGridStep(0)).toBe(ROOM_GRID);
+  });
+
+  it("avoids snapping an adjacent Room backward into a neighbor's collision gap", () => {
+    const width = roomWidth(4);
+    const left = { x: 0, y: 20, width, height: 230 };
+    const size = { width, height: 132 };
+    // Auto-packed sibling starts right at width + ROOM_GAP = 546. A straight vertical drag must not round to 540.
+    const pos = snapRoomPosition({ x: width + ROOM_GAP, y: 35 }, size, [left]);
+    expect(pos).toEqual({ x: 560, y: 40 });
+    expect(roomsCollide({ ...pos, ...size }, left)).toBe(false);
+  });
+
+  it("keeps sibling Rooms separated during a multi-Room snapped drag", () => {
+    const width = roomWidth(4);
+    const size = { width, height: 132 };
+    const leadRaw = { x: 15, y: 20, width, height: 230 };
+    const leadSnapped = { x: 20, y: 20, width, height: 230 };
+    // Both moved right by 15px: raw boxes stay ROOM_GAP apart, while snapped lead shifts right by 5px.
+    const pos = snapRoomPosition({ x: width + ROOM_GAP + 15, y: 20 }, size, [
+      { raw: leadRaw, snapped: leadSnapped },
+    ]);
+    expect(pos).toEqual({ x: 580, y: 20 });
+    expect(roomsCollide({ ...pos, ...size }, leadSnapped)).toBe(false);
+  });
+
+  it("keeps standard nearest-grid snapping when dragging directly over another Room or into a narrow gap", () => {
+    const width = roomWidth(4);
+    const left = { x: 0, y: 20, width, height: 230 };
+    const size = { width, height: 132 };
+    expect(snapRoomPosition({ x: 213, y: 37 }, size, [left])).toEqual({ x: 220, y: 40 });
+    // Narrow corridor: left needs x >= 546, right needs x <= 550 (neither 540 nor 560 clears both).
+    const right = { x: 550 + width + ROOM_GAP, y: 20, width, height: 230 };
+    expect(snapRoomPosition({ x: 548, y: 20 }, size, [left, right])).toEqual({ x: 540, y: 20 });
   });
 });

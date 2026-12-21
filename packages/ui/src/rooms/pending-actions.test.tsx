@@ -199,10 +199,14 @@ describe("in-place changes", () => {
 
     const undo = screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
     await waitFor(() => expect(undo.disabled).toBe(false));
-    await userEvent.click(undo);
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Undo" }));
     expect(await screen.findByRole("button", { name: /Undoing…$/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(screen.getByRole("menuitem", { name: "Undoing…" })).toHaveProperty("disabled", true);
     pass();
     await waitFor(() => expect(screen.queryByRole("region", { name: "Room Garden" })).toBeNull());
-    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^(Undo|Undoing…)$/ })).toBeNull());
+    expect(screen.queryByRole("menuitem", { name: /^(Undo|Undoing…)$/ })).toBeNull();
   });
 });

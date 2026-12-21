@@ -53,13 +53,21 @@ describe("resolveMapLod", () => {
 
 describe("decodeUiPrefs zoom thresholds", () => {
   it("preserves explicit 0 (Off / Always) and falls back on invalid or corrupt values", () => {
-    expect(decodeUiPrefs(JSON.stringify({ overviewBelow: 0, livePreviewsAbove: 0 }))).toMatchObject({
+    expect(
+      decodeUiPrefs(JSON.stringify({ overviewBelow: 0, livePreviewsAbove: 0, snapRoomsToGrid: true })),
+    ).toMatchObject({
       overviewBelow: 0,
       livePreviewsAbove: 0,
+      snapRoomsToGrid: true,
     });
-    expect(decodeUiPrefs(JSON.stringify({ overviewBelow: 0.99, livePreviewsAbove: "bad" }))).toMatchObject({
+    expect(
+      decodeUiPrefs(
+        JSON.stringify({ overviewBelow: 0.99, livePreviewsAbove: "bad", snapRoomsToGrid: "yes" }),
+      ),
+    ).toMatchObject({
       overviewBelow: DEFAULT_UI_PREFS.overviewBelow,
       livePreviewsAbove: DEFAULT_UI_PREFS.livePreviewsAbove,
+      snapRoomsToGrid: false,
     });
     expect(decodeUiPrefs("{not-json")).toEqual(DEFAULT_UI_PREFS);
   });

@@ -74,9 +74,7 @@ const CF_KV_KIND = "cf-kv";
 
 /** KV namespace IDs of `cf-app` cards in `plugin_kv`, adopting any existing v2 `worker_storage` rows on first read. */
 export const sqlCfKv = (sql: SqlStorage): CfKvStore => {
-  const hasV2Table = () =>
-    sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worker_storage'").toArray()
-      .length > 0;
+  const hasV2Table = () => store.hasTable(sql, "worker_storage");
   const encode = (text: string): ArrayBuffer => {
     const bytes = new TextEncoder().encode(text);
     const buffer = new ArrayBuffer(bytes.byteLength);

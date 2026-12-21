@@ -4,9 +4,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
-import { UI_PREFS_KEY } from "../lib/prefs.ts";
+import { UI_PREFS_KEY, writeUiPrefs } from "../lib/prefs.ts";
 import { demoRoomsSource } from "./demo.ts";
-import { CELL_H, CELL_W, GAP } from "./grid.ts";
+import { CELL_H, CELL_W, GAP, ROOM_GRID } from "./grid.ts";
 import type { RoomsSource } from "./source.ts";
 
 beforeEach(() => localStorage.clear());
@@ -359,7 +359,8 @@ describe("Rooms map", () => {
   it("refuses every change while paused, and says so", async () => {
     renderApp();
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "Pause…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Pause or lock down…" }));
     const dialog = await screen.findByRole("dialog", { name: "Pause kitshn" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
     expect(await screen.findByText("PAUSED")).toBeTruthy();
@@ -755,10 +756,11 @@ describe("Who panel on the map", () => {
     expect(tile(/^secrets/).classList.contains("dim")).toBe(false);
     // An empty field that loses the focus folds back too.
     await openSearch();
-    // Tab moves to its close button, still inside the search, so it stays open.
+    // Tab moves to Commands, still inside the search, so it stays open.
     await userEvent.tab();
     expect(screen.queryByRole("searchbox")).not.toBeNull();
-    act(() => screen.getByRole("button", { name: "Find" }).focus());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Commands" }));
+    act(() => screen.getByRole("button", { name: "New" }).focus());
     expect(screen.queryByRole("searchbox")).toBeNull();
     // Its close button clears it the same way.
     await userEvent.type(await openSearch(), "trek");
@@ -1404,5 +1406,118 @@ describe("canvas lenses", () => {
     await room("Games");
     await userEvent.type(await openSearch(), "3");
     expect(currentLens()).toBe("Clean");
+  });
+});
+
+describe("room snap to grid", () => {
+  const pos = (el: HTMLElement) => ({
+    x: Number.parseFloat(el.style.left),
+    y: Number.parseFloat(el.style.top),
+  });
+  const roomTab = (el: HTMLElement) => el.querySelector<HTMLElement>(".room-tab") ?? fail("no room tab");
+  const dragBy = (handle: HTMLElement, dx: number, dy: number, releaseAfter = true) => {
+    const s = scale();
+    fireEvent.pointerDown(handle, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 100 + dx * s, clientY: 100 + dy * s });
+    if (releaseAfter) fireEvent.pointerUp(window, { clientX: 100 + dx * s, clientY: 100 + dy * s });
+  };
+
+  it("moves Rooms freely when Snap rooms to grid is off, keeping drag-active on the map", async () => {
+    renderApp();
+    const games = await room("Games");
+    const map = screen.getByRole("application", { name: "Rooms map" });
+    expect(map.classList.contains("snap-grid")).toBe(false);
+    const start = pos(games);
+    dragBy(roomTab(games), 27, 13, false);
+    expect(map.classList.contains("drag-active")).toBe(true);
+    expect(map.classList.contains("room-dragging")).toBe(true);
+    fireEvent.pointerUp(window, { clientX: 127, clientY: 113 });
+    expect(map.classList.contains("drag-active")).toBe(false);
+    expect(map.classList.contains("room-dragging")).toBe(false);
+    expect(pos(games)).toEqual({ x: start.x + 27, y: start.y + 13 });
+  });
+
+  it("snaps Room, multi-Room and Folder window drags to ROOM_GRID when enabled, and shows the aligned grid", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const save = vi.spyOn(source, "saveLayout");
+    renderApp(source);
+    const games = await room("Games");
+    const privateRoom = await room("Private");
+    const map = screen.getByRole("application", { name: "Rooms map" });
+
+    act(() => writeUiPrefs({ snapRoomsToGrid: true }));
+    expect(map.classList.contains("snap-grid")).toBe(true);
+    expect(map.style.backgroundSize).toBe(`${ROOM_GRID * scale()}px ${ROOM_GRID * scale()}px`);
+    expect(map.style.backgroundPosition).not.toBe("");
+
+    // Games starts auto-packed at (546, 20) beside Private (0, 20). A straight downward drag snaps to (560, 40)
+    // instead of rounding to x=540 and colliding with Private. Both drag-active and room-dragging survive render.
+    dragBy(roomTab(games), 0, 15, false);
+    expect(map.classList.contains("drag-active")).toBe(true);
+    expect(map.classList.contains("room-dragging")).toBe(true);
+    expect(pos(games)).toEqual({ x: 560, y: 40 });
+    fireEvent.pointerUp(window, { clientX: 100, clientY: 115 });
+    expect(map.classList.contains("drag-active")).toBe(false);
+    expect(map.classList.contains("room-dragging")).toBe(false);
+    expect(pos(games).x % ROOM_GRID).toBe(0);
+    expect(pos(games).y % ROOM_GRID).toBe(0);
+
+    // Escape mid-drag restores the previous snapped position and clears drag classes.
+    const beforeCancel = pos(games);
+    dragBy(roomTab(games), 47, 33, false);
+    expect(pos(games)).toEqual({ x: 600, y: 80 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(pos(games)).toEqual(beforeCancel);
+    expect(map.classList.contains("drag-active")).toBe(false);
+    expect(map.classList.contains("room-dragging")).toBe(false);
+
+    // Dragging Private into negative coordinates snaps cleanly without -0.
+    dragBy(roomTab(privateRoom), -27, -33);
+    expect(pos(privateRoom)).toEqual({ x: -20, y: -20 });
+    dragBy(roomTab(privateRoom), 20, 40);
+    expect(pos(privateRoom)).toEqual({ x: 0, y: 20 });
+
+    // Selecting both Private and Games and dragging them together keeps both on ROOM_GRID without overlapping.
+    fireEvent.pointerDown(roomTab(privateRoom), { button: 0, shiftKey: true, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 10 });
+    fireEvent.pointerDown(roomTab(games), { button: 0, shiftKey: true, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 10 });
+    dragBy(roomTab(privateRoom), 17, 23);
+    expect(pos(privateRoom)).toEqual({ x: 20, y: 40 });
+    expect(pos(games)).toEqual({ x: 580, y: 60 });
+
+    // Open a Folder window and drag its header: it snaps to ROOM_GRID too and preserves drag-active.
+    const sites = await room("Sites");
+    const folder = within(sites).getByRole("button", { name: /^Folder Previews/ });
+    fireEvent.pointerDown(folder, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 10 });
+    const win = await screen.findByRole("region", { name: "Folder Previews" });
+    const head = win.querySelector<HTMLElement>(".win-head") ?? fail("no win-head");
+    dragBy(head, 33, 27, false);
+    expect(map.classList.contains("drag-active")).toBe(true);
+    expect(map.classList.contains("room-dragging")).toBe(true);
+    fireEvent.pointerUp(window, { clientX: 133, clientY: 127 });
+    expect(pos(win).x % ROOM_GRID).toBe(0);
+    expect(pos(win).y % ROOM_GRID).toBe(0);
+
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rooms: expect.objectContaining({
+            private: expect.objectContaining({ x: 20, y: 40 }),
+            games: expect.objectContaining({ x: 580, y: 60 }),
+          }),
+          windows: expect.objectContaining({
+            previews: expect.objectContaining({ x: pos(win).x, y: pos(win).y }),
+          }),
+        }),
+      ),
+    );
+
+    // Turning the setting off clears the aligned grid properties.
+    act(() => writeUiPrefs({ snapRoomsToGrid: false }));
+    expect(map.classList.contains("snap-grid")).toBe(false);
+    expect(map.style.backgroundSize).toBe("");
+    expect(map.style.backgroundPosition).toBe("");
   });
 });

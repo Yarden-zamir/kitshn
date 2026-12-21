@@ -676,7 +676,7 @@ Your machine labels became sets in place: `deploy` became Deploy machines, a lab
 
 For a client router, set `spa: true` to serve `index.html` on document navigations after a file and directory miss. If the build prerenders the home page, use `spa: { fallback: "__spa-fallback.html" }` with the generated shell. A prerendered home page can hydrate with the wrong content on a deep link. Keep asset URLs rooted at `/`. Requests for missing scripts and API paths still fail. Replace catch-all `200` rewrites in `_redirects` with the recipe setting.
 
-Edge Sites now honor explicit SPA settings on new releases. Machine Sites that previously returned HTML for missing scripts now return 404. Public revisioned edge files support conditional GET and HEAD with `If-None-Match`. The host checks access on every request. Private responses keep `private, no-store`. Read `X-Kitshn-Release` on a same-origin document request to identify the serving revision.
+Edge Sites now honor explicit SPA settings on new releases. Machine Sites that previously returned HTML for missing scripts now return 404. Public revisioned edge files and private edge assets support conditional GET and HEAD with `If-None-Match`. Browsers can store private assets (`private, no-cache`). The host checks access before each reuse. Shared caches cannot store them. Read `X-Kitshn-Release` on a same-origin document request to identify the serving revision.
 
 Put the features on `site()` next to `output`. Every field is optional.
 

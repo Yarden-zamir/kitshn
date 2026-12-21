@@ -757,16 +757,17 @@ function hostLookup<T>(now: () => number, keep: (value: T) => boolean) {
 export function createSiteCache(now = Date.now, openAssets = () => caches.open("kitshn-site-v1")) {
   return {
     openAssets,
-    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(
-      now,
-      (host) => host.kind === "public-site" || host.kind === "public-file",
-    ),
+    host: hostLookup<ReturnType<ProductionKitshnV3["publicHost"]>>(now, (host) => host.kind !== "broken"),
     active: hostLookup<ReturnType<ProductionKitshnV3["activeSite"]>>(
       now,
       (site) => site.kind === "site" && site.everyoneLevel !== null && !site.paused,
     ),
-    // K-110: coalesce only while pending. Every later login checks the current sign-out cutoff.
-    auth: hostLookup<ReturnType<ProductionKitshnV3["contentAuth"]>>(now, () => false),
+    // Only static reads can recheck both the selected app and the sign-out cutoff in content().
+    auth: hostLookup<ReturnType<ProductionKitshnV3["contentAuth"]>>(
+      now,
+      ({ audiences }) => audiences !== null && audiences.login.length + audiences.passkey.length > 0,
+    ),
+    freshAuth: hostLookup<ReturnType<ProductionKitshnV3["contentAuth"]>>(now, () => false),
   };
 }
 
@@ -791,14 +792,14 @@ async function contentViewer(
   env: V3Env,
   library: "page" | "file" | null,
   stub: DurableObjectStub<ProductionKitshnV3>,
-  cache: ReturnType<typeof createSiteCache>,
+  lookup: ReturnType<typeof createSiteCache>["auth"],
   ctx?: SiteContext,
 ) {
   if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return { viewer: null, service: null };
   let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
   if (keys === undefined)
     contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
-  const auth = await cache.auth(
+  const auth = await lookup(
     url.hostname,
     () => stub.contentAuth(library === null ? url.hostname : null),
     ctx,
@@ -822,6 +823,8 @@ const MAX_CACHE_BYTES = 10 * 1024 * 1024;
 
 type AssetEntry = { cache: Cache; key: Request };
 
+const weakTag = (tag: string) => tag.trim().replace(/^W\//, "");
+
 async function cachedAsset({ cache, key }: AssetEntry, head: boolean, tags: string[]) {
   const hit = await cache.match(key);
   if (!hit) return null;
@@ -834,7 +837,8 @@ async function cachedAsset({ cache, key }: AssetEntry, head: boolean, tags: stri
   headers.delete(CLIENT_CACHE_CONTROL);
   headers.delete("age");
   headers.set("cache-control", control);
-  const unchanged = tags.includes("*") || tags.includes(headers.get("etag") ?? "");
+  const etag = headers.get("etag");
+  const unchanged = tags.includes("*") || (etag !== null && tags.includes(weakTag(etag)));
   if (unchanged || head) await hit.body?.cancel();
   if (unchanged) headers.delete("content-length");
   return new Response(unchanged || head ? null : hit.body, { status: unchanged ? 304 : 200, headers });
@@ -870,8 +874,8 @@ async function fromBucket(
     answer.fallbackKey && siteNavigation(request) && !answer.keys.includes(answer.fallbackKey)
       ? [...answer.keys, answer.fallbackKey]
       : answer.keys;
-  const condition = answer.revision && answer.public ? request.headers.get("if-none-match") : null;
-  const tags = condition?.split(",").map((value) => value.trim().replace(/^W\//, "")) ?? [];
+  const condition = !v2 && (answer.revision || !answer.public) ? request.headers.get("if-none-match") : null;
+  const tags = condition?.split(",").map(weakTag) ?? [];
   // The first key binds the card and release. Keep the raw path too: two spellings of one R2 key
   // can have different _headers or _redirects. A navigation can select an extra fallback object.
   let entry: AssetEntry | undefined;
@@ -899,13 +903,17 @@ async function fromBucket(
     if (answer.revision) releaseHeaders(headers, answer.revision);
     if (answer.fallbackKey) headers.set("vary", "Accept, Sec-Fetch-Mode, Sec-Fetch-Dest");
   };
+  const metadataOnly = request.method === "HEAD" || condition === "*";
+  // A private validator can be answered from metadata alone, after content() checked this request.
+  const revalidate = !metadataOnly && !answer.public && tags.length > 0;
   for (const key of keys) {
-    const object =
-      request.method === "HEAD" || condition === "*"
+    let object =
+      metadataOnly || revalidate
         ? await env.BUCKET.head(key)
         : single
           ? await env.BUCKET.get(key, { onlyIf: { etagDoesNotMatch: single } })
           : await env.BUCKET.get(key);
+    if (revalidate && object && !tags.includes(object.httpEtag)) object = await env.BUCKET.get(key);
     if (object === null) continue;
     const headers = new Headers({
       "content-type": answer.contentType ?? servedType(object),
@@ -923,7 +931,8 @@ async function fromBucket(
       headers.set("referrer-policy", "no-referrer");
     }
     // A private answer depends on who asks, so no shared cache may keep it for the next visitor.
-    if (v2 || !answer.public) headers.set("cache-control", "private, no-store");
+    if (v2) headers.set("cache-control", "private, no-store");
+    else if (!answer.public) headers.set("cache-control", "private, no-cache");
     revisionHeaders(headers);
     if (
       condition === "*" ||
@@ -988,15 +997,28 @@ export async function serveHost(
   if (host?.kind === "public-site" || host?.kind === "public-file")
     return fromBucket(request, env, hostObjects(host, url.pathname, true), false, cache.openAssets, ctx);
 
+  if (host?.kind === "none") return serveOrigin(request, url.hostname, env);
+
   const tokens = contentTokens(request);
-  const { viewer, service } = await contentViewer(tokens, url, env, library, stub, cache, ctx);
+  // K-415: when choosing between different logins, a newly issued audience must win immediately.
+  const reuseAuth = host?.kind === "private" && new Set(tokens).size === 1;
+  const { viewer, service } = await contentViewer(
+    tokens,
+    url,
+    env,
+    library,
+    stub,
+    reuseAuth ? cache.auth : cache.freshAuth,
+    ctx,
+  );
   // Active Sites: only a site that turns on a runtime feature takes `/_kitshn/*`; any other host serves as before.
   if (active) {
     const anonymousRead =
       (request.method === "GET" || request.method === "HEAD") &&
       (url.pathname === ACTIVE_PREFIX + SDK_PATH || url.pathname.startsWith(ACTIVE_PREFIX + "data/")) &&
       tokens.length === 0 &&
-      !request.headers.has("cookie") &&
+      !request.headers.has("cf-access-client-id") &&
+      !request.headers.has("cf-access-client-secret") &&
       !request.headers.has("authorization");
     const site = anonymousRead
       ? await cache.active(url.hostname, () => stub.activeSite(url.hostname, null, null), ctx)
@@ -1031,11 +1053,11 @@ export async function serveHost(
     }
   }
   const answer =
-    host && (host.kind !== "private" || viewer === null)
+    host?.kind === "broken"
       ? host
       : await stub.content(
           library === null
-            ? { kind: "host", hostname: url.hostname, pathname: url.pathname }
+            ? { kind: "host", hostname: url.hostname, pathname: url.pathname, recheckAudience: reuseAuth }
             : { kind: library, segment: url.pathname.split("/")[1] ?? "" },
           viewer,
         );
@@ -1063,10 +1085,14 @@ export async function serveHost(
     return unavailable("broken", text(`kitshn cannot serve ${url.hostname} now.`, 503));
   }
   if (library !== null) return text(`kitshn has no ${library} here.`, 404);
+  return serveOrigin(request, url.hostname, env);
+}
+
+async function serveOrigin(request: Request, hostname: string, env: V3Env) {
   const origin = await fetch(request).catch(() => null);
   if (origin !== null && !ORIGIN_DOWN.has(origin.status)) return origin;
   await origin?.body?.cancel();
-  return unavailable("origin-offline", await offlinePage(request, url.hostname, env), origin?.status);
+  return unavailable("origin-offline", await offlinePage(request, hostname, env), origin?.status);
 }
 
 /** The standalone Approval page (docs/v3/architecture.md section 6.2), a second Vite entry of `@kitshn/ui`. */

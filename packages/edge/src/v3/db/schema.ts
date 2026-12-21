@@ -30,6 +30,7 @@ import {
   PRIVATE_IDENTITY_TABLES,
   PROJECTION_DRAIN_KEY,
 } from "./identity-migration.ts";
+import { storageKey } from "./cost.ts";
 import { OAUTH_INDEXES, OAUTH_TABLES } from "./oauth-schema.ts";
 import { migrateExecutions } from "../kernel/execution-schema.ts";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
@@ -882,7 +883,40 @@ if (V3_SCHEMA_VERSION + 1 !== IDENTITY_SCHEMA_VERSION)
 export const V3_VERSION_KEY = "v3_schema_version";
 
 // Separate from the minimum reader version. Advance this stamp with each compatible addition.
-const ADDITIONS = "sql-budget-3";
+const ADDITIONS = "sql-budget-4";
+
+// Reuse the schema checks from this wake only for the revision observed with them.
+// Graph writes and changes to either schema stamp invalidate that observation together.
+const wakeSchemas = new WeakMap<SqlStorage, { revision: string; version: number }>();
+export function wakeGraphSchema(sql: SqlStorage, revision: string) {
+  const wake = wakeSchemas.get(storageKey(sql));
+  return wake?.revision === revision ? { version: String(wake.version), additions: ADDITIONS } : null;
+}
+
+function checkIdentitySchema(sql: SqlStorage) {
+  // Prepare against the actual objects. EXPLAIN compiles the DROP without executing it,
+  // so even a missing trigger after a partial restore is detected without a catalog scan.
+  try {
+    sql.exec("SELECT requirements_id FROM wires LIMIT 0");
+    for (const table of [...IDENTITY_TABLES, ...PRIVATE_IDENTITY_TABLES, "member_generations"])
+      sql.exec(`SELECT 1 FROM ${table} LIMIT 0`);
+    for (const trigger of [
+      "member_generation_change",
+      "member_generation_insert",
+      "request_command_retention",
+      "extended_wire_update",
+      "immutable_requirements",
+      "extended_wire_cleanup",
+      "extended_approver_cleanup",
+      "graph_trust",
+    ])
+      // Drain the cursor before workerd commits its transaction.
+      sql.exec("EXPLAIN DROP TRIGGER " + trigger).toArray();
+  } catch (cause) {
+    throw new Error("Identity schema is incomplete, not one this code knows", { cause });
+  }
+}
+
 export const RUNNING_SERVICE =
   "state='running' AND ((kind='deploy' AND summary='service.apply') OR (kind='teardown' AND summary='service.remove'))";
 export const PLACEMENT_JOBS = `(kind IN ('deploy','rollback','teardown') OR (kind='session' AND summary='service.publish'))
@@ -946,32 +980,7 @@ export function migrateV3(
   if (row && String(from) !== row.value) throw new Error("Malformed schema version");
   const active =
     from === IDENTITY_SCHEMA_VERSION && (requested === undefined || requested === "activate-identity");
-  if (active) {
-    // A version alone cannot distinguish a complete migration from a partial restore.
-    const names = new Set(
-      sql
-        .exec("SELECT name FROM sqlite_master WHERE type IN ('table','trigger')")
-        .toArray()
-        .map((r) => r.name),
-    );
-    if (
-      ![
-        ...IDENTITY_TABLES,
-        ...PRIVATE_IDENTITY_TABLES,
-        "member_generations",
-        "member_generation_change",
-        "member_generation_insert",
-        "request_command_retention",
-        "extended_wire_update",
-        "immutable_requirements",
-        "extended_wire_cleanup",
-        "extended_approver_cleanup",
-        "graph_trust",
-      ].every((name) => names.has(name))
-    )
-      throw new Error("Identity schema is incomplete, not one this code knows");
-    sql.exec("SELECT requirements_id FROM wires LIMIT 0");
-  }
+  if (active) checkIdentitySchema(sql);
   const target = requested === "activate-identity" ? V3_SCHEMA_VERSION : (requested ?? V3_SCHEMA_VERSION);
   if (!Number.isInteger(from) || from < 0 || (!active && from > V3_SCHEMA_VERSION))
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
@@ -980,11 +989,18 @@ export function migrateV3(
   if (
     (active || requested !== "activate-identity") &&
     target === V3_SCHEMA_VERSION &&
-    from >= V3_BASE_SCHEMA_VERSION &&
-    sql.exec<{ value: string }>("SELECT value FROM meta WHERE key='v3_additions'").toArray()[0]?.value ===
-      ADDITIONS
-  )
-    return from;
+    from >= V3_BASE_SCHEMA_VERSION
+  ) {
+    const [stamp] = sql
+      .exec<{ value: string; revision: string }>(
+        "SELECT value, (SELECT value FROM meta WHERE key='graph_revision') AS revision FROM meta WHERE key='v3_additions'",
+      )
+      .toArray();
+    if (stamp?.value === ADDITIONS) {
+      wakeSchemas.set(storageKey(sql), { revision: stamp.revision, version: from });
+      return from;
+    }
+  }
   let installed = active ? from : target;
   storage.transactionSync(() => {
     for (const statements of MIGRATIONS.slice(from, target))
@@ -1127,6 +1143,13 @@ export function migrateV3(
       );
       installBudgetIndexes(sql);
       installPolicyEpoch(sql);
+      // ALTER TABLE does not fire graph row triggers. Invalidate both caches on a schema change.
+      for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+        const side = action === "DELETE" ? "OLD" : "NEW";
+        sql.exec(`CREATE TRIGGER IF NOT EXISTS graph_schema_${action} AFTER ${action} ON meta
+          WHEN ${side}.key IN ('${V3_VERSION_KEY}','v3_additions')
+          BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`);
+      }
       sql.exec("INSERT OR REPLACE INTO meta (key,value) VALUES ('v3_additions',?)", ADDITIONS);
     }
     if (!active && requested === "activate-identity") {

@@ -9,6 +9,8 @@ export const GAP = 10;
 export const PAD = 12;
 export const HEAD = 20;
 export const ROOM_GAP = 44;
+/** Canvas grid step for Room and Folder window drags when snap-to-grid is enabled, in world units. */
+export const ROOM_GRID = 20;
 export const MIN_COLS = 2;
 export const MAX_COLS = 8;
 export const DEFAULT_COLS = 4;
@@ -45,6 +47,76 @@ export const gridHeight = (rows: number) => spanPx(rows, CELL_H);
 export const roomWidth = (cols: number) => PAD * 2 + gridWidth(cols);
 export const roomHeight = (rows: number) => HEAD + PAD * 2 + gridHeight(rows);
 export const cellOrigin = ({ col, row }: Cell) => ({ x: col * (CELL_W + GAP), y: row * (CELL_H + GAP) });
+
+/** Whether two Rooms sit closer than `ROOM_GAP` on both axes. */
+export const roomsCollide = (a: Box, b: Box): boolean =>
+  a.x < b.x + b.width + ROOM_GAP &&
+  b.x < a.x + a.width + ROOM_GAP &&
+  a.y < b.y + b.height + ROOM_GAP &&
+  b.y < a.y + a.height + ROOM_GAP;
+
+/** Rounds a world coordinate to the nearest `ROOM_GRID` line without returning `-0`. */
+export const snapRoomCoord = (value: number): number => Math.round(value / ROOM_GRID) * ROOM_GRID || 0;
+
+/** Screen spacing of the world-aligned dot grid at `scale`, doubled while zoomed out so dots stay legible. */
+export function snapGridStep(scale: number): number {
+  let step = ROOM_GRID * scale;
+  if (!(step > 0)) return ROOM_GRID;
+  while (step < 12) step *= 2;
+  return step;
+}
+
+export interface SnapObstacle {
+  /** Where this obstacle sits after snapping (checked against snapped candidates). */
+  readonly snapped: Box;
+  /** Where this obstacle sat before snapping; defaults to `snapped` for stationary Rooms. */
+  readonly raw?: Box;
+}
+
+/**
+ * Snaps a dragged Room's world coordinates to `ROOM_GRID`. When `raw` clears every obstacle's unsnapped box but the
+ * nearest grid line rounds into a snapped obstacle (such as auto-packed shelves at `width + ROOM_GAP`, or a sibling
+ * Room in a multi-Room drag), picks the closest adjacent grid point that stays clear instead of triggering a
+ * collision push-down.
+ */
+export function snapRoomPosition(
+  raw: { readonly x: number; readonly y: number },
+  size: { readonly width: number; readonly height: number },
+  obstacles: readonly (Box | SnapObstacle)[],
+): { readonly x: number; readonly y: number } {
+  const sx = snapRoomCoord(raw.x);
+  const sy = snapRoomCoord(raw.y);
+  if (obstacles.length === 0) return { x: sx, y: sy };
+  const normalized = obstacles.map((obstacle) =>
+    "snapped" in obstacle ? obstacle : { snapped: obstacle, raw: obstacle },
+  );
+  const hitsSnapped = (x: number, y: number) =>
+    normalized.some(({ snapped }) => roomsCollide({ x, y, width: size.width, height: size.height }, snapped));
+  const hitsRaw = normalized.some(({ raw: box, snapped }) =>
+    roomsCollide({ x: raw.x, y: raw.y, width: size.width, height: size.height }, box ?? snapped),
+  );
+  if (!hitsSnapped(sx, sy) || hitsRaw) return { x: sx, y: sy };
+  const altXs =
+    sx === raw.x ? [sx - ROOM_GRID, sx + ROOM_GRID] : [sx < raw.x ? sx + ROOM_GRID : sx - ROOM_GRID];
+  const altYs =
+    sy === raw.y ? [sy - ROOM_GRID, sy + ROOM_GRID] : [sy < raw.y ? sy + ROOM_GRID : sy - ROOM_GRID];
+  const xs = [sx, ...altXs];
+  const ys = [sy, ...altYs];
+  let best: { readonly x: number; readonly y: number } | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const x of xs) {
+    for (const y of ys) {
+      if (x === sx && y === sy) continue;
+      if (hitsSnapped(x, y)) continue;
+      const dist = Math.hypot(x - raw.x, y - raw.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { x: x || 0, y: y || 0 };
+      }
+    }
+  }
+  return best ?? { x: sx, y: sy };
+}
 
 const toCells = (n: number): Span["w"] => (n >= 3 ? 3 : n >= 2 ? 2 : 1);
 export const toSpan = (w: number, h: number): Span => ({ w: toCells(w), h: toCells(h) });

@@ -429,8 +429,11 @@ describe("Settings", () => {
     const favicons = within(display).getByRole("switch", {
       name: "Show favicons for automatic icons",
     }) as HTMLInputElement;
+    const snap = within(display).getByRole("switch", { name: "Snap rooms to grid" }) as HTMLInputElement;
     expect(favicons.checked).toBe(true);
+    expect(snap.checked).toBe(false);
     await userEvent.click(favicons);
+    await userEvent.click(snap);
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
     await userEvent.click(
       within(within(display).getByRole("group", { name: "Overview mode below" })).getByRole("button", {
@@ -446,6 +449,7 @@ describe("Settings", () => {
       favicons: false,
       livePreviews: true,
       tooltips: true,
+      snapRoomsToGrid: true,
       defaultPanMode: "hand",
       overviewBelow: 0.55,
       livePreviewsAbove: 1,
@@ -453,17 +457,20 @@ describe("Settings", () => {
       envAlerts: true,
     };
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toEqual(stored);
-    expect(events).toBe(4);
+    expect(events).toBe(5);
     window.removeEventListener("kitshn-ui-prefs", listen);
 
     await userEvent.click(within(display).getByRole("button", { name: "Reset defaults" }));
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toMatchObject({
       favicons: true,
+      snapRoomsToGrid: false,
       defaultPanMode: "select",
       overviewBelow: 0.65,
       livePreviewsAbove: 0.65,
     });
+    expect(snap.checked).toBe(false);
     await userEvent.click(favicons);
+    await userEvent.click(snap);
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
 
     await userEvent.click(within(display).getByRole("button", { name: "Dark" }));
@@ -476,6 +483,9 @@ describe("Settings", () => {
       (within(again).getByRole("switch", { name: "Show favicons for automatic icons" }) as HTMLInputElement)
         .checked,
     ).toBe(false);
+    expect(
+      (within(again).getByRole("switch", { name: "Snap rooms to grid" }) as HTMLInputElement).checked,
+    ).toBe(true);
     expect(within(again).getByRole("button", { name: "Hand" }).getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -508,14 +518,17 @@ describe("panel menu", () => {
     await userEvent.click(screen.getByRole("button", { name: "Menu" }));
     const items = within(screen.getByRole("menu", { name: "Panels" })).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
+      "Command palette⌘K",
+      "Who",
       // History stays: a viewer reads the jobs and Asks that they reach.
       "History",
-      "Backups",
       "Library",
+      "Backups",
       "Ports & repos",
       "Settings",
+      "Pause or lock down…",
     ]);
-    await userEvent.click(items[4]!);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     const panel = screen.getByRole("dialog", { name: "Settings" });
     await within(panel).findByRole("list", { name: "Feed" });
     expect(within(panel).queryByRole("group", { name: "Sign out everywhere" })).toBeNull();

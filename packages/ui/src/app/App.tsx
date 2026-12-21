@@ -15,7 +15,6 @@ import {
   type KernelCall,
   type Level,
   type MemberId,
-  type PauseMode,
   type RoomId,
   type Target,
   hostsOf,
@@ -131,7 +130,7 @@ import { PlaceDetail } from "../panels/MachineDetail.tsx";
 import { JoinDialog } from "../panels/JoinDialog.tsx";
 import { MachinesPanel } from "../panels/MachinesPanel.tsx";
 import { PluginsPanel } from "../panels/PluginsPanel.tsx";
-import { BigRedButton, PauseBanner, PauseDialog, type SetPause } from "../panels/PauseDialog.tsx";
+import { PauseBanner, PauseDialog, PAUSE_PROGRESS, type SetPause } from "../panels/PauseDialog.tsx";
 import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
@@ -187,16 +186,9 @@ interface DropChoice {
 const cardsText = (count: number) => (count === 1 ? "1 card" : `${count} cards`);
 
 const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }> = {
-  connecting: { dot: "unknown", text: "Connecting" },
+  connecting: { dot: "unknown", text: "Connecting…" },
   open: { dot: "online", text: "Live" },
   closed: { dot: "offline", text: "Offline" },
-};
-
-/** What the Big Red Button of the topbar opens, in each pause mode. */
-const PAUSE_TIPS: Record<PauseMode, string> = {
-  off: "Pause stops changes and new Asks. Lockdown also closes public sites.",
-  pause: "kitshn is paused. Resume, or lock down to close public sites too.",
-  lockdown: "kitshn is in lockdown. Resume, or keep it paused with public sites open.",
 };
 
 /** The icon of each theme, for the `Toggle theme` entry of the palette. Settings holds the theme control. */
@@ -209,46 +201,65 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 /** The operational panels, in menu order. `admin`: the routes behind the panel answer an admin only. */
 const PANELS = {
   who: {
+    section: "Workspace",
     label: "Who",
     icon: "people",
     admin: false,
     keywords: "members people groups sets devices tokens repos machines everyone access",
   },
   history: {
+    section: "Workspace",
     label: "History",
     icon: "clock",
     admin: false,
     keywords: "changes undo jobs runs asks approvals audit",
   },
-  backups: { label: "Backups", icon: "database", admin: false, keywords: "restore snapshot jobs" },
+  library: { section: "Workspace", label: "Library", icon: "file", admin: false, keywords: "files sites" },
+  backups: {
+    section: "Workspace",
+    label: "Backups",
+    icon: "database",
+    admin: false,
+    keywords: "restore snapshot jobs",
+  },
   machines: {
+    section: "System",
     label: "Machines",
     icon: "machine",
     admin: true,
     keywords: "join add machine daemon reset key rekey",
   },
   plugins: {
+    section: "System",
     label: "Plugins",
     icon: "box",
     admin: true,
     keywords: "plugins ops runtime daemon external edge",
   },
-  library: { label: "Library", icon: "file", admin: false, keywords: "files sites" },
   ports: {
+    section: "System",
     label: "Ports & repos",
     icon: "plug",
     admin: false,
     keywords: "door port repo preview runs allow",
   },
   settings: {
+    section: "System",
     label: "Settings",
     icon: "sliders",
     admin: false,
-    keywords: "push notifications mute snooze sign out everywhere preferences theme favicons runtime",
+    keywords:
+      "push notifications mute snooze sign out everywhere preferences theme favicons snap grid runtime",
   },
 } as const satisfies Record<
   string,
-  { readonly label: string; readonly icon: IconName; readonly admin: boolean; readonly keywords: string }
+  {
+    readonly section: string;
+    readonly label: string;
+    readonly icon: IconName;
+    readonly admin: boolean;
+    readonly keywords: string;
+  }
 >;
 type PanelName = keyof typeof PANELS;
 const PANEL_NAMES = Object.keys(PANELS) as PanelName[];
@@ -536,12 +547,17 @@ export function App({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (actionSelection) return;
+        // The palette remembers the focused element. A menu item disappears as the dialog opens.
+        if (panelMenu) panelButton.current?.focus();
+        else if (createMenu) createButton.current?.focus();
+        setPanelMenu(null);
+        setCreateMenu(null);
         setPaletteOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actionSelection]);
+  }, [actionSelection, panelMenu, createMenu]);
 
   const changeTheme = (next: Theme) => {
     applyTheme(next);
@@ -676,10 +692,17 @@ export function App({
     setSelection(NO_CARDS);
     go({ view, cardId: null });
   };
-  const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
+  const status = demo
+    ? { dot: "unknown" as const, text: "Demo" }
+    : store.live === "connecting" && snapshot
+      ? { dot: LIVE.connecting.dot, text: "Reconnecting…" }
+      : LIVE[store.live];
   const pauseMode = snapshot?.pauseMode ?? "off";
-  /** An Undo or a pause change under way: the topbar button says so until it lands. */
+  /** An Undo or a pause change under way: keep progress visible even after closing the menu. */
   const topPending = topbarPending(store.actions);
+  const showUndo = store.canUndo || topPending.undo !== null;
+  const undoLabel = topPending.undo ? "Undoing…" : "Undo";
+  const undoIcon = topPending.undo ? (topPending.undo.passkey ? "key" : "clock") : "undo";
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
@@ -945,7 +968,7 @@ export function App({
       keywords: "pair phone app",
       run: () => setWizard({ initialKind: "device" }),
     },
-    ...(store.canUndo
+    ...(store.canUndo && !topPending.undo
       ? [
           {
             id: "undo",
@@ -1075,7 +1098,7 @@ export function App({
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
-          <Tooltip content="Kitshn map">
+          <Tooltip content={`Kitshn map · ${status.text}`}>
             <button
               type="button"
               className="brand"
@@ -1088,16 +1111,9 @@ export function App({
               }}
             >
               <Logo />
+              <Dot state={status.dot} label={status.text} />
             </button>
           </Tooltip>
-          <Tooltip content={status.text}>
-            <span className="live" tabIndex={0}>
-              <Dot state={status.dot} label={status.text} />
-            </span>
-          </Tooltip>
-          {looseJobs > 0 && (
-            <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
-          )}
           <ViewNav
             current={route.view}
             onSelect={selectView}
@@ -1105,21 +1121,11 @@ export function App({
             health={criticalCount}
             disabled={ready === null}
           />
-          <TopSearch value={search} onChange={setSearch} />
-          <Tooltip content="Find a Room, card, Member or action (⌘K).">
-            <Button
-              size="sm"
-              icon
-              aria-label="Find"
-              aria-keyshortcuts="Meta+K Control+K"
-              onClick={() => setPaletteOpen(true)}
-            >
-              <Icon name="command" />
-            </Button>
-          </Tooltip>
           <span className="grow" />
+          <TopSearch value={search} onChange={setSearch} onFind={() => setPaletteOpen(true)} onOpen={toMap} />
           <Button
             ref={createButton}
+            className="top-new"
             size="sm"
             variant="primary"
             aria-label="New"
@@ -1134,48 +1140,45 @@ export function App({
             <Icon name="plus" /> <span className="top-label">New</span>
           </Button>
           <span className="lens-slot" ref={setLensHost} />
-          <Button
-            size="sm"
-            aria-label="Who"
-            pressed={panel === "who"}
-            disabled={ready === null}
-            onClick={() => (panel === "who" ? closePanel() : inspectMember(mapWho))}
-          >
-            <Icon name="people" /> <span className="top-label">Who</span>
-          </Button>
-          <Tooltip
-            content={
-              topPending.undo === null
-                ? "Undo your last change on the map."
-                : topPending.undo.passkey
-                  ? "Confirm with your passkey to finish the Undo."
-                  : "Undoing your last change."
-            }
-          >
+          <Tooltip content="View members and their access.">
             <Button
               size="sm"
-              icon
-              aria-label={topPending.undo === null ? "Undo" : "Undoing…"}
-              disabled={!store.canUndo || topPending.undo !== null}
-              aria-busy={topPending.undo !== null}
-              onClick={store.undo}
+              aria-label="Who"
+              pressed={panel === "who"}
+              disabled={ready === null}
+              onClick={() => (panel === "who" ? closePanel() : inspectMember(mapWho))}
             >
-              <Icon name={topPending.undo === null ? "undo" : topPending.undo.passkey ? "key" : "clock"} />
+              <Icon name="people" /> <span className="top-label">Who</span>
             </Button>
           </Tooltip>
-          <Tooltip
-            content={
-              topPending.pause?.passkey ? "Confirm with your passkey to finish." : PAUSE_TIPS[pauseMode]
-            }
-          >
-            <BigRedButton
-              mode={pauseMode}
-              pending={topPending.pause}
-              disabled={snapshot === null}
-              onOpen={() => setPauseOpen(true)}
-            />
-          </Tooltip>
-          <Tooltip content="Panels & settings">
+          {showUndo && (
+            <Tooltip
+              content={
+                topPending.undo === null
+                  ? "Undo your last change on the map."
+                  : topPending.undo.passkey
+                    ? "Confirm with your passkey to finish the Undo."
+                    : "Undoing your last change."
+              }
+            >
+              <Button
+                size="sm"
+                icon
+                className="top-undo"
+                aria-label={undoLabel}
+                disabled={!store.canUndo || topPending.undo !== null}
+                aria-busy={topPending.undo !== null}
+                onClick={(event) => {
+                  // Keyboard activation disables this button and can remove it entirely.
+                  if (event.detail === 0) panelButton.current?.focus();
+                  store.undo();
+                }}
+              >
+                <Icon name={undoIcon} />
+              </Button>
+            </Tooltip>
+          )}
+          <Tooltip content="Panels, settings and pause controls">
             <Button
               ref={panelButton}
               size="sm"
@@ -1184,7 +1187,6 @@ export function App({
               aria-label="Menu"
               aria-haspopup="menu"
               aria-expanded={panelMenu !== null}
-              disabled={ready === null}
               onClick={() => {
                 const rect = panelButton.current?.getBoundingClientRect();
                 setPanelMenu(panelMenu || !rect ? null : { x: rect.right, y: rect.bottom + 4 });
@@ -1226,6 +1228,23 @@ export function App({
           </main>
         ) : (
           <main className="stage">
+            <div className="top-progress" role="status" aria-label="Background activity">
+              {looseJobs > 0 && (
+                <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
+              )}
+              {topPending.undo && (
+                <Tag tone="info">
+                  {topPending.undo.passkey ? "Confirm Undo with your passkey" : undoLabel}
+                </Tag>
+              )}
+              {topPending.pause && (
+                <Tag tone="warning">
+                  {topPending.pause.passkey
+                    ? "Confirm with your passkey"
+                    : PAUSE_PROGRESS[topPending.pause.mode]}
+                </Tag>
+              )}
+            </div>
             {/* A view covers the map but keeps it mounted, so its place and zoom survive; inert takes it out of focus. */}
             <div className="map-host" inert={route.view !== "map" && !inboxOpen}>
               <RoomsMap
@@ -1604,6 +1623,7 @@ export function App({
         {createMenu && (
           <MenuPopover
             label="New"
+            className="create-menu"
             anchor={createMenu}
             opener={createButton}
             onClose={(refocus) => {
@@ -1623,14 +1643,81 @@ export function App({
               setPanelMenu(null);
               if (refocus) panelButton.current?.focus();
             }}
-            // Who has its own topbar button; ⌘K still lists it.
-            items={shownPanels
-              .filter((name) => name !== "who")
-              .map((name) => ({
-                id: name,
-                label: PANELS[name].label,
-                onSelect: () => openPanel(name),
-              }))}
+            className="app-menu"
+            header={
+              <div className="menu-status">
+                <strong>kitshn</strong>
+                {pauseMode !== "off" && (
+                  <Tag tone={pauseMode === "lockdown" ? "coral" : "warning"}>
+                    {pauseMode === "lockdown" ? "Lockdown" : "Paused"}
+                  </Tag>
+                )}
+                <span>
+                  <Dot state={status.dot} aria-hidden="true" />
+                  {status.text}
+                </span>
+              </div>
+            }
+            items={[
+              {
+                id: "palette",
+                label: (
+                  <>
+                    <Icon name="command" />
+                    Command palette<kbd aria-hidden="true">⌘K</kbd>
+                  </>
+                ),
+                onSelect: () => setPaletteOpen(true),
+              },
+              ...(showUndo
+                ? [
+                    {
+                      id: "undo",
+                      label: (
+                        <>
+                          <Icon name={undoIcon} />
+                          {undoLabel}
+                        </>
+                      ),
+                      disabled: topPending.undo !== null,
+                      onSelect: store.undo,
+                    },
+                  ]
+                : []),
+            ]}
+            groups={Array.from(
+              Map.groupBy(shownPanels, (name) => PANELS[name].section),
+              ([label, names]) => ({
+                label,
+                items: names.map((name) => ({
+                  id: name,
+                  label: (
+                    <>
+                      <Icon name={PANELS[name].icon} />
+                      {PANELS[name].label}
+                    </>
+                  ),
+                  disabled: ready === null,
+                  onSelect: () => openPanel(name),
+                })),
+              }),
+            )}
+            footer={{
+              id: "pause",
+              danger: pauseMode === "off",
+              disabled: snapshot === null || topPending.pause !== null,
+              label: (
+                <>
+                  <Icon name={pauseMode === "off" ? "pause" : "play"} />
+                  {topPending.pause
+                    ? PAUSE_PROGRESS[topPending.pause.mode]
+                    : pauseMode === "off"
+                      ? "Pause or lock down…"
+                      : "Resume…"}
+                </>
+              ),
+              onSelect: () => setPauseOpen(true),
+            }}
           />
         )}
         {paletteOpen && (
@@ -1734,11 +1821,6 @@ export function App({
 }
 
 /**
- * The login prompt of a request that waits (op.ts): shown as a modal `Dialog` for both passkey and expired-session
- * redirects so it stacks on the top layer above any already-open modal (`NewRoomDialog`, `PauseDialog`, etc.) instead
- * of sitting inert behind its backdrop.
- */
-/**
  * The card filter of the topbar: a search icon that opens a field, which stays open for as long as it holds text. The
  * icon stays in place while the field is open, so no control moves under the pointer, and pressing it again closes
  * the field. Escape or `×` clears and closes it too, and leaving it empty folds it back.
@@ -1746,7 +1828,11 @@ export function App({
 function TopSearch({
   value,
   onChange,
+  onFind,
+  onOpen,
 }: {
+  readonly onFind: () => void;
+  readonly onOpen: () => void;
   readonly value: string;
   readonly onChange: (value: string) => void;
 }) {
@@ -1779,15 +1865,21 @@ function TopSearch({
         <Button
           ref={toggle}
           size="sm"
-          icon
+          className="top-search-trigger"
           aria-label="Search cards"
           aria-expanded={shown}
           aria-controls={shown ? fieldId : undefined}
           pressed={shown}
           onMouseDown={keepFocus}
-          onClick={() => (shown ? close() : setOpen(true))}
+          onClick={() => {
+            if (shown) close();
+            else {
+              onOpen();
+              setOpen(true);
+            }
+          }}
         >
-          <Icon name="search" />
+          <Icon name="search" /> <span className="top-label">Search cards</span>
         </Button>
       </Tooltip>
       {shown && (
@@ -1797,7 +1889,7 @@ function TopSearch({
             className="field top-search"
             type="search"
             aria-label="Search cards"
-            placeholder="Search"
+            placeholder="Filter cards…"
             // Opened by its button, so the focus follows the press.
             autoFocus
             value={value}
@@ -1809,6 +1901,19 @@ function TopSearch({
               close();
             }}
           />
+          <Button
+            size="sm"
+            aria-keyshortcuts="Meta+K Control+K"
+            aria-haspopup="dialog"
+            onMouseDown={keepFocus}
+            onClick={() => {
+              // An empty filter folds when the dialog takes focus. Return to the persistent opener.
+              if (value === "") toggle.current?.focus();
+              onFind();
+            }}
+          >
+            <Icon name="command" /> Commands
+          </Button>
           <Tooltip content="Clear the search and close it.">
             <Button size="sm" icon aria-label="Close search" onMouseDown={keepFocus} onClick={close}>
               <Icon name="x" />
@@ -1820,6 +1925,7 @@ function TopSearch({
   );
 }
 
+/** Stack a login prompt above any open modal so the passkey or expired-session redirect remains usable. */
 function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   const confirm = useRef<HTMLButtonElement>(null);
   // After the Dialog's own effect, whose `showModal` focuses its first button (Cancel).
