@@ -25,7 +25,7 @@ pnpm exec tsc -p scripts/app-recipes
 node scripts/check-app-recipes.ts
 ```
 
-The [package check](../../scripts/check-app-skill-package.ts) runs the native daemon in a temporary home and Git repo. `--host --aot` builds for the host using the pinned Bun version. Host builds always compile ahead of time, even if you omit `--aot`. Cross builds use the JIT.
+The [package check](../../scripts/check-app-skill-package.ts) serves the generated guides on loopback and runs the native CLI in a temporary home and Git repo. It checks global and repository copies, offline behavior, package contents, guide links and recipe examples. To compare daemon builds across a guide change, hold `KITSHN_SHA` and the build environment fixed. Rebuild with `--host` after regenerating the guide and compare the binary bytes. `--host --aot` builds for the host using the pinned Bun version. Host builds always compile ahead of time, even if you omit `--aot`. Cross builds use the JIT.
 
 The release builds each daemon on its own platform. The Windows daemon builds on an optional [Windows builder](windows-builder.md) or on `windows-latest`.
 

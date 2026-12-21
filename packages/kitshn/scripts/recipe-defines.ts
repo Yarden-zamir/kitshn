@@ -12,6 +12,7 @@ export function recipeDefines(outDir: string, version: string): Record<string, s
   const read = (path: string) => JSON.stringify(readFileSync(path, "utf8"));
   return {
     KITSHN_VERSION: JSON.stringify(version),
+    KITSHN_GUIDES: "{}", // Only the standalone CLI supplies guide files.
     KITSHN_RECIPE_RUNTIME: read(resolve(root, outDir, "index.js")),
     KITSHN_RECIPE_DTS: read(resolve(root, outDir, "index.d.ts")),
   };

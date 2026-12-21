@@ -4,6 +4,7 @@ import { CliError, UsageError } from "./cli-error.ts";
 import type { Fetch } from "./v3/client.ts";
 import { isServerUrl } from "./v3/commands.ts";
 
+declare const KITSHN_VERSION: string;
 declare const KITSHN_GUIDES: Record<string, string>;
 
 function guideFile(guide?: string) {
@@ -17,7 +18,7 @@ export function skillText(guide?: string): string {
   const name = guideFile(guide);
   const path = new URL("../skill/" + name, import.meta.url);
   const text =
-    typeof KITSHN_GUIDES === "object"
+    typeof KITSHN_VERSION === "string"
       ? KITSHN_GUIDES[name]
       : existsSync(path)
         ? readFileSync(path, "utf8")

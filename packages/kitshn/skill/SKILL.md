@@ -17,7 +17,7 @@ Keep the caller, environment and audience the user chose. Before changing anythi
 - Search with `kitshn ls <query>`. Inspect `kitshn show <card>` or `kitshn show <card> <action>`. Use exact IDs for writes. For workload, hostname and inherited access, check `kitshn op state.read`. A visible Action still needs authorization.
 - For a proposed Wire, Site upload, Session or release activation, run `kitshn ready` to find the check. Check the exact terms with `--json`. Stop on unknown evidence or an already confirmed result. A ready answer expires when conditions change. Execute once under the same identity, with a request ID where supported.
 - On ordinary MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on each of `state.read` and `state.readiness` before using it for discovery. Send `_passive: true` and only listed fields. If unsupported, use known IDs or request a selection.
-- Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`. For login, passive checks or calling an op, use `kitshn skill show local-cli`.
+- Use `kitshn help <command>` for syntax. Read one task guide with `kitshn skill show <guide>`. For CLI login, passive checks or calling an op, use `kitshn skill show local-cli`. For Google sign-in setup use `kitshn skill show google-login`.
 
 ## Run on a machine
 
@@ -25,6 +25,7 @@ For a named Action, inspect its inputs and use `kitshn do <card> <action>`. For 
 
 - For long work, use `kitshn run box --detach -- make build`. Keep the Job ID. Follow `kitshn jobs logs box <job> --follow` and check `kitshn jobs box <job>` for the result. After a disconnect, inspect the Job before starting another.
 - For route trouble, use `kitshn connection <machine> --json` from the intended client. Stale results are unknown. A connected daemon proves only the control link. Repeat the route check separately from any command or transfer.
+- To define a reusable command use `kitshn skill show actions`. To trigger it from an event use `kitshn skill show events`.
 - For file transfer, SSH or remote builds use `kitshn skill show remote`. For joining or recovering a machine use `kitshn skill show machines`.
 
 ## Publish a page or file
@@ -44,15 +45,15 @@ export default defineApp(site({ card: "docs-card", output: "dist" }));
 
 ## Deploy an app
 
-Inspect the existing recipe and workflow first. Use `kitshn skill show deploy-app` to choose between a Site, Worker, Compose or service and supply values. For Site data and hooks use `kitshn skill show active-sites`. For an app that verifies visitor identity use `kitshn skill show app-identity`.
+Inspect the existing recipe and workflow first. Use `kitshn skill show deploy-app` to choose between a Site, Worker, Compose or service and supply values. For Site data and hooks use `kitshn skill show active-sites`. For a working example with shared data use `kitshn skill show site-examples`. For an app that verifies visitor identity use `kitshn skill show app-identity`.
 
-Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. For one local app with a target Card use `kitshn deploy --app <key>`. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user. A successful process start alone cannot confirm the endpoint.
+For publishing domains or Site storage use `kitshn skill show infrastructure`. Run `kitshn check` locally. To compare stored settings and key sources, add `--server "$KITSHN_SERVER"` with the intended server. Preserve the repo workflow for repo deployments. For one local app with a target Card use `kitshn deploy --app <key>`. Bare `deploy` selects every app. Verify the deployed revision and exercise the requested action as its user. A successful process start alone cannot confirm the endpoint.
 
 ## Use a secret
 
 Check key names with `kitshn vault list <store>`. For one key, pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. To write one, pipe the value to `kitshn vault set <store> <key>`. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
 
-Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. If an app only needs to call an API, check `kitshn skill show proxies` before giving it the credential.
+Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. If an app only needs to call an API, check `kitshn skill show proxies` before giving it the credential. For account slots or an attested caller use `kitshn skill show accounts`.
 
 ## Recover without repeating a write
 

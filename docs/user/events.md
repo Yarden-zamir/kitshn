@@ -139,6 +139,8 @@ kitshn publishes it as `app.event` about the app's card, with `cardId`, `name` a
 Subscribe with `match` on the name. In the recipe of the app, `where.subject` is the app's card:
 
 ```ts
+import { compose, defineApp, subscribe } from "kitshn";
+
 export default defineApp(
   compose({
     subscriptions: {

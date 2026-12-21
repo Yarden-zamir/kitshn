@@ -15,7 +15,7 @@ export KITSHN_SERVER=https://kitshn.example.com
 kitshn login
 ```
 
-`kitshn skill show` prints the bundled guide offline. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
+`kitshn skill show` prints the short agent guide. Add a task name, for example `kitshn skill show machines`. These public reads need no login. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
 
 ### Find the browser login helper
 
@@ -137,9 +137,11 @@ For `state`, `inspect`, `plugins` and `ops`, use `--socket` or `--data` only whe
 
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 
-Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` links both `~/.claude/skills/kitshn` and `~/.agents/skills/kitshn` to one global copy. The daemon refreshes an installed copy at startup.
+For `kitshn skill show [guide]`, the CLI reads from `KITSHN_SERVER` or the joined machine’s server. The standalone CLI also carries the package guides. Without a connection, the native CLI can show the installed entry guide and tells you which details need a connection.
 
-To share the guide in a Git repo, run `kitshn skill install --repo`. Commit both `.claude/skills/kitshn/SKILL.md` and the relative symlink `.agents/skills/kitshn`. If you already maintain a skill at either path, kitshn stops. Inspect it before moving it aside. Run `kitshn skill check` inside the repo to check the links and compare both copies with the installed release.
+On a joined machine, `kitshn skill install` fetches the entry guide from that installation and links both `~/.claude/skills/kitshn` and `~/.agents/skills/kitshn` to one global copy. The daemon checks for changes when it connects, then hourly. A failed read leaves the last copy in place.
+
+To share the guide in a Git repo, run `kitshn skill install --repo`. Commit both `.claude/skills/kitshn/SKILL.md` and the relative symlink `.agents/skills/kitshn`. If you already maintain a skill at either path, kitshn stops. Inspect it before moving it aside. Run `kitshn skill check` inside the repo to check the links and compare both copies with the installation. Only the global copy refreshes automatically. Run `kitshn skill install --repo` again to update a committed copy.
 
 ## Tab completion
 
