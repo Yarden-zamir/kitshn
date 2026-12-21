@@ -95,6 +95,11 @@ import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH, probeSession } from "@kitshn/core";
 
+import { isRelease } from "../../../daemon/src/v3/protocol.ts";
+import { DAEMON_STAMP } from "./daemon-version.ts";
+
+const daemonVersion = (env: V3Env) => (isRelease(DAEMON_STAMP) ? DAEMON_STAMP : env.KITSHN_VERSION);
+
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
   readonly KITSHN: DurableObjectNamespace<ProductionKitshnV3>;
@@ -109,8 +114,6 @@ export interface V3Env {
   readonly KITSHN_ZONES?: string;
   /** K-617: the release of this Worker. */
   readonly KITSHN_VERSION: string;
-  /** K-627: older installations use the Worker release for both downloads. */
-  readonly KITSHN_DAEMON_VERSION?: string;
   readonly ACCESS_TEAM_DOMAIN: string;
   readonly ACCESS_ADMIN_AUD: string;
   /** K-604: the Access application of `/connect` (machine service tokens). */
@@ -565,7 +568,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
   protected override createConnect(): ConnectConfig {
     return {
       hosts: adminHosts(this.env),
-      release: this.env.KITSHN_DAEMON_VERSION ?? this.env.KITSHN_VERSION,
+      release: daemonVersion(this.env),
       workerVersion: this.env.KITSHN_VERSION,
       upgradeLegacy: this.env.KITSHN_V3_DAEMON_UPGRADE !== "0",
       teamDomain: this.env.ACCESS_TEAM_DOMAIN,
@@ -1446,10 +1449,7 @@ export default {
       (url.pathname === "/join/version" || url.pathname === "/deploy/version") &&
       request.method === "GET"
     ) {
-      const version =
-        url.pathname === "/join/version"
-          ? (env.KITSHN_DAEMON_VERSION ?? env.KITSHN_VERSION)
-          : env.KITSHN_VERSION;
+      const version = url.pathname === "/join/version" ? daemonVersion(env) : env.KITSHN_VERSION;
       return new Response(`${version}\n`, {
         headers: {
           "content-type": "text/plain",

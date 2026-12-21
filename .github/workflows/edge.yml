@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: Rebuild all components even if their fingerprints match
+        description: Deploy this commit again. If it already has a release, reuse its original files even after a rebuild.
         type: boolean
         default: false
       pr:

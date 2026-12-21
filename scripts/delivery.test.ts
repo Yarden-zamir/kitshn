@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { DAEMON_STAMP } from "../packages/edge/src/v3/daemon-version.ts";
+import { packRelease, stampRelease } from "../packages/edge/scripts/release.ts";
 import { daemons as daemonFiles, fingerprint, select, verifiedRelease } from "./release.ts";
 
 // Each integration test can launch dozens of shell, jq and archive processes on a busy runner.
@@ -280,6 +282,31 @@ test("only shipped bytes and build settings change the fingerprint", () => {
     expect(fingerprint(second, [settings])).not.toBe(before);
     writeFileSync(join(second, "js"), "new");
     expect(fingerprint(first)).not.toBe(fingerprint(second));
+  });
+});
+
+test("stamp the daemon only after hashing and reject missing or ambiguous markers", () => {
+  sandbox("exit 1", (dir) => {
+    const out = join(dir, "bundle");
+    mkdirSync(out);
+    const worker = join(out, "worker.js");
+    const tarball = join(dir, "release.tar.gz");
+    const version = other.slice(0, 12);
+    for (const text of ["", DAEMON_STAMP.repeat(2)]) {
+      writeFileSync(worker, text);
+      expect(() => stampRelease(out, tarball, version, version)).toThrow("exactly one daemon stamp");
+    }
+    const source = join(dir, "source.js");
+    writeFileSync(source, JSON.stringify(DAEMON_STAMP));
+    const hashes = [sha, other].map((revision) => {
+      packRelease({ worker: source, assets: [], out, tarball });
+      expect(readFileSync(worker, "utf8")).toBe(JSON.stringify(DAEMON_STAMP));
+      const hash = fingerprint(out);
+      stampRelease(out, tarball, version, revision.slice(0, 12));
+      expect(readFileSync(worker, "utf8")).toBe(JSON.stringify(revision.slice(0, 12)));
+      return hash;
+    });
+    expect(hashes[0]).toBe(hashes[1]);
   });
 });
 
@@ -780,6 +807,7 @@ test("a verified UI-only release reuses all five original downloads and rejects 
           }),
       );
       const plan = (worker = inputs.worker, compare = "true", live?: string) => {
+        writeFileSync(join(dist, "release-v3/worker.js"), JSON.stringify(DAEMON_STAMP));
         writeFileSync(join(dist, "inputs.json"), JSON.stringify({ ...inputs, worker }));
         writeFileSync(env.GITHUB_OUTPUT, "");
         const result = shell(dir, ["-c", 'node "$1" plan', "plan", join(root, "scripts/release.ts")], {

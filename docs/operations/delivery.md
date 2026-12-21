@@ -90,6 +90,6 @@ Compare both `edge-<version>` and `edge` with the full checked revision. The rol
 
 If the rolling upload fails, retry publication for the same revision after you check both tags. Do not replace files under a version tag. Before each install attempt, the deploy job checks both tags again. If either lookup fails or returns another revision, inspect the current release before you retry.
 
-Deployment checks both public versions. `/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. Existing installations pick up both bindings on their next update. Older bundles use the Worker version for both.
+Deployment checks both public versions. `/deploy/version` returns the first twelve characters of `revision` and `/join/version` returns those of `daemonRevision`. Keep both versioned releases available. After fingerprinting, the planner stamps the daemon version into `worker.js`. An existing installer only needs to set the Worker version. Local unstamped Workers use that version for both.
 
 The [site workflow](../../.github/workflows/kitshn-site.yml) checks the public rolling release before deploying the installation guide. The downloaded installer must match the checkout, and both the installer and Worker bundle must match the same published checksum file. A site-only change can reuse the existing release. Pull request previews and their cleanup run independently. If publication fails, finish publishing the release before rerunning the site workflow.

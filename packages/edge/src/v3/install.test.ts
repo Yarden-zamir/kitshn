@@ -1,7 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { stampRelease } from "../../scripts/release.ts";
 import { describe, expect, it } from "vitest";
 
 const installPath = join(import.meta.dirname, "../../public/install");
@@ -38,7 +40,9 @@ while [ $# -gt 0 ]; do
   -H) shift ;;
   -d) body=$2; shift ;;
   --data-binary) body=$(cat "\${2#@}"); shift ;;
-  -F) case "$2" in metadata=@*) file=\${2#metadata=@}; body=$(cat "\${file%%;*}") ;; esac; shift ;;
+  -F) case "$2" in
+      worker.js=@*) if [ -n "$CAPTURE_WORKER" ]; then file=\${2#worker.js=@}; cp "\${file%%;*}" "$CAPTURE_WORKER"; fi ;;
+      metadata=@*) file=\${2#metadata=@}; body=$(cat "\${file%%;*}") ;; esac; shift ;;
   https://*) url=$1 ;;
   esac
   shift
@@ -204,7 +208,6 @@ function bootstrap(
   env: Record<string, string> = {},
   terminal?: string,
   mode = "--interactive",
-  daemonVersion?: string,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-install-"));
   try {
@@ -215,7 +218,6 @@ function bootstrap(
     const bundle = join(dir, "bundle");
     mkdirSync(bundle);
     writeFileSync(join(bundle, "version"), "test-version");
-    if (daemonVersion) writeFileSync(join(bundle, "daemon-version"), daemonVersion);
     writeFileSync(join(bundle, "assets.json"), "{}");
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
@@ -860,7 +862,6 @@ describe("the bootstrap on a new account (K-1201)", () => {
 
   it("finishes", () => {
     expect(run.status, run.stderr).toBe(0);
-    expect(plain.get("KITSHN_DAEMON_VERSION")).toBe("test-version");
     expect(run.stdout).toContain(`Installed kitshn test-version at https://${HOST}`);
   });
 
@@ -932,21 +933,100 @@ describe("the bootstrap on a new account (K-1201)", () => {
   });
 });
 
+it("an installer that only binds the Worker version keeps a reused daemon current", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kitshn-upgrade-"));
+  try {
+    const version = "bbbbbbbbbbbb";
+    const daemon = "aaaaaaaaaaaa";
+    const bundle = join(dir, "bundle");
+    const tarball = join(dir, "release.tar.gz");
+    const config = join(dir, "wrangler.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        name: "kitshn",
+        main: join(import.meta.dirname, "worker.ts"),
+        compatibility_date: "2026-10-20",
+        compatibility_flags: ["nodejs_compat"],
+      }),
+    );
+    execFileSync("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", bundle, "-c", config], {
+      env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+    });
+    writeFileSync(join(bundle, "assets.json"), "{}");
+    stampRelease(bundle, tarball, version, daemon);
+    const { run, plain } = bootstrap(migratedRoutes, {
+      KITSHN_BUNDLE: tarball,
+      CAPTURE_WORKER: join(dir, "uploaded.js"),
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_VERSION")).toBe(version);
+    expect(plain.has("KITSHN_DAEMON_VERSION")).toBe(false);
+
+    // Exercise the uploaded module, including the first wake of a hibernated machine socket.
+    const entry = `
+      import worker, {ProductionKitshnV3} from "./uploaded.js";
+      export { Kitshn } from "./uploaded.js";
+      export default { fetch(request, env) {
+        const url = new URL(request.url);
+        if (url.pathname !== "/wake") return worker.fetch(request,env);
+        const jobs=[];
+        const socket = {
+          readyState: WebSocket.OPEN,
+          deserializeAttachment: () => ({ phase: "v3", placeId: "machine", version: url.searchParams.get("version") }),
+          serializeAttachment() {},
+          send: message => jobs.push(JSON.parse(message).command),
+        };
+        const ctx = {getWebSockets: () => [socket],storage:{sql:{exec:()=>({toArray:()=>[]})}}};
+        const prototype = ProductionKitshnV3.prototype;
+        prototype.bridge.call({env,ctx,createConnect:prototype.createConnect,events:()=>null});
+        return Response.json(jobs);
+      }};
+    `;
+    const mf = new Miniflare(
+      convertV4MiniflareOptions({
+        workers: [
+          {
+            name: "kitshn",
+            modules: [
+              { type: "ESModule", path: "entry.js", contents: entry },
+              {
+                type: "ESModule",
+                path: "uploaded.js",
+                contents: readFileSync(join(dir, "uploaded.js"), "utf8"),
+              },
+            ],
+            compatibilityDate: "2026-10-20",
+            compatibilityFlags: ["nodejs_compat"],
+            durableObjects: { KITSHN: { className: "Kitshn", useSQLite: true } },
+            bindings: Object.fromEntries([...plain].map(([name, value]) => [name, value ?? ""])),
+          },
+        ],
+      }),
+    );
+    try {
+      const get = (path: string) => mf.dispatchFetch("https://" + HOST + path);
+      expect(await (await get("/deploy/version")).text()).toBe(version + "\n");
+      expect(await (await get("/join/version")).text()).toBe(daemon + "\n");
+      expect(await (await get("/wake?version=" + daemon)).json()).toEqual([]);
+      expect(await (await get("/wake?version=111111111111")).json()).toEqual([
+        { kind: "update", version: daemon },
+      ]);
+    } finally {
+      await mf.dispose();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
 describe("a second bootstrap run on a migrated account (K-1205)", () => {
-  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(
-    migratedRoutes,
-    {
-      KITSHN_V3_RECONCILE: "0",
-    },
-    undefined,
-    undefined,
-    "111111111111",
-  );
+  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(migratedRoutes, {
+    KITSHN_V3_RECONCILE: "0",
+  });
 
   it("finishes", () => {
     expect(run.status, run.stderr).toBe(0);
-    expect(plain.get("KITSHN_VERSION")).toBe("test-version");
-    expect(plain.get("KITSHN_DAEMON_VERSION")).toBe("111111111111");
     expect(run.stdout).toContain('changed: gave "kitshn admin" the policy "kitshn machines"');
   });
 

@@ -718,10 +718,6 @@ esac
 mkdir "$WORK/bundle"
 tar -xzf "$WORK/bundle.tar.gz" -C "$WORK/bundle"
 say "  bundle version $(cat "$WORK/bundle/version")"
-daemon_version=$(cat "$WORK/bundle/version")
-if [ -f "$WORK/bundle/daemon-version" ]; then
-  daemon_version=$(cat "$WORK/bundle/daemon-version")
-fi
 manifest=$(jq -c 'map_values({hash, size})' "$WORK/bundle/assets.json")
 
 # Refresh after confirmation, before the first write.
@@ -1159,7 +1155,7 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
   --arg host "$KITSHN_HOST" --arg old_host "$KITSHN_OLD_HOST" --arg team "$TEAM" --arg admin_aud "$ADMIN_AUD" --arg connect_aud "$CONNECT_AUD" --arg agent_aud "$AGENT_AUD" --arg device_aud "$DEVICE_AUD" \
   --arg owners "$KITSHN_OWNER_EMAILS" --arg account "$ACCOUNT" \
   --arg zone "$ZONE" --arg zone_name "$ZONE_NAME" --arg zones "$ZONES_JSON" --arg deployers "$DEPLOY_OWNER_IDS" \
-  --arg daemon_version "$daemon_version" --arg version "$(cat "$WORK/bundle/version")" --arg r2 "$R2" --arg pages_login "$PAGES_LOGIN_AUD" \
+  --arg version "$(cat "$WORK/bundle/version")" --arg r2 "$R2" --arg pages_login "$PAGES_LOGIN_AUD" \
   --arg pages_passkey "$PAGES_PASSKEY_AUD" --arg files_login "$FILES_LOGIN_AUD" --arg files_passkey "$FILES_PASSKEY_AUD" \
   --argjson plain "$PLAIN" '
   {
@@ -1186,7 +1182,6 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
       {type: "plain_text", name: "KITSHN_ZONES", text: $zones},
       {type: "plain_text", name: "DEPLOY_OWNER_IDS", text: $deployers},
       {type: "plain_text", name: "KITSHN_VERSION", text: $version},
-      {type: "plain_text", name: "KITSHN_DAEMON_VERSION", text: $daemon_version},
       {type: "plain_text", name: "PAGES_LOGIN_AUD", text: $pages_login},
       {type: "plain_text", name: "PAGES_PASSKEY_AUD", text: $pages_passkey},
       {type: "plain_text", name: "FILES_LOGIN_AUD", text: $files_login},
