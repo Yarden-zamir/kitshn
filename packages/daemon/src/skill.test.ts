@@ -15,7 +15,13 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { skillVersion } from "kitshn/skill";
-import { checkSkill, installGlobalSkill, installRepoSkill, refreshGlobalSkill } from "./skill.ts";
+import {
+  checkSkill,
+  installGlobalSkill,
+  installRepoSkill,
+  refreshGlobalSkill,
+  skillUpdates,
+} from "./skill.ts";
 
 const SKILL = "---\nname: kitshn\ndescription: Deploy with kitshn.\n---\n\n# kitshn\n";
 const A = "aaaaaaaaaaaa";
@@ -78,7 +84,7 @@ describe("kitshn skill (K-618)", () => {
     installGlobalSkill(home, B, SKILL, "win32");
     expect(lstatSync(link).ino).toBe(before);
     expect(readlinkSync(link)).toBe(target);
-    expect(checkSkill(home, tmpdir(), B).ok).toBe(true);
+    expect(checkSkill(home, tmpdir(), B, SKILL).ok).toBe(true);
     // kitshn's own junction that does not resolve, with a trailing separator, becomes a junction that resolves.
     unlinkSync(link);
     symlinkSync(`/elsewhere/.local/share/kitshn/skills/kitshn${sep}`, link);
@@ -105,7 +111,7 @@ describe("kitshn skill (K-618)", () => {
         name === "folder" ? "folder" : "links to",
       );
       expect(existsSync(join(home, ".local", "share", "kitshn")), name).toBe(false);
-      expect(checkSkill(home, tmpdir(), A).ok, name).toBe(false);
+      expect(checkSkill(home, tmpdir(), A, SKILL).ok, name).toBe(false);
     }
     expect(readlinkSync(join(homes.broken, ".claude", "skills", "kitshn"))).toBe("../../mine-gone");
 
@@ -115,28 +121,28 @@ describe("kitshn skill (K-618)", () => {
     const link = join(home, ".claude", "skills", "kitshn");
     unlinkSync(link);
     symlinkSync("../../mine-gone", link);
-    expect(refreshGlobalSkill(home, B)).toContain("links to ../../mine-gone");
-    expect(refreshGlobalSkill(home, B)).toBeNull();
+    expect(refreshGlobalSkill(home, B, SKILL)).toContain("links to ../../mine-gone");
+    expect(refreshGlobalSkill(home, B, SKILL)).toBeNull();
     expect(readlinkSync(link)).toBe("../../mine-gone");
   });
 
-  it("repairs a missing second link on startup, but never creates an unrequested global install", () => {
+  it("repairs a missing second link on reconnect, but never creates an unrequested global install", () => {
     const home = stowedHome();
     const link = join(home, ".agents", "skills", "kitshn");
-    expect(refreshGlobalSkill(home, A)).toBeNull();
+    expect(refreshGlobalSkill(home, A, SKILL)).toBeNull();
     expect(existsSync(link)).toBe(false);
     installGlobalSkill(home, A, SKILL);
     unlinkSync(link);
-    const missing = checkSkill(home, tmpdir(), A);
+    const missing = checkSkill(home, tmpdir(), A, SKILL);
     expect(missing.ok).toBe(false);
     expect(missing.lines.join("\n")).toContain(link);
-    expect(refreshGlobalSkill(home, A)).toContain("edge-" + A);
-    expect(refreshGlobalSkill(home, A)).toBeNull();
-    expect(checkSkill(home, tmpdir(), A).ok).toBe(true);
+    expect(refreshGlobalSkill(home, A, SKILL)).toContain("edge-" + A);
+    expect(refreshGlobalSkill(home, A, SKILL)).toBeNull();
+    expect(checkSkill(home, tmpdir(), A, SKILL).ok).toBe(true);
     unlinkSync(link);
     symlinkSync("../../mine", link);
-    expect(refreshGlobalSkill(home, B)).toContain("links to ../../mine");
-    expect(refreshGlobalSkill(home, B)).toBeNull();
+    expect(refreshGlobalSkill(home, B, SKILL)).toContain("links to ../../mine");
+    expect(refreshGlobalSkill(home, B, SKILL)).toBeNull();
     expect(readlinkSync(link)).toBe("../../mine");
     expect(skillVersion(readFileSync(join(home, ".claude/skills/kitshn/SKILL.md"), "utf8"))).toBe(A);
   });
@@ -183,21 +189,21 @@ describe("kitshn skill (K-618)", () => {
     expect(readFileSync(join(mirror, "SKILL.md"), "utf8")).toBe(copy);
     expect(copy).toContain(`<!-- kitshn edge-${A}. Update it with: kitshn skill install --repo -->`);
 
-    expect(checkSkill(home, dir, A)).toMatchObject({ ok: false });
+    expect(checkSkill(home, dir, A, SKILL)).toMatchObject({ ok: false });
     installGlobalSkill(home, A, SKILL);
-    expect(checkSkill(home, dir, A).ok).toBe(true);
+    expect(checkSkill(home, dir, A, SKILL).ok).toBe(true);
     unlinkSync(mirror);
-    expect(checkSkill(home, dir, A).ok).toBe(false);
+    expect(checkSkill(home, dir, A, SKILL).ok).toBe(false);
     installRepoSkill(dir, A, SKILL);
-    expect(checkSkill(home, dir, A).ok).toBe(true);
-    const old = checkSkill(home, dir, B);
+    expect(checkSkill(home, dir, A, SKILL).ok).toBe(true);
+    const old = checkSkill(home, dir, B, SKILL);
     expect(old.ok).toBe(false);
     expect(old.lines.join("\n")).toContain("Update it with: kitshn skill install --repo");
 
     // The daemon start writes an old global copy again, and leaves a current one alone.
-    expect(refreshGlobalSkill(home, A)).toBeNull();
-    expect(refreshGlobalSkill(home, B)).not.toBeNull();
-    expect(checkSkill(home, tmpdir(), B).ok).toBe(true);
+    expect(refreshGlobalSkill(home, A, SKILL)).toBeNull();
+    expect(refreshGlobalSkill(home, B, SKILL)).not.toBeNull();
+    expect(checkSkill(home, tmpdir(), B, SKILL).ok).toBe(true);
 
     const linked = repo();
     mkdirSync(join(linked, "skill"));
@@ -206,4 +212,40 @@ describe("kitshn skill (K-618)", () => {
     writeFileSync(join(linked, "skill", "SKILL.md"), SKILL);
     expect(() => installRepoSkill(linked, A, SKILL)).toThrow("is a link");
   });
+});
+
+it("refreshes on accepted links, ignores stale replies and leaves an offline copy intact", async () => {
+  const home = stowedHome();
+  const file = join(home, ".agents/skills/kitshn/SKILL.md");
+  const logs: string[] = [];
+  let loads = 0;
+  const stale = Promise.withResolvers<{ version: string; text: string }>();
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    (line) => logs.push(line),
+    async () => {
+      loads++;
+      if (loads === 1) throw new Error("offline");
+      if (loads === 2) return stale.promise;
+      return { version: B, text: SKILL + "new\n" };
+    },
+  );
+  await updates.accepted();
+  expect(loads).toBe(0);
+  installGlobalSkill(home, A, SKILL);
+  await updates.accepted();
+  expect(logs[0]).toContain("offline");
+  expect(skillVersion(readFileSync(file, "utf8"))).toBe(A);
+  const old = updates.accepted();
+  updates.dropped();
+  await updates.accepted();
+  stale.resolve({ version: A, text: SKILL });
+  await old;
+  expect(readFileSync(file, "utf8")).toContain("new\n");
+  expect(checkSkill(home, tmpdir(), B, SKILL).ok).toBe(false);
+  const inode = lstatSync(file).ino;
+  await updates.accepted();
+  expect(lstatSync(file).ino).toBe(inode);
+  updates.dropped();
 });

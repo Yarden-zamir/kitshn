@@ -1435,6 +1435,22 @@ export default {
     const stub = env.KITSHN.getByName("kitshn");
     if (!isLocalhost(request) && !adminHosts(env).includes(url.hostname))
       return serveHost(request, env, stub, ctx);
+    // K-618: public release text. Never forward cookies, query parameters or an asset SPA fallback.
+    if (url.pathname.startsWith("/join/skill/")) {
+      const file = /^\/join\/skill\/(SKILL|[a-z][a-z0-9-]*)\.md$/.exec(url.pathname)?.[1];
+      if (!file || request.method !== "GET") return new Response(null, { status: 404 });
+      const asset = await env.ASSETS?.fetch(new Request(new URL("/skill/" + file + ".md", url.origin)));
+      if (asset?.status !== 200 || !asset.headers.get("content-type")?.startsWith("text/markdown"))
+        return new Response(null, { status: 404 });
+      return new Response(asset.body, {
+        headers: {
+          "content-type": "text/markdown; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+          "x-kitshn-version": env.KITSHN_VERSION,
+        },
+      });
+    }
     // K-625: the Windows join script, below the public Access path `/join`, so the bootstrap needs no new application.
     if (url.pathname === "/join/windows.ps1" && request.method === "GET")
       return serveAssets(new Request(new URL("/join.ps1", url.origin)), env.ASSETS);

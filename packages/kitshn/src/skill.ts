@@ -1,12 +1,85 @@
-// K-618: the kitshn skill for coding agents, as text. The daemon and the App CLI carry the skill of their release.
-import { readFileSync } from "node:fs";
+// K-618: only the standalone CLI embeds the package guides. The native CLI supplies its installed copy.
+import { existsSync, readFileSync } from "node:fs";
+import { CliError, UsageError } from "./cli-error.ts";
+import type { Fetch } from "./v3/client.ts";
+import { isServerUrl } from "./v3/commands.ts";
 
-declare const KITSHN_SKILL: string;
-/** The skill of this release, built in; from source, the repo's file. */
-export const skillText = () =>
-  typeof KITSHN_SKILL === "string"
-    ? KITSHN_SKILL
-    : readFileSync(new URL("../skill/SKILL.md", import.meta.url), "utf8");
+declare const KITSHN_GUIDES: Record<string, string>;
+
+function guideFile(guide?: string) {
+  if (guide === undefined) return "SKILL.md";
+  if (!/^[a-z][a-z0-9-]*$/.test(guide))
+    throw new UsageError("Use kitshn skill show [guide], for example kitshn skill show machines.");
+  return guide + ".md";
+}
+
+export function skillText(guide?: string): string {
+  const name = guideFile(guide);
+  const path = new URL("../skill/" + name, import.meta.url);
+  const text =
+    typeof KITSHN_GUIDES === "object"
+      ? KITSHN_GUIDES[name]
+      : existsSync(path)
+        ? readFileSync(path, "utf8")
+        : undefined;
+  if (!text) throw new CliError("Unknown guide. Run kitshn skill show to choose a task.");
+  return text;
+}
+
+/** Read the version and text in one response so a deployment cannot put the wrong version on a copy. */
+export async function fetchSkill(server: string, guide?: string, fetcher: Fetch = fetch) {
+  if (!isServerUrl(server)) throw new Error("Invalid kitshn server address.");
+  const response = await fetcher(new URL("/join/skill/" + guideFile(guide), server), {
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
+  const version = response.headers.get("x-kitshn-version");
+  if (
+    response.status !== 200 ||
+    !response.headers.get("content-type")?.startsWith("text/markdown") ||
+    !version ||
+    !/^[a-zA-Z0-9_-]{1,64}$/.test(version)
+  )
+    throw new Error("The installation did not return this guide (HTTP " + response.status + ").");
+  const text = await response.text();
+  if (
+    !(guide ? text.startsWith("# ") : text.startsWith("---\nname: kitshn\n") && text.includes("\n---\n")) ||
+    Buffer.byteLength(text) > (guide ? 40_000 : 10_000)
+  )
+    throw new Error("The installation returned an invalid guide.");
+  return { version, text };
+}
+
+export async function showSkill(
+  guide: string | undefined,
+  server: string | undefined,
+  offline: (guide?: string) => string,
+  warn: (message: string) => void,
+  fetcher?: Fetch,
+) {
+  guideFile(guide);
+  let text: string | undefined;
+  if (server) {
+    try {
+      text = (await fetchSkill(server, guide, fetcher)).text;
+    } catch {
+      warn("kitshn: could not read this guide from the installation. An offline copy may be out of date.");
+    }
+  }
+  text ??= offline(guide);
+  // A terminal has no base directory for links between the package's Markdown files.
+  return text.replaceAll(
+    /\[([^\]\n]+)\]\((SKILL|[a-z][a-z0-9-]*)\.md(#[^)]+)?\)/g,
+    (_, label, file, anchor) =>
+      label +
+      " (`kitshn skill show" +
+      (file === "SKILL" ? "" : " " + file) +
+      "`" +
+      (anchor ? ", " + anchor : "") +
+      ")",
+  );
+}
 
 export const SKILL_UPDATE = { global: "kitshn skill install", repo: "kitshn skill install --repo" } as const;
 export type SkillScope = keyof typeof SKILL_UPDATE;

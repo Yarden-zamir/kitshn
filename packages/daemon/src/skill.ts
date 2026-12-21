@@ -1,4 +1,4 @@
-// K-618: the kitshn skill for coding agents, from the kitshn release that this binary is.
+// K-618: install only the entry guide, from the joined installation.
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { SKILL_UPDATE, type SkillScope, skillText, skillVersion, versionedSkill } from "kitshn/skill";
+import { SKILL_UPDATE, type SkillScope, fetchSkill, skillVersion, versionedSkill } from "kitshn/skill";
 
 const globalDir = join(".local", "share", "kitshn", "skills", "kitshn");
 const claude = join(".claude", "skills", "kitshn");
@@ -76,7 +76,7 @@ function installLink(link: string, target: string, junction: boolean) {
 export function installGlobalSkill(
   home: string,
   version: string,
-  text = skillText(),
+  text: string,
   os: NodeJS.Platform = process.platform,
 ): string {
   const { dir, links } = globalSkillPaths(home);
@@ -109,7 +109,7 @@ function repoRoot(cwd: string): string | null {
 }
 
 /** Keep the repo link relative so Git can carry it to another checkout. */
-export function installRepoSkill(cwd: string, version: string, text = skillText()): string {
+export function installRepoSkill(cwd: string, version: string, text: string): string {
   const root = repoRoot(cwd);
   if (root === null) throw new Error(`${cwd} is in no git repo, so kitshn has no place for the repo copy.`);
   const dir = join(root, claude);
@@ -137,6 +137,7 @@ export function checkSkill(
   home: string,
   cwd: string,
   version: string,
+  text: string,
 ): { ok: boolean; lines: Array<string> } {
   const lines: Array<string> = [];
   let ok = true;
@@ -157,12 +158,14 @@ export function checkSkill(
       lines.push(`kitshn: no ${scope} copy of the skill. Install it with: ${SKILL_UPDATE[scope]}`);
       return;
     }
-    const named = skillVersion(readFileSync(path, "utf8"));
-    if (named === version) lines.push(`kitshn: the ${scope} copy is edge-${version}.`);
+    const copy = readFileSync(path, "utf8");
+    const named = skillVersion(copy);
+    if (copy === versionedSkill(text, version, scope))
+      lines.push(`kitshn: the ${scope} copy is edge-${version}.`);
     else {
       ok = false;
       lines.push(
-        `kitshn: the ${scope} copy (${path}) is edge-${named ?? "unknown"}, not edge-${version} (this kitshn). Update it with: ${SKILL_UPDATE[scope]}`,
+        `kitshn: the ${scope} copy (${path}) names edge-${named ?? "unknown"} and differs from the installation (edge-${version}). Update it with: ${SKILL_UPDATE[scope]}`,
       );
     }
   }
@@ -183,16 +186,55 @@ export function checkSkill(
 }
 
 /** Refresh an installed copy and repair missing links. Log a refusal only once per release. */
-export function refreshGlobalSkill(home: string, version: string): string | null {
+export function refreshGlobalSkill(home: string, version: string, text: string): string | null {
   const { dir, links } = globalSkillPaths(home);
   const file = join(dir, "SKILL.md");
   if (!existsSync(file)) return null;
-  if (skillVersion(readFileSync(file, "utf8")) === version && links.every((link) => pointsTo(link, dir)))
+  if (
+    readFileSync(file, "utf8") === versionedSkill(text, version, "global") &&
+    links.every((link) => pointsTo(link, dir))
+  )
     return null;
   const refusal = globalLinkRefusal(home);
-  if (!refusal) return installGlobalSkill(home, version);
+  if (!refusal) return installGlobalSkill(home, version, text);
   const said = join(dir, "refused");
   if (existsSync(said) && readFileSync(said, "utf8") === version) return null;
   writeAtomic(said, version);
   return refusal;
+}
+
+/** K-618: a Worker deployment normally reconnects the daemon. Recheck long-lived links too,
+ * and retry a failed public read without waiting for another daemon start. */
+export function skillUpdates(
+  home: string,
+  server: string,
+  log: (message: string) => void,
+  load = fetchSkill,
+) {
+  const file = join(globalSkillPaths(home).dir, "SKILL.md");
+  let generation = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function dropped() {
+    generation++;
+    clearTimeout(timer);
+  }
+  async function accepted() {
+    dropped();
+    const current = generation;
+    if (!existsSync(file)) return;
+    let delay = 60 * 60_000;
+    try {
+      const { version, text } = await load(server);
+      if (current !== generation) return;
+      const result = refreshGlobalSkill(home, version, text);
+      if (result) log(result);
+    } catch (error) {
+      if (current !== generation) return;
+      log("Could not refresh the global kitshn skill: " + String(error));
+      delay = 5 * 60_000;
+    }
+    timer = setTimeout(() => void accepted(), delay);
+    timer.unref();
+  }
+  return { accepted, dropped };
 }

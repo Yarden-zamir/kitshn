@@ -35,15 +35,12 @@ import {
   tunnelStateOf,
   windowsElevated,
 } from "../service.ts";
-import { skillText } from "kitshn/skill";
-import { checkSkill, installGlobalSkill, installRepoSkill } from "../skill.ts";
+import { fetchSkill, showSkill } from "kitshn/skill";
+import { checkSkill, globalSkillPaths, installGlobalSkill, installRepoSkill } from "../skill.ts";
 import { ownSid } from "../winpipe.ts";
 import { runningV3Daemon } from "./machine-cli.ts";
 import type { SetupCommand } from "./main.ts";
 import { sshInstall } from "./ssh.ts";
-
-declare const KITSHN_VERSION: string;
-const VERSION = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
 
 const platform = ((): Platform => {
   const value = osPlatform();
@@ -401,19 +398,46 @@ async function serversCommand(asJson: boolean) {
   console.log("Share one with: kitshn share localhost:<port> --card <id> --hostname <name>");
 }
 
-/** K-618: `kitshn skill show`, `kitshn skill install [--repo]` and `kitshn skill check`. */
-function skillCommand(action: string | undefined, repo: boolean) {
+/** Only a joined installation may supply a persistent copy. Public reads need no token. */
+async function skillCommand(args: readonly string[]) {
+  const [action, guide] = args;
+  const home = homedir();
   try {
-    if (action === "show") process.stdout.write(skillText());
-    else if (action === "install")
-      console.log(repo ? installRepoSkill(process.cwd(), VERSION) : installGlobalSkill(homedir(), VERSION));
+    if (action === "show") {
+      const server =
+        process.env.KITSHN_SERVER || (existsSync(paths.config) ? readConfig().server : undefined);
+      const offline = () => {
+        if (guide)
+          throw new Error(
+            "This guide is unavailable. Check its name with kitshn skill show or use the kitshn package offline.",
+          );
+        const file = join(globalSkillPaths(home).dir, "SKILL.md");
+        if (!existsSync(file)) {
+          console.error("kitshn: no installed guide. Set KITSHN_SERVER or use the kitshn package offline.");
+          return "Run kitshn help for available commands and kitshn help <command> for examples.\n";
+        }
+        console.error(
+          "kitshn: showing the installed copy. Task guides require a connection or the kitshn package.",
+        );
+        return readFileSync(file, "utf8");
+      };
+      process.stdout.write(await showSkill(guide, server, offline, console.error));
+      return;
+    }
+    const { version, text } = await fetchSkill(readConfig().server);
+    if (action === "install")
+      console.log(
+        args.includes("--repo")
+          ? installRepoSkill(process.cwd(), version, text)
+          : installGlobalSkill(home, version, text),
+      );
     else if (action === "check") {
-      const result = checkSkill(homedir(), process.cwd(), VERSION);
+      const result = checkSkill(home, process.cwd(), version, text);
       for (const line of result.lines) console.log(line);
       if (!result.ok) process.exit(1);
     } else
       usage(
-        "name what to do with the skill:\n  kitshn skill show\n  kitshn skill install [--repo]\n  kitshn skill check",
+        "name what to do with the skill:\n  kitshn skill show [guide]\n  kitshn skill install [--repo]\n  kitshn skill check",
       );
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
@@ -434,7 +458,7 @@ export async function runSetupCommand(command: SetupCommand, args: ReadonlyArray
     case "service":
       return serviceCommand(args[0], args.slice(1), flag("--lines"));
     case "skill":
-      return skillCommand(args[0], args.includes("--repo"));
+      return skillCommand(args);
     case "servers":
       return serversCommand(args.includes("--json"));
     case "ssh":

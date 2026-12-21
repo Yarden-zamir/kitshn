@@ -97,8 +97,8 @@ async function cli(
 
 const op = (name: string) => server.calls.find((call) => call.path === `/op/${name}`);
 
-it("writes the exact bundled skill without contacting a server", async () => {
-  expect(await cli(["skill", "show"], () => run(null))).toBe(EXIT.ok);
+it("writes the bundled skill without a configured server", async () => {
+  expect(await cli(["skill", "show"], () => run(null), { KITSHN_SERVER: "" })).toBe(EXIT.ok);
   expect(bytes).toEqual(skillText());
   expect(server.calls).toHaveLength(0);
 });
