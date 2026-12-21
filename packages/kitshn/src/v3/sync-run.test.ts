@@ -8,6 +8,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,7 +17,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
-import { insidePath, syncFiles } from "./sync-run.ts";
+import { UNPACK_AND_RUN, insidePath, syncFiles } from "./sync-run.ts";
 import {
   ask,
   fakeMachine,
@@ -62,7 +63,7 @@ afterEach(async () => {
 });
 
 /** A machine that runs each Session's argv as a real local process with its TMPDIR, frame for frame. */
-function processMachine(): FakeMachine {
+function processMachine(onStdout?: (bytes: Buffer) => void): FakeMachine {
   return fakeMachine((input) => {
     const argv = input["argv"] as string[];
     const child = spawn(argv[0]!, argv.slice(1), {
@@ -72,7 +73,10 @@ function processMachine(): FakeMachine {
     child.stdin.on("error", () => {});
     return {
       ready(session) {
-        child.stdout.on("data", (bytes: Buffer) => session.send({ channel: "stdout", stream: 0, bytes }));
+        child.stdout.on("data", (bytes: Buffer) => {
+          onStdout?.(bytes);
+          session.send({ channel: "stdout", stream: 0, bytes });
+        });
         child.stderr.on("data", (bytes: Buffer) => session.send({ channel: "stderr", stream: 0, bytes }));
         child.on("close", (code, signal) => {
           session.send({ channel: "exit", stream: 0, code, signal: signal === null ? null : "INT" });
@@ -261,6 +265,47 @@ describe("kitshn run --sync", () => {
     } finally {
       rmSync(linkDir, { force: true });
     }
+  });
+
+  it("creates 0700 scratch directories via umask+chmod instead of mkdir -m and preserves child umask", async () => {
+    expect(UNPACK_AND_RUN).not.toContain("mkdir -m");
+    writeFileSync(join(dir, "a.txt"), "a");
+    let baseMode = -1;
+    let dirMode = -1;
+    let statError: unknown = null;
+    const machine = processMachine((bytes) => {
+      for (const line of bytes.toString().split("\n")) {
+        if (!line.startsWith("LIVE:")) continue;
+        const liveDir = line.slice("LIVE:".length).trim();
+        try {
+          dirMode = statSync(liveDir).mode & 0o777;
+          baseMode = statSync(join(liveDir, "..")).mode & 0o777;
+        } catch (error) {
+          statError = error;
+        }
+      }
+    });
+    const code = await cli(
+      [
+        "run",
+        "box",
+        "--sync",
+        "--out",
+        "out.txt",
+        "--",
+        "sh",
+        "-c",
+        'printf "LIVE:%s\\n" "$(pwd)"; umask > out.txt',
+      ],
+      answers(machine),
+      machine,
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(statError).toBeNull();
+    expect(baseMode).toBe(0o700);
+    expect(dirMode).toBe(0o700);
+    const childUmask = readFileSync(join(dir, "out.txt"), "utf8").trim();
+    expect(Number.parseInt(childUmask, 8)).toBe(process.umask());
   });
 
   it("exits with the code of the command and deletes the scratch folder when it fails", async () => {
