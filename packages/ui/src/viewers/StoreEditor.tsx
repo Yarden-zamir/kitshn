@@ -424,7 +424,7 @@ export function StoreEditor({
       </div>
 
       {load.status === "loading" && <p className="muted">Loading the keys…</p>}
-      {locked && <Locked what="the keys and their readers" onUnlock={locked.unlock} />}
+      {locked && <Locked what="the keys and their readers" onUnlock={locked.unlock} why={locked.why} />}
       {load.status === "failed" && !load.locked && (
         <p className="matrix-alert" role="alert">
           Could not list the keys: {load.message}

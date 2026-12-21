@@ -14,6 +14,7 @@ import type {
 } from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
 import { BACKGROUND, callPluginOp, pluginData, type ReadCall } from "../lib/plugin-op.ts";
+import { message } from "../lib/stream.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { cardFace } from "./face.ts";
 
@@ -24,6 +25,8 @@ export interface EventsRead {
   readonly deliveries: readonly DeliveryView[];
   /** What the subscriptions are about that only a passkey shows. */
   readonly locked?: readonly Subject[] | undefined;
+  /** Why the passkey route did not show them. */
+  readonly refusal?: string;
 }
 
 export interface EventsSource {
@@ -52,7 +55,11 @@ export const httpEvents: EventsSource = {
   async list(call = BACKGROUND) {
     const plain = await readEvents({ ...call, passkey: false });
     // The passkey route shows the rest. Without it, what needs no passkey stays on screen beside the lock.
-    return plain.locked ? readEvents({ ...call, passkey: true }).catch(() => plain) : plain;
+    if (!plain.locked) return plain;
+    return readEvents({ ...call, passkey: true }).catch((error: unknown) => ({
+      ...plain,
+      refusal: message(error),
+    }));
   },
   deleteSubscription: (subscriptionId) => callPluginOp("subscriptions.delete", { subscriptionId }),
   replay: (deliveryId) => callPluginOp("deliveries.replay", { deliveryId }),

@@ -283,7 +283,7 @@ describe("httpRoomsSource.logs", () => {
         ),
     });
     const run = await collect(composeLogs(fakeSessions().sessions));
-    expect(run.end).toEqual({ kind: "passkey", text: "Live logs need a passkey. Confirm it to start." });
+    expect(run.end).toEqual({ kind: "passkey", text: "Live logs need a passkey. Confirm it to continue." });
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       "/op/compose.logs_live",
       "/op/passkey/compose.logs_live",

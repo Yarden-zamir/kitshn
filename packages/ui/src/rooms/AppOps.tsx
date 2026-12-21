@@ -83,7 +83,9 @@ export function CardOps(props: CardOpsProps) {
   const locked = [problems, jobs].find((each) => each.locked);
   return (
     <>
-      {locked && <Locked what="the problems and Jobs of this card" onUnlock={locked.unlock} />}
+      {locked && (
+        <Locked what="the problems and Jobs of this card" onUnlock={locked.unlock} why={locked.why} />
+      )}
       {state.status === "failed" && !state.locked && (
         <p className="muted card-ops-hint">Problems are hidden: {state.message}</p>
       )}

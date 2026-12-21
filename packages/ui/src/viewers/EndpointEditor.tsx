@@ -680,7 +680,7 @@ function ProxyTokens({
       ) : list.state.status === "loading" ? (
         <p className="label">Loading tokens…</p>
       ) : list.locked ? (
-        <Locked what="the tokens" onUnlock={list.unlock} />
+        <Locked what="the tokens" onUnlock={list.unlock} why={list.why} />
       ) : list.state.status === "failed" ? (
         <p className="matrix-alert" role="alert">
           Could not list the tokens: {list.state.message}{" "}

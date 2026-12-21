@@ -37,7 +37,7 @@ export function CardStats(props: CardStatsProps) {
 function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
   // Past Load metrics, a click starts each read: the window, Refresh or Load metrics itself.
-  const { state, reload, unlock } = useLoad(
+  const { state, reload, unlock, why } = useLoad(
     (call) =>
       stats.compose(
         cardId,
@@ -56,7 +56,13 @@ function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
           Refresh
         </Button>
       </div>
-      <Loaded state={state} what="the metrics" onRetry={reload} onUnlock={unlock}>
+      <Loaded
+        state={state}
+        what="the metrics"
+        onRetry={reload}
+        onUnlock={unlock}
+        why={read !== "open" && state.status === "failed" ? state.message : why}
+      >
         {(data) => {
           const { from, to } = windowSpan(window, data.samples);
           const markers = deployMarkers(data.deploys);

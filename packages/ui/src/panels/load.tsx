@@ -68,41 +68,62 @@ export function usePanelRead(
 /**
  * Keep the old data on screen until a reload lands. The page starts each read, so `read` passes its `call` on to the op
  * and never prompts. `unlock` is for the click of a person: it reads through the passkey, and every other locked read of
- * the page then loads too. `partly`: whether data that did load leaves out some that needs a passkey.
+ * the page then loads too. `partly`: null when the data is whole, else why some of it still needs a passkey.
+ * `why`: why the last Unlock of a person failed, until a read gets everything.
  */
 export function useLoad<T>(
   read: (call: ReadCall) => Promise<T>,
   key = "",
   liveTick = 0,
-  partly: (data: T) => boolean = () => false,
+  partly: (data: T) => string | null = () => null,
 ) {
   const [state, setState] = useState<Load<T>>({ status: "loading" });
+  const [why, setWhy] = useState<string | null>(null);
+  /** A person pressed Unlock, and the next read is theirs alone. */
+  const asked = useRef(false);
+  /** The read of a person runs, and its answer will show. */
   const unlocking = useRef(false);
   const reload = usePanelRead(
     async (current) => {
+      const person = asked.current;
+      asked.current = false;
+      unlocking.current = person;
+      let refusal: string | null;
       try {
-        const data = await read(unlocking.current ? UNLOCK : BACKGROUND);
+        const data = await read(person ? UNLOCK : BACKGROUND);
+        refusal = partly(data);
         if (current()) setState({ status: "ready", data });
       } catch (error) {
-        if (current()) setState({ status: "failed", message: messageOf(error), locked: isLocked(error) });
+        refusal = messageOf(error);
+        if (current()) setState({ status: "failed", message: refusal, locked: isLocked(error) });
       }
+      // The page may read again while the prompt waits: the person still learns how it ended.
+      if (person || (current() && refusal === null)) setWhy(refusal);
       if (current()) unlocking.current = false;
     },
     key,
     liveTick,
   );
   const locked = state.status === "failed" && state.locked;
-  const waits = locked || (state.status === "ready" && partly(state.data));
+  const waits = locked || (state.status === "ready" && partly(state.data) !== null);
   useEffect(() => (waits ? onUnlock(() => unlocking.current || reload()) : undefined), [waits]);
   const unlock = () => {
-    unlocking.current = true;
+    asked.current = true;
     reload();
   };
-  return { state, reload, unlock, locked };
+  return { state, reload, unlock, locked, why };
 }
 
-/** What stands in for data that needs a passkey. */
-export function Locked({ what, onUnlock }: { readonly what: string; readonly onUnlock: () => void }) {
+/** What stands in for data that needs a passkey. `why`: why the last Unlock failed. */
+export function Locked({
+  what,
+  onUnlock,
+  why,
+}: {
+  readonly what: string;
+  readonly onUnlock: () => void;
+  readonly why: string | null;
+}) {
   return (
     <div className="panel-note panel-locked" role="status">
       <Tag tone="accent">Locked</Tag>
@@ -110,6 +131,7 @@ export function Locked({ what, onUnlock }: { readonly what: string; readonly onU
       <Button size="sm" onClick={onUnlock}>
         Unlock 🔑
       </Button>
+      {why !== null && <p className="panel-locked-why">{why}</p>}
     </div>
   );
 }
@@ -120,6 +142,7 @@ export function Loaded<T>({
   what,
   onRetry,
   onUnlock,
+  why = null,
   children,
 }: {
   readonly state: Load<T>;
@@ -128,11 +151,12 @@ export function Loaded<T>({
   readonly onRetry: () => void;
   /** `unlock` of a read that can need a passkey. */
   readonly onUnlock?: () => void;
+  readonly why?: string | null;
   readonly children: (data: T) => ReactNode;
 }) {
   if (state.status === "loading") return <p className="label">Loading {what}…</p>;
   if (state.status === "failed" && state.locked && onUnlock)
-    return <Locked what={what} onUnlock={onUnlock} />;
+    return <Locked what={what} onUnlock={onUnlock} why={why} />;
   if (state.status === "failed")
     return (
       <div className="panel-note" role="alert">

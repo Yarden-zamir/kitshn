@@ -184,7 +184,7 @@ export function CardActions(props: CardActionsProps) {
           ))}
         </ul>
       )}
-      {rows.locked && <Locked what="the next runs" onUnlock={rows.unlock} />}
+      {rows.locked && <Locked what="the next runs" onUnlock={rows.unlock} why={rows.why} />}
       {scheduled && rows.state.status === "failed" && !rows.locked && (
         <p className="muted card-ops-hint">Next runs are hidden: {rows.state.message}</p>
       )}

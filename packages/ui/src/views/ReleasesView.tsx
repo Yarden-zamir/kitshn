@@ -356,7 +356,13 @@ function AppDeployments(props: ReleaseDetailProps) {
         gateOptions={gateOptions}
         source={apps}
       />
-      <Loaded state={jobs.state} what="the deploys" onRetry={jobs.reload} onUnlock={jobs.unlock}>
+      <Loaded
+        state={jobs.state}
+        what="the deploys"
+        onRetry={jobs.reload}
+        onUnlock={jobs.unlock}
+        why={jobs.why}
+      >
         {(data) =>
           data.jobs.length === 0 ? (
             <p className="muted">kitshn has no deploy Job of this app on record.</p>

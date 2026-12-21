@@ -41,14 +41,14 @@ export interface RecipePanelProps {
 }
 
 export function RecipePanel({ cardId, recipes, graph, nav, now = Date.now() }: RecipePanelProps) {
-  const { state, locked, unlock } = useLoad((call) => recipes.read({ cardId }, call), cardId);
+  const { state, locked, unlock, why } = useLoad((call) => recipes.read({ cardId }, call), cardId);
   const [appKey, setAppKey] = useState<string | null>(null);
   const [view, setView] = useState<"summary" | "json">("summary");
   const [diff, setDiff] = useState(true);
   const [onlyChanges, setOnlyChanges] = useState(false);
 
   if (state.status === "loading") return <p className="muted">Reading the stored recipe…</p>;
-  if (locked) return <Locked what="the stored recipe" onUnlock={unlock} />;
+  if (locked) return <Locked what="the stored recipe" onUnlock={unlock} why={why} />;
   if (state.status === "failed")
     return (
       <p className="matrix-alert" role="alert">

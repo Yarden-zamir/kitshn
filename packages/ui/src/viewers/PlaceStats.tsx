@@ -33,7 +33,7 @@ export function PlaceStats(props: PlaceStatsProps) {
 function PlaceStatsRead({ placeId, name, stats, read }: PlaceStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
   // Past Load metrics, a click starts each read: the window, Refresh or Load metrics itself.
-  const { state, reload, unlock } = useLoad(
+  const { state, reload, unlock, why } = useLoad(
     (call) =>
       stats.place(
         placeId,
@@ -52,7 +52,13 @@ function PlaceStatsRead({ placeId, name, stats, read }: PlaceStatsProps) {
           Refresh
         </Button>
       </div>
-      <Loaded state={state} what="the metrics" onRetry={reload} onUnlock={unlock}>
+      <Loaded
+        state={state}
+        what="the metrics"
+        onRetry={reload}
+        onUnlock={unlock}
+        why={read !== "open" && state.status === "failed" ? state.message : why}
+      >
         {(data) => {
           const { from, to } = windowSpan(window, data.samples);
           const markers = deployMarkers(data.deploys);

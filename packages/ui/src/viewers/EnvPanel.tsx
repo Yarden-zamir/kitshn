@@ -15,7 +15,7 @@ import {
 } from "@kitshn/edge/store-env";
 import { useEffect, useRef, useState } from "react";
 import { isLocked, type ReadCall } from "../lib/plugin-op.ts";
-import { Locked, useLoad } from "../panels/load.tsx";
+import { Locked, messageOf, useLoad } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -112,14 +112,14 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
   });
   const loaded = checked.state;
   const readStores = async (call: ReadCall) => {
-    let locked = false;
+    let locked: string | null = null;
     const entries = await Promise.all(
       storeCards(graph).map(async (each) => {
         try {
           return [each.id as string, await stores.list(each.id, call)] as const;
         } catch (error) {
           // A store that the viewer may not list shows no keys: its rows stay unchecked.
-          locked ||= isLocked(error);
+          if (isLocked(error)) locked ??= messageOf(error);
           return null;
         }
       }),
@@ -161,6 +161,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
     return (
       <Locked
         what="the env of this app"
+        why={checked.why}
         onUnlock={() => {
           checked.unlock();
           stored.unlock();
@@ -284,8 +285,8 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
 
   return (
     <div className="env" aria-label={`Env and stores of ${app}`}>
-      {stored.state.status === "ready" && stored.state.data.locked && (
-        <Locked what="the keys of its stores" onUnlock={stored.unlock} />
+      {stored.state.status === "ready" && stored.state.data.locked !== null && (
+        <Locked what="the keys of its stores" onUnlock={stored.unlock} why={stored.why} />
       )}
       {mode === "prod" ? (
         <div

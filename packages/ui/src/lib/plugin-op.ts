@@ -76,7 +76,7 @@ export async function callPluginOp(
     return result;
   } catch (error) {
     if (!(error instanceof OpTransportError) || error.status !== 401) throw error;
-    const message = prompts ? error.message : "Locked. Confirm your passkey to continue.";
+    const message = prompts ? error.message : "Confirm it to continue.";
     return { ok: false, error: { code: "passkey", message } };
   }
 }

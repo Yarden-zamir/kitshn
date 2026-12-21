@@ -72,7 +72,7 @@ export function refusalEnd(
       askId: result.askId,
     };
   if (result.error.code === "passkey")
-    return { kind: "passkey", text: `${what} need a passkey. Confirm it to start.` };
+    return { kind: "passkey", text: `${what} need a passkey. ${result.error.message}` };
   const reason = result.error.code === "not-found" ? notFound : result.error.message;
   return { kind: "failed", text: `kitshn refused ${what.toLowerCase()}: ${reason}` };
 }

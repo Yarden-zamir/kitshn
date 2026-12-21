@@ -243,6 +243,7 @@ describe("the card panel", () => {
     );
     await unlock();
     await waitFor(() => expect([popups, prompt]).toEqual([1, null]));
+    expect(await screen.findByText("Passkey confirmation cancelled.")).toBeTruthy();
     expect(screen.getByText("Locked")).toBeTruthy();
     confirms = true;
     await unlock();
@@ -322,6 +323,11 @@ describe("events that only a passkey shows in part", () => {
     await waitFor(() => expect(state()).toEqual(before));
     await userEvent.click(within(screen.getByTestId("riffle")).getByRole("button", { name: /Unlock/ }));
     await waitFor(() => expect([popups, prompt]).toEqual([1, null]));
+    // Only the lock that the person pressed says why it stays.
+    expect(
+      await within(screen.getByTestId("riffle")).findByText("Passkey confirmation cancelled."),
+    ).toBeTruthy();
+    expect(screen.getAllByText("Passkey confirmation cancelled.")).toHaveLength(1);
     expect(state()).toEqual(before);
   });
 });

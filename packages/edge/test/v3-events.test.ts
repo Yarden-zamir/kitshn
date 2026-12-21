@@ -1443,7 +1443,7 @@ describe("subscription versions and executions", () => {
       operations(world);
       store.putWire(world.sql, { ...store.getWire(world.sql, "w-owner")!, needsPasskey: true });
       store.putWire(world.sql, { ...store.getWire(world.sql, "w-ana")!, needsPasskey: true });
-      withReader(["exec.run"])(world);
+      withReader(["event:job.ended", "exec.run"])(world);
       world.subscribe({}, "erin-sub", "erin" as MemberId);
       const run = async (name: EventOpName, input: unknown, passkey: boolean, who: MemberId = ANA) => {
         const { result } = await runEventOp(
@@ -1473,6 +1473,17 @@ describe("subscription versions and executions", () => {
       await expect(run("subscriptions.delete", input, false)).rejects.toMatchObject({ code: "passkey" });
       await expect(run("subscriptions.delete", input, false, "stranger" as MemberId)).rejects.toMatchObject({
         code: "not-found",
+      });
+      // Only the subscriber may update or replay, so a passkey would not help ana there.
+      const deliveryId = (world.publish({}), world.rows()[0]!["id"] as string);
+      await expect(run("deliveries.replay", { deliveryId }, false)).rejects.toMatchObject({
+        code: "not-found",
+      });
+      await expect(
+        run("subscriptions.update", { ...input, spec: world.engine.subscription("erin-sub")!.spec }, false),
+      ).rejects.toMatchObject({ code: "not-found" });
+      await expect(run("deliveries.cancel", { deliveryId }, false)).rejects.toMatchObject({
+        code: "passkey",
       });
       expect(world.engine.subscription("erin-sub")).not.toBeNull();
       await run("subscriptions.delete", input, true);

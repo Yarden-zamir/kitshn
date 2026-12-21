@@ -443,7 +443,7 @@ function run(
       const old = update === null ? null : engine.subscription(update.subscriptionId);
       // As `subscriptions.delete`: a caller who does not manage it never learns that the subscription exists.
       if (update !== null && (old === null || !manages(graph, caller, old, name, now)))
-        throw unmanaged(graph, caller, old, name, now, `subscription ${update.subscriptionId}`);
+        throw new OpFailure("not-found", `No subscription ${update.subscriptionId} that you manage.`);
       if (old !== null && old.owner !== caller.memberId)
         throw refused("Only its subscriber changes a subscription. Delete it and subscribe as yourself.");
       // Its open deliveries carry events of one type and subject; another event or subject is a new subscription.
@@ -548,7 +548,15 @@ function run(
       const found = engine.delivery(input.deliveryId);
       const sub = found === null ? null : engine.subscription(found.row.subscription_id);
       if (found === null || sub === null || !manages(graph, caller, sub, name, now))
-        throw unmanaged(graph, caller, sub, name, now, `delivery ${input.deliveryId}`);
+        // Only the subscriber replays, and a subscriber needs no passkey here: one helps only with a cancel.
+        throw unmanaged(
+          graph,
+          caller,
+          name === "deliveries.cancel" ? sub : null,
+          name,
+          now,
+          `delivery ${input.deliveryId}`,
+        );
       // A replay runs the subscriber's handler again under its Wires: only the subscriber starts that.
       if (name === "deliveries.replay" && sub.owner !== caller.memberId)
         throw refused("Only its subscriber replays a delivery; a controller of the subject may cancel it.");

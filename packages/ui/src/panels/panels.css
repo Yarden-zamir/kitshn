@@ -99,6 +99,9 @@
   flex-wrap: wrap;
   align-items: center;
 }
+.panel-locked-why {
+  flex-basis: 100%;
+}
 
 /* --- Big Red Button ----------------------------------------------------------------------------------------- */
 .pause-banner {
