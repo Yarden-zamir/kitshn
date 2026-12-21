@@ -285,10 +285,35 @@ test("the combined revision gets the same offline checks and only publication ca
     for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
       expect(name).not.toBe("publish");
       expect(step.with?.["persist-credentials"]).toBe(false);
-      if (name === "check") expect(step.with?.ref).toContain("github.sha");
+      if (name === "source") expect(step.with?.ref).toContain("github.sha");
+      else if (job.needs?.includes("source")) expect(step.with?.ref).toBe("${{ needs.source.outputs.sha }}");
       else expect(step.with?.ref).toBe("${{ needs.check.outputs.sha }}");
     }
   }
+});
+
+test("the required check rejects any failed, cancelled or skipped part", () => {
+  const gate = edge.jobs.check!;
+  expect(gate.if).toBe("always()");
+  expect(gate.needs).toEqual(["source", "static", "tests", "workers", "browser", "packaging"]);
+  const results = Object.fromEntries((gate.needs as string[]).map((id) => [id, { result: "success" }]));
+  const run = () => shell(root, ["-c", gate.steps[0]!.run!], { RESULTS: JSON.stringify(results) }).status;
+  expect(run()).toBe(0);
+  for (const job of Object.values(results)) {
+    for (const result of ["failure", "skipped", "cancelled", ""]) {
+      job.result = result;
+      expect(run()).not.toBe(0);
+    }
+    job.result = "success";
+  }
+  expect(
+    edge.jobs.browser!.steps.flatMap((step) => (step.run?.startsWith("pnpm --filter") ? [step.run] : [])),
+  ).toEqual([
+    "pnpm --filter @kitshn/ui exec playwright install --with-deps chromium",
+    "pnpm --filter @kitshn/ui overflow",
+    "pnpm --filter @kitshn/ui build",
+    "pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts",
+  ]);
 });
 
 test("checks and releases use the Bun version that supplies the test and daemon types", () => {
@@ -297,7 +322,16 @@ test("checks and releases use the Bun version that supplies the test and daemon 
     JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")).devDependencies;
   expect(dependencies(".")["bun-types"]).toBe(version);
   expect(dependencies("packages/daemon")["@types/bun"]).toBe(version);
-  for (const job of ["check", "daemon", "windows-actions", "build-release"]) {
+  for (const job of [
+    "static",
+    "tests",
+    "workers",
+    "browser",
+    "packaging",
+    "daemon",
+    "windows-actions",
+    "build-release",
+  ]) {
     const setup = edge.jobs[job]!.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
     expect(setup?.with?.["bun-version-file"]).toBe(".bun-version");
   }
@@ -305,7 +339,7 @@ test("checks and releases use the Bun version that supplies the test and daemon 
 
 test("check exercises the packed CLI, native daemon and offline examples before release", () => {
   for (const [job, daemon, cwd] of [
-    ["check", 'sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"', "."],
+    ["packaging", 'sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"', "."],
     // The release checks the linux-x64 daemon that it publishes, not a rebuild.
     ["build-release", 'gzip -dc "$out/kitshn-linux-x64.gz" > packages/daemon/dist/v3/kitshn-linux-x64', "."],
   ] as const) {
@@ -330,11 +364,7 @@ test("check exercises the packed CLI, native daemon and offline examples before 
     expect(build).toBeLessThan(pack);
     expect(pack).toBeLessThan(verify);
     expect(index(daemon, cwd)).toBeLessThan(verify);
-    if (job === "check") {
-      expect(index("pnpm --filter @kitshn/ui exec playwright install --with-deps chromium")).toBeLessThan(
-        index("pnpm --filter @kitshn/ui overflow"),
-      );
-      expect(index("pnpm run check")).toBeLessThan(build);
+    if (job === "packaging") {
       expect(index("pnpm exec tsc -p scripts/app-recipes")).toBeGreaterThan(pack);
       index("node --test examples/active-sites/*/*.test.mjs");
       expect(index("for recipe in examples/active-sites/*/kitshn.recipe.ts; do")).toBeGreaterThan(build);

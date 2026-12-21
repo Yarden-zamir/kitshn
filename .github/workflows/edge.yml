@@ -9,7 +9,6 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: [packages/**, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tsconfig.base.json, .bun-version, .github/workflows/edge.yml]
   # K-723: a prerelease of a PR head, for the CI of a provider in another repo. Its tag `pr-<n>-<sha12>` is never an
   # `edge-<sha12>`, so no deploy, join or daemon update picks it up.
   workflow_dispatch:
@@ -27,13 +26,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: kitshn v3 checks
+  source:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     outputs:
       sha: ${{ steps.source.outputs.commit }}
-      worker: ${{ steps.worker.outputs.artifact-id }}
     steps:
       - if: github.event_name == 'workflow_dispatch'
         env:
@@ -45,16 +41,30 @@ jobs:
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+
+  static:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - &pnpm
+        uses: pnpm/action-setup@v6
+      - &node
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           package-manager-cache: false
-      # The pinned Bun runs format, lint, type checks and the core, daemon and UI suites.
-      - uses: oven-sh/setup-bun@v2
+      - &bun
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - run: pnpm install --frozen-lockfile
+      - &install
+        run: pnpm install --frozen-lockfile
       # wrangler, @cloudflare/vitest-plugin and miniflare each pin a workerd. Two versions
       # mean that the tests and `wrangler dev` run different runtimes.
       - name: workerd lockstep
@@ -62,19 +72,75 @@ jobs:
           versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
           echo "$versions"
           test "$(echo "$versions" | wc -l)" -eq 1
-      - run: pnpm run check
+      - run: pnpm run check:static
       - run: bun test scripts/delivery.test.ts
       - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-      - run: pnpm --filter @kitshn/edge run build
+
+  tests:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: pnpm --filter './packages/*' --filter '!@kitshn/edge' run test
+      - run: pnpm --filter @kitshn/edge run test --project node --maxWorkers=2
+
+  workers:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: pnpm --filter @kitshn/edge run test
         env:
-          KITSHN_SHA: ${{ steps.source.outputs.commit }}
+          KITSHN_WORKER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  browser:
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
       - run: pnpm --filter @kitshn/ui exec playwright install --with-deps chromium
       - run: pnpm --filter @kitshn/ui overflow
+      - run: pnpm --filter @kitshn/ui build
       - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
+
+  packaging:
+    outputs:
+      worker: ${{ steps.worker.outputs.artifact-id }}
+    needs: [source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *bun
+      - *install
+      - run: pnpm --filter @kitshn/edge run build
+        env:
+          KITSHN_SHA: ${{ needs.source.outputs.sha }}
       - name: Build and pack the CLI and check its standalone declarations (K-801)
         working-directory: packages/kitshn
         env:
-          KITSHN_SHA: ${{ steps.source.outputs.commit }}
+          KITSHN_SHA: ${{ needs.source.outputs.sha }}
         run: |
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
@@ -82,7 +148,7 @@ jobs:
       # The release compiles each daemon ahead of time on its own platform (K-601). This runner is linux-x64.
       - name: Build the native daemon for this runner (K-618)
         env:
-          KITSHN_SHA: ${{ steps.source.outputs.commit }}
+          KITSHN_SHA: ${{ needs.source.outputs.sha }}
         run: |
           sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"
           gzip -t packages/daemon/dist/release/kitshn-linux-x64.gz
@@ -104,6 +170,21 @@ jobs:
           name: kitshn-edge-${{ github.run_attempt }}
           path: packages/edge/dist/kitshn-v3-edge.tar.gz
           if-no-files-found: error
+
+  check:
+    name: kitshn v3 checks
+    if: always()
+    needs: [source, static, tests, workers, browser, packaging]
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ needs.source.outputs.sha }}
+      worker: ${{ needs.packaging.outputs.worker }}
+    steps:
+      - name: Require every check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
 
   # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
   # Only publish can write. It handles release files and tags without a checkout.
