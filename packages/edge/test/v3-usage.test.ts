@@ -510,9 +510,11 @@ describe("free-plan usage", () => {
       // Nothing due but the usage tick: the wake runs only the tick.
       (instance as unknown as { usageTickAt: number }).usageTickAt = 0;
       const third = await wake(instance);
-      return { runs: [first, second, third], left };
+      // Neither the tick nor anything else due, as a wake forced early: in doubt, the full alarm runs.
+      const fourth = await wake(instance);
+      return { runs: [first, second, third, fourth], left };
     });
-    expect(result.runs).toEqual(["alarm", "alarm", "alarm.usage"]);
+    expect(result.runs).toEqual(["alarm", "alarm", "alarm.usage", "alarm"]);
     expect(result.left).toEqual([]);
   });
 });

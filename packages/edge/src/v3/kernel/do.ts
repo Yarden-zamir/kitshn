@@ -2305,14 +2305,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * Whether this wake skips the reconciler and the sweeps and runs only the usage tick: the object knows every retry
-   * that it owes (`alarmOwed`, also after hibernation), none is due, no graph change waits, and no other work is due
-   * now. Past-due work counts at its own time, not a retry time later, so it runs at once with the full alarm.
+   * Whether this wake skips the reconciler and the sweeps and runs only the usage tick: the tick is due, the object
+   * knows every retry that it owes (`alarmOwed`, also after hibernation), none is due, no graph change waits, and no
+   * other work is due now. Past-due work counts at its own time, not a retry time later, so it runs at once with the
+   * full alarm. In doubt, the full alarm runs: a missed reconciler run costs more than its reads.
    */
   private usageOnlyWake(now: number): boolean {
     const sql = this.ctx.storage.sql;
     const owed = this.owedRetry(sql);
     if (owed === "unknown" || (owed !== null && owed <= now) || this.reconcileAgain) return false;
+    // The last tick, not the start of this instance: a fresh instance after hibernation wakes at the tick it set.
+    if (this.usageAnalytics() === null && !(this.usage.dirty && this.usageWakes())) return false;
+    const last = this.usageTickAt ?? decodeUsage(store.getMeta(sql, USAGE_META_KEY))?.flushedAt ?? 0;
+    if (last + USAGE_TICK_MS > now) return false;
     const regular = this.nextAlarm(sql, now, owed, { usage: false, clamp: false });
     return regular === null || regular > now;
   }
