@@ -597,7 +597,6 @@ export interface RoomsMapProps {
   readonly askSource?: AskSource;
   /** An Ask was answered or cancelled from the map: re-read the Asks. */
   readonly onAsksChanged?: () => void;
-  readonly onOpenInbox?: () => void;
   /** Opens the New Room dialog, for the canvas menu. */
   readonly onNewRoom?: () => void;
   /** One passive read for store connectors and env badges. */
@@ -669,7 +668,6 @@ export function RoomsMap(props: RoomsMapProps) {
     myAsks: myAsksGiven,
     askSource,
     onAsksChanged,
-    onOpenInbox,
     onNewRoom,
     checkMany,
     onOpenHistory,
