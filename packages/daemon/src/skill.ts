@@ -221,18 +221,19 @@ export function skillUpdates(
   async function accepted() {
     dropped();
     const current = generation;
-    if (!existsSync(file)) return;
+    // The join script can install the skill after the daemon has already connected.
     let delay = 60 * 60_000;
-    try {
-      const { version, text } = await load(server);
-      if (current !== generation) return;
-      const result = refreshGlobalSkill(home, version, text);
-      if (result) log(result);
-    } catch (error) {
-      if (current !== generation) return;
-      log("Could not refresh the global kitshn skill: " + String(error));
-      delay = 5 * 60_000;
-    }
+    if (existsSync(file))
+      try {
+        const { version, text } = await load(server);
+        if (current !== generation) return;
+        const result = refreshGlobalSkill(home, version, text);
+        if (result) log(result);
+      } catch (error) {
+        if (current !== generation) return;
+        log("Could not refresh the global kitshn skill: " + String(error));
+        delay = 5 * 60_000;
+      }
     timer = setTimeout(() => void accepted(), delay);
     timer.unref();
   }

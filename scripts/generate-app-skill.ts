@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { versionedSkill } from "../packages/kitshn/src/skill.ts";
 
 const header = `---
 name: kitshn
@@ -16,6 +17,7 @@ license: MIT
 const source = join(import.meta.dirname, "../docs/user");
 const output = join(import.meta.dirname, "../packages/kitshn/skill");
 const guides = new Map<string, string>();
+const splits = new Map<string, string>();
 for (const file of readdirSync(source).filter((name) => name.endsWith(".md"))) {
   let text = readFileSync(join(source, file), "utf8");
   assert.ok(text.startsWith("# "), file);
@@ -24,6 +26,7 @@ for (const file of readdirSync(source).filter((name) => name.endsWith(".md"))) {
     const start = text.indexOf(heading);
     const stop = end ? text.indexOf(end) : text.length;
     assert.ok(start > 0 && stop > start, heading);
+    splits.set(file, name).set(name, file);
     guides.set(name, text.slice(start + 1, stop).trimEnd() + "\n");
     text = text.slice(0, start) + "See [" + heading.slice(3) + "](" + name + ").\n\n" + text.slice(stop);
   };
@@ -58,16 +61,17 @@ for (const [file, body] of guides) {
                 .replaceAll(" ", "-") === anchor,
           );
       if (!hasAnchor(target)) {
-        const match = [...guides.keys()].filter(hasAnchor);
-        assert.equal(match.length, 1, `${file}: ${href}`);
-        target = match[0]!;
+        const sibling = splits.get(target);
+        assert.ok(sibling && hasAnchor(sibling), `${file}: ${href}`);
+        target = sibling;
       }
     }
     assert.ok(guides.has(target), `${file}: ${href}`);
     return `](${target}${anchor ? "#" + anchor : ""})`;
   });
   const limit = file === "SKILL.md" ? 10_000 : 40_000;
-  assert.ok(Buffer.byteLength(text) <= limit, `${file} exceeds ${limit} bytes`);
+  const installed = file === "SKILL.md" ? versionedSkill(text, "a".repeat(64), "repo") : text;
+  assert.ok(Buffer.byteLength(installed) <= limit, `${file} exceeds ${limit} bytes`);
   for (const [, guide] of text.matchAll(/`kitshn skill show ([a-z-]+)`/g))
     assert.ok(guides.has(guide + ".md"), `Unknown guide: ${guide}`);
   const path = join(output, file);

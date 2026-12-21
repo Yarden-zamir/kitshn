@@ -64,6 +64,9 @@ try {
   }
   copyFileSync(new URL("kitshn.mjs", dist), cli);
   copyFileSync(new URL(`../packages/daemon/dist/v3/kitshn-${target}`, import.meta.url), binary);
+  const empty = await run(binary, ["skill", "show"], options);
+  assert.match(empty.stderr, /no installed guide/);
+  assert.match(empty.stdout, /kitshn <command>/);
   const bytes = readFileSync(binary);
   for (const file of files) {
     const body = readFileSync(new URL(file, guides), "utf8");

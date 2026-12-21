@@ -1189,7 +1189,12 @@ export async function startMachine(
     `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it cannot accept Jobs until rekey (K-1708)"}`,
   );
   startChores(config.os, process.execPath, homedir(), log);
-  const skill = skillUpdates(homedir(), identity.server, log);
+  // A development daemon with a copied config or a server override must not rewrite the user's guide.
+  const paths = pathsFor(config.os, process.env);
+  const skill =
+    resolve(config.machineFile) === resolve(paths.config) && identity.server === fromFile("server")
+      ? skillUpdates(homedir(), identity.server, log)
+      : null;
   let stopAll = async () => {};
   const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
@@ -1213,27 +1218,22 @@ export async function startMachine(
     allowedPlugins: allowed,
     onAccepted: () => {
       watch.accepted();
-      void skill.accepted();
+      void skill?.accepted();
     },
     onDropped: () => {
       watch.dropped();
-      skill.dropped();
+      skill?.dropped();
     },
     // Only watch the installed user tunnel service when running against the machine's default data folder, so a
     // dev `kitshn run --data <dir>` with a copied folder never restarts the real tunnel service.
-    ...(resolve(config.data) === resolve(pathsFor(config.os, process.env).data)
+    ...(resolve(config.data) === resolve(paths.data)
       ? {
-          tunnelWatch: serviceTunnelWatch(
-            config.os,
-            pathsFor(config.os, process.env).tunnelService,
-            ownUid(),
-            bunRunner,
-          ),
+          tunnelWatch: serviceTunnelWatch(config.os, paths.tunnelService, ownUid(), bunRunner),
         }
       : {}),
   });
   stopAll = () => {
-    skill.dropped();
+    skill?.dropped();
     watch.stop();
     return stop();
   };

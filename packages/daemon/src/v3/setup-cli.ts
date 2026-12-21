@@ -35,6 +35,7 @@ import {
   tunnelStateOf,
   windowsElevated,
 } from "../service.ts";
+import { overview } from "kitshn/help";
 import { fetchSkill, showSkill } from "kitshn/skill";
 import { checkSkill, globalSkillPaths, installGlobalSkill, installRepoSkill } from "../skill.ts";
 import { ownSid } from "../winpipe.ts";
@@ -414,7 +415,7 @@ async function skillCommand(args: readonly string[]) {
         const file = join(globalSkillPaths(home).dir, "SKILL.md");
         if (!existsSync(file)) {
           console.error("kitshn: no installed guide. Set KITSHN_SERVER or use the kitshn package offline.");
-          return "Run kitshn help for available commands and kitshn help <command> for examples.\n";
+          return overview("daemon") + "\n";
         }
         console.error(
           "kitshn: showing the installed copy. Task guides require a connection or the kitshn package.",

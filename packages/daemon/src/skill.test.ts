@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { skillVersion } from "kitshn/skill";
 import {
   checkSkill,
@@ -248,4 +248,36 @@ it("refreshes on accepted links, ignores stale replies and leaves an offline cop
   await updates.accepted();
   expect(lstatSync(file).ino).toBe(inode);
   updates.dropped();
+});
+
+it("picks up a later installation on a surviving connection and retries a missed update", async () => {
+  const home = stowedHome();
+  const file = join(home, ".agents/skills/kitshn/SKILL.md");
+  let attempts = 0;
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    () => {},
+    async () => {
+      if (++attempts === 1) throw new Error("offline");
+      return { version: B, text: SKILL };
+    },
+  );
+  vi.useFakeTimers();
+  try {
+    await updates.accepted();
+    expect(attempts).toBe(0);
+    installGlobalSkill(home, A, SKILL);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(attempts).toBe(1);
+    expect(skillVersion(readFileSync(file, "utf8"))).toBe(A);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(skillVersion(readFileSync(file, "utf8"))).toBe(B);
+    updates.dropped();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(attempts).toBe(2);
+  } finally {
+    updates.dropped();
+    vi.useRealTimers();
+  }
 });

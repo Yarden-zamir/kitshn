@@ -21,7 +21,7 @@ For a named Action, inspect its inputs and use `kitshn do <card> <action>`. For 
 
 ## Publish a page or file
 
-Check for an existing Card, including one that already claims the hostname. Check the Card and Room Wires before uploading. Keep the Card ID even if a later step fails. Approval for `card.create` covers creation alone.
+Check for an existing Card, including one that already claims the hostname. Run `kitshn access <card>` to check the Card and Room Wires before uploading. Keep the Card ID even if a later step fails. Approval for `card.create` covers creation alone.
 
 - **Web page or folder.** Put the page at `dist/index.html` with its assets. For a local deploy to an existing Site, use this `kitshn.recipe.ts` with the real Card ID. Run `kitshn check`, then `kitshn deploy`. For a new Site from a repository, follow `kitshn skill show deploy-app`. For an imported folder or a choice between edge and machine, use `kitshn skill show places`.
 
@@ -48,6 +48,6 @@ Only if the child may receive **every key**, use `kitshn vault run <store> -- <c
 
 ## Recover without repeating a write
 
-- **Refusal without an Ask.** Nothing is waiting for approval. Check the actual error, caller and effective Wires. For bad arguments (exit 2), check command help. For missing access, identify the recipient, Card, operation and lifetime. Use `kitshn skill show cards` for inherited access. Check duplicates. If your Wire requires approval for `wire.set`, you can propose a new grant with `wireId: null` beyond your own access. The approver must hold those rights. Replacing a Wire requires you to hold them. Verify one change before requesting another on the same Card, Room or group.
+- **Refusal without an Ask.** Nothing is waiting for approval. Check the actual error, caller and effective Wires. For bad arguments (exit 2), check command help. For missing access, use `kitshn access <card>` to identify the recipient, Card, operation and lifetime. Use `kitshn skill show cards` for inherited access. Check duplicates. If your Wire requires approval for `wire.set`, you can propose a new grant with `wireId: null` beyond your own access. The approver must hold those rights. Replacing a Wire requires you to hold them. Verify one change before requesting another on the same Card, Room or group.
 - **Ask link (exit 3).** Share the actual review link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means still pending. Stop on denial or expiry. Approval can start work automatically. Read `ask.read.nextAction`. On `followJob`, check the named Card and Job. On `verify` or missing guidance, inspect the target. Only on `retryExact` may the original client repeat the unchanged call with the same artifact. One-time consent can create a lasting Wire.
 - **Lost reply.** Check the receipt, Job or release and the target before retrying. For an interrupted Site deployment, use `release.inspect` with the original identity, `cardId` and `requestId`. Follow a matching revision before consulting its Ask. For staged edge files, send only matching files from `release.missing`. Resume routing or cleanup with `release.activate` on that revision. Without a release, follow the Ask guidance above.
