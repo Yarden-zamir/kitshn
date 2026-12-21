@@ -1,6 +1,7 @@
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
+import { identitySwitchedOn, type Blocker } from "./kernel/identity-switch.ts";
 import type { IdentityBindings } from "./identity/transport.ts";
 import { passiveStateOps } from "./passive.generated.ts";
 import { mcpRoute, MCP_RESPONSE_HEADERS } from "./shared/mcp-paths.ts";
@@ -259,15 +260,21 @@ export function adminHosts(env: Pick<V3Env, "KITSHN_HOST" | "KITSHN_OLD_HOST" | 
 
 type Activation = Omit<IdentityBindings, "issuer" | "keys" | "origin" | "adminAudience" | "passkeyAudience">;
 export class ProductionKitshnV3 extends KitshnV3<V3Env> {
-  // The compatible reader release has no production write switch.
+  /** Identity runs only while an owner has it on (`identity.set`). */
   protected installationPolicy(): RuntimePolicy | null {
-    return null;
+    const { sql } = this.ctx.storage;
+    return {
+      enabled: () => identitySwitchedOn(sql),
+      // `operations` already stores the prompts of a changed request; no other installation work belongs to it.
+      stage: () => undefined,
+      // No `allowed`: signed checks need an installed provider for each issuer, and there is none yet.
+      // `runtimeRequests` writes History and the reconciler handoff in the transaction of the change.
+      sharing: { extendedWrites: () => true, changed: () => undefined },
+    };
   }
   private observedPasskey?: AccessPolicy;
-  protected identityActivation(): Activation | null {
-    const runtime = this.installationPolicy();
-    const sql = this.ctx.storage.sql;
-    if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
+  /** The live passkey policy of this installation, or null while a setting that it needs is missing. */
+  private passkeyAccess(): AccessPolicy | null {
     const audiences = audTags(this.env.ACCESS_PASSKEY_AUD);
     if (audiences.length !== 1) return null;
     if (!this.observedPasskey) {
@@ -279,7 +286,66 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         audiences[0]!,
       );
     }
-    const policy = this.observedPasskey;
+    return this.observedPasskey;
+  }
+  /** The same conditions as `identityBindings` and `identityActivation`, with the reason of each. */
+  protected override identitySetup() {
+    const { env } = this;
+    return {
+      setup: () => {
+        const admin = audTags(env.ACCESS_ADMIN_AUD);
+        const proof = audTags(env.ACCESS_PASSKEY_AUD);
+        const problems: Blocker[] = [];
+        if (!env.ACCESS_TEAM_DOMAIN || !env.KITSHN_HOST || admin.length !== 1)
+          problems.push({
+            code: "setup",
+            message: "This kitshn needs its host, ACCESS_TEAM_DOMAIN and one ACCESS_ADMIN_AUD.",
+          });
+        if (proof.length !== 1 || proof[0] === admin[0])
+          problems.push({
+            code: "setup",
+            message: "This kitshn needs one ACCESS_PASSKEY_AUD of its own passkey login.",
+          });
+        if (adminHosts(env).length !== 1)
+          problems.push({
+            code: "admin-host",
+            message: "Finish the move to the new admin host and remove KITSHN_OLD_HOST.",
+          });
+        if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID || !this.createCloudflare())
+          problems.push({
+            code: "cloudflare",
+            message: "Turn on the Cloudflare reconciler, which keeps the passkey login correct.",
+          });
+        return problems;
+      },
+      passkeyPolicy: async (): Promise<Blocker | null> => {
+        const policy = this.passkeyAccess();
+        // `setup` names the missing setting.
+        if (policy === null) return null;
+        try {
+          await policy.prepare();
+          return policy.confirmed()
+            ? null
+            : {
+                code: "passkey-policy",
+                message:
+                  "The Access app of the passkey login differs from what kitshn needs. Run the kitshn installer again to repair it.",
+              };
+        } catch {
+          return {
+            code: "passkey-policy-unknown",
+            message: "Could not read the passkey login from Cloudflare. Try again in a minute.",
+          };
+        }
+      },
+    };
+  }
+  protected identityActivation(): Activation | null {
+    const runtime = this.installationPolicy();
+    const sql = this.ctx.storage.sql;
+    if (!runtime || !runtime.enabled() || !projectionReady(sql, Date.now())) return null;
+    const policy = this.passkeyAccess();
+    if (policy === null) return null;
     return {
       installation: this.ctx.id.toString(),
       runtime,

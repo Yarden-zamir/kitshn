@@ -1,0 +1,82 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { IdentitySwitch } from "./IdentitySwitch.tsx";
+import type { IdentityStatus, PanelsSource } from "./source.ts";
+
+afterEach(cleanup);
+
+const off: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspendedWires: 0 };
+
+function open(first: IdentityStatus, marked = false) {
+  const server = { status: first };
+  const set = vi.fn(async (enabled: boolean, _acceptOffline: boolean) => {
+    server.status = enabled ? { ...off, state: "starting", readyAt: Date.now() + 125_000 } : off;
+  });
+  const reload = vi.fn();
+  const source = { identity: { status: async () => server.status, set } } as unknown as PanelsSource;
+  render(<IdentitySwitch source={source} reload={reload} marked={marked} />);
+  return { server, set, reload };
+}
+const button = (name: string | RegExp) => screen.findByRole("button", { name });
+
+describe("IdentitySwitch", () => {
+  it("explains the one-way step, starts after a confirm and can cancel the start", async () => {
+    const { set } = open(off);
+    await userEvent.click(await button("Turn on…"));
+    expect(screen.getByText(/can no longer go back to a release from before it/)).toBeTruthy();
+    expect(set).not.toHaveBeenCalled();
+    await userEvent.click(await button("Yes, turn on"));
+    expect(await screen.findByText(/Turning on\./)).toBeTruthy();
+    expect(set).toHaveBeenCalledWith(true, false);
+    await userEvent.click(await button("Cancel"));
+    expect(await button("Turn on…")).toBeTruthy();
+    expect(set).toHaveBeenLastCalledWith(false, false);
+  });
+
+  it("names what stops the start and offers no way around it", async () => {
+    const message = "Update these machines first: pi.";
+    const { server } = open({ ...off, blockers: [{ code: "old-machines", message }] });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(((await button("Turn on…")) as HTMLButtonElement).disabled).toBe(true);
+    server.status = off;
+    await userEvent.click(await button("Check again"));
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    expect(((await button("Turn on…")) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("asks for consent before it leaves offline machines on their old rules", async () => {
+    const message = "These machines are offline: attic.";
+    const { set } = open({ ...off, blockers: [{ code: "offline-machines", message }] });
+    await userEvent.click(await button("Turn on…"));
+    await userEvent.click(await button("Turn on without the offline machines"));
+    expect(set).toHaveBeenCalledWith(true, true);
+  });
+
+  it("asks an older page to reload once it is on", async () => {
+    const { reload } = open({ ...off, state: "on" });
+    await userEvent.click(await button("Reload"));
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("warns before it suspends shares, and reports them while it is off", async () => {
+    const { set } = open({ ...off, state: "on" }, true);
+    expect(await screen.findByText("On.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+    await userEvent.click(await button("Turn off…"));
+    expect(screen.getByText(/give no access until you turn this on again/)).toBeTruthy();
+    await userEvent.click(await button("Yes, turn off"));
+    expect(set).toHaveBeenCalledWith(false, false);
+    cleanup();
+    open({ ...off, suspendedWires: 2 });
+    expect(await screen.findByText("2 shares give no access while this is off.")).toBeTruthy();
+  });
+
+  it("shows why a start was refused", async () => {
+    const { set } = open(off);
+    set.mockRejectedValueOnce(new Error("kitshn is paused. Resume it first."));
+    await userEvent.click(await button("Turn on…"));
+    await userEvent.click(await button("Yes, turn on"));
+    expect((await screen.findByRole("alert")).textContent).toBe("kitshn is paused. Resume it first.");
+  });
+});

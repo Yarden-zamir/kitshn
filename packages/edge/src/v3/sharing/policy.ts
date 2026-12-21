@@ -3,6 +3,7 @@ import {
   type Graph,
   buildWirePolicy,
   canonicalJson,
+  checkK105,
   distinctAssignment,
   effectiveAudience,
   EVERYONE_MEMBER_ID,
@@ -21,6 +22,7 @@ import {
 import { toPolicyWire, type identitySnapshot } from "../db/identity-store.ts";
 import { requireValid, type Sessions } from "../identity/session.ts";
 import { fingerprint } from "../kernel/asks.ts";
+import { ordinaryGraph } from "../kernel/graph.ts";
 import { onTopRoom } from "../kernel/state.ts";
 import type { Kernel } from "../requests/adapter.ts";
 import { methods } from "../requests/evidence.ts";
@@ -39,6 +41,8 @@ export interface SharingHooks extends Pick<Kernel, "enabled" | "browser" | "stag
     pin: Pin,
     check?: { row: Extract<WireRequirement, { kind: "signed-check" }>; wire: PolicyWire },
   ): boolean;
+  /** false: no adapter can answer a signed check here, so clients offer none. */
+  readonly signedChecks?: boolean;
   /** Further restrict the installed adapters to this operation and exact parameters. */
   providers: Source["providers"];
   /** Stage reconciler work, audit and revocation invalidations in this same transaction. */
@@ -299,6 +303,8 @@ export function prepare(
   const leaves = wire ? recipients(after, proposed.display, wire, h) : [];
   const owners = after.checkK105(now);
   requireValid(owners.ok);
+  // Pause, recovery and turning identity off run on the ordinary rules, which skip combined requirements.
+  requireValid(checkK105(ordinaryGraph(after.snapshot, trust.defaultAgeMs), now).ok);
   // Bind hidden impact too. Only whole-map readers see unrelated access paths,
   // expanded members, external audiences and the owner list in review.
   const impact = effects(map, proposed, [...targets.values()], affected, now);

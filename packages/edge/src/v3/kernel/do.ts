@@ -18,6 +18,12 @@ import { hasLoginCookie, identityHttp, operationSession } from "../identity/http
 import { invalidate, transport, type IdentityBindings } from "../identity/transport.ts";
 import { recordDeployment, recoverServiceCalls } from "./workload-placement.ts";
 import { SiteAction } from "./site-actions.ts";
+import {
+  completeIdentitySwitch,
+  identityPlugin,
+  identitySwitchDue,
+  type IdentitySwitchSource,
+} from "./identity-switch.ts";
 import { InfrastructureManager, runtimeZones } from "./infrastructure.ts";
 import type { Installation } from "./infra-provider.ts";
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
@@ -606,6 +612,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   private async identityUiEnabledServed(): Promise<boolean> {
     return !!this.identityRuntime()?.bindings.runtime;
+  }
+
+  /** What this Worker lacks for identity, and the live check of its passkey policy; the base class has no Access. */
+  protected identitySetup(): Pick<IdentitySwitchSource, "setup" | "passkeyPolicy"> {
+    return {
+      setup: () => [{ code: "setup", message: "This kitshn has no Cloudflare Access login." }],
+      passkeyPolicy: () => Promise.resolve(null),
+    };
+  }
+
+  private identitySwitch(): IdentitySwitchSource {
+    const { setup, passkeyPolicy } = this.identitySetup();
+    return {
+      storage: this.ctx.storage,
+      setup,
+      passkeyPolicy,
+      machine: (placeId) => this.bridge()?.speaksIdentity(placeId) ?? null,
+      changed: async () => {
+        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+        this.pushGrants();
+        await this.reconcileSoon();
+        await this.scheduleAlarm(null);
+      },
+    };
   }
 
   private identityRuntime() {
@@ -2587,8 +2617,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       },
     });
+    const identity = identityPlugin(this.identitySwitch());
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, release, device, endpoint, accounts, clipboard, actions];
+    const kernel = [
+      ...introspection,
+      identity,
+      deploy,
+      release,
+      device,
+      endpoint,
+      accounts,
+      clipboard,
+      actions,
+    ];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 
@@ -4148,7 +4189,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (identityDispatch && forwarded.value.verifier !== "person")
       return error(403, "refused", "Verified dispatch requires a person.");
     const mapRuntime = mapRead ? this.identityRuntime()?.bindings.runtime : undefined;
-    if (mapRead && !mapRuntime) return error(403, "refused", "Identity is unavailable.");
+    if (mapRead && !mapRuntime) {
+      const refusal = error(403, "refused", "Combined approvals are off. Reload the page.");
+      // An open tab still sends the identity marker of its page. This tells it to load a page without one.
+      refusal.headers.set("Kitshn-Identity", "off");
+      return refusal;
+    }
     const keepIdentity =
       machineEvent ||
       !!automated ||
@@ -4270,12 +4316,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         ? this.identityBindings()?.runtime?.floors?.(name as LocalCall["op"]).length
         : 0;
       const map = path === STATE_PATH || checkIds !== undefined || [READ_MAP, "state.access"].includes(name);
-      if ((floored && store.identityEnabled(sql)) || (map && omittedWires(graph) > 0))
-        return error(
+      if (
+        (floored && store.identityEnabled(sql)) ||
+        (map && this.identityBindings()?.runtime && omittedWires(graph) > 0)
+      ) {
+        const refusal = error(
           403,
           "refused",
           "This client is too old for the access rules of this kitshn. Reload the page or update the CLI.",
         );
+        refusal.headers.set("Kitshn-Identity", "on");
+        return refusal;
+      }
     }
     if (infrastructureRead || infrastructureWrite) {
       if (
@@ -5253,6 +5305,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
     const delivery = this.events().nextDue(now);
+    const switchDue = identitySwitchDue(sql);
     const identity = this.identityRuntime();
     const sessionDue = identity?.sessions.nextExpiry() ?? null;
     const syncPending = identity && store.getMeta(sql, SHARING_SYNC_KEY) !== null;
@@ -5260,6 +5313,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const promptDue =
       identity?.requests?.deliveries && identity.bindings.runtime?.enabled() ? nextPromptDue(sql) : null;
     const times = [
+      switchDue === null || switchDue > now ? switchDue : now + ALARM_RETRY_MS,
       syncPending ? (due ?? now + ALARM_RETRY_MS) : null,
       promptDue === null ? null : promptDue <= now ? now + ALARM_RETRY_MS : promptDue,
       sessionDue === null || sessionDue > now ? sessionDue : now + ALARM_RETRY_MS,
@@ -5407,6 +5461,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       } catch (sweepError) {
         console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
+      }
+      try {
+        await completeIdentitySwitch(this.identitySwitch(), now);
+      } catch (switchError) {
+        console.error("v3 identity start not completed", switchError);
       }
       try {
         const identity = this.identityRuntime();

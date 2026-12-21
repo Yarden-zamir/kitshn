@@ -1,0 +1,293 @@
+// The switch for combined approvals and trusted devices. Identity code runs only while it is on.
+//
+//   off ──start──▶ starting ──alarm after the drain──▶ on ──off──▶ off
+//         cancel ◀──┘ └── a blocker appears ──▶ off
+//
+// Starting withholds the older machine rules and waits until their leases end. The first completion raises the storage
+// version, which older Workers refuse, so there is no way back below it. Turning off afterwards keeps the version and
+// every Wire: the ordinary kernel enforces the Wires that it can and grants nothing from the others.
+import {
+  checkK105,
+  isMachineCard,
+  KITSHN_ROOM_ID,
+  roomTarget,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
+import { Option, Schema } from "effect";
+import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../db/identity-migration.ts";
+import { migrateV3 } from "../db/schema.ts";
+import { addChange, deleteMeta, getMeta, identityEnabled, putMeta } from "../db/store.ts";
+import { callOp, PluginError, type Plugin } from "../plugins/contract.ts";
+import { beginProjectionDrain, projectionReady } from "./external-projection.ts";
+import { cardTitle, loadGraph, omittedWires } from "./graph.ts";
+import { pauseModeOf } from "./op.ts";
+
+/** A temporary failure at completion retries this long after the drain. Then the start ends, so it never hangs. */
+export const COMPLETION_GRACE_MS = 15 * 60 * 1000;
+
+const Stored = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({ state: Schema.Literal("starting"), by: Schema.String, readyAt: Schema.Int }),
+    Schema.Struct({ state: Schema.Literals(["on", "off"]) }),
+  ]),
+);
+type Stored = typeof Stored.Type;
+const decode = Schema.decodeUnknownOption(Stored);
+const encode = Schema.encodeSync(Stored);
+
+/** A missing row is off, and so is one that this code cannot read. */
+function stored(sql: SqlStorage): Stored {
+  const value = getMeta(sql, IDENTITY_SWITCH_KEY);
+  if (value === null) return { state: "off" };
+  const row = decode(value);
+  if (Option.isNone(row)) console.error("v3 identity switch not readable; it stays off");
+  return Option.getOrElse(row, () => ({ state: "off" }) as const);
+}
+const store = (sql: SqlStorage, value: Stored) => putMeta(sql, IDENTITY_SWITCH_KEY, encode(value));
+
+export const identitySwitchedOn = (sql: SqlStorage) => identityEnabled(sql) && stored(sql).state === "on";
+
+/** When a started activation can complete, for the alarm. */
+export function identitySwitchDue(sql: SqlStorage): number | null {
+  const now = stored(sql);
+  return now.state === "starting" ? now.readyAt : null;
+}
+
+const BLOCKER_CODES = [
+  "setup",
+  "admin-host",
+  "cloudflare",
+  "passkey-policy",
+  "passkey-policy-unknown",
+  "paused",
+  "owner",
+  "old-machines",
+  "offline-machines",
+] as const;
+const Blocker = Schema.Struct({ code: Schema.Literals(BLOCKER_CODES), message: Schema.String });
+export type Blocker = typeof Blocker.Type;
+
+export interface IdentitySwitchSource {
+  readonly storage: DurableObjectStorage;
+  /** What the settings of this Worker lack. They change only with a deploy. */
+  setup(): readonly Blocker[];
+  /** Compares the live Access passkey policy with the one that identity needs. */
+  passkeyPolicy(): Promise<Blocker | null>;
+  /** Whether the machine takes the new rules; null while it is not connected. */
+  machine(placeId: CardId): boolean | null;
+  /** Pushes the machine rules, tells the open tabs and sets the alarm. Runs after the commit. */
+  changed(): Promise<void>;
+}
+
+const list = (names: readonly string[]) => names.join(", ");
+
+function machines(source: IdentitySwitchSource) {
+  const old: string[] = [];
+  const offline: string[] = [];
+  for (const card of loadGraph(source.storage.sql).cards.values()) {
+    if (!isMachineCard(card)) continue;
+    const speaks = source.machine(card.id);
+    if (speaks === null) offline.push(cardTitle(card));
+    else if (!speaks) old.push(cardTitle(card));
+  }
+  return { old: old.sort(), offline: offline.sort() };
+}
+
+/** What stops a start or its completion and needs no request to Cloudflare. */
+function localBlockers(source: IdentitySwitchSource, now: number): Blocker[] {
+  const { sql } = source.storage;
+  return [
+    ...source.setup(),
+    ...(pauseModeOf(sql) === "off"
+      ? []
+      : [{ code: "paused", message: "kitshn is paused. Resume it first." } as const]),
+    // Pause, turning off and recovery run on the ordinary rules, so an owner must stay in control under them.
+    ...(checkK105(loadGraph(sql), now).ok
+      ? []
+      : [
+          {
+            code: "owner",
+            message: "No person holds permanent control of kitshn without another approval.",
+          } as const,
+        ]),
+  ];
+}
+
+/** An older daemon loses its rules when the drain starts. An offline one may keep them until it reconnects. */
+function machineBlockers(source: IdentitySwitchSource, acceptOffline: boolean): Blocker[] {
+  const { old, offline } = machines(source);
+  return [
+    ...(old.length === 0
+      ? []
+      : [{ code: "old-machines", message: `Update these machines first: ${list(old)}.` } as const]),
+    ...(offline.length === 0 || acceptOffline
+      ? []
+      : [
+          {
+            code: "offline-machines",
+            message: `These machines are offline and may keep their current rules until they reconnect: ${list(offline)}.`,
+          } as const,
+        ]),
+  ];
+}
+
+export async function identityStatus(source: IdentitySwitchSource, now: number) {
+  const policy = await source.passkeyPolicy();
+  const { sql } = source.storage;
+  const current = stored(sql);
+  const blockers = [...localBlockers(source, now), ...(policy === null ? [] : [policy])];
+  return {
+    state: current.state,
+    readyAt: current.state === "starting" ? current.readyAt : null,
+    blockers: current.state === "off" ? [...blockers, ...machineBlockers(source, false)] : blockers,
+    suspendedWires: current.state === "off" ? omittedWires(loadGraph(sql)) : 0,
+  };
+}
+
+/** Without `commit`: its K-105 check must never keep a start from ending. */
+const record = (sql: SqlStorage, member: MemberId, summary: string, now: number) =>
+  addChange(sql, { at: now, member, summary, patch: [], undoes: null, undoBlocked: null });
+
+async function start(source: IdentitySwitchSource, member: MemberId, acceptOffline: boolean, now: number) {
+  const { storage } = source;
+  const { sql } = storage;
+  if (stored(sql).state !== "off") return;
+  const policy = await source.passkeyPolicy();
+  const began = storage.transactionSync(() => {
+    // Another start may have committed while Cloudflare answered.
+    if (stored(sql).state !== "off") return false;
+    const blockers = [
+      ...localBlockers(source, now),
+      ...(policy === null ? [] : [policy]),
+      ...machineBlockers(source, acceptOffline),
+    ];
+    if (blockers.length > 0) throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+    // `unleasedRetired`: every connected machine takes leased rules, and the caller accepted the offline ones.
+    const readyAt = beginProjectionDrain(sql, now, true);
+    if (identityEnabled(sql) && projectionReady(sql, now)) {
+      store(sql, { state: "on" });
+      record(sql, member, "Turned on combined approvals and trusted devices", now);
+    } else {
+      store(sql, { state: "starting", by: member, readyAt });
+      record(sql, member, "Started turning on combined approvals and trusted devices", now);
+    }
+    return true;
+  });
+  if (began) await source.changed();
+}
+
+/** Ends a start, or turns identity off. A completed activation keeps its storage version and its machine rules. */
+function end(sql: SqlStorage, member: MemberId, summary: string, now: number) {
+  if (!identityEnabled(sql)) deleteMeta(sql, PROJECTION_DRAIN_KEY);
+  store(sql, { state: "off" });
+  record(sql, member, summary, now);
+}
+
+async function stop(source: IdentitySwitchSource, member: MemberId, now: number) {
+  const { storage } = source;
+  const stopped = storage.transactionSync(() => {
+    const { state } = stored(storage.sql);
+    if (state === "off") return false;
+    end(
+      storage.sql,
+      member,
+      state === "on"
+        ? "Turned off combined approvals and trusted devices"
+        : "Cancelled turning on combined approvals and trusted devices",
+      now,
+    );
+    return true;
+  });
+  if (stopped) await source.changed();
+}
+
+/**
+ * The alarm after the drain. It checks again, because the settings may have changed meanwhile. A crash between the
+ * storage version and the switch leaves `starting`, and the next run repeats both steps.
+ */
+export async function completeIdentitySwitch(source: IdentitySwitchSource, now: number): Promise<void> {
+  const { storage } = source;
+  const { sql } = storage;
+  const before = stored(sql);
+  if (before.state !== "starting" || !projectionReady(sql, now)) return;
+  const policy = await source.passkeyPolicy();
+  const current = stored(sql);
+  // A cancel, or a cancel and a new start, may have committed while Cloudflare answered.
+  if (current.state !== "starting" || current.readyAt !== before.readyAt) return;
+  const by = current.by as MemberId;
+  const blockers = [...localBlockers(source, now), ...(policy === null ? [] : [policy])];
+  if (blockers.length > 0) {
+    const temporary = blockers.every((each) => each.code === "passkey-policy-unknown");
+    if (temporary && now < current.readyAt + COMPLETION_GRACE_MS) return;
+    storage.transactionSync(() =>
+      end(sql, by, `Did not turn on combined approvals. ${blockers.map((b) => b.message).join(" ")}`, now),
+    );
+  } else {
+    migrateV3(storage, "activate-identity");
+    storage.transactionSync(() => {
+      store(sql, { state: "on" });
+      record(sql, by, "Turned on combined approvals and trusted devices", now);
+    });
+  }
+  await source.changed();
+}
+
+const Status = Schema.Struct({
+  state: Schema.Literals(["off", "starting", "on"]),
+  /** When a start completes; null in the other states. */
+  readyAt: Schema.NullOr(Schema.Int),
+  /** What stops the start now. Empty: ready. */
+  blockers: Schema.Array(Blocker),
+  /** The Wires that grant nothing while this is off, because only combined requirements can enforce them. */
+  suspendedWires: Schema.Int,
+});
+export type IdentityStatus = typeof Status.Type;
+
+export function identityPlugin(source: IdentitySwitchSource): Plugin {
+  const onTopRoom = (level: "view" | "control") => [{ ...roomTarget(KITSHN_ROOM_ID), level }];
+  return {
+    kind: "identity",
+    ops: {
+      status: callOp({
+        description:
+          "Check whether combined approvals and trusted devices are off, starting or on, and what stops the start. Owners only.",
+        input: Schema.Struct({}),
+        output: Status,
+        level: "view",
+        read: "rule",
+        requires: () => onTopRoom("view"),
+        run: (context) => identityStatus(source, context.now),
+      }),
+      set: callOp({
+        description:
+          "Turn combined approvals and trusted devices on or off. Turning on takes about two minutes: read identity.status until it says on. enabled: false also cancels a start. acceptOffline: true starts although offline machines may keep their current rules until they reconnect.",
+        input: Schema.Struct({
+          enabled: Schema.Boolean,
+          acceptOffline: Schema.optionalKey(Schema.Boolean),
+        }),
+        output: Status,
+        level: "control",
+        // Turning off and cancelling must work during a Pause. A start refuses a Pause itself (`localBlockers`).
+        lowersAccess: true,
+        requires: () => onTopRoom("control"),
+        ask: { text: "set combined approvals and trusted devices to {enabled}" },
+        beforeAsk({ enabled }) {
+          const blockers = enabled ? localBlockers(source, Date.now()) : [];
+          if (blockers.length > 0)
+            throw new PluginError("refused", blockers.map((each) => each.message).join(" "));
+        },
+        async run({ caller, now }, { enabled, acceptOffline = false }) {
+          if (!enabled) await stop(source, caller.memberId, now);
+          else {
+            // The start proves that the passkey login works for a person, before anything depends on it.
+            if (!caller.passkey && caller.approvalId === undefined)
+              throw new PluginError("passkey", "Confirm with your passkey to turn this on.");
+            await start(source, caller.memberId, acceptOffline, now);
+          }
+          return identityStatus(source, now);
+        },
+      }),
+    },
+  };
+}

@@ -300,8 +300,12 @@ export function Requirements({
           >
             Verify caller
           </Button>
-          <span className="label">Signed check</span>
-          {!providers.length && <p>No trusted check providers. An owner can add one in settings.</p>}
+          {(identity.signedChecks !== false || providers.length > 0) && (
+            <span className="label">Signed check</span>
+          )}
+          {identity.signedChecks !== false && !providers.length && (
+            <p>No trusted check providers. An owner can add one in settings.</p>
+          )}
           {providers.map((p) => (
             <Button
               key={p.id}

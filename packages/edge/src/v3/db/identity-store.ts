@@ -11,7 +11,12 @@ import {
   type WireRequirement,
 } from "@kitshn/core/client";
 import type { CheckTrust } from "../plugins/signed-check.ts";
-import { PRIVATE_IDENTITY_TABLES, PROJECTION_DRAIN_KEY, SHARING_SYNC_KEY } from "./identity-migration.ts";
+import {
+  IDENTITY_SWITCH_KEY,
+  PRIVATE_IDENTITY_TABLES,
+  PROJECTION_DRAIN_KEY,
+  SHARING_SYNC_KEY,
+} from "./identity-migration.ts";
 import {
   deleteMember,
   putWire,
@@ -227,6 +232,7 @@ export function prepareIdentityRestore(
   return storage.transactionSync(() => {
     if (!identityEnabled(sql)) throw new Error("Identity schema required");
     for (const table of PRIVATE_IDENTITY_TABLES) sql.exec("DELETE FROM " + table);
+    deleteMeta(sql, IDENTITY_SWITCH_KEY);
     deleteMeta(sql, PROJECTION_DRAIN_KEY);
     deleteMeta(sql, SHARING_SYNC_KEY);
     sql.exec("UPDATE member_generations SET generation=hex(randomblob(16))");

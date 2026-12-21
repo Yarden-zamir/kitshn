@@ -502,6 +502,10 @@ describe("over the Worker", () => {
       },
       "POST /api/notifications/mute": { ok: true, data: { mutes: { machine: "forever" } } },
       "POST /api/sessions/sign-out-all": { ok: true, data: { revoked: ["a"], left: ["b"] } },
+      "POST /op/identity.status": {
+        ok: true,
+        data: { state: "off", readyAt: null, blockers: [], suspendedWires: 0 },
+      },
       "GET /api/plugins": {
         ...pluginsBody,
         runtime: { ...pluginsBody.runtime, host: "kitshn.studio.workers.dev", zone: null },
@@ -559,6 +563,7 @@ describe("over the Worker", () => {
     expect(
       http.sent.filter((each) => each.route.startsWith("POST") || each.route.startsWith("DELETE")),
     ).toEqual([
+      { route: "POST /op/identity.status", body: {} },
       { route: "POST /api/push/subscribe", body: newDevice },
       { route: "DELETE /api/push/dev-1", body: null },
       { route: "POST /api/notifications/mute", body: { kind: "machine", until: "forever" } },

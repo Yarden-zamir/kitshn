@@ -1,0 +1,326 @@
+import { KITSHN_ROOM_ID, LEASE_MS, type MemberId } from "@kitshn/core";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { afterEach, expect, it, vi } from "vitest";
+import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
+import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import {
+  getMeta,
+  identityEnabled,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  recentChanges,
+  stateRows,
+} from "../src/v3/db/store.ts";
+import { card } from "../src/v3/db/testkit.ts";
+import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { COMPLETION_GRACE_MS, type IdentityStatus } from "../src/v3/kernel/identity-switch.ts";
+import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+
+const settings = {
+  ...(env as unknown as V3Env),
+  KITSHN_HOST: "home.example.com",
+  KITSHN_ZONE: "example.com",
+  ACCESS_ADMIN_AUD: "admin",
+  ACCESS_TEAM_DOMAIN: "team.example.com",
+  ACCESS_PASSKEY_AUD: "step",
+  KITSHN_V3_RECONCILE: "1",
+  CLOUDFLARE_API_TOKEN: "test",
+  CLOUDFLARE_ACCOUNT_ID: "account",
+  CLOUDFLARE_ZONE_ID: "zone",
+};
+const origin = "https://" + settings.KITSHN_HOST;
+const DRAIN_MS = LEASE_MS + 5000;
+
+afterEach(() => vi.restoreAllMocks());
+
+/** The live Access app and policy of the passkey login, as the installer makes them. */
+function stubCloudflare() {
+  stubAccessCerts();
+  const live = { down: false, session: "10m" };
+  const stub = vi.mocked(globalThis.fetch);
+  const certs = stub.getMockImplementation()!;
+  stub.mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname !== "api.cloudflare.com") return certs(input, init);
+    if (live.down) return new Response("down", { status: 503 });
+    const page = (row: object) =>
+      Response.json({
+        success: true,
+        errors: [],
+        result: [row],
+        result_info: { page: 1, count: 1, total_count: 1, total_pages: 1 },
+      });
+    if (url.pathname.endsWith("/access/apps"))
+      return page({
+        id: "app",
+        name: "kitshn passkey",
+        domain: settings.KITSHN_HOST + "/op/passkey",
+        aud: "step",
+        type: "self_hosted",
+        path_cookie_attribute: true,
+        session_duration: live.session,
+        policies: [{ id: "p", decision: "allow" }],
+      });
+    if (url.pathname.endsWith("/access/policies"))
+      return page({
+        id: "p",
+        name: "kitshn fresh passkey",
+        decision: "allow",
+        mfa_config: { session_duration: "10m", allowed_authenticators: ["security_key"] },
+      });
+    // The reconciler of the alarm runs too. It has nothing to do with the switch, and its failure only retries.
+    return Response.json({ success: false, errors: [{ message: "Not stubbed" }] }, { status: 400 });
+  });
+  return live;
+}
+
+type Answer =
+  | { ok: true; data: IdentityStatus }
+  | { ok: false; error: { code: string; message: string } }
+  | { ok: false; askId: string };
+
+async function fixture(state: DurableObjectState) {
+  const live = stubCloudflare();
+  let offset = 0;
+  const clock = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + offset);
+  const machines = new Map<string, boolean | null>();
+  vi.spyOn(ConnectBridge.prototype, "speaksIdentity").mockImplementation((id) => machines.get(id) ?? null);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const map = new ProductionKitshnV3(state, settings);
+  const { sql } = state.storage;
+  for (const id of ["owner", "sam"])
+    putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
+  putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
+  putWire(sql, {
+    id: "admin",
+    targetKind: "room",
+    targetId: KITSHN_ROOM_ID,
+    level: "control",
+    who: "owner",
+    ops: null,
+    endsAt: null,
+    asks: null,
+    needsPasskey: false,
+  });
+  const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
+  const fetchAs = async (person: string, path: string, init: RequestInit = {}) => {
+    const passkey = path.startsWith("/op/passkey/");
+    const token = await accessToken(
+      passkey ? "step" : "admin",
+      { email: person + "@example.com" },
+      {
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      },
+    );
+    return worker.fetch(
+      new Request(origin + path, {
+        ...init,
+        headers: {
+          "content-type": "application/json",
+          "cf-access-jwt-assertion": token,
+          ...(init.headers as Record<string, string>),
+        },
+      }),
+      bindings,
+    );
+  };
+  const op = async (name: string, input: unknown, { passkey = true, person = "owner" } = {}) =>
+    (
+      await fetchAs(person, (passkey ? "/op/passkey/" : "/op/") + name, {
+        method: "POST",
+        body: JSON.stringify(input),
+      })
+    ).json<Answer>();
+  const status = async () => {
+    const answer = await op("identity.status", {}, { passkey: false });
+    if (!answer.ok) throw new Error(JSON.stringify(answer));
+    return answer.data;
+  };
+  return {
+    live,
+    machines,
+    map,
+    sql,
+    storage: state.storage,
+    op,
+    status,
+    fetchAs,
+    advance: (ms: number) => {
+      offset += ms;
+    },
+    set: (enabled: boolean, extra: object = {}) => op("identity.set", { enabled, ...extra }),
+    history: () => recentChanges(sql, 20).map((change) => change.summary),
+  };
+}
+const scenario = (name: string, test: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) =>
+  it(name, () =>
+    runInDurableObject(settings.KITSHN.getByName(crypto.randomUUID()), async (_, state) =>
+      test(await fixture(state)),
+    ),
+  );
+const place = (id: string) => card(id, { capabilities: { place: {} } });
+const codes = (status: IdentityStatus) => status.blockers.map((each) => each.code);
+
+scenario("starts, waits for the machine leases, and turns on by the alarm", async (f) => {
+  expect(await f.status()).toEqual({ state: "off", readyAt: null, blockers: [], suspendedWires: 0 });
+  const started = await f.set(true);
+  expect(started).toEqual({
+    ok: true,
+    data: { state: "starting", readyAt: expect.any(Number), blockers: [], suspendedWires: 0 },
+  });
+  const readyAt = started.ok ? started.data.readyAt! : 0;
+  // A retry keeps the deadline.
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting", readyAt } });
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("starting");
+  expect(identityEnabled(f.sql)).toBe(false);
+  expect(await f.map.identityUiEnabled()).toBe(false);
+
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  expect(await f.status()).toMatchObject({ state: "on", readyAt: null, blockers: [] });
+  expect(identityEnabled(f.sql)).toBe(true);
+  expect(await f.map.identityUiEnabled()).toBe(true);
+  await f.map.alarm();
+  expect(f.history()).toEqual([
+    "Turned on combined approvals and trusted devices",
+    "Started turning on combined approvals and trusted devices",
+  ]);
+  expect(stateRows(f.sql).meta.map((row) => row["key"])).not.toContain(IDENTITY_SWITCH_KEY);
+});
+
+scenario("a cancel ends the drain, and the old alarm cannot turn it on", async (f) => {
+  await f.set(true);
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off", readyAt: null } });
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("off");
+  expect(identityEnabled(f.sql)).toBe(false);
+  // A new start waits for its own whole drain.
+  const again = await f.set(true);
+  expect(again.ok && again.data.readyAt! - Date.now()).toBeGreaterThan(DRAIN_MS - 5000);
+  expect(await f.set(false)).toMatchObject({ ok: true });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+scenario("turns off at once, during a Pause too, and on again without a wait", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  const marked = () => f.fetchAs("owner", "/api/state", { headers: { "Kitshn-Identity": "1" } });
+  expect((await marked()).status).toBe(200);
+
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+  expect(await f.map.identityUiEnabled()).toBe(false);
+  // An open tab learns that its page is stale. A page without the marker works.
+  const stale = await marked();
+  expect([stale.status, stale.headers.get("Kitshn-Identity")]).toEqual([403, "off"]);
+  expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
+  expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
+
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "on" } });
+  expect((await marked()).status).toBe(200);
+});
+
+scenario("the map stays readable while a combined Wire is suspended", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const { revision } = identitySnapshot(f.sql);
+  const requirements = ["owner", "sam"].map((memberId) => ({
+    kind: "approval" as const,
+    memberId: memberId as MemberId,
+  }));
+  const both = {
+    id: "both",
+    targetKind: "room" as const,
+    targetId: "garden",
+    who: "sam",
+    level: "control" as const,
+    ops: null,
+    endsAt: null,
+    requirements,
+  };
+  changeIdentity(
+    f.storage,
+    { revision, wires: [both] },
+    {
+      extendedWrites: true,
+      supported: () => true,
+      authorize: () => true,
+    },
+  );
+  expect((await f.fetchAs("owner", "/api/state")).status).toBe(403);
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off", suspendedWires: 1 } });
+  expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
+});
+
+scenario("only an owner with a passkey starts it, and an agent asks", async (f) => {
+  expect(await f.op("identity.set", { enabled: true }, { passkey: false })).toMatchObject({
+    ok: false,
+    error: { code: "passkey" },
+  });
+  expect(await f.op("identity.set", { enabled: true }, { person: "sam" })).not.toMatchObject({ ok: true });
+  expect(await f.op("identity.status", {}, { person: "sam" })).not.toMatchObject({ ok: true });
+  expect((await f.status()).state).toBe("off");
+});
+
+scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {
+  putCard(f.sql, place("place-old"));
+  putCard(f.sql, place("place-gone"));
+  f.machines.set("place-old", false);
+  expect(codes(await f.status())).toEqual(["old-machines", "offline-machines"]);
+  expect(await f.set(true, { acceptOffline: true })).toMatchObject({ ok: false, error: { code: "refused" } });
+  f.machines.set("place-old", true);
+  expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+  expect(await f.set(true, { acceptOffline: true })).toMatchObject({ ok: true, data: { state: "starting" } });
+});
+
+scenario("a changed passkey policy ends the start, and an outage only delays it", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  f.live.down = true;
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("starting");
+  f.advance(COMPLETION_GRACE_MS);
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("off");
+  expect(f.history()[0]).toMatch(/^Did not turn on combined approvals\. Could not read/);
+
+  f.live.down = false;
+  f.advance(60_000);
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
+  f.live.session = "24h";
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  expect(await f.status()).toMatchObject({ state: "off", blockers: [{ code: "passkey-policy" }] });
+  expect(identityEnabled(f.sql)).toBe(false);
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+});
+
+scenario("a restart between the storage step and the switch finishes the start", async (f) => {
+  await f.set(true);
+  const starting = getMeta(f.sql, IDENTITY_SWITCH_KEY)!;
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, starting);
+  expect(await f.map.identityUiEnabled()).toBe(false);
+  await f.map.alarm();
+  expect((await f.status()).state).toBe("on");
+  // An unreadable row runs nothing, and the owner can start again.
+  putMeta(f.sql, IDENTITY_SWITCH_KEY, '{"state":"later"}');
+  expect(await f.map.identityUiEnabled()).toBe(false);
+  expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "on" } });
+});

@@ -210,6 +210,16 @@ function graphRowsAt(sql: SqlStorage, revision: string | null) {
   return rows;
 }
 
+/** The graph that the ordinary kernel would load after an identity change. */
+export const ordinaryGraph = (
+  rows: Parameters<typeof graphEntities>[0] & { readonly wires: readonly store.StoredPolicyWire[] },
+  defaultAgeMs: number,
+): Graph =>
+  buildGraph({
+    ...graphEntities(rows),
+    wires: rows.wires.flatMap(store.ordinaryWire(defaultAgeMs)).map(toWire),
+  });
+
 /** The leaf that a verifier proved, or null when no Member holds that identity. */
 export function findLeaf(graph: Graph, verifier: Verifier, externalId: string): MemberId | null {
   for (const member of graph.members.values())

@@ -511,7 +511,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       const draft = JSON.parse(drop.draft) as Draft;
       if (
         canonicalJson(dropManifest(draft.siteDrop)) !== canonicalJson(manifest) ||
-        !dropMatches(graph, drop, draft, await config.askKey(), card)
+        !dropMatches(sql, graph, drop, draft, await config.askKey(), card)
       )
         changed();
     }
@@ -1017,7 +1017,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       );
       if (verdict.verdict === "refuse" && verdict.reason === "missing" && verdict.passkeyHelps)
         throw new PluginError("passkey", "Confirm with your passkey.");
-      if (verdict.verdict === "refuse" || !dropMatches(graph, drop, draft, key!, card)) changed();
+      if (verdict.verdict === "refuse" || !dropMatches(sql, graph, drop, draft, key!, card)) changed();
       config.validateHostnames?.(card.id, hostnames);
       validateFiles(replacement.files);
     }

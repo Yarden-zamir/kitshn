@@ -21,6 +21,7 @@ import { browserVerifier } from "./webauthn.ts";
 export type StageRequests = Kernel["stage"];
 export interface RuntimePolicy extends Pick<OperationHooks, "enabled" | "stage" | "floors" | "providerLeaf"> {
   keyAuthority?(sessions: Sessions, member: MemberId): string | null;
+  /** Without it, this installation has no signed checks. */
   allowed?: SharingHooks["allowed"];
   // Extended writes require a transactional audit and external reconciliation handoff.
   sharing?: Pick<SharingHooks, "extendedWrites" | "changed">;
@@ -99,6 +100,7 @@ export function runtimeRequests(
     stage: hooks.stage,
     methods: (id) => (methods ??= operationSource(hooks).settings.methods)(id),
     allowed: (pin, check) => policy.allowed?.(pin, check) === true,
+    signedChecks: policy.allowed !== undefined,
     providers: (row, locator) => operationSource(hooks).providers(row, locator),
     extendedWrites: () => policy.sharing?.extendedWrites() === true,
     changed: (before, after, member) => {

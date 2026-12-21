@@ -22,6 +22,7 @@ import {
 import {
   PRIVATE_IDENTITY_TABLES,
   IDENTITY_TABLES,
+  IDENTITY_SWITCH_KEY,
   PROJECTION_DRAIN_KEY,
   SHARING_SYNC_KEY,
 } from "./identity-migration.ts";
@@ -428,7 +429,7 @@ export function graphRows(rows: ReturnType<typeof rawGraphRows>) {
   const wires =
     rows.defaultAge === null
       ? rows.wires.map(wire)
-      : rows.wires.map(policyWire).flatMap(ordinaryReader(rows.defaultAge));
+      : rows.wires.map(policyWire).flatMap(ordinaryWire(rows.defaultAge));
   return { ...graphBase(rows), wires, omitted: rows.wires.length - wires.length };
 }
 
@@ -712,13 +713,17 @@ function legacyReader(defaultAge: () => number | null) {
 }
 
 /** Reads a stored Wire for the ordinary kernel; an empty answer grants nothing. */
-function ordinaryReader(age: number) {
-  return (row: StoredPolicyWire): Wire[] => {
-    const conditions = ordinaryConditions(row, age);
+export const ordinaryWire =
+  (defaultAgeMs: number) =>
+  (row: StoredPolicyWire): Wire[] => {
+    const conditions = ordinaryConditions(row, defaultAgeMs);
     const { requirements: _, ...scope } = row;
     return conditions === null ? [] : [{ ...scope, ...conditions }];
   };
-}
+const ordinaryReader = (sql: SqlStorage) =>
+  ordinaryWire(
+    Number(sql.exec("SELECT default_age_ms FROM trust_settings WHERE id=1").one()["default_age_ms"]),
+  );
 
 /** Whether a Wire holds combined requirements, which only a reviewed identity change may edit. */
 export const isExtendedWire = (sql: SqlStorage, id: string): boolean =>
@@ -796,7 +801,7 @@ export const putWire = (sql: SqlStorage, value: Wire): void => {
 export const getWire = (sql: SqlStorage, id: string): Wire | null => {
   if (identityEnabled(sql)) {
     const row = first(sql.exec<PolicyRow>(EXTENDED_WIRES + " WHERE w.id = ?", id).toArray());
-    return row === null ? null : (ordinaryReader(verificationAge(sql))(policyWire(row))[0] ?? null);
+    return row === null ? null : (ordinaryWire(verificationAge(sql))(policyWire(row))[0] ?? null);
   }
   const row = first(sql.exec<WireRow>("SELECT * FROM wires WHERE id = ?", id).toArray());
   return row === null ? null : wire(row);
@@ -1523,6 +1528,7 @@ const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 
 /** The `meta` keys that belong to this object alone. A restore must not carry them to another one. */
 const LOCAL_META_KEYS = [
+  IDENTITY_SWITCH_KEY,
   PROJECTION_DRAIN_KEY,
   SHARING_SYNC_KEY,
   STORES_REVISION_KEY,

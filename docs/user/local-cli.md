@@ -90,7 +90,7 @@ On older installations, remove `--preview` to submit one change. A new grant cre
 
 ## Verify and answer requests
 
-On installations with identity requests enabled, run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it displays a code, open the printed link on a device signed in as the same person. Check the installation, originating device, operation, effects and verification lifetime. Enter the code only on that installation. Keep the code private.
+An owner turns this on under **Settings → Combined approvals & trusted devices** on the map. See [Turn on combined approvals](combined-approvals.md). Once it is on, run `kitshn login` and omit `--passkey`. Start your command and leave the terminal open. If it displays a code, open the printed link on a device signed in as the same person. Check the installation, originating device, operation, effects and verification lifetime. Enter the code only on that installation. Keep the code private.
 
 The original command waits up to 15 minutes by default. When the request is ready, it repeats the exact operation once under the same login. Check the result in the original terminal. If you change logins, stop waiting or lose the reply, check the request and target before running anything again. Stopping a wait does not undo an accepted change.
 
