@@ -2,10 +2,10 @@ import { configure } from "@testing-library/dom";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
-// `bun test --parallel=4` (packages/ui/bunfig.toml) shares CPU across four workers, so a render that normally takes
-// well under a second can take over 1 s under contention. The library's default `asyncUtilTimeout` (1 s) then turns
-// `findBy*` and `waitFor` into intermittent false timeouts even when the assertion lands shortly after. 4 s keeps
-// passing assertions just as fast (they resolve as soon as the condition is met) and only lifts the deadline.
+// `bun test --parallel=4` shares the CPU across four workers, so the first map render can take over 1 s on a busy CI
+// runner. The library's default `asyncUtilTimeout` (1 s) then fails `findBy*` and `waitFor` that would pass a moment
+// later. A passing assertion still resolves as soon as it holds; only the deadline moves. The per-test `--timeout` in
+// package.json stays well above it.
 configure({ asyncUtilTimeout: 4000 });
 
 afterEach(() => {

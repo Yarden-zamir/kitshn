@@ -10,8 +10,7 @@ import { App } from "./App.tsx";
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   vi.restoreAllMocks();
-  // `bun test --parallel=4` shares one module registry per worker, so the module-level `passkeyLogin` state inside
-  // `op.ts` leaks into every later test file that reuses this worker (K-1723). Reset it so each file starts fresh.
+  // A passkey login that one test started must not answer the next one.
   resetPasskeySession();
   // A test that opens a view (`#inbox`) must not open it for the next one.
   window.history.replaceState(null, "", "/");

@@ -4,9 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { Infrastructure } from "./Infrastructure.tsx";
 
-// `vi.spyOn(globalThis, "fetch")` leaks the wrapped `fetch` and its unconsumed `mockResolvedValueOnce` queue into any
-// later test file that shares this Bun worker (unlike Vitest, `bun test --parallel=4` keeps one module registry per
-// worker, so `globalThis.fetch` stays wrapped across files until restored).
+// A `fetch` spy and its unused `mockResolvedValueOnce` answers must not reach the next test.
 afterEach(() => {
   vi.restoreAllMocks();
 });

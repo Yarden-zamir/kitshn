@@ -237,10 +237,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   const [live, rawSetLive] = useState<LiveStatus>("connecting");
   /**
    * Whether the hook is still mounted. A batch (`runBatch`), a load (`refresh`) or a socket event (`handle`) that
-   * settles after an unmount must not touch React state: `happy-dom` tears down `globalThis.window` as part of
-   * cleanup, so a state update that reaches React's scheduler then throws `ReferenceError: window is not defined`
-   * inside `resolveUpdatePriority` (K-1723 parallel-test fix). The ref defaults to `true` so the first render's
-   * synchronous `setSnapshot` paths still run.
+   * settles after an unmount must not touch React state: once a test file ends, its DOM environment is gone, and a
+   * state update then throws `ReferenceError: window is not defined` from React's `resolveUpdatePriority`. The ref
+   * starts `true` so updates before the mount effect still land.
    */
   const mounted = useRef(true);
   const setSnapshot: typeof rawSetSnapshot = (value) => {
