@@ -231,6 +231,7 @@ export async function sendSite(
               return null;
             }
           : null,
+        ...(ops.sleep && { sleep: ops.sleep }),
         progress: (sent, total) => ops.progress?.("Uploading " + sent + " of " + total),
       },
     );

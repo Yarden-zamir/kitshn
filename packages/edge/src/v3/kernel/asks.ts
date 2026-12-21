@@ -467,7 +467,10 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       viewer !== undefined && (viewer !== ask.caller || decision.effects.length > 0)
         ? displayReview(graph, ask, spec, now)
         : null,
-    ...(spec.publicWire && decision.effects.length > 0 ? { publicWire: true } : {}),
+    ...((spec.publicWire || spec.publish?.viewers.some((login) => login.startsWith("everyone:"))) &&
+    decision.effects.length > 0
+      ? { publicWire: true }
+      : {}),
     oneUse: spec.oneUse === true,
     newVersions: spec.publish !== undefined,
     id: ask.id,

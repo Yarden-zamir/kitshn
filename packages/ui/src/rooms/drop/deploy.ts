@@ -249,6 +249,13 @@ export const sitePages = (files: readonly DroppedFile[], root = ""): SitePage[] 
     .filter(({ path }) => isPublished(path))
     .map(({ file, path }) => ({ path, data: file.file, type: typeOf(file) }));
 
+/** A single file as a page with one file. A path takes no `?`, `#`, `%` or `\`. */
+export const filePage = (file: DroppedFile): SitePage => ({
+  path: baseName(file.path).replace(/[?#%\\]/g, "-"),
+  data: file.file,
+  type: typeOf(file),
+});
+
 // ── stores ─────────────────────────────────────────────────────────────────
 
 export async function deployStore(

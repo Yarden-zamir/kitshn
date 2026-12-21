@@ -3,7 +3,7 @@
 // plugins (`PluginReport.accepts`) become choices too.
 import { SESSION_HOST_PREFIX, type CardId, type RoomId } from "@kitshn/core/client";
 import { acceptProblem } from "@kitshn/core/attest";
-import { markdownPage, slug } from "@kitshn/core/publish";
+import { isPublished, markdownPage, slug } from "@kitshn/core/publish";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import type { PluginsList } from "@kitshn/edge/reads";
 import {
@@ -14,6 +14,7 @@ import {
   deployPort,
   deployRepo,
   deploySite,
+  filePage,
   deployStore,
   deployWorker,
   MAX_SITE_FILES,
@@ -146,11 +147,12 @@ const filesHandler: DropHandler = {
         id: "files:file",
         cardLook: "file",
         label: "File",
-        description: "Keep the original file on a card. You can give it an address later.",
+        description: "Publish the file as it is. You can give it an address later.",
         priority: 60,
         needsInput: [],
         defaultTitle: baseName(one.path),
-        run: (input, ops) => deployFiles([one], input, ops),
+        ...(isPublished(baseName(one.path)) ? {} : { unavailable: "A page never takes a hidden file." }),
+        run: (input, ops) => deploySite([filePage(one)], input, ops, false, "folder"),
       });
       const ext = extOf(one.path);
       if (ext === ".html" || ext === ".htm") {
