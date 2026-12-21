@@ -5,7 +5,7 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 ## Find a change
 
 - Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
-- Use **Inbox** to review requests. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. Wait for the result after you answer, then press **Next**.
+- Use **Inbox** to review requests. **Approvals** holds what agents and Jobs ask for. **Account** holds requests that need you as a signed-in person. Check who gains or loses access and what cannot be undone. Two times show on each request: how long the access lasts, and how long your approval counts. Wait for the result after you answer, then press **Next**.
 - Use **Activity** to trace a change to its request, check Job output and find recovery options. Undo cannot reverse an external action.
 - Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
 - Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
