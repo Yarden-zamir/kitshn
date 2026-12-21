@@ -14,7 +14,7 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `github.pushed` | a repo card | `view` | when commits are pushed to a branch |
 | `github.tagged` | a repo card | `view` | when a tag is pushed |
 | `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
-| `site.submitted` | an Active Site | `use` | when a visitor adds a row |
+| `site.submitted` | an edge Active Site | `use` | when a row is added. A file upload alone emits no event. |
 | `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](#signals-from-a-compose-app)) |
 | `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
 | `action.recovered` | any card | `control` | when such an Action passes again |
@@ -25,7 +25,7 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
 
 ## What runs
 
-- **A command** on a machine: a shell command line. The event is in `$KITSHN_EVENT_JSON`, with `$KITSHN_DELIVERY_ID`, `$KITSHN_ATTEMPT` and `$KITSHN_CHECKPOINT`. Exit 0 is done; any other exit runs it again later.
+- **A command** runs in the daemon user’s home folder. On Unix, `sh -c` expands `~`. Windows uses `cmd.exe`. The event is in `$KITSHN_EVENT_JSON`, with `$KITSHN_DELIVERY_ID`, `$KITSHN_ATTEMPT` and `$KITSHN_CHECKPOINT`. Exit 0 is done; any other exit runs it again later.
 - **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. Each attempt runs in a separate process. The machine uses Bun if installed, then falls back to Node 24 or later, searching the daemon's service `PATH` and standard install folders (`~/.bun/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, or `C:\Program Files\nodejs` on Windows). For Node, avoid Bun APIs and use only TypeScript that Node can strip. Machines without Bun or Node 24+ skip claiming recipe-function deliveries so another machine in `runOn` can take them; if every authorized machine in `runOn` is online without a supported runtime (or a claimed attempt finds none), the delivery stops until you install one and replay it. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the linked repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. The repo card must be linked (`github.link_repo`).
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
 
@@ -120,6 +120,12 @@ The App needs the permissions Checks (write) and Actions (write) for these ops, 
 ## Kernel events
 
 kitshn publishes `job.ended` when a Job of a card ends, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site on the edge. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
+
+For each new row on `inbox`, run the daemon user’s script on `box`.
+
+```sh
+kitshn op subscriptions.create '{"on":"site.submitted","where":{"subject":"inbox"},"runOn":"box","handler":{"kind":"command","run":"~/bin/process-row"}}'
+```
 
 ## Signals from a Compose app
 

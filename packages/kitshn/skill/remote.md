@@ -1,9 +1,9 @@
 # Run a command and check its Job
 
-Name the machine or use its card ID. The caller needs `control` for `exec.run`. The command runs as the daemon’s OS user. On Unix, check with `kitshn run box -- id -un` before you inspect account-specific settings. `--as-machine` changes the caller identity in kitshn. It cannot select another OS account.
+Find the machine with `kitshn ls --kind machine`. Use its name or Card ID. The caller needs `control` for `exec.run`. The command runs as the daemon’s OS user. On Linux or macOS, check the account and working directory with `kitshn run box --sh 'id -un; pwd'`. `--as-machine` changes the caller identity in kitshn. It cannot select another OS account.
 
 ```sh
-kitshn run box -- uptime
+kitshn run box --timeout 60 -- uptime
 kitshn run box --json --timeout 30 -- uname -s
 kitshn run box --cwd /srv/app --detach --notify -- make build
 kitshn jobs box
@@ -12,7 +12,9 @@ kitshn jobs attach box job-123
 kitshn jobs stop box job-123
 ```
 
-`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. Use `kitshn run box --timeout 60 -- uptime` to limit the Session to 60 seconds. The same limit works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Omit `--timeout` with `--detach`, which returns a Job ID. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments. Check the Job after a disconnect or a stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
+`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
+
+`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. Add `--notify` for a push to your registered devices when the Job ends, unless you muted Job notifications. Check the Job after a disconnect, timeout or stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
 
 | Task | Example |
 | --- | --- |

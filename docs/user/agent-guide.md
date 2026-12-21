@@ -1,6 +1,8 @@
 # Choose the next action
 
-Keep the caller, environment and audience the user chose. Before changing anything, identify the target and how you will verify the result with the intended permissions. A shared setting can affect several apps.
+Keep the caller, environment and audience the user chose. Before changing anything, identify the target and how you will verify the result with the intended permissions. Ask for approval or proof only for an action the user wants.
+
+Show setup progress as a short checklist. In HTML chat, use Kitshn cards with warm white backgrounds, dark outlines, small offset shadows, yellow primary buttons and selectable commands. Never show credentials.
 
 ## Find the right Card
 
@@ -12,9 +14,9 @@ Keep the caller, environment and audience the user chose. Before changing anythi
 
 ## Run on a machine
 
-For a named Action, inspect its inputs and use `kitshn do <card> <action>`. For a shell command, use `kitshn run <machine> -- <command> [args...]`. Keep remote flags after `--`. The caller needs control for `exec.run`. The process runs as the daemon’s OS user. On Unix check `kitshn run box -- id -un` before inspecting account settings.
+For a named Action, inspect its inputs and use `kitshn do <card> <action>`. Find machines with `kitshn ls --kind machine`. Commands run as the daemon’s OS user and require `control` for `exec.run`. Pass literal arguments after `--` as in `kitshn run box --timeout 60 -- df -h`. A timeout closes the streaming Session. Check the Job before retrying. On Linux or macOS, use `kitshn run box --sh 'id -un; pwd'` to check the account and working directory.
 
-- For long work, use `kitshn run box --detach -- make build`. Keep the Job ID. Follow `kitshn jobs logs box <job> --follow` and check `kitshn jobs box <job>` for the result. After a disconnect, inspect the Job before starting another.
+- For long work use `kitshn run box --detach --notify -- make build`. The Job survives disconnects without a time limit. Keep its ID. Follow `kitshn jobs logs box <job> --follow` and check `kitshn jobs box <job>` for the result. After a disconnect, inspect the Job before starting another.
 - For route trouble, use `kitshn connection <machine> --json` from the intended client. Stale results are unknown. A connected daemon proves only the control link. Repeat the route check separately from any command or transfer.
 - To define a reusable command use `kitshn skill show actions`. To trigger it from an event use `kitshn skill show events`.
 - For file transfer, SSH or remote builds use `kitshn skill show remote`. For joining or recovering a machine use `kitshn skill show machines`.
@@ -44,10 +46,10 @@ For publishing domains or Site storage use `kitshn skill show infrastructure`. R
 
 Check key names with `kitshn vault list <store>`. For one key, pipe `kitshn vault get <store> <key>` directly to a consumer that accepts stdin. To write one, pipe the value to `kitshn vault set <store> <key>`. Keep values out of chat, arguments, files and logs. Terminal output can be unmasked.
 
-Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For masking and offline limits use `kitshn skill show local-cli`. If an app only needs to call an API, check `kitshn skill show proxies` before giving it the credential. For account slots or an attested caller use `kitshn skill show accounts`.
+Only if the child may receive **every key**, use `kitshn vault run <store> -- <command>` locally or `kitshn run <machine> --secrets <store> -- <command>` remotely. For clipboard input, masking and offline limits use `kitshn skill show local-cli`. If an app only needs to call an API, check `kitshn skill show proxies` before giving it the credential. For account slots or an attested caller use `kitshn skill show accounts`.
 
 ## Recover without repeating a write
 
-- **Refusal without an Ask.** Nothing is waiting for approval. Check the actual error, caller and effective Wires. For bad arguments (exit 2), check command help. For missing access, use `kitshn access <card>` to identify the recipient, Card, operation and lifetime. Use `kitshn skill show cards` for inherited access. Check duplicates. If your Wire requires approval for `wire.set`, you can propose a new grant with `wireId: null` beyond your own access. The approver must hold those rights. Replacing a Wire requires you to hold them. Verify one change before requesting another on the same Card, Room or group.
-- **Ask link (exit 3).** Share the actual review link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means still pending. Stop on denial or expiry. Approval can start work automatically. Read `ask.read.nextAction`. On `followJob`, check the named Card and Job. On `verify` or missing guidance, inspect the target. Only on `retryExact` may the original client repeat the unchanged call with the same artifact. One-time consent can create a lasting Wire.
-- **Lost reply.** Check the receipt, Job or release and the target before retrying. For an interrupted Site deployment, use `release.inspect` with the original identity, `cardId` and `requestId`. Follow a matching revision before consulting its Ask. For staged edge files, send only matching files from `release.missing`. Resume routing or cleanup with `release.activate` on that revision. Without a release, follow the Ask guidance above.
+- **Refusal without an Ask.** Nothing is waiting for approval. Check the actual error, caller and effective Wires. For bad arguments (exit 2), check command help. For missing access, use `kitshn access <card>` to identify the recipient, Card, operation and lifetime. For a limited grant to yourself use `kitshn skill show local-cli`. For a new person or inherited access use `kitshn skill show cards`. Check duplicates. If your Wire requires approval for `wire.set`, you can propose a new grant with `wireId: null` beyond your own access. The approver must hold those rights. Replacing a Wire requires you to hold them. Verify one change before requesting another on the same Card, Room or group.
+- **Ask link (exit 3).** Share the actual review link and name the operation. If the command is already waiting, let it continue. Otherwise run `kitshn asks wait <ask-id> --timeout 300 --json` once. Exit 3 means pending. Do not schedule repeated checks or resubmit the request. Approval can start work. Follow `nextAction`. Stop on denial, expiry or `stop`. On `returnToClient`, resume in the original app. On `followJob`, check the named Card and Job. On `verify` or missing guidance, inspect the target. Only on `retryExact` may the original client repeat the unchanged call with the same artifact. One-time consent can create a lasting Wire.
+- **Lost reply.** Check the receipt, Job or release and the target before retrying. For an interrupted Site deployment, use `release.inspect` with the original identity, `cardId` and, if known, `requestId`. Follow a matching revision before consulting its Ask. For missing files and activation with the approved manifest, follow `kitshn skill show deploy-app` on that revision. Without a release, follow the Ask guidance above.

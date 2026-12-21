@@ -120,12 +120,40 @@ kitshn asks wait ask-123 --timeout 300
 - Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. For `tool call`, omit this flag if you already supplied `_intent` in the input. A refusal or failure exits 1. Bad arguments exit 2.
 - For a [local Worker deploy with assets](deploy-app.md#deploy-a-worker-locally-with-approval), use `kitshn deploy --app web --wait-for-approval 120`. Each new upload needs its own one-time approval.
 - If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. Read `ask.read.nextAction` or use `asks wait --json`. A decision can start a detached Job. Use the card and Job IDs in `followJob` with `kitshn jobs <card> <job>`. Only `retryExact` directs the original client to repeat the unchanged call. If guidance is missing or says `verify`, check the target without resubmitting. A wait timeout only ends the poll.
-- To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. Approve once and repeat the exact call. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
+- To request access for another Member, use `wire.set` with `wireId: null`. If your Wire requires approval for that operation, you can propose access beyond your own. The approver must hold the requested access. After approval, follow `nextAction`. The new Wire lasts until its own expiry or revocation. Replacing an existing Wire still requires you to hold the access yourself.
 - For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
 - For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. If the outcome is `ask`, use `kitshn asks wait <askId>` to check the decision before acting. For eligible Asks, the first eight distinct request IDs can recover the link. Save the link for file uploads, interactive sessions, machine joins and deployment onboarding. If `requestRecovery` is `unavailable`, keep the returned Ask link. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
 - For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, use the map. On older installations, you can also use `kitshn login --passkey` and `kitshn op ... --passkey`.
 
 A timed decision grants access beyond the immediate request. Check its targets, operations and expiry. Revoke the grant from the decision to withdraw its Wires together. A separate Wire can still grant access. Revocation cannot recall data that a process already read.
+
+### Propose one operation after a refusal
+
+`refused: alex needs control on box (exec.run)` without an Ask link leaves nothing pending. For one hour of `exec.run` on `box`, check existing access and use the caller’s exact Member ID.
+
+```sh
+kitshn access box
+caller=$(kitshn whoami --json | jq -er '.viewer.memberId')
+until_time=$(node -p 'new Date(Date.now()+3600000).toISOString()')
+kitshn access grant box "$caller" --level control --op exec.run --until "$until_time"
+```
+
+If prompted, review the effects and append the printed `--confirm` argument with the same expiry. If your Wire requires approval for `wire.set`, share the resulting Ask. If the proposal is blocked, no Ask was created. Ask a controller to grant that Member the same operation and expiry. Verify with `kitshn access box` before running the command.
+
+### Read the next action
+
+```sh
+kitshn op ask.read '{"askId":"ask-123"}' | jq '{state,nextAction}'
+```
+
+| Example answer | What to do |
+| --- | --- |
+| `{"state":"pending","nextAction":{"kind":"wait","onApproval":"startJob"}}` | Share the Ask link. Approval can start the Job. After a wait timeout, leave it pending. |
+| `{"state":"denied","nextAction":{"kind":"stop","reason":"denied"}}` | Stop. Do not retry the same request. |
+| `{"state":"approved","nextAction":{"kind":"followJob","cardId":"box","jobId":"job-123"}}` | Run `kitshn jobs box job-123`. |
+| `{"state":"approved","nextAction":{"kind":"returnToClient"}}` | Return to the app or workflow that started the request. |
+| `{"state":"approved","nextAction":{"kind":"verify","reason":"consumed"}}` | Inspect the target without resubmitting. Do the same if guidance is missing. |
+| `{"state":"approved","nextAction":{"kind":"retryExact"}}` | Only the original client may repeat the unchanged call with the same artifact. |
 
 ## On a joined machine
 
@@ -139,7 +167,7 @@ Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn pl
 
 For `kitshn skill show [guide]`, the CLI reads from `KITSHN_SERVER` or the joined machine’s server. The standalone CLI also carries the package guides. Without a connection, the native CLI can show the installed entry guide and tells you which details need a connection.
 
-On a joined machine, `kitshn skill install` fetches the entry guide from that installation and links both `~/.claude/skills/kitshn` and `~/.agents/skills/kitshn` to one global copy. The daemon checks for changes when it connects, then hourly. A failed read leaves the last copy in place.
+On a joined machine, `kitshn skill install` fetches the entry guide from that installation and links both `~/.claude/skills/kitshn` and `~/.agents/skills/kitshn` to one global copy. The daemon checks for changes when it connects, then hourly. A failed read preserves the last copy. Network retries start after five minutes and back off to an hour. If the server has no guides, the daemon waits for the next connection.
 
 To share the guide in a Git repo, run `kitshn skill install --repo`. Commit both `.claude/skills/kitshn/SKILL.md` and the relative symlink `.agents/skills/kitshn`. If you already maintain a skill at either path, kitshn stops. Inspect it before moving it aside. Run `kitshn skill check` inside the repo to check the links and compare both copies with the installation. Only the global copy refreshes automatically. Run `kitshn skill install --repo` again to update a committed copy.
 
@@ -190,6 +218,17 @@ kitshn vault delete personal OLD_KEY
 ```
 
 `set` reads the value from stdin only, so it never shows in `ps` or your shell history. It cuts one trailing newline; `--raw` keeps it.
+
+### Store a secret from the clipboard
+
+Run only the line for your system. These commands replace `API_TOKEN` in `personal`.
+
+- macOS — `pbpaste | kitshn vault set personal API_TOKEN`
+- Wayland — `wl-paste --no-newline | kitshn vault set personal API_TOKEN`
+- X11 — `xclip -selection clipboard -out | kitshn vault set personal API_TOKEN`
+- Windows PowerShell — `Get-Clipboard -Raw | kitshn vault set personal API_TOKEN`
+
+Run `kitshn access personal` to see direct and inherited access. Anyone with effective `control` covering `secrets.read.API_TOKEN` can read it, subject to the Wire’s conditions. A partial view can hide readers. Check the key name with `kitshn vault list personal` without printing the secret.
 
 ### Read a vault while kitshn is unreachable
 
@@ -282,10 +321,10 @@ Each app goes to the card that the recipe names in `card`, else to the card of t
 
 ## Run a command and check its Job
 
-Name the machine or use its card ID. The caller needs `control` for `exec.run`. The command runs as the daemon’s OS user. On Unix, check with `kitshn run box -- id -un` before you inspect account-specific settings. `--as-machine` changes the caller identity in kitshn. It cannot select another OS account.
+Find the machine with `kitshn ls --kind machine`. Use its name or Card ID. The caller needs `control` for `exec.run`. The command runs as the daemon’s OS user. On Linux or macOS, check the account and working directory with `kitshn run box --sh 'id -un; pwd'`. `--as-machine` changes the caller identity in kitshn. It cannot select another OS account.
 
 ```sh
-kitshn run box -- uptime
+kitshn run box --timeout 60 -- uptime
 kitshn run box --json --timeout 30 -- uname -s
 kitshn run box --cwd /srv/app --detach --notify -- make build
 kitshn jobs box
@@ -294,7 +333,9 @@ kitshn jobs attach box job-123
 kitshn jobs stop box job-123
 ```
 
-`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. Use `kitshn run box --timeout 60 -- uptime` to limit the Session to 60 seconds. The same limit works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Omit `--timeout` with `--detach`, which returns a Job ID. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments. Check the Job after a disconnect or a stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
+`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. With streaming, `--timeout 60` closes the Session after 60 seconds. This also works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments.
+
+`run --detach` returns a Job ID. The command keeps running after the client disconnects and has no kitshn time limit. Omit `--timeout`. Add `--notify` for a push to your registered devices when the Job ends, unless you muted Job notifications. Check the Job after a disconnect, timeout or stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
 
 | Task | Example |
 | --- | --- |
