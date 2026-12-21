@@ -153,7 +153,7 @@ import {
   type ViewRoute,
 } from "./views.ts";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
-import { holdWhile, useHold } from "../lib/reload.ts";
+import { ASK_HOLD_MS, holdWhile, useHold } from "../lib/reload.ts";
 import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
 import { whenVisible, type VisibleWork } from "../lib/visible.ts";
 
@@ -348,7 +348,7 @@ export function App({
   // One selection can need separate approvals to stage and apply. Retry the exact image reference.
   const stagedIcons = useRef(new Map<string, string>());
   const [stagedCount, setStagedCount] = useState(0);
-  useHold(stagedCount > 0);
+  useHold(stagedCount > 0, ASK_HOLD_MS);
   const [iconTarget, setIconTarget] = useState<CardId | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */

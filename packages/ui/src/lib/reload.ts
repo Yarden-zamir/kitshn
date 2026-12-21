@@ -35,6 +35,9 @@ export const SETTLE_MS = 30_000;
 /** A failed login must not loop, and a later expiry must reload again. */
 export const LOGIN_COOLDOWN_MS = 60_000;
 
+/** An Ask ends after a day (`ASK_TTL_MS` of the kernel), also when this tab missed its answer. */
+export const ASK_HOLD_MS = 24 * 60 * 60_000;
+
 const TRIED = "kitshn:reload:";
 export const LOGIN_RELOAD_KEY = `${TRIED}login`;
 
@@ -185,16 +188,19 @@ export function cancelReload() {
 /** Reloads although a workflow loses something. Only a press of the person may call it. */
 export const reloadAnyway = () => load();
 
-/** Keeps the page from reloading itself until the returned function runs. */
-export function holdPage(): () => void {
+/** Keeps the page from reloading itself until the returned function runs, or for at most `forMs`. */
+export function holdPage(forMs?: number): () => void {
   const hold = Symbol();
   holds.add(hold);
   emit();
-  return () => {
+  const release = () => {
+    clearTimeout(end);
     if (!holds.delete(hold)) return;
     decide();
     emit();
   };
+  const end = forMs === undefined ? undefined : setTimeout(release, forMs);
+  return release;
 }
 
 /** `holdPage` around a promise, such as an upload. */
@@ -208,8 +214,8 @@ export async function holdWhile<T>(work: Promise<T>): Promise<T> {
 }
 
 /** A workflow says that a reload would lose something now: a draft, a file, an answer that waits. */
-export function useHold(active: boolean) {
-  useEffect(() => (active ? holdPage() : undefined), [active]);
+export function useHold(active: boolean, forMs?: number) {
+  useEffect(() => (active ? holdPage(forMs) : undefined), [active, forMs]);
 }
 
 /** Holds the page while `draft` differs from `saved`, or from what the form started with. */

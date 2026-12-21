@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ASK_HOLD_MS,
   askReload,
   checkVersion,
   checkVersionSoon,
@@ -145,6 +146,16 @@ describe("a newer version", () => {
     draft();
     expect(reload).not.toHaveBeenCalled();
     upload();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a page go that waited for an answer it never heard", async () => {
+    state = "hidden";
+    holdPage(ASK_HOLD_MS);
+    await checkVersion();
+    await vi.advanceTimersByTimeAsync(ASK_HOLD_MS - 1);
+    expect(reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(reload).toHaveBeenCalledTimes(1);
   });
 

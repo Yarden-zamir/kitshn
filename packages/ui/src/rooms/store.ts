@@ -42,7 +42,7 @@ import {
   type ReviewedWire,
   type RoomsSource,
 } from "./source.ts";
-import { holdPage, holdWhile, loginExpired, loginWorks } from "../lib/reload.ts";
+import { ASK_HOLD_MS, holdPage, holdWhile, loginExpired, loginWorks } from "../lib/reload.ts";
 import { whenVisible, type VisibleWork } from "../lib/visible.ts";
 
 /** The start of the notice of a failed reload, which offers a retry. */
@@ -488,7 +488,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const answer = results[0];
           if (first?.name === "organize.createRoomAndMove" && answer && !answer.ok && "askId" in answer) {
             waiting.current.get(answer.askId)?.release();
-            waiting.current.set(answer.askId, { call: first, options, release: holdPage() });
+            waiting.current.set(answer.askId, { call: first, options, release: holdPage(ASK_HOLD_MS) });
           }
           const batchChangeIds: string[] = [];
           for (const result of results) {
