@@ -23,7 +23,7 @@ import {
 } from "@kitshn/core/usage";
 import { sqlScope, type SqlScope } from "../db/cost.ts";
 
-export const USAGE_META_KEY = "usage_state";
+export { USAGE_META_KEY } from "../db/store.ts";
 /** The counters reach the row, and the analytics are polled, at most this often. */
 export const USAGE_TICK_MS = 15 * 60 * 1000;
 /** A token without the analytics read permission is tried again only after this, so it never loops. */
@@ -77,6 +77,7 @@ const ROUTE_OPS: readonly (readonly [string, string])[] = [
   ["/api/plugins", "plugins"],
   ["/api/diagnostics", "diagnostics"],
   ["/api/usage", "usage.read"],
+  ["/api/stores/", "stores.checks"],
   ["/api/cards/", "cards.meta"],
   ["/api/asks/", "asks"],
   ["/asks/", "asks"],
@@ -365,6 +366,10 @@ export function mergePending(
  * Today's totals: the account analytics where they answered, else what the kitshn Durable Object counted (a lower
  * bound: Active Sites and the Worker are other objects). A Durable Object metric takes the larger of the two, as the
  * analytics arrive minutes late. R2 falls back to the size that the daily backup run measured.
+ *
+ * The local count is a lower bound for a second reason: it lives in memory until a tick, so an eviction or hibernation of
+ * the object drops what it counted since the last tick (at most `USAGE_TICK_MS`). With analytics configured, the
+ * Cloudflare totals are the authority and the local count only fills in while they lag.
  */
 export function totalsOf(
   state: UsageState,
@@ -611,13 +616,15 @@ export function analyticsDue(state: UsageState, now: number): boolean {
 
 const GRAPHQL = "https://api.cloudflare.com/client/v4/graphql";
 
-const ACCOUNT_QUERY = `query KitshnUsage($account: String!, $start: Time!, $end: Time!, $r2start: Time!) {
+/** `r2StorageAdaptiveGroups` reports every 10 minutes: 6 hours is about 36 rows of each bucket. */
+export const R2_WINDOW_MS = 6 * 60 * 60 * 1000;
+export const ACCOUNT_QUERY = `query KitshnUsage($account: String!, $start: Time!, $end: Time!, $r2start: Time!) {
   viewer { accounts(filter: { accountTag: $account }) {
     workers: workersInvocationsAdaptive(limit: 1, filter: { datetime_geq: $start, datetime_lt: $end }) { sum { requests } }
     objects: durableObjectsInvocationsAdaptiveGroups(limit: 1, filter: { datetime_geq: $start, datetime_lt: $end }) { sum { requests } }
     periodic: durableObjectsPeriodicGroups(limit: 1, filter: { datetime_geq: $start, datetime_lt: $end }) { sum { activeTime } }
-    r2: r2StorageAdaptiveGroups(limit: 100, filter: { datetime_geq: $r2start, datetime_lt: $end }, orderBy: [datetime_DESC]) {
-      max { payloadSize metadataSize } dimensions { bucketName }
+    r2: r2StorageAdaptiveGroups(limit: 200, filter: { datetime_geq: $r2start, datetime_lt: $end }, orderBy: [datetime_DESC]) {
+      max { payloadSize metadataSize } dimensions { bucketName datetime }
     }
   } }
 }`;
@@ -712,7 +719,7 @@ export async function pollAnalytics(
   const day = utcDay(now);
   const start = `${day}T00:00:00Z`;
   const end = new Date(now).toISOString().replace(/\.\d+Z$/, "Z");
-  const r2start = new Date(now - 24 * 60 * 60 * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  const r2start = new Date(now - R2_WINDOW_MS).toISOString().replace(/\.\d+Z$/, "Z");
   const [account, rows, zones] = await Promise.all([
     graphql(fetcher, config.token, ACCOUNT_QUERY, { account: config.accountId, start, end, r2start }),
     graphql(fetcher, config.token, ROWS_QUERY, { account: config.accountId, start, end }),

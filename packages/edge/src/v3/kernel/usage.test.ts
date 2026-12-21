@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ANOMALY_COOLDOWN_MS, type UsageTotals } from "@kitshn/core/usage";
 import { sqlScope } from "../db/cost.ts";
 import {
+  ACCOUNT_QUERY,
   HISTORY_DAYS,
+  R2_WINDOW_MS,
   STORED_CARDS,
   STORED_OPS,
   USAGE_TICK_MS,
@@ -100,6 +102,7 @@ describe("routes and inputs", () => {
     expect(routeOp("/api/state")).toBe("state.read");
     expect(routeOp("/op/stores.check")).toBe("op");
     expect(routeOp("/api/history/item")).toBe("api.history");
+    expect(routeOp("/api/stores/checks")).toBe("stores.checks");
     expect(routeOp("/weird/../path")).toBe("other");
     expect(cardOfInput({ cardId: "app" })).toBe("app");
     expect(cardOfInput({ siteId: "blog" })).toBe("blog");
@@ -452,6 +455,25 @@ describe("Cloudflare analytics", () => {
     }).state;
     expect(analyticsDue(state, DAY0 + USAGE_TICK_MS)).toBe(false);
     expect(analyticsDue(state, DAY0 + 6 * HOUR)).toBe(true);
+  });
+
+  it("orders R2 storage by a selected datetime over the last 6 hours, with room for every bucket", async () => {
+    // Cloudflare refuses `orderBy: [datetime_DESC]` unless the query selects `datetime` as a dimension.
+    expect(ACCOUNT_QUERY).toMatch(
+      /orderBy: \[datetime_DESC\]\) \{\s*max \{ payloadSize metadataSize \} dimensions \{ bucketName datetime \}/,
+    );
+    expect(ACCOUNT_QUERY).toContain("r2StorageAdaptiveGroups(limit: 200,");
+    const sent: Record<string, unknown>[] = [];
+    await pollAnalytics(config, DAY0 + 12 * HOUR, (async (_url: string, init: RequestInit) => {
+      sent.push((JSON.parse(init.body as string) as { variables: Record<string, unknown> }).variables);
+      return Response.json({ data: null });
+    }) as unknown as typeof fetch);
+    expect(sent[0]).toMatchObject({
+      start: "2026-12-21T00:00:00Z",
+      end: "2026-12-21T12:00:00Z",
+      r2start: "2026-12-21T06:00:00Z",
+    });
+    expect(R2_WINDOW_MS).toBe(6 * HOUR);
   });
 
   it("reports a network failure as an error and polls again next tick", async () => {

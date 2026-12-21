@@ -97,10 +97,12 @@ function analyticsApi(answer: {
   denied?: boolean;
 }) {
   const calls: string[] = [];
+  const queries: string[] = [];
   const fetcher = (async (_url: string, init: RequestInit) => {
     const { query } = JSON.parse(init.body as string) as { query: string };
     const name = /query (\w+)/.exec(query)![1]!;
     calls.push(name);
+    queries.push(query);
     if (answer.denied)
       return Response.json({
         data: null,
@@ -144,7 +146,7 @@ function analyticsApi(answer: {
       },
     });
   }) as unknown as typeof fetch;
-  return { calls, fetcher };
+  return { calls, queries, fetcher };
 }
 
 const configure = (object: string, api: ReturnType<typeof analyticsApi>) =>
@@ -221,6 +223,10 @@ describe("free-plan usage", () => {
     await configure(object, api);
     const day = Date.parse("2026-12-21T08:00:00Z");
     const first = await tick(object, day);
+    // The R2 groups order by `datetime`, so the query must select it (Cloudflare refuses it otherwise).
+    expect(api.queries.find((query) => query.includes("r2StorageAdaptiveGroups"))).toContain(
+      "dimensions { bucketName datetime }",
+    );
     expect(first).toEqual([
       expect.objectContaining({
         tag: "usage:doRequests",
