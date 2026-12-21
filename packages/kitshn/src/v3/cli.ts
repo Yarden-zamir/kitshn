@@ -1926,6 +1926,7 @@ export const OPTIONS = {
   detach: { type: "boolean" },
   notify: { type: "boolean" },
   json: { type: "boolean" },
+  sh: { type: "string" },
   timeout: { type: "string" },
   "wait-for-approval": { type: "string" },
   user: { type: "string" },
@@ -2197,6 +2198,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       notify: values.notify ?? false,
       json: values.json ?? false,
       timeoutMs: timeoutOf(values.timeout),
+      sh: values.sh,
     };
     switch (command) {
       case "access":

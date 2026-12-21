@@ -5028,6 +5028,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         text: string;
       };
       expect(view.text).toBe("run ls -la in /srv on vps-1, with the variables A");
+      const shell = await op("partner", "exec.run", { ...base, argv: ["/bin/sh", "-c", "--", "a; b"] });
+      expect(shell.status).toBe(202);
+      const shellAsk = (shell.body as { askId: string }).askId;
+      expect(await (await send("owner", `/api/asks/${shellAsk}`)).json()).toMatchObject({
+        text: 'run the shell /bin/sh -c -- "a; b" in /srv on vps-1, with the variables A',
+      });
       expect((await approveOnce((asked.body as { askId?: string }).askId)).status).toBe(200);
       for (const changed of [
         { argv: ["ls", "-l"] },

@@ -319,7 +319,7 @@ Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined
 
 **Script compatibility.** Kitshn now exits with code `2` for extra arguments, repeated single-value flags, duplicate input keys and flags the chosen command ignores. Use an HTTP or HTTPS URL without embedded credentials for `--server`. Repeat `--env` and `--arg` with distinct keys. Use `--` before child commands with flags. Earlier versions could deploy every app when given `deploy web` or `deploy --check`. Use `kitshn deploy --app web` for one app and `kitshn check` to validate the recipe. Use a bare `kitshn deploy` only when you intend to deploy all selected apps.
 
-Use `restart box --service api` and `rollback box --release r-41` to select a service or revision. Pass JSON to `op`. Use `tool call <tool> --arg key=value` for named tool arguments. On older installations, use `op --passkey` for a direct operation that needs a passkey. Put the remote command after `--`, as in `kitshn run box -- df -h`.
+Use `restart box --service api` and `rollback box --release r-41` to select a service or revision. Pass JSON to `op`. It prints JSON with or without `--json`. Use `tool call <tool> --arg key=value` for named tool arguments. On older installations, use `op --passkey` for a direct operation that needs a passkey. Put literal arguments after `--`, as in `kitshn run box -- df -h`. For shell syntax on Linux or macOS, use `kitshn run box --sh 'pwd; ls'`. The approval shows the line that `/bin/sh` will run.
 
 ```sh
 export KITSHN_SERVER=https://kitshn.example.com
@@ -330,7 +330,7 @@ kitshn login
 
 ### Find a card or Action
 
-Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. The results include visible context for duplicate names. Use the ID to choose the right card. A partial match is only a suggestion.
+Use `kitshn whoami` to check your server and Member. Search by ID, label or host with `kitshn ls`. Use `kitshn ls --kind machine` to list machines. For a Member or Room, `kitshn show` accepts its unique name or the printed `name (id)`. Use the ID to choose between duplicate names. A partial match is only a suggestion.
 
 For a card called Groceries with a search Action, you could run these reads.
 
@@ -508,7 +508,7 @@ kitshn jobs attach box job-123
 kitshn jobs stop box job-123
 ```
 
-`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments. `--detach` returns a Job id. Check the Job after a disconnect or a stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
+`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. Use `kitshn run box --timeout 60 -- uptime` to limit the Session to 60 seconds. The same limit works with `--sync` and `kitshn do`. With `--json` the machine enforces the timeout. Omit `--timeout` with `--detach`, which returns a Job ID. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments. Check the Job after a disconnect or a stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
 
 | Task | Example |
 | --- | --- |
