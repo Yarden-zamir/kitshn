@@ -587,6 +587,21 @@ describe("stored compiled recipes (K-803)", () => {
     expect(await batch(eve)).toEqual([]);
     const revision = async () => (await stateRecipes(object, ana)).storesRevision;
     const before = await revision();
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "extra", name: "Unrelated", parentRoomId: null });
+      putCard(sql, card("unrelated", { roomId: "extra" }));
+      putWire(sql, wire("other", { targetKind: "card", targetId: "unrelated", who: "bob" }));
+    });
+    expect(await revision()).toBe(before);
+    const bobBefore = (await stateRecipes(object, bob)).storesRevision;
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("bob-values", { targetKind: "card", targetId: "vals", who: "bob", ops: ["values.read.MAX"] }),
+      ),
+    );
+    expect((await stateRecipes(object, bob)).storesRevision).not.toBe(bobBefore);
+    expect(await revision()).toBe(before);
     await data(object, ana, "secrets.set", {
       cardId: "web-secrets",
       key: "PREV",

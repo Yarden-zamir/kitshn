@@ -11,6 +11,20 @@ import { httpRoomsSource } from "./source.ts";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("httpRoomsSource", () => {
+  it("requests one passive map check for the complete list and accepts a filtered reply", async () => {
+    const check = { cardId: "web", keys: [], blocksDeploy: [], breaksPreviews: [], bindings: {} };
+    const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json([check]));
+    vi.stubGlobal("fetch", send);
+    const cardIds = ["web", "hidden"] as CardId[];
+    const signal = new AbortController().signal;
+    expect(await httpRoomsSource.stores.checkMany(cardIds, signal)).toEqual([check]);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [url, init] = send.mock.calls[0]!;
+    expect(url).toBe("/api/stores/checks");
+    expect(init).toMatchObject({ method: "POST", body: JSON.stringify({ cardIds }), redirect: "manual" });
+    expect(init.signal).toBe(signal);
+  });
+
   it.each([
     ["hello.md", "", "text/markdown; charset=utf-8"],
     ["hello.md", "text/plain", "text/markdown; charset=utf-8"],
@@ -70,9 +84,10 @@ describe("httpRoomsSource", () => {
   });
 
   it("reads GET /api/state into a snapshot whose accounts and sets hold only the members that the viewer sees", async () => {
-    vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": stateBody() })));
+    vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": { ...stateBody(), storesRevision: "rev" } })));
     const snapshot = await httpRoomsSource.load();
 
+    expect(snapshot.storesRevision).toBe("rev");
     const family = snapshot.graph.members.find((member) => member.id === "family");
     expect(family).toMatchObject({ kind: "set", memberIds: ["ana"] });
     const account = snapshot.graph.members.find((member) => member.id === "ana-account");

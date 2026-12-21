@@ -1821,7 +1821,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             apps: withoutSubscriptions(input.apps),
             at: context.now,
           });
-          publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+          publish([{ event: { type: "recipe.changed" }, to: "all" }]);
           return { repoId, replaced: stored.previous !== null };
         },
       }),

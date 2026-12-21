@@ -19,6 +19,7 @@ import {
   roomTarget,
   secretReadOp,
   valueReadOp,
+  type Card,
   type CardId,
   type Graph,
   type MemberId,
@@ -159,18 +160,13 @@ export interface StoresConfig {
   readonly onEnvChange?: (
     change: { readonly storeId: CardId } | { readonly appCardId: CardId },
   ) => Promise<void>;
-  /** Invalidate map checks after either a production or a preview write. */
-  readonly onValuesChanged?: () => void;
-  /**
-   * A production value of one key was set or deleted: the kernel retests the key and refreshes its alerts. `change`:
-   * whether the key came or went (not an overwrite). `cause`: the delivery of an `op` handler behind the write (K-2106).
-   */
+  /** Refresh alerts for every write, including overrides. Only production sets trigger a key test. */
   readonly onKeyWritten?: (change: {
     readonly commandId?: string;
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
-    readonly created: boolean;
+    readonly preview: boolean;
     readonly cause: { readonly deliveryId: string; readonly depth: number } | null;
   }) => void;
 }
@@ -443,18 +439,16 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           throw new PluginError("not-found", `${input.cardId} has no key ${input.key} to override.`);
         const value = secret ? await seal(await keyOnce(), input.cardId, rowKey, input.value) : input.value;
         rows.put({ cardId: input.cardId, key: rowKey, value, encrypted: secret });
-        config.onValuesChanged?.();
-        if (!input.preview) {
-          await config.onEnvChange?.({ storeId: input.cardId });
-          config.onKeyWritten?.({
-            storeId: input.cardId,
-            key: input.key,
-            deleted: false,
-            created: held === null,
-            ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
-            cause: context.caller.cause ?? null,
-          });
-        }
+
+        config.onKeyWritten?.({
+          storeId: input.cardId,
+          key: input.key,
+          deleted: false,
+          preview: input.preview,
+          ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
+          cause: context.caller.cause ?? null,
+        });
+        if (!input.preview) await config.onEnvChange?.({ storeId: input.cardId });
         return {};
       },
     });
@@ -480,18 +474,16 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           );
         rows.delete(input.cardId, overrideKey(input.key));
         if (!input.preview) rows.delete(input.cardId, input.key);
-        config.onValuesChanged?.();
-        if (!input.preview) {
-          await config.onEnvChange?.({ storeId: input.cardId });
-          config.onKeyWritten?.({
-            storeId: input.cardId,
-            key: input.key,
-            deleted: true,
-            created: false,
-            ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
-            cause: context.caller.cause ?? null,
-          });
-        }
+
+        config.onKeyWritten?.({
+          storeId: input.cardId,
+          key: input.key,
+          deleted: true,
+          preview: input.preview,
+          ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
+          cause: context.caller.cause ?? null,
+        });
+        if (!input.preview) await config.onEnvChange?.({ storeId: input.cardId });
         return {};
       },
     });
@@ -710,7 +702,7 @@ export function passiveEnvInputs(
   viewer: MemberId,
   now: number,
   cardIds: Iterable<CardId>,
-  input: (card: import("@kitshn/core").Card) => EnvCheckInput | null,
+  input: (card: Card) => EnvCheckInput | null,
 ) {
   const runs = runsFor(graph, { memberId: viewer, passkey: false }, now);
   const apps: EnvCheckInput[] = [];
@@ -736,7 +728,10 @@ export async function checkStoredEnvs(
   if (ids.size)
     for (const row of read([...ids])) {
       let keys = rows.get(row.cardId);
-      if (!keys) rows.set(row.cardId, (keys = new Map()));
+      if (!keys) {
+        keys = new Map();
+        rows.set(row.cardId, keys);
+      }
       keys.set(row.key, row);
     }
   const runs = runsFor(graph, { memberId: viewer, passkey: false }, now);

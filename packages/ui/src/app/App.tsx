@@ -1243,7 +1243,7 @@ export function App({
                 onSelect={selectCards}
                 onOpenCard={openCardPanel}
                 onChangeIcon={setIconTarget}
-                envCheck={source.stores.check}
+                checkMany={source.stores.checkMany}
                 removedApps={removedApps}
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
                 asksToAnswer={asks}

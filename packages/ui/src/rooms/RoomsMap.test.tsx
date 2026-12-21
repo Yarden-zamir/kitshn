@@ -1,3 +1,4 @@
+import type { CardId } from "@kitshn/core/client";
 import { Profiler } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -374,7 +375,7 @@ describe("Rooms map", () => {
   it("pans and zooms via wheel and pointer drag without re-rendering the map tree", async () => {
     const onRender = vi.fn();
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const check = vi.spyOn(source.stores, "check");
+    const check = vi.spyOn(source.stores, "checkMany");
     render(
       <Profiler id="app" onRender={onRender}>
         <App demo source={source} />
@@ -1207,13 +1208,13 @@ describe("canvas lenses", () => {
     fireEvent.pointerUp(window, { clientX: 300, clientY: 300 });
   });
 
-  it("keeps the same check round across machine and health badges and aborts it on a map change", async () => {
+  it("reuses one batch across live badges and unrelated graph reloads, then rechecks changed bindings", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const check = vi.spyOn(source.stores, "check");
+    const check = vi.spyOn(source.stores, "checkMany");
     const subscribe = vi.spyOn(source, "subscribe");
     renderApp(source);
     await room("Games");
-    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
     const signal = check.mock.calls[0]![1]!;
     const notify = subscribe.mock.calls.at(-1)![0];
     check.mockClear();
@@ -1227,13 +1228,45 @@ describe("canvas lenses", () => {
     expect(check).not.toHaveBeenCalled();
     await source.call("room.create", { name: "New room", parentRoomId: null });
     act(() => notify({ type: "graph.changed", changeId: null }));
+    await room("New room");
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    expect(signal.aborted).toBe(false);
+    expect(check).not.toHaveBeenCalled();
+    await act(() => source.stores.setBindings("notes" as CardId, { stores: ["flags"] }));
     await waitFor(() => expect(signal.aborted).toBe(true));
-    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
   });
 
-  it("runs stores.check once per map, not again each time a lens that needs it comes back", async () => {
+  it("defers the latest batch until the tab becomes visible and refreshes env badges after value and secret edits", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const check = vi.spyOn(source.stores, "check");
+    const check = vi.spyOn(source.stores, "checkMany");
+    renderApp(source);
+    await room("Web apps");
+    const api = "notes-api-values" as CardId;
+    const vault = "notes-secrets" as CardId;
+    await act(() => source.stores.set(api, "CACHE_TTL", "12", false, false));
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+    expect(check).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    const label = /^notes: \d+ env keys? block/;
+    const badge = await screen.findByLabelText(label);
+    expect(check).toHaveBeenCalledTimes(1);
+    const count = Number(badge.textContent?.match(/\d+/)?.[0]);
+    expect(screen.queryByLabelText(/^notes-api: .* env/)).toBeNull();
+    await act(() => source.stores.set(vault, "MAIL_PASS", "long-enough", false, true));
+    await waitFor(() => expect(screen.getByLabelText(label).textContent).toContain(count - 1 + " env"));
+    await act(() => source.stores.delete(vault, "MAIL_PASS", false, true));
+    await waitFor(() => expect(screen.getByLabelText(label).textContent).toContain(count + " env"));
+    await act(() => source.stores.set(api, "CACHE_TTL", "86400", false, false));
+    expect(await screen.findByLabelText(/^notes-api: 1 env key blocks/)).toBeTruthy();
+    expect(check).toHaveBeenCalledTimes(4);
+  });
+
+  it("checks all apps in one batch and reuses the result across lens changes", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "checkMany");
     renderApp(source);
     await room("Games");
     // Env alerts start on, so the checks run at once.
@@ -1242,7 +1275,8 @@ describe("canvas lenses", () => {
       await Promise.allSettled(check.mock.results.map((result) => result.value));
     });
     const calls = check.mock.calls.length;
-    expect(check.mock.calls.map(([input]) => input.cardId).sort()).toEqual(["notes", "notes-api"]);
+    expect(calls).toBe(1);
+    expect(check.mock.calls[0]![0]).toEqual(["notes", "notes-api"]);
     // With Env alerts off, Links needs the checks and Clean does not.
     await userEvent.keyboard("{Shift>}E{/Shift}");
     await userEvent.keyboard("2");
@@ -1251,13 +1285,13 @@ describe("canvas lenses", () => {
     expect(check).toHaveBeenCalledTimes(calls);
   });
 
-  it("lets a stores.check that a hover started finish, so quick hovers with Env alerts off fetch once", async () => {
+  it("lets a batch that a hover started finish, so quick hovers with Env alerts off fetch once", async () => {
     localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ envAlerts: false }));
     const source = demoRoomsSource({ latencyMs: 0, live: false });
-    const answer = source.stores.check.bind(source.stores);
+    const answer = source.stores.checkMany.bind(source.stores);
     const held: (() => void)[] = [];
     const check = vi
-      .spyOn(source.stores, "check")
+      .spyOn(source.stores, "checkMany")
       .mockImplementation((ref) => new Promise((done) => held.push(() => done(answer(ref)))));
     renderApp(source);
     await room("Web apps");

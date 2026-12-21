@@ -77,6 +77,8 @@ export interface RoomsSnapshot {
   readonly layout: Layout;
   /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
   readonly recipeCards?: readonly CardId[];
+  /** Viewer-specific revision of stored envs, source grants and value edits. */
+  readonly storesRevision?: string;
   /** The recipe `needs` between visible cards (app card → the cards that it needs), for the Links lens. */
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem, kept live by `card.health`. A missing card is healthy. */
@@ -100,6 +102,7 @@ export type LiveEvent =
   | { readonly type: "place.connection"; readonly placeId: string; readonly connection: MachineConnection }
   | { readonly type: "graph.changed"; readonly changeId: string | null }
   | { readonly type: "layout.changed"; readonly scope: string }
+  | { readonly type: "recipe.changed" }
   | { readonly type: "ask.created"; readonly askId: string }
   | { readonly type: "ask.used"; readonly askId: string }
   | { readonly type: "ask.answered"; readonly askId: string; readonly state: "approved" | "denied" }
@@ -192,6 +195,7 @@ export interface RoomsSource {
 const EVENT_TYPES = [
   "graph.changed",
   "layout.changed",
+  "recipe.changed",
   "ask.created",
   "ask.used",
   "ask.answered",
@@ -228,6 +232,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,
   ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
+  ...(state.storesRevision === undefined ? {} : { storesRevision: state.storesRevision }),
   cardHealth: state.cardHealth,
   cardAlerts: state.cardAlerts,
   ...(state.cardIssues === undefined ? {} : { cardIssues: state.cardIssues }),

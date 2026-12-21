@@ -1187,41 +1187,31 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       graph: () => loadGraph(sql),
       apps: this.storeApps(sql),
       onEnvChange: (change) => envChanged(this.driftDeps(), change),
-      onValuesChanged: () => {
-        store.putMeta(sql, "stores_revision", crypto.randomUUID());
-        this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-      },
       onKeyWritten: (change) => this.keyWritten(change),
     };
   }
 
-  /**
-   * After a production write of a key: a key with an `expiresAt` that came or went refreshes the alerts of its card (an
-   * overwrite changes none), and a set key with a `testAction` runs that Action once (`runRetest`), so a rotated key
-   * turns `ok` at once. The retest runs after the write answered, with the delivery behind the write as its cause; a
-   * Pause, an offline machine or a failure never fails the write.
-   */
+  /** A key edit can change env badges even when the graph and expiry status stay the same. */
   private keyWritten(change: {
     readonly commandId?: string;
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
-    readonly created: boolean;
+    readonly preview: boolean;
     readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
+    store.putMeta(sql, "stores_revision", crypto.randomUUID());
+    this.publish([
+      {
+        event: { type: "card.alerts", cardId: change.storeId },
+        to: { card: change.storeId, key: change.key },
+      },
+    ]);
+    if (change.preview || change.deleted) return;
     const card = unattendedGraph(sql).cards.get(change.storeId);
-    const meta = card === undefined ? undefined : keyMetas(capabilityConfig(card, "values_meta"))[change.key];
-    if (meta === undefined) return;
-    if (meta.expiresAt !== undefined && (change.created || change.deleted))
-      this.publish([
-        {
-          event: { type: "card.alerts", cardId: change.storeId },
-          to: { card: change.storeId, key: change.key },
-        },
-      ]);
-    const testAction = meta.testAction;
-    if (change.deleted || testAction === undefined) return;
+    const testAction = card && keyMetas(capabilityConfig(card, "values_meta"))[change.key]?.testAction;
+    if (testAction === undefined) return;
     this.ctx.waitUntil(
       runRetest(
         this.scheduleDeps(),

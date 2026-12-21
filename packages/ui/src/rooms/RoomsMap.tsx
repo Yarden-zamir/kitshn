@@ -50,7 +50,7 @@ import { kernelCall, newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
-import { canCheckEnv, type StoresSource } from "../viewers/stores.ts";
+import { bindingsOf, canCheckEnv, type StoresSource } from "../viewers/stores.ts";
 import {
   BASE_LENS_IDS,
   baseLens,
@@ -596,8 +596,8 @@ export interface RoomsMapProps {
   readonly onOpenInbox?: () => void;
   /** Opens the New Room dialog, for the canvas menu. */
   readonly onNewRoom?: () => void;
-  /** `stores.check`, for the store → app connectors and the env tag of app tiles. */
-  readonly envCheck?: StoresSource["check"];
+  /** One passive read for store connectors and env badges. */
+  readonly checkMany?: StoresSource["checkMany"];
   /** Opens the History on one card or Room ("View history" in their menus). */
   readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
   /** Hears each change of the highlighted Member, so the Who panel shows its lens. */
@@ -667,7 +667,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onAsksChanged,
     onOpenInbox,
     onNewRoom,
-    envCheck,
+    checkMany,
     onOpenHistory,
     onHighlightChange,
     onInspectMember,
@@ -984,7 +984,35 @@ export function RoomsMap(props: RoomsMapProps) {
           : null,
     [graph, spotlight, search],
   );
-  const [checks, setChecks] = useState<ReadonlyMap<CardId, AppEnvCheck>>(NO_CHECKS);
+  // The server revision covers stored recipes, value edits and the viewer's grants on the sources.
+  // Partial snapshots and the demo can also change the app set or bindings locally.
+  const checkable = useMemo(() => {
+    const recipes = snapshot.recipeCards && new Set(snapshot.recipeCards);
+    return [...graph.cards.values()]
+      .filter(
+        (card) =>
+          (!recipes || recipes.has(card.id)) &&
+          appKindOf(card) !== null &&
+          canCheckEnv(graph, snapshot.viewer, card.id, now),
+      )
+      .map((card) => card.id)
+      .sort()
+      .join("\0");
+  }, [graph, snapshot.viewer, now, snapshot.recipeCards]);
+  const checkKey = useMemo(
+    () =>
+      JSON.stringify([
+        snapshot.viewer,
+        snapshot.storesRevision,
+        checkable,
+        checkable ? checkable.split("\0").map((id) => bindingsOf(graph.cards.get(id as CardId)!)) : [],
+      ]),
+    [snapshot.viewer, snapshot.storesRevision, checkable, graph],
+  );
+  const [result, setResult] = useState<{ key: string; checks: ReadonlyMap<CardId, AppEnvCheck> } | null>(
+    null,
+  );
+  const checks = result?.key === checkKey ? result.checks : NO_CHECKS;
   const { recipeNeeds, cardHealth, placements } = snapshot;
   const prepared = useMemo(
     () =>
@@ -1032,60 +1060,48 @@ export function RoomsMap(props: RoomsMapProps) {
       (item.kind === "card" ? [item.card] : item.cards).some((card) => tileOf(card.id)?.tone === "hit"),
     );
 
-  // One `stores.check` per app card that the viewer may check with no Ask or passkey, once per map change, and only
-  // while a lens shows env. Partial snapshots omit the recipe index, so keep checking all eligible cards.
-  const recipeCards = useMemo(
-    () => (snapshot.recipeCards === undefined ? null : new Set(snapshot.recipeCards)),
-    [snapshot.recipeCards],
+  const wantChecks = needsEnvChecks(
+    lens,
+    overlays,
+    focusCard === null ? undefined : graph.cards.get(focusCard),
   );
-  const checkable = useMemo(
-    () =>
-      [...graph.cards.values()]
-        .filter(
-          (card) =>
-            (recipeCards === null || recipeCards.has(card.id)) &&
-            appKindOf(card) !== null &&
-            canCheckEnv(graph, snapshot.viewer, card.id, now),
-        )
-        .map((card) => card.id)
-        .join("\0"),
-    [graph, snapshot.viewer, now, recipeCards],
-  );
-  const wantChecks =
-    envCheck !== undefined &&
-    needsEnvChecks(lens, overlays, focusCard === null ? undefined : graph.cards.get(focusCard));
-  // A hover can end while checks are in flight. Only a new graph, permission change or
-  // unmount retires the round. Debounce bursts of snapshots before starting network work.
+  // An ended hover can still populate this round. Retire it only when its inputs change or the map closes.
   const round = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
       round.current?.abort();
       round.current = null;
     },
-    [graph, checkable],
+    [checkKey, checkMany],
   );
   useEffect(() => {
-    if (!wantChecks || !envCheck || round.current) return;
-    if (checkable === "") {
-      setChecks(NO_CHECKS);
-      return;
-    }
-    const timer = setTimeout(() => {
+    if (!wantChecks || !checkMany || !checkable || round.current) return;
+    const start = () => {
+      if (document.visibilityState === "hidden") {
+        document.addEventListener("visibilitychange", start, { once: true });
+        return;
+      }
       const controller = new AbortController();
       round.current = controller;
-      void Promise.all(
-        (checkable.split("\0") as CardId[]).map((cardId) =>
-          envCheck({ cardId }, controller.signal).then(
-            (answer) => [cardId, answer] as const,
-            () => null,
-          ),
-        ),
-      ).then((answers) => {
-        if (!controller.signal.aborted) setChecks(new Map(answers.filter((answer) => answer !== null)));
-      });
-    }, 100);
-    return () => clearTimeout(timer);
-  }, [graph, envCheck, checkable, wantChecks]);
+      void checkMany(checkable.split("\0") as CardId[], controller.signal).then(
+        (answers) => {
+          if (!controller.signal.aborted)
+            setResult({
+              key: checkKey,
+              checks: new Map(answers.map((answer) => [answer.cardId as CardId, answer])),
+            });
+        },
+        () => {
+          if (!controller.signal.aborted) round.current = null;
+        },
+      );
+    };
+    const timer = setTimeout(start, 100);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", start);
+    };
+  }, [checkKey, checkMany, checkable, wantChecks]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
   const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
