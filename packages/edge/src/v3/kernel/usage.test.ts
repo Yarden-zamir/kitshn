@@ -32,7 +32,13 @@ import {
 
 const HOUR = 60 * 60 * 1000;
 const DAY0 = Date.parse("2026-12-21T00:00:00Z");
-const none: PendingUsage = { total: [0, 0, 0, 0], cards: new Map(), hosts: new Map(), ops: new Map() };
+const none: PendingUsage = {
+  causes: new Map(),
+  total: [0, 0, 0, 0],
+  cards: new Map(),
+  hosts: new Map(),
+  ops: new Map(),
+};
 const noHosts = new Map<string, string>();
 
 /** A state of `day` with `days` of quiet history, measured by the analytics unless `source` says otherwise. */
@@ -373,6 +379,7 @@ describe("anomalies", () => {
 
   it("flags a runaway card and operation once the total matters, and repeats it only after its cooldown", () => {
     const pending: PendingUsage = {
+      causes: new Map(),
       total: [50_000, 3_000_000, 0, 0],
       cards: new Map([
         ["blog", [30_000, 2_500_000, 0, 0]],
@@ -488,6 +495,7 @@ describe("anomalies", () => {
 
   it("flags nothing below the floor, however large the share", () => {
     const pending: PendingUsage = {
+      causes: new Map(),
       total: [1_000, 0, 0, 0],
       cards: new Map([["blog", [1_000, 0, 0, 0]]]),
       ops: new Map(),

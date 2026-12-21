@@ -4028,6 +4028,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
     const url = new URL(request.url);
+    // Browser metadata only groups usage. It never grants access.
+    tag.caller =
+      forwarded.value.verifier === "everyone"
+        ? "visitor"
+        : url.pathname === "/connect" || forwarded.value.verifier === "place"
+          ? "machine"
+          : request.headers.has("sec-fetch-site") || request.headers.has("origin") || url.pathname === "/ws"
+            ? "browser"
+            : "cli";
     if (identityPath(url.pathname)) {
       const runtime = this.identityRuntime();
       if (!runtime) return error(404, "not-found", "Identity is unavailable.");

@@ -198,6 +198,24 @@ describe("free-plan usage", () => {
     expect(await storedRow(object)).toBeNull();
   });
 
+  it("distinguishes browser tabs from CLI calls to the same operation across a tick", async () => {
+    const object = await seed();
+    const browser = { headers: { "sec-fetch-site": "same-origin" } };
+    await request(object, "ana", "/api/state", browser);
+    await request(object, "ana", "/api/state");
+    expect(await storedRow(object)).toBeNull();
+    await tick(object, Date.now());
+    await request(object, "ana", "/api/state", browser);
+    const { body } = await usage(object);
+    expect(body.causes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "browser:state.read", hits: 2 }),
+        expect.objectContaining({ id: "cli:state.read", hits: 1 }),
+      ]),
+    );
+    expect(body.ops.find((row) => row.id === "state.read")?.hits).toBe(3);
+  });
+
   it("reads under the rule of /api/diagnostics: an owner on a plain login, nobody else", async () => {
     const object = await seed();
     expect((await usage(object, "ana")).status).toBe(200);
