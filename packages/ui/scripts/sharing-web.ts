@@ -271,7 +271,7 @@ try {
         await click(/Change access to/);
         await click("Verify");
         await click(/Cloudflare · valid passkey session/);
-        await page.getByText(/Requirements met/).waitFor();
+        await page.getByText(/Requirements met. Retry to apply/).waitFor();
         assert.equal(commits, 1);
         await click("Retry reviewed change");
         await page.getByText(/Change saved/).waitFor();
