@@ -35,7 +35,7 @@ import {
   type CliIo,
   type LocalSignal,
 } from "./common.ts";
-import { shellLine } from "./help.ts";
+import { sessionLoginMessage, shellLine } from "./help.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import {
   ACCESS_TOKEN_HEADER,
@@ -307,12 +307,7 @@ async function cardOf(client: OpClient, target: string): Promise<string> {
  * token, so a run dials the relay with the OIDC token of the same `--server` origin that its ops use (K-811, K-1209).
  */
 export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
-  return (
-    (await availableSessionRoute(remote)) ??
-    fail(
-      `opening a Session needs KITSHN_TOKEN, or kitshn login as a person to ${new URL(remote.client.server).origin}.`,
-    )
-  );
+  return (await availableSessionRoute(remote)) ?? fail(sessionLoginMessage(remote.client.server));
 }
 
 export async function availableSessionRoute(remote: Remote): Promise<SessionRoute | null> {

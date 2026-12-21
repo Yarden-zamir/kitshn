@@ -338,6 +338,13 @@ describe("kitshn run", () => {
     expect(op("exec.run")?.input).toMatchObject({ argv });
   });
 
+  it("quotes the failed program in the shell hint and keeps JSON stdout clear", async () => {
+    const argv = ["run", "box", "--json", "--env", "TOKEN=private", "--", "echo 'hi'; pwd"];
+    expect(await cli(argv, () => refuse("spawn ENOENT"), null)).toBe(EXIT.remote);
+    expect(lines).toEqual(["kitshn: For a shell command, use kitshn run box --sh 'echo '\\''hi'\\''; pwd'"]);
+    expect(stdout).toEqual([]);
+  });
+
   it.each(["linux x64", "darwin arm64"])("binds the whole --sh line on %s", async (os) => {
     state = { ...STATE, places: [{ ...STATE.places[0], os }] };
     expect(await cli(["run", "box", "--sh", "a; b"], () => ask("a1"), null)).toBe(EXIT.asked);
@@ -1035,7 +1042,7 @@ describe("kitshn logs --live", () => {
       login,
     });
     expect(code).not.toBe(EXIT.ok);
-    expect(lines.join("\n")).toContain("opening a Session needs KITSHN_TOKEN");
+    expect(lines.join("\n")).toContain("kitshn login --server " + server!.url);
     expect(op("compose.logs_live")).toBeUndefined();
   });
 
@@ -2004,7 +2011,7 @@ describe("kitshn connection", () => {
       }),
     ).toBe(EXIT.failed);
     if (json) expect(JSON.parse(lines[0]!)).toMatchObject({ outcome: "login", attemptedAt: null });
-    else expect(lines.join(" ")).toContain("Sign in required");
+    else expect(lines.join(" ")).toContain("kitshn login --server " + server!.url);
     expect(server?.calls).toHaveLength(1);
   });
   it.each([530, 403, 204])("observes HTTP %s with no command or grant", async (status) => {
