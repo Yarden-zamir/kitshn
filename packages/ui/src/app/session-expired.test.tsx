@@ -2,10 +2,11 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KernelReadError } from "../lib/kernel.ts";
+import { holdPage, LOGIN_RELOAD_KEY } from "../lib/reload.ts";
 import { SESSION_EXPIRED } from "../lib/op.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { App, AUTH_RELOAD_KEY } from "./App.tsx";
+import { App } from "./App.tsx";
 
 beforeEach(() => {
   localStorage.clear();
@@ -34,7 +35,7 @@ describe("an expired Access session", () => {
     const { reloadPage } = renderLive({ load, inbox: expired("/api/asks/pending") });
     expect(await screen.findByText("Your session expired. Sign in again to continue.")).toBeTruthy();
     await waitFor(() => expect(reloadPage).toHaveBeenCalledOnce());
-    const at = Number(sessionStorage.getItem(AUTH_RELOAD_KEY));
+    const at = Number(sessionStorage.getItem(LOGIN_RELOAD_KEY));
     expect(Date.now() - at).toBeLessThan(5_000);
     expect(screen.queryByText(/HTTP 401/)).toBeNull();
     expect(screen.queryByText(INBOX_401)).toBeNull();
@@ -47,14 +48,14 @@ describe("an expired Access session", () => {
   });
 
   it("does not reload again within the cooldown", async () => {
-    sessionStorage.setItem(AUTH_RELOAD_KEY, String(Date.now() - 10_000));
+    sessionStorage.setItem(LOGIN_RELOAD_KEY, String(Date.now() - 10_000));
     const { reloadPage } = renderLive({ load: expired("/api/state"), inbox: expired("/api/asks/pending") });
     expect(await screen.findByRole("button", { name: "Sign in again" })).toBeTruthy();
     expect(reloadPage).not.toHaveBeenCalled();
   });
 
   it("reloads again once the cooldown has passed", async () => {
-    sessionStorage.setItem(AUTH_RELOAD_KEY, String(Date.now() - 61_000));
+    sessionStorage.setItem(LOGIN_RELOAD_KEY, String(Date.now() - 61_000));
     const { reloadPage } = renderLive({ load: expired("/api/state") });
     await screen.findByRole("button", { name: "Sign in again" });
     await waitFor(() => expect(reloadPage).toHaveBeenCalledOnce());
@@ -75,10 +76,10 @@ describe("an expired Access session", () => {
   });
 
   it("clears the cooldown once the map loads", async () => {
-    sessionStorage.setItem(AUTH_RELOAD_KEY, String(Date.now() - 10_000));
+    sessionStorage.setItem(LOGIN_RELOAD_KEY, String(Date.now() - 10_000));
     const { reloadPage } = renderLive({});
     expect(await screen.findByRole("region", { name: "Room Games" })).toBeTruthy();
-    await waitFor(() => expect(sessionStorage.getItem(AUTH_RELOAD_KEY)).toBeNull());
+    await waitFor(() => expect(sessionStorage.getItem(LOGIN_RELOAD_KEY)).toBeNull());
     expect(reloadPage).not.toHaveBeenCalled();
   });
 
@@ -130,6 +131,6 @@ describe("a map load that fails for another reason", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("region", { name: "Room Games" })).toBeTruthy();
     expect(reloadPage).not.toHaveBeenCalled();
-    expect(sessionStorage.getItem(AUTH_RELOAD_KEY)).toBeNull();
+    expect(sessionStorage.getItem(LOGIN_RELOAD_KEY)).toBeNull();
   });
 });

@@ -29,6 +29,7 @@ import {
 } from "./model.ts";
 import "../styles/controls.css";
 import "./deploy-ask.css";
+import { useDraftHold } from "../lib/reload.ts";
 
 const LEVELS: readonly Level[] = ["view", "use", "control"];
 const WHO_ICON: Record<SuggestedWire["whoKind"], IconName> = {
@@ -590,6 +591,9 @@ function FirstDeployAsk(props: DeployAskProps) {
     readonly text: string;
     readonly level: Level;
   } | null>(null);
+  const draft = [roomState, wires, adding];
+  const [offered] = useState(draft);
+  useDraftHold(draft, open ? offered : draft);
   const update = (key: string, patch: Partial<WireDraft>) =>
     setWires((current) => current.map((wire) => (wire.key === key ? { ...wire, ...patch } : wire)));
   const pickRoom = deploy.rooms.find((each) => room.kind === "pick" && each.id === room.roomId);

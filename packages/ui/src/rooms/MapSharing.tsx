@@ -5,6 +5,7 @@ import { Button } from "../primitives/Button.tsx";
 import { SharingClient, type Receipt } from "./sharing-client.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { ReadAccess } from "./sharing.ts";
+import { whenVisible } from "../lib/visible.ts";
 
 const empty: Receipt[] = [];
 const none = () => empty;
@@ -49,8 +50,12 @@ export function useMapSharing(
       item.expires && item.expires > Date.now() ? [item.expires] : [],
     );
     if (!expires.length) return;
-    const timer = setTimeout(client.recover, Math.max(0, Math.min(...expires) - Date.now()));
-    return () => clearTimeout(timer);
+    const expiry = whenVisible(client.recover);
+    const timer = setTimeout(expiry.run, Math.max(0, Math.min(...expires) - Date.now()));
+    return () => {
+      clearTimeout(timer);
+      expiry.cancel();
+    };
   }, [client, receipts]);
   useEffect(() => {
     if (version) void refresh();

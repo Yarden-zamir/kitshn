@@ -55,6 +55,7 @@ import {
 import "./active-site.css";
 import "./endpoint.css";
 import "./accounts.css";
+import { useHold } from "../lib/reload.ts";
 
 export interface EndpointEditorProps {
   readonly focusRequest?: number;
@@ -122,6 +123,7 @@ export function EndpointEditor({
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  useHold(touched);
   // A new card body or optimistic save resets an untouched form (keyed on stable `card`/`localConfig`, not the freshly
   // allocated `endpointOf(card)` object).
   useEffect(() => {
@@ -619,6 +621,8 @@ function ProxyTokens({
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<IssuedToken | null>(null);
+  // kitshn shows a new token once.
+  useHold(name !== "" || rules.length > 0 || revealed !== null);
   const rulesWrong = narrow
     ? rules.length === 0
       ? "Add at least one rule."

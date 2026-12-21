@@ -22,6 +22,7 @@ import { GateTag } from "../rooms/ActionGate.tsx";
 import { ALLOW, type Gate } from "../rooms/impact.ts";
 import { Loaded, messageOf, useLoad } from "./load.tsx";
 import type { PanelsSource, WaitingRun } from "./source.ts";
+import { useDraftHold } from "../lib/reload.ts";
 
 /** The card kinds of the `ports` plugin and of the `github` plugin (packages/edge/src/v3/plugins/github.ts). */
 export const PORT_KIND = "port";
@@ -123,6 +124,7 @@ function RepoRuns({
   /** Runs that the owner left blocked in this tab. A blocked run needs no call: it stays blocked. */
   const [blocked, setBlocked] = useState<ReadonlySet<string>>(new Set());
   const [runId, setRunId] = useState("");
+  useDraftHold(runId);
   const [notice, setNotice] = useState<string | null>(null);
 
   const allow = async (id: string) => {

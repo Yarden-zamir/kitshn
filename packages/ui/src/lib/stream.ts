@@ -6,6 +6,7 @@ import type { PluginOpResult } from "./op.ts";
 import type { PluginOpRefusal } from "./plugin-op.ts";
 import { isRecord } from "./kernel.ts";
 import { openSession, sessionKey, type CloseWhy, type SessionEnd, type SessionHandlers } from "./session.ts";
+import { tabHidden } from "./visible.ts";
 
 /** `note`: a line from kitshn itself, such as a reconnect. */
 export type StreamChannel = "stdout" | "stderr" | "note";
@@ -76,6 +77,42 @@ export function refusalEnd(
   const reason = result.error.code === "not-found" ? notFound : result.error.message;
   return { kind: "failed", text: `kitshn refused ${what.toLowerCase()}: ${reason}` };
 }
+
+/** How long live logs keep running in a hidden tab. */
+export const HIDDEN_LOGS_MS = 5 * 60_000;
+
+/** Ends a stream once its tab was hidden for `HIDDEN_LOGS_MS`. Its lines stay, and the viewer offers a restart. */
+export const endWhenHidden =
+  (source: StreamSource): StreamSource =>
+  (handlers) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      clearTimeout(timer);
+      if (tabHidden()) timer = setTimeout(end, HIDDEN_LOGS_MS);
+    };
+    const unwatch = () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", watch);
+    };
+    const stop = source({
+      ...handlers,
+      onEnd: (why) => {
+        unwatch();
+        handlers.onEnd(why);
+      },
+    });
+    const end = () => {
+      unwatch();
+      stop();
+      handlers.onEnd({ kind: "done", text: "The logs stopped because nobody looked at this tab." });
+    };
+    document.addEventListener("visibilitychange", watch);
+    watch();
+    return () => {
+      unwatch();
+      stop();
+    };
+  };
 
 /** The Pass of an op answer (`SessionGrant` of the core), or null when the answer holds none. */
 export function grantOf(data: unknown): SessionGrant | null {

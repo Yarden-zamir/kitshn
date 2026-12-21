@@ -31,6 +31,7 @@ import {
 } from "./active-site.ts";
 import { ConfigSection, Pick, TextArea, listOf, textOf, type Save } from "./ActiveSiteParts.tsx";
 import type { SiteGates } from "./ActiveSitePanel.tsx";
+import { useDraftHold, useHold } from "../lib/reload.ts";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -244,6 +245,7 @@ const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "sites" | "gates">) {
   const [entry, setEntry] = useState<EntryView | null>(null);
   const [text, setText] = useState("");
+  useDraftHold(text, entry === null ? "" : entry.version === 0 ? "{}" : pretty(entry.value));
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () => {
@@ -491,6 +493,7 @@ function RowsBrowser({
 
 function SqlConsole({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | "sites" | "gates">) {
   const [sql, setSql] = useState("SELECT collection, count(*) AS rows FROM rows GROUP BY collection");
+  useDraftHold(sql);
   const [result, setResult] = useState<QueryResult | { readonly problem: string } | null>(null);
   const [busy, setBusy] = useState(false);
   if (gates.control.kind === "deny") return null;
@@ -583,6 +586,7 @@ function Transfer({
   );
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  useHold(pending !== null || busy);
   if (gates.control.kind === "deny") return null;
   const title = cardFace(card).title;
   const exportData = () => {

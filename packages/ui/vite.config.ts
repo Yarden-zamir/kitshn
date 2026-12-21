@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
 import { bundleGuard } from "./bundle-guard.ts";
+import { uiVersion } from "./ui-version.ts";
 
 const page = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
@@ -60,7 +61,7 @@ const compiler = {
 const WORKER = process.env.KITSHN_DEV_WORKER ?? "http://127.0.0.1:8787";
 
 export default defineConfig({
-  plugins: [react(), babel({ presets: [compiler] }), pageRoutes(), bundleGuard()],
+  plugins: [react(), babel({ presets: [compiler] }), pageRoutes(), bundleGuard(), uiVersion()],
   appType: "mpa",
   // The kernel routes of packages/edge/src/v3/kernel/router.ts (`isKernelPath`). `/ask/<askId>` stays here.
   server: {

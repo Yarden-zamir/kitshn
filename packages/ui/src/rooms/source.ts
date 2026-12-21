@@ -35,7 +35,7 @@ import { callPluginOp, pluginData, publishData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
-import type { StreamSource } from "../lib/stream.ts";
+import { endWhenHidden, type StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
 import { httpSites, type SitesSource } from "../viewers/active-site.ts";
 import { httpEndpoints, type EndpointsSource } from "../viewers/endpoint.ts";
@@ -353,7 +353,10 @@ export const httpRoomsSource: RoomsSource = {
   panels: httpPanelsSource,
   inbox: pendingAskViews,
   mine: myAskViews,
-  logs: (card, opts) => cardLogs(card, undefined, opts),
+  logs: (card, opts) => {
+    const logs = cardLogs(card, undefined, opts);
+    return logs && endWhenHidden(logs);
+  },
   apps: httpAppOps,
   jobs: httpJobs,
   events: httpEvents,

@@ -26,6 +26,7 @@ import { ActiveSiteAutomation } from "./ActiveSiteAutomation.tsx";
 import { ActiveSiteData, ActiveSiteDeliveries } from "./ActiveSiteData.tsx";
 import { MemberPicker, NumberField, type Save } from "./ActiveSiteParts.tsx";
 import "./active-site.css";
+import { useDraftHold } from "../lib/reload.ts";
 
 export interface ActiveSitePanelProps {
   readonly initialSection?: Section | undefined;
@@ -333,6 +334,7 @@ function Uploads({
   const enabled = uploads?.enabled === true;
   const [maxFile, setMaxFile] = useState(mbOf(uploads?.maxBytes));
   const [maxTotal, setMaxTotal] = useState(mbOf(uploads?.maxTotalBytes));
+  useDraftHold([maxFile, maxTotal], [mbOf(uploads?.maxBytes), mbOf(uploads?.maxTotalBytes)]);
   useEffect(() => {
     setMaxFile(mbOf(uploads?.maxBytes));
     setMaxTotal(mbOf(uploads?.maxTotalBytes));

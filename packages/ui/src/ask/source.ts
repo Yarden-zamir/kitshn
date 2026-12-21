@@ -18,6 +18,7 @@ import {
   type Choice,
   type AskView,
 } from "./model.ts";
+import { tabHidden, whenVisible } from "../lib/visible.ts";
 
 export interface AnswerOptions {
   readonly passkey: boolean;
@@ -163,10 +164,14 @@ async function readAsk(askId: AskId): Promise<KernelAsk | null> {
 /** The pending Asks of this viewer as UI views. */
 export const pendingAskViews = async (): Promise<readonly AskView[]> => (await readPending()).map(toAskView);
 
+/** The pending Asks that the page got. One that leaves the pending list was answered or expired. */
+const queued = new Set<AskId>();
+
 export const httpSource: AskSource = {
   /** The pending queue, with `askId` in front when it is not pending (answered, expired, or the viewer's own). */
   async load(askId) {
     const [pending, one] = await Promise.all([readPending(), readAsk(askId)]);
+    for (const ask of pending) queued.add(ask.id);
     const queue = one === null || pending.some((ask) => ask.id === askId) ? pending : [one, ...pending];
     return queue.map(toAskView);
   },
@@ -193,7 +198,13 @@ export const httpSource: AskSource = {
       readPending()
         .then(async (asks) => {
           asks.forEach((ask) => onAsk(toAskView(ask)));
-          if (opened && !asks.some((ask) => ask.id === opened)) await push(opened, false);
+          const pending = new Set(asks.map((ask) => ask.id));
+          for (const askId of new Set([...queued, ...(opened ? [opened] : [])]))
+            if (!pending.has(askId)) {
+              queued.delete(askId);
+              await push(askId, false);
+            }
+          for (const askId of pending) queued.add(askId);
         })
         .catch((error: unknown) => console.warn("Could not re-read the Asks", error))
         .finally(() => {
@@ -204,14 +215,22 @@ export const httpSource: AskSource = {
           }
         });
     };
+    // One read covers everything that a hidden tab, or a dropped socket, missed.
+    const later = whenVisible(reread);
+    let dropped = false;
     const connection = connectLive({
       url: liveUrl(window.location),
+      onStatus(status) {
+        if (status === "open" && dropped) later.run();
+        dropped = status === "closed" || (dropped && status !== "open");
+      },
       onMessage(message) {
         if (isRecord(message) && message.type === "graph.changed") {
-          reread();
+          later.run();
           return;
         }
         if (!isRecord(message) || typeof message.askId !== "string") return;
+        if (tabHidden()) return later.run();
         const askId = message.askId as AskId;
         const read =
           message.type === "ask.created"
@@ -222,6 +241,9 @@ export const httpSource: AskSource = {
         read?.catch((error: unknown) => console.warn(`Could not read Ask ${askId}`, error));
       },
     });
-    return connection.close;
+    return () => {
+      later.cancel();
+      connection.close();
+    };
   },
 };

@@ -10,6 +10,7 @@ import { GateTag } from "./ActionGate.tsx";
 import "./capabilities.css";
 import { kernelGate, type GateOptions } from "./impact.ts";
 import type { RoomsStore } from "./store.ts";
+import { useHold } from "../lib/reload.ts";
 
 /** The limits of `card.set_data` (`CardName` and `Notes` of the core ops). */
 const MAX_NAME = 120;
@@ -30,6 +31,7 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
   const [notes, setNotes] = useState(card.notes);
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
+  useHold(name.trim() !== card.name || notes !== card.notes);
   const gate = kernelGate(
     graph,
     viewer,

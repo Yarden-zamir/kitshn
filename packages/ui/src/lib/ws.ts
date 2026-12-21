@@ -1,6 +1,9 @@
 // The live socket: one Hibernatable WebSocket per open tab (docs/v3/pillars.md section 1). It reconnects with
-// backoff and hands each parsed message to the caller, who narrows it.
+// backoff and hands each parsed message to the caller, who narrows it. A hidden tab stops trying once the backoff
+// reaches its maximum, and connects again at once when it comes back into view.
 import { useEffect, useEffectEvent, useState } from "react";
+import { checkVersionSoon } from "./reload.ts";
+import { onTabVisible, tabHidden } from "./visible.ts";
 
 export type LiveStatus = "connecting" | "open" | "closed";
 
@@ -31,13 +34,17 @@ export function connectLive(options: LiveOptions): LiveConnection {
   let stopped = false;
   let socket: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
+  let dropped = false;
 
   const connect = () => {
+    retry = null;
     onStatus?.("connecting");
     const current = open(url);
     socket = current;
     current.onopen = () => {
       attempt = 0;
+      if (dropped) checkVersionSoon();
+      dropped = false;
       onStatus?.("open");
     };
     // A message that is not JSON is a server bug: JSON.parse throws and the error reaches the console.
@@ -45,17 +52,26 @@ export function connectLive(options: LiveOptions): LiveConnection {
     current.onclose = () => {
       if (socket !== current) return;
       socket = null;
+      dropped = true;
       onStatus?.("closed");
       if (stopped) return;
-      retry = setTimeout(connect, backoffMs(attempt, minDelayMs, maxDelayMs));
+      const delay = backoffMs(attempt, minDelayMs, maxDelayMs);
+      if (delay < maxDelayMs || !tabHidden()) retry = setTimeout(connect, delay);
       attempt += 1;
     };
   };
   connect();
+  const stopVisible = onTabVisible(() => {
+    if (socket !== null) return;
+    if (retry !== null) clearTimeout(retry);
+    attempt = 0;
+    connect();
+  });
 
   return {
     close() {
       stopped = true;
+      stopVisible();
       if (retry !== null) clearTimeout(retry);
       const current = socket;
       socket = null;

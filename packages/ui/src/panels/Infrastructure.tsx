@@ -4,6 +4,7 @@ import { fetchWithAuthRedirect, isRedirectResponse, promptPasskeyLogin } from ".
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import "./infrastructure.css";
+import { useHold } from "../lib/reload.ts";
 
 const messages: Record<StorageState, string> = {
   permission: "Cloudflare denied access. Review the permissions below.",
@@ -49,6 +50,7 @@ export function Infrastructure({
   const [ownerBound, setOwnerBound] = useState(false);
   const [needsPasskey, setNeedsPasskey] = useState(false);
   const [ownerOnly, setOwnerOnly] = useState(false);
+  useHold(busy);
   const renew = useRef(false);
   const active = useRef(false);
   const openedWithPasskey = useRef(false);

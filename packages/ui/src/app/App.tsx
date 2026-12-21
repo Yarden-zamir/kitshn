@@ -112,7 +112,7 @@ import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropFormat, DropOps, DropResult } from "../rooms/drop/types.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "../rooms/source.ts";
-import { isSessionExpired, moveCards, useRooms } from "../rooms/store.ts";
+import { isSessionExpired, moveCards, RELOAD_FAILED, useRooms } from "../rooms/store.ts";
 import { AddressPill } from "../viewers/AddressPill.tsx";
 import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
@@ -153,6 +153,9 @@ import {
   type ViewRoute,
 } from "./views.ts";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
+import { holdWhile, useHold } from "../lib/reload.ts";
+import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
+import { whenVisible } from "../lib/visible.ts";
 
 /** The drop dialog loads with the rest of the drop code, on the first drop that needs a choice. */
 const DropDialog = lazy(() =>
@@ -312,35 +315,18 @@ function actionEntries(
   return entries;
 }
 
-/** When this tab last reloaded itself to sign in again; it guards against a reload loop. */
-export const AUTH_RELOAD_KEY = "kitshn:auth-reload-at";
-const AUTH_RELOAD_COOLDOWN_MS = 60_000;
-
-const readAuthReloadAt = (): number | null => {
-  try {
-    const value = Number(sessionStorage.getItem(AUTH_RELOAD_KEY));
-    return Number.isFinite(value) && value > 0 ? value : null;
-  } catch {
-    return null;
-  }
-};
-
-const writeAuthReloadAt = (value: number | null): boolean => {
-  try {
-    if (value === null) {
-      sessionStorage.removeItem(AUTH_RELOAD_KEY);
-      return true;
-    }
-    const stamp = String(value);
-    sessionStorage.setItem(AUTH_RELOAD_KEY, stamp);
-    return sessionStorage.getItem(AUTH_RELOAD_KEY) === stamp;
-  } catch {
-    // Restricted storage: skip auto-reload so a failing write can never loop; the fallback screen still offers Sign in again.
-    return false;
-  }
-};
-
 const reloadWindow = () => window.location.reload();
+
+/** What the live events asked this tab to read since its last read. */
+interface DueReads {
+  readonly inbox: boolean;
+  /** The new Ask that the toast names. */
+  readonly announce: string | null;
+  readonly live: boolean;
+  readonly system: boolean;
+  readonly jobs: boolean;
+}
+const NOTHING_DUE: DueReads = { inbox: false, announce: null, live: false, system: false, jobs: false };
 
 export function App({
   demo,
@@ -361,6 +347,8 @@ export function App({
   const [toastId, setToastId] = useState<string | null>(null);
   // One selection can need separate approvals to stage and apply. Retry the exact image reference.
   const stagedIcons = useRef(new Map<string, string>());
+  const [stagedCount, setStagedCount] = useState(0);
+  useHold(stagedCount > 0);
   const [iconTarget, setIconTarget] = useState<CardId | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
@@ -458,6 +446,7 @@ export function App({
   };
 
   const onEventRef = useRef<(event: LiveEvent) => void>(() => {});
+  const due = useRef<DueReads>(NOTHING_DUE);
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
   const store = useRooms(source, dispatchEvent);
   const loginPrompt = useLoginPrompt();
@@ -489,19 +478,34 @@ export function App({
     setAsks(list);
     if (announce !== null) setToastId(announce);
   };
+  const readDue = useRef(() => {});
+  // The reads that live events ask for: a hidden tab collects them and reads once when it is visible.
+  const [reads] = useState(() => whenVisible(() => readDue.current()));
+  useEffect(() => reads.cancel, [reads]);
   useLayoutEffect(() => {
+    readDue.current = () => {
+      const { inbox, announce, live, system, jobs } = due.current;
+      due.current = NOTHING_DUE;
+      if (inbox) void loadInbox(announce);
+      if (live) setLiveTick((tick) => tick + 1);
+      if (system) setSystemTick((tick) => tick + 1);
+      if (jobs) setJobsTick((tick) => tick + 1);
+    };
     onEventRef.current = (event: LiveEvent) => {
-      if (event.type === "ask.created") void loadInbox(event.askId);
-      if (event.type === "ask.answered" || event.type === "ask.used" || event.type === "graph.changed")
-        void loadInbox(null);
       // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
       const jobMoved = event.type === "job.updated" && activities.get(event.jobId)?.state !== event.state;
       const graphChanged = event.type === "graph.changed";
       const askChanged =
         event.type === "ask.created" || event.type === "ask.answered" || event.type === "ask.used";
-      if (graphChanged || askChanged || jobMoved) setLiveTick((tick) => tick + 1);
-      if (graphChanged || askChanged || event.type === "place.status") setSystemTick((tick) => tick + 1);
-      if (graphChanged || (jobMoved && event.cardId === route.cardId)) setJobsTick((tick) => tick + 1);
+      const before = due.current;
+      due.current = {
+        inbox: before.inbox || graphChanged || askChanged,
+        announce: event.type === "ask.created" ? event.askId : before.announce,
+        live: before.live || graphChanged || askChanged || jobMoved,
+        system: before.system || graphChanged || askChanged || event.type === "place.status",
+        jobs: before.jobs || graphChanged || (jobMoved && event.cardId === route.cardId),
+      };
+      if (Object.values(due.current).some(Boolean)) reads.run();
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
@@ -516,31 +520,6 @@ export function App({
     void loadInbox(null);
     // Loads once per source; later changes arrive as live events.
   }, [source]);
-
-  // A stale tab whose Access session expired reloads once, so Access signs the viewer in again. A second 401 within
-  // the cooldown keeps the Sign in again screen instead of looping.
-  const authExpired = !demo && store.load.status === "failed" && store.load.auth;
-  useEffect(() => {
-    if (store.load.status === "ready") writeAuthReloadAt(null);
-  }, [store.load.status]);
-  useEffect(() => {
-    if (!authExpired) return;
-    const attempt = () => {
-      if (document.visibilityState === "hidden") return false;
-      const last = readAuthReloadAt();
-      const now = Date.now();
-      if (last !== null && now - last < AUTH_RELOAD_COOLDOWN_MS) return true;
-      if (!writeAuthReloadAt(now)) return true;
-      reloadPage();
-      return true;
-    };
-    if (attempt()) return;
-    const onVisible = () => {
-      if (attempt()) document.removeEventListener("visibilitychange", onVisible);
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [authExpired, reloadPage]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -758,6 +737,7 @@ export function App({
         if (typeof icon !== "string" || !icon.startsWith("image:"))
           throw new Error("Kitshn did not return an image.");
         stagedIcons.current.set(retryKey, icon);
+        setStagedCount(stagedIcons.current.size);
       }
     } else icon = choice;
     const result = await store.run("card.set_data", { cardId, icon });
@@ -767,7 +747,10 @@ export function App({
           ? "Approval requested. After approval, save the same file again in this tab."
           : "Approval requested. After approval, save this choice again.",
       );
-    if (retryKey && (result.ok || result.error.code === "invalid")) stagedIcons.current.delete(retryKey);
+    if (retryKey && (result.ok || result.error.code === "invalid")) {
+      stagedIcons.current.delete(retryKey);
+      setStagedCount(stagedIcons.current.size);
+    }
     if (!result.ok) throw new Error(result.error.message);
     store.setNotice("Card icon updated.");
   }
@@ -880,7 +863,7 @@ export function App({
       return;
     }
     dropBusy.current = true;
-    await runDrop(roomId, taken, picker).finally(() => {
+    await holdWhile(runDrop(roomId, taken, picker)).finally(() => {
       dropBusy.current = false;
     });
   };
@@ -1196,6 +1179,7 @@ export function App({
             </Button>
           </Tooltip>
         </header>
+        <ReloadPrompt reload={reloadPage} />
         {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
         {store.load.status === "failed" ? (
@@ -1789,7 +1773,15 @@ export function App({
                         );
                       },
                     }
-                  : undefined
+                  : typeof store.notice === "string" && store.notice.startsWith(RELOAD_FAILED)
+                    ? {
+                        label: "Retry",
+                        onClick: () => {
+                          store.setNotice(null);
+                          void store.reload();
+                        },
+                      }
+                    : undefined
               }
               onDismiss={() => store.setNotice(null)}
             >

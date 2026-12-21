@@ -196,3 +196,31 @@
   flex: 1;
   min-width: 0;
 }
+
+/* "This tab has to reload" (primitives/ReloadPrompt.tsx). It floats, so the page never shifts under a finger. */
+.reload-prompt {
+  position: fixed;
+  z-index: 94;
+  top: var(--reload-top, 8px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: min(34rem, calc(100vw - 24px));
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.reload-prompt:has(> span) {
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+}
+.reload-prompt > span {
+  flex: 1 1 14rem;
+}
