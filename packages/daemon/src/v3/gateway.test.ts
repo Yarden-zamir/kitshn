@@ -126,34 +126,56 @@ async function fixture(offline = true, provider = "nginx") {
 }
 
 describe("gateway lease", () => {
-  it.each([
-    [10000, 20000],
-    [30000, 20000],
-  ])("applies a lease change from %i to %i during reload", async (initial, latest) => {
+  async function changeDuring(stage: "validate" | "reload", initial: number, fail = false) {
     const { config, file, marker, path } = await fixture();
-    const reload = ["/bin/sh", "-c", 'touch "$1"; while test -f "$1"; do sleep 0.01; done', "reload", marker];
-    writeFileSync(file, JSON.stringify({ ...config, reload }));
+    const pause = [
+      "/bin/sh",
+      "-c",
+      'touch "$1"; while test -f "$1"; do sleep 0.01; done; exit "$2"',
+      stage,
+      marker,
+      fail ? "1" : "0",
+    ];
+    writeFileSync(file, JSON.stringify({ ...config, [stage]: pause }));
     let now = 0;
     const gateway = configuredGateway(file, machine, "", () => now, () => null)!;
     onTestFinished(() => gateway.stop());
     const first = gateway.apply(view(initial, true), initial);
-    await until(() => existsSync(marker), "reload to start");
-    const next = gateway.apply(view(latest + 5000, true), latest);
+    await until(() => existsSync(marker), stage + " to start");
+    const next = gateway.apply(view(25000, true), 20000);
     unlinkSync(marker);
-    await Promise.all([first, next]);
+    const results = await Promise.allSettled([first, next]);
+    const expireAt = (time: number) => {
+      now = time;
+      gateway.expire();
+    };
+    return { results, path, expireAt };
+  }
 
-    now = latest - 1;
-    gateway.expire();
+  it.each([
+    ["reload", 10000],
+    ["reload", 30000],
+    ["validate", 10000],
+  ] as const)("keeps the newest deadlines during %s (initial %i)", async (stage, initial) => {
+    const { results, path, expireAt } = await changeDuring(stage, initial);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+    expireAt(19999);
     await open(path());
     await open(path("stream"), "tcp");
-    now = latest;
-    gateway.expire();
+    expireAt(20000);
     expect(existsSync(path("stream"))).toBe(false);
     await open(path());
-    now = latest + 5000;
-    gateway.expire();
+    expireAt(25000);
     expect(existsSync(path())).toBe(false);
   });
+
+  it("closes both renewed gates when their reload fails", async () => {
+    const { results, path } = await changeDuring("reload", 10000, true);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(existsSync(path("stream"))).toBe(false);
+    expect(existsSync(path())).toBe(false);
+  });
+
   it("routes HTTP and TCP separately and kills existing streams before a failed reload", async () => {
     const { apply, path, marker } = await fixture();
     expect(await apply(view(null, true))).toBe(true);
