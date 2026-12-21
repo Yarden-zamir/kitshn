@@ -319,3 +319,33 @@ export function anomaliesToNotify(
   for (const anomaly of notify) kept[anomaly.id] = now;
   return { notify, cooldowns: kept };
 }
+
+/** Machine-readable even on a failed WebSocket upgrade probe. Forwarders may only retain the JSON body. */
+export const PLAN_RESET_HEADER = "x-kitshn-plan-reset";
+export function planReset(response: Response, body?: unknown): number | null {
+  if (response.status !== 503) return null;
+  const stamp =
+    response.headers.get(PLAN_RESET_HEADER) ??
+    (typeof body === "object" &&
+    body !== null &&
+    "code" in body &&
+    body.code === "daily-limit" &&
+    "resetAt" in body &&
+    typeof body.resetAt === "string"
+      ? body.resetAt
+      : null);
+  if (!stamp || !/^\d{4}-\d\d-\d\dT00:00:00\.000Z$/.test(stamp)) return null;
+  const reset = Date.parse(stamp);
+  return Number.isFinite(reset) && new Date(reset).toISOString() === stamp ? reset : null;
+}
+
+export const resetTime = (at: number) =>
+  new Date(at).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+export const planMessage = (at: number) =>
+  `Cloudflare's daily free-plan limit was reached. The limit resets at ${resetTime(at)}.`;

@@ -1,3 +1,4 @@
+import { dailyLimit, limitResponse } from "./plan-limit.ts";
 import { AccessPolicy, policyInventory } from "./identity/access-policy.ts";
 import type { RuntimePolicy } from "./identity/runtime.ts";
 import { externalFacts, projectionReady } from "./kernel/external-projection.ts";
@@ -1432,6 +1433,17 @@ export async function githubWebhook(
 }
 
 export default {
+  async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
+    try {
+      return await routes.fetch(request, env, ctx);
+    } catch (error) {
+      if (!dailyLimit(error)) throw error;
+      return limitResponse(request);
+    }
+  },
+} satisfies ExportedHandler<V3Env>;
+
+const routes = {
   async fetch(request: Request, env: V3Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (url.hostname === env.KITSHN_HOST && mcpRoute(url.pathname) !== null)
