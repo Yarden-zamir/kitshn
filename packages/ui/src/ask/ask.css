@@ -318,11 +318,13 @@ body {
 body.ask-page .toasts {
   bottom: calc(3.1rem + 1.2rem + 36px + env(safe-area-inset-bottom));
 }
-/* The two scope strips share one row on a phone: a label wraps inside its button instead of widening the page. */
-.ask-scope .seg button {
-  flex: 1 1 auto;
+/* On a phone a label wraps inside its button instead of widening the strip or the page. */
+.ask-strips .seg button {
   min-width: 0;
   white-space: normal;
+}
+.ask-scope .seg button {
+  flex: 1 1 auto;
 }
 
 .ask-effects {
