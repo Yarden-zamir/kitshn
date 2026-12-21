@@ -903,7 +903,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     summary: "call any kernel or plugin op",
     server: true,
     arity: [1, 2],
-    usage: ["op <name> [<json input> | --input <file|->] [--body <file>]"],
+    usage: ["op <name> [<json input> | --input <file|->] [--body <file>] [--json]"],
     args: ["op"],
     flags: [
       {
@@ -912,6 +912,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
         about: "read the JSON input from a file, or stdin with -",
         completes: "file",
       },
+      { ...JSON_FLAG, about: "print JSON (the default)" },
       { name: "body", value: "file", about: "the raw body of a bytes op", completes: "file" },
     ],
     examples: [

@@ -659,10 +659,10 @@ kitshn login --server https://kitshn.example.com
 ### `op` (npm and daemon)
 
 ~~~text
-kitshn op <name> [<json input> | --input <file|->] [--body <file>]
+kitshn op <name> [<json input> | --input <file|->] [--body <file>] [--json]
 ~~~
 
-**Flags**  `--input <file|->`, `--body <file>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--input <file|->`, `--json`, `--body <file>`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
