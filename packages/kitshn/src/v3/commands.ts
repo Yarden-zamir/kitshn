@@ -532,24 +532,50 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
   },
   {
+    name: "publish",
+    scope: "app",
+    group: "Publish & access",
+    summary: "turn a file or a folder into an address",
+    server: true,
+    arity: 1,
+    usage: [
+      "publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--wait-for-approval <s>] [--json]",
+      "publish <file|folder> --to <page|address>",
+    ],
+    args: ["file"],
+    flags: [
+      { name: "to", value: "page", about: "publish a new version of this page", completes: "card" },
+      { name: "new", about: "make another page from the same path" },
+      { name: "name", value: "name", about: "the name of a new page (default: the name of the path)" },
+      { name: "room", value: "room", about: "the Room of a new page (default Private)", completes: "room" },
+      { name: "public", about: "choose a Room that everyone can open already" },
+      { name: "wait-for-approval", value: "s", about: "wait for the approval, then continue" },
+      { name: "json", about: "print the page, its address, its version and who can open it" },
+    ],
+    examples: [
+      "kitshn publish ./dist",
+      "kitshn publish notes.md --room Team",
+      "kitshn publish ./dist --to report.example.com",
+    ],
+    notes: [
+      "The same path updates the same page. A taken name gets another address.",
+      "Exit 3: the page waits for an approval. Run the same command again after it.",
+      "Hidden files, links and node_modules stay out. The command names what it left out.",
+    ],
+  },
+  {
     name: "share",
     scope: "app",
     group: "Publish & access",
-    summary: "publish a file, or share a local port for a while",
+    summary: "share a local port for a while",
     server: true,
     arity: 1,
     usage: [
       "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]",
-      "share <file> --card <id> [--wait-for-approval <s>]",
       "share localhost:<port> --card <id> --hostname <name>",
     ],
-    args: ["file"],
     flags: [
-      {
-        name: "wait-for-approval",
-        value: "s",
-        about: "wait for an exact file approval or each temporary port share step",
-      },
+      { name: "wait-for-approval", value: "s", about: "wait for the approval of each step" },
       { name: "ttl", value: "dur", about: "how long a port share lives (default 1h)" },
       { name: "machine", value: "name", about: "the machine that runs the port", completes: "machine" },
       { name: "room", value: "room", about: "the Room of the temporary card", completes: "room" },
@@ -558,15 +584,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       {
         name: "card",
         value: "id",
-        about: "publish to an existing card without changing its access",
+        about: "give a local-port card that stays an address",
         completes: "card",
       },
     ],
-    examples: [
-      "kitshn share 3000",
-      "kitshn share 3000 --ttl 30m --public",
-      "kitshn share report.pdf --card report",
-    ],
+    examples: ["kitshn share 3000", "kitshn share 3000 --ttl 30m --public"],
   },
   // ── Machines & remote ──
   {

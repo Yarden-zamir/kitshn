@@ -1,4 +1,4 @@
-// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
+// The v3 CLI: `check`, `types`, `deploy`, `logs`, `publish`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { identityClient } from "./identity.ts";
@@ -36,7 +36,6 @@ import {
   serviceToken,
   opClient,
   stripAmbientCredentials,
-  UnconfirmedCommandError,
   type CallOptions,
   type Fetch,
   type OpClient,
@@ -104,8 +103,9 @@ import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
-import { discover, discoverySupport, supportsPassive } from "./discover.ts";
-import { logLimitError, validateCommand, SHARE_CARD_FLAGS } from "./grammar.ts";
+import { discover, } from "./discover.ts";
+import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
+import { publish } from "./publish.ts";
 import { commandHelp, overview, shellQuote, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
@@ -1699,132 +1699,12 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 
 // ── share ────────────────────────────────────────────────────────────────────
 
-const LOCALHOST = "localhost:";
-
-function fileAddress(value: unknown): value is string {
-  if (typeof value !== "string" || safeText(value) !== value || !URL.canParse(value)) return false;
-  const url = new URL(value);
-  return url.protocol === "https:" && !url.username && !url.password;
-}
-
-async function fileDestination(client: OpClient, mcp: McpTarget, cardId: string) {
-  if (!supportsPassive(await discoverySupport(mcp), "state.file_destination")) return null;
-
-  const data = await callData(client, "state.file_destination", { _passive: true, cardId });
-  if (!isRecord(data) || data.cardId !== cardId)
-    return fail("state.file_destination did not confirm the requested card.");
-  if (data.kind === "ordinary" && !("binding" in data) && !("revision" in data)) return null;
-  if (data.kind === "unsupported" && typeof data.reason === "string")
-    return fail(`Cannot replace this file. ${data.reason}`);
-  const { address, revision, binding } = data;
-  if (
-    (data.kind !== "imported" && data.kind !== "ordinary") ||
-    (address === undefined ? data.kind === "imported" : !fileAddress(address)) ||
-    typeof revision !== "number" ||
-    !Number.isSafeInteger(revision) ||
-    revision < 0 ||
-    revision >= Number.MAX_SAFE_INTEGER ||
-    typeof binding !== "string" ||
-    !binding.trim()
-  )
-    return fail("state.file_destination returned an invalid file destination.");
-  return { address, revision, binding };
-}
-
-async function replacementOf(body: Blob, destination: { revision: number; binding: string }) {
-  const hash = createHash("sha256");
-  for await (const chunk of body.stream()) hash.update(chunk);
-  return {
-    expectedRevision: destination.revision,
-    binding: destination.binding,
-    size: body.size,
-    sha256: hash.digest("hex"),
-  };
-}
-
-async function share(
-  session: remote.Remote,
-  mcp: McpTarget,
-  approvalMs: number | null,
-  target: string,
-  cardId: string,
-  hostname: string | undefined,
-) {
-  const { client, io } = session;
-  if (target.startsWith(LOCALHOST)) {
-    if (!hostname) return usage("A localhost card needs --hostname.");
-    const port = Number(target.slice(LOCALHOST.length));
-    if (!Number.isInteger(port) || port < 1 || port > 65535)
-      return usage(`${target} names no port from 1 to 65535.`);
-    const data = await callData(client, "localhost.share", { cardId, hostname, port });
-    io.out(`https://${hostname}`);
-    if (isRecord(data) && data["online"] === false)
-      io.err(
-        `kitshn: nothing listens on port ${port} yet; the address shows the offline page until it does.`,
-      );
-    return EXIT.ok;
-  }
-  const file = resolve(io.cwd, target);
-  if (!existsSync(file)) return usage(`${target} does not exist.`);
-  const destination = await fileDestination(client, mcp, cardId);
-  const body = await openAsBlob(file);
-  const replacement = destination && (await replacementOf(body, destination));
-  const input = {
-    cardId,
-    contentType: contentType(target),
-    ...(replacement ? { replacement } : { path: null }),
-  };
-  const send = (body: Blob) =>
-    client.call("files.publish", input, { body }).catch((error: unknown) => {
-      if (!destination || !(error instanceof UnconfirmedCommandError)) throw error;
-      return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
-    });
-  let answer = await send(body);
-  if (
-    destination &&
-    replacement &&
-    approvalMs !== null &&
-    !answer.ok &&
-    "askId" in answer &&
-    !answer.identityRequest &&
-    io.env["GITHUB_ACTIONS"] !== "true" &&
-    !hasOidc(io.env)
-  ) {
-    const warning = answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : "";
-    io.err(`kitshn: files.publish waits for approval: ${askLink(client.server, answer.askId)}${warning}`);
-    await waitForExactApproval(session, "files.publish", answer.askId, approvalMs);
-    const retry = await openAsBlob(file);
-    if ((await replacementOf(retry, destination)).sha256 !== replacement.sha256)
-      return fail(
-        "The file changed during approval. Nothing was retried. Review the new file before sharing it.",
-      );
-    answer = await send(retry);
-    if (!answer.ok && "askId" in answer)
-      throw new AskedError(
-        `files.publish still needs approval after one retry: ${askLink(client.server, answer.askId)}. Check this Ask before trying again.` +
-          (answer.requestRecovery === "unavailable" ? "\n" + ASK_RECOVERY_LIMIT : ""),
-      );
-  }
-  const data = dataOf(client, "files.publish", answer);
-  // The R2 exposure serves the objects under `files/<card>/` at the card's hostname.
-  const prefix = `files/${cardId}/`;
-  const key = isRecord(data) ? data["key"] : undefined;
-  if (typeof key !== "string" || !key.startsWith(prefix) || key === prefix)
-    return fail(`files.publish answered with no object key under ${prefix}.`);
-  const address = isRecord(data) ? data["address"] : undefined;
-  if (
-    destination &&
-    ((destination.address !== undefined && address !== destination.address) ||
-      (address !== undefined && !fileAddress(address)) ||
-      !isRecord(data) ||
-      data.revision !== destination.revision + 1)
-  )
-    return fail(
-      "files.publish did not confirm the existing address and next revision. Check the file before retrying.",
-    );
-  if (typeof address === "string") io.out(address);
-  else if (!destination && hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
-  else io.out(`Uploaded to ${cardId}. The server returned no web address.`);
+/** `share localhost:<port> --card`: an address of a card that stays. */
+async function sharePort(client: OpClient, io: CliIo, port: number, cardId: string, hostname: string) {
+  const data = await callData(client, "localhost.share", { cardId, hostname, port });
+  io.out(`https://${hostname}`);
+  if (isRecord(data) && data["online"] === false)
+    io.err(`kitshn: nothing listens on port ${port} yet; the address shows the offline page until it does.`);
   return EXIT.ok;
 }
 
@@ -1869,10 +1749,7 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
     !("replacement" in input)
   ) {
     const id = shellQuote(safeText(input.cardId));
-    const next =
-      input.path === null
-        ? `Use kitshn share <file> --card ${id} to check for an exact-file approval.`
-        : "For a Site folder, use kitshn deploy with this card in the recipe. Raw path uploads require direct files.publish access.";
+    const next = `Use kitshn publish <file or folder> --to ${id}, which can ask for approval.`;
     return fail(
       `files.publish: ${safeText(answer.error.message)} (refused). Check card ${id} before creating another. ${next}`,
     );
@@ -1934,6 +1811,7 @@ export const OPTIONS = {
   room: { type: "string" },
   machine: { type: "string" },
   public: { type: "boolean" },
+  new: { type: "boolean" },
   raw: { type: "boolean" },
   write: { type: "boolean" },
   sync: { type: "boolean" },
@@ -2232,27 +2110,24 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           return usage(logLimitError(kind));
         return await logs(target, cardId, kind, values.live ?? false, tail);
       }
+      case "publish": {
+        const wait = values["wait-for-approval"];
+        return await publish(target, rest[0] ?? "", {
+          to: values.to,
+          name: values.name,
+          room: values.room,
+          public: values.public ?? false,
+          fresh: values.new ?? false,
+          json: values.json ?? false,
+          approvalMs: wait === undefined ? null : Math.round(Number(wait) * 1000),
+        });
+      }
       case "share": {
         const wait = values["wait-for-approval"];
-        const what = rest[0] ?? usage("share needs a file, a port or localhost:<port>.");
-        const port = values.card === undefined ? portOf(what) : null;
-        if (port === null) {
-          if (
-            values.ttl !== undefined ||
-            values.public === true ||
-            values.room !== undefined ||
-            values.machine !== undefined
-          )
-            return usage(SHARE_CARD_FLAGS);
-          return await share(
-            target,
-            mcp,
-            wait === undefined ? null : Math.round(Number(wait) * 1000),
-            what,
-            required("card"),
-            values.hostname,
-          );
-        }
+        const what = rest[0] ?? "";
+        const port = portOf(what) ?? usage(SHARE_FILE);
+        if (values.card !== undefined)
+          return await sharePort(client, io, port, values.card, required("hostname"));
         return await shareEphemeral(target, {
           ...(wait === undefined ? {} : { approvalMs: Math.round(Number(wait) * 1000) }),
           port,

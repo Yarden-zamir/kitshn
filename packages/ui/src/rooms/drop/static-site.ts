@@ -8,9 +8,9 @@ import {
   type SiteRelease,
 } from "@kitshn/core/client";
 import { contentType } from "@kitshn/core/media";
-import { isPublished, markdownPage } from "@kitshn/core/publish";
+import { isPublished, markdownPage, sendRelease, type MissingFiles } from "@kitshn/core/publish";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
-import type { PluginOpResult } from "../../lib/op.ts";
+import { OpTransportError, type PluginOpResult } from "../../lib/op.ts";
 import type { SitePage } from "./deploy.ts";
 import type { DropOps, DropResult } from "./types.ts";
 
@@ -52,9 +52,7 @@ export function dataOf<T>(reply: PluginOpResult): T {
 }
 export const inspect = async (ops: Pick<DropOps, "plugin">, query: { requestId?: string; cardId?: CardId }) =>
   dataOf<ReleaseProgress[]>(await ops.plugin("release.inspect", query));
-export type Missing = { count: number; files: SiteDrop["files"] };
-const missing = async (ops: Pick<DropOps, "plugin">, cardId: CardId, revision: string) =>
-  dataOf<Missing>(await ops.plugin("release.missing", { cardId, revision }));
+export type Missing = MissingFiles;
 
 export async function selectedPages(draft: Draft, files: readonly File[]) {
   const { source, files: expected } = draft.siteDrop;
@@ -175,6 +173,13 @@ function finish(ops: SiteOps, cardId: CardId, release: SiteRelease) {
   };
 }
 
+/** A lost connection or an overloaded server. Each path is written once, so an upload can repeat. */
+const transient = (error: unknown) => {
+  if (error instanceof OpTransportError && (error.status === 429 || error.status >= 500))
+    return error.message;
+  throw error;
+};
+
 export async function sendSite(
   ops: SiteOps,
   draft: Draft,
@@ -207,40 +212,31 @@ export async function sendSite(
       cardId = dataOf<{ cardId: CardId }>(result).cardId;
       if (!cardId) throw new Error("Card creation is unconfirmed.");
     }
-    let revision = row?.revision;
-    if (!revision) {
-      const staged = dataOf<SiteRelease>(await ops.plugin("release.deploy", { cardId, requestId, manifest }));
-      if (staged.state !== "staging") return finish(ops, cardId, staged);
-      revision = staged.revision;
-    }
-    const ref = { cardId, revision };
-    // Only the first submission owns a pristine revision. A retry may find accepted bytes.
-    let left =
-      !row && pages
-        ? { count: manifest.files.length, files: manifest.files }
-        : await missing(ops, cardId, revision);
-    while (left.count) {
-      if (!pages)
-        return { cardIds: [cardId], missing: left, notice: "Choose the original files to continue." };
-      let sent = manifest.files.length - left.count;
-      for (const file of left.files) {
-        const data = pages.get(file.path);
-        if (!data) throw new Error("Choose the original files to continue.");
-        ops.progress?.("Uploading " + ++sent + " of " + manifest.files.length);
-        dataOf(await ops.plugin("release.upload", { ...ref, path: file.path }, data));
-      }
-      // Activation lists storage again and refuses an incomplete manifest.
-      if (left.files.length === left.count) break;
-      const next = await missing(ops, cardId, revision);
-      if (next.count >= left.count) throw new Error("Upload unconfirmed.");
-      left = next;
-    }
-    ops.progress?.("Activating the verified Site");
-    return finish(
-      ops,
-      cardId,
-      dataOf<SiteRelease>(await ops.plugin("release.activate", { ...ref, manifest })),
+    const result = await sendRelease(
+      { cardId, revision: row?.revision, requestId, manifest },
+      {
+        call: async (name, input) => {
+          if (name === "release.activate") ops.progress?.("Activating the verified Site");
+          return dataOf(await ops.plugin(name, input));
+        },
+        upload: pages
+          ? async (input) => {
+              const data = pages.get(input.path);
+              if (!data) throw new Error("Choose the original files to continue.");
+              const reply = await ops.plugin("release.upload", input, data).catch(transient);
+              if (typeof reply === "string") return reply;
+              if (!reply.ok && "error" in reply && reply.error.code === "internal")
+                return reply.error.message;
+              dataOf(reply);
+              return null;
+            }
+          : null,
+        progress: (sent, total) => ops.progress?.("Uploading " + sent + " of " + total),
+      },
     );
+    return "missing" in result
+      ? { cardIds: [cardId], missing: result.missing, notice: "Choose the original files to continue." }
+      : finish(ops, cardId, result.release);
   } catch (error) {
     if (error instanceof CreationRefused || (!cardId && error instanceof PluginOpRefused)) throw error;
     throw new PendingSite(

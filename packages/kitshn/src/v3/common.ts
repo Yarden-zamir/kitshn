@@ -49,7 +49,7 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
   if ("askId" in answer) {
     const scope =
       name === "card.create"
-        ? "This decision covers card creation only. Check upload permission and public access separately.\n"
+        ? "This decision covers what its page lists. It never covers a later upload or public access.\n"
         : name === "wire.set" || name === "wire.delete" || name === "member.set"
           ? "Finish this change before requesting another for the same audience. An access change can invalidate a pending approval.\n"
           : "";

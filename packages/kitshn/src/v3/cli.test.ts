@@ -1,6 +1,5 @@
 import { REQUEST_HEADER, jobSpecHash } from "@kitshn/core/client";
 import { skillText } from "../skill.ts";
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2116,249 +2115,14 @@ describe("kitshn logs", () => {
 });
 
 describe("kitshn share", () => {
-  const argv = ["share", "clip.mp4", "--card", "clip"];
-  const address = "https://files.example.com/friendly/clip.mp4";
-  const imported = { kind: "imported", cardId: "clip", address, revision: 7, binding: "opaque" };
-  const receipt = { key: "files/clip/clip.mp4.1", address, revision: 8 };
-  const catalog = (tools: unknown[]) => ({ json: { jsonrpc: "2.0", id: 1, result: { tools } } });
-  const support = catalog([{ name: "state.file_destination", _meta: { "kitshn.com/passive": 1 } }]);
-  const shareFile = (destination: Reply, publish: Reply, listing = support) =>
-    cli(argv, ({ path }) => {
-      if (path === "/mcp") return listing;
-      if (path === "/op/state.file_destination") return destination;
-      return publish;
-    });
-
-  const ordinary = { kind: "ordinary", cardId: "clip", revision: 0, binding: "first upload" };
-  it.each(["approved", "denied", "verify", "changed", "unbound", "second ask"])(
-    "waits only for a verified file and repeats at most the exact approved upload (%s)",
-    async (scenario) => {
-      files({ "clip.mp4": "video" });
-      let sends = 0;
-      const code = await cli([...argv, "--wait-for-approval", "5"], ({ path }) => {
-        if (path === "/mcp") return support;
-        if (path === "/op/state.file_destination")
-          return run(scenario === "unbound" ? { kind: "ordinary", cardId: "clip" } : ordinary);
-        if (path === "/op/ask.read") {
-          if (scenario === "changed") files({ "clip.mp4": "other" });
-          return run({
-            askId: "file",
-            op: "files.publish",
-            state: scenario === "denied" ? "denied" : "approved",
-            used: false,
-            job: null,
-            expiresAt: Date.now() + 30000,
-            answer: { duration: "once" },
-            nextAction: { kind: scenario === "verify" ? "verify" : "retryExact" },
-          });
-        }
-        if (++sends === 1) return ask("file");
-        return scenario === "second ask" ? ask("again") : run({ key: "files/clip/clip.mp4", revision: 1 });
-      });
-      const submitted = server.calls.filter((c) => c.path === "/op/files.publish");
-      expect(code, err.join(" ")).toBe(
-        scenario === "approved"
-          ? EXIT.ok
-          : scenario === "second ask" || scenario === "unbound"
-            ? EXIT.asked
-            : EXIT.failed,
-      );
-      expect(submitted.length).toBe(scenario === "approved" || scenario === "second ask" ? 2 : 1);
-      if (submitted.length === 2) {
-        expect(submitted[1]?.input).toEqual(submitted[0]?.input);
-        expect(submitted[1]?.body).toEqual(submitted[0]?.body);
-      }
-      expect(err.join(" ")).toContain("/ask/file");
-      if (scenario === "unbound") expect(op("ask.read")).toBeUndefined();
-      if (scenario === "second ask") {
-        expect(err.join(" ")).toContain("/ask/again");
-        expect(err.join(" ")).toContain("after one retry");
-      }
+  it.each([["clip.mp4"], ["clip.mp4", "--card", "clip"], ["./dist", "--public"]])(
+    "sends %s to kitshn publish",
+    async (...args) => {
+      expect(await cli(["share", ...args], () => run({}))).toBe(EXIT.usage);
+      expect(err.join(" ")).toContain("kitshn publish <path>");
+      expect(server.calls).toEqual([]);
     },
   );
-
-  it.each([true, false])("accepts a confirmed ordinary HTTPS address (bound %s)", async (bound) => {
-    files({ "clip.mp4": "video" });
-    const target = bound ? ordinary : { kind: "ordinary", cardId: "clip", address };
-    expect(await shareFile(run(target), run({ ...receipt, revision: 1 }))).toBe(EXIT.ok);
-    expect(out).toEqual([address]);
-  });
-  it("does not print an insecure address returned after an ordinary upload", async () => {
-    files({ "clip.mp4": "video" });
-    expect(
-      await shareFile(run(ordinary), run({ ...receipt, address: "http://wrong.invalid/", revision: 1 })),
-    ).toBe(EXIT.failed);
-    expect(out).toEqual([]);
-  });
-
-  it("binds an approved first upload to its bytes without claiming the file is public", async () => {
-    files({ "clip.mp4": "video" });
-    expect(await shareFile(run(ordinary), ask("upload"))).toBe(EXIT.asked);
-    const input = {
-      cardId: "clip",
-      contentType: "video/mp4",
-      replacement: {
-        binding: ordinary.binding,
-        expectedRevision: 0,
-        size: 5,
-        sha256: createHash("sha256").update("video").digest("hex"),
-      },
-    };
-    expect(op("files.publish")?.input).toEqual(input);
-    expect(out).toEqual([]);
-    await server.close();
-    expect(await shareFile(run(ordinary), run({ key: "files/clip/clip.mp4", revision: 1 }))).toBe(EXIT.ok);
-    expect(op("files.publish")?.input).toEqual(input);
-    expect(out).toEqual(["Uploaded to clip. The server returned no web address."]);
-    expect(op("wire.set")).toBeUndefined();
-  });
-
-  it.each([
-    { binding: "missing revision" },
-    { revision: 0 },
-    { ...ordinary, binding: "" },
-    { ...ordinary, address: "http://insecure.example.com" },
-  ])("never falls back to an unverified upload with a partial binding %j", async (fields) => {
-    files({ "clip.mp4": "video" });
-    expect(await shareFile(run({ kind: "ordinary", cardId: "clip", ...fields }), run(receipt))).toBe(
-      EXIT.failed,
-    );
-    expect(op("files.publish")).toBeUndefined();
-  });
-
-  it("distinguishes an existing file card from a public port share", async () => {
-    expect(await cli([...argv, "--public"], () => run({}))).toBe(EXIT.usage);
-    expect(err.join(" ")).toContain("everyone");
-    expect(err.join(" ")).toContain("view");
-    expect(server.calls).toEqual([]);
-  });
-
-  it("binds the imported destination and exact binary content before publishing once", async () => {
-    const bytes = Buffer.alloc(150_000, 0xff);
-    writeFileSync(join(dir, "clip.mp4"), bytes);
-    expect(await shareFile(run(imported), run(receipt))).toBe(EXIT.ok);
-    expect(server.calls.map((call) => call.path)).toEqual([
-      "/mcp",
-      "/op/state.file_destination",
-      "/op/files.publish",
-    ]);
-    expect(server.calls[0]?.input).toMatchObject({ method: "tools/list" });
-    expect(op("state.file_destination")?.input).toEqual({ _passive: true, cardId: "clip" });
-    expect(op("files.publish")?.input).toEqual({
-      cardId: "clip",
-      contentType: "video/mp4",
-      replacement: {
-        expectedRevision: 7,
-        binding: "opaque",
-        size: bytes.length,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-      },
-    });
-    expect(op("files.publish")?.body.equals(bytes)).toBe(true);
-    expect(out).toEqual([address]);
-  });
-
-  it("recomputes the approval input after a same-size edit", async () => {
-    files({ "clip.mp4": "first" });
-    expect(await shareFile(run(imported), ask("approve-file"))).toBe(EXIT.asked);
-    expect(err.join(" ")).toContain("/ask/approve-file");
-    const first = op("files.publish")?.input;
-    await server.close();
-    files({ "clip.mp4": "other" });
-    expect(await shareFile(run(imported), ask("changed-file"))).toBe(EXIT.asked);
-    expect(op("files.publish")?.input).not.toEqual(first);
-    expect(out).toEqual([]);
-  });
-
-  it.each([
-    refuse("restricted"),
-    run({ kind: "unsupported", cardId: "clip", reason: "Imported page" }),
-    run({ kind: "ordinary", cardId: "another" }),
-    run({ ...imported, revision: -1 }),
-    run({ ...imported, binding: "" }),
-    run({ ...imported, address: null }),
-    run({ ...imported, kind: "unknown" }),
-  ])("stops before upload on a failed or unsupported destination %j", async (reply) => {
-    files({ "clip.mp4": "video" });
-    expect(await shareFile(reply, run(receipt))).toBe(EXIT.failed);
-    expect(op("files.publish")).toBeUndefined();
-    expect(out).toEqual([]);
-  });
-
-  it.each([
-    run({ ...receipt, key: "files/other/clip.mp4" }),
-    run({ ...receipt, address: "https://other.example.com/" }),
-    run({ ...receipt, revision: 7 }),
-    run({ ...receipt, revision: 9 }),
-    refuse("predecessor changed"),
-    { status: 502, json: null },
-  ])("never retries or reports a URL on an unconfirmed replacement %j", async (reply) => {
-    files({ "clip.mp4": "video" });
-    expect(await shareFile(run(imported), reply)).toBe(EXIT.failed);
-    expect(server.calls.filter((call) => call.path === "/op/files.publish")).toHaveLength(1);
-    expect(out).toEqual([]);
-  });
-
-  it("requires positive passive support before looking up the destination", async () => {
-    files({ "clip.mp4": "video" });
-    expect(
-      await shareFile(refuse("unexpected"), run(receipt), catalog([{ name: "state.file_destination" }])),
-    ).toBe(EXIT.ok);
-    expect(op("state.file_destination")).toBeUndefined();
-    expect(op("files.publish")?.input).toEqual({ cardId: "clip", path: null, contentType: "video/mp4" });
-  });
-
-  it("does not upload again after losing the response to a completed request", async () => {
-    files({ "clip.mp4": "video" });
-    const send = globalThis.fetch;
-    const transport = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      const response = await send(url, init);
-      if (response.url.endsWith("/op/files.publish")) {
-        await response.body?.cancel();
-        throw new TypeError("connection lost");
-      }
-      return response;
-    });
-    try {
-      expect(await shareFile(run(imported), run(receipt))).toBe(EXIT.failed);
-      expect(server.calls.filter((call) => call.path === "/op/files.publish")).toHaveLength(1);
-      expect(err.join(" ")).toContain("unconfirmed");
-      expect(out).toEqual([]);
-    } finally {
-      transport.mockRestore();
-    }
-  });
-
-  it("prints the existing library address even when the upload uses the alternate slot", async () => {
-    files({ "clip.mp4": "video" });
-    expect(await shareFile(refuse("unexpected"), run({ key: receipt.key, address }), catalog([]))).toBe(
-      EXIT.ok,
-    );
-    expect(op("state.file_destination")).toBeUndefined();
-    expect(out).toEqual([address]);
-  });
-
-  it("does not invent a web address from a short name", async () => {
-    files({ "clip.mp4": "video" });
-    expect(
-      await cli([...argv, "--hostname", "friendly"], ({ path }) =>
-        path === "/mcp" ? catalog([]) : run({ key: "files/clip/clip.mp4" }),
-      ),
-    ).toBe(EXIT.ok);
-    expect(out).toEqual(["Uploaded to clip. The server returned no web address."]);
-  });
-
-  it("publishes a file and prints its address", async () => {
-    files({ "clip.mp4": "video" });
-    const code = await cli([...argv, "--hostname", "clip.example.com"], ({ path }) => {
-      if (path === "/mcp") return support;
-      if (path === "/op/state.file_destination") return run({ kind: "ordinary", cardId: "clip" });
-      return run({ key: "files/clip/clip.mp4" });
-    });
-    expect(code).toBe(EXIT.ok);
-    expect(op("files.publish")?.input).toEqual({ cardId: "clip", path: null, contentType: "video/mp4" });
-    expect(out).toEqual(["https://clip.example.com/clip.mp4"]);
-  });
 
   it("sends the --intent and --passkey of the command with its op, as every command does", async () => {
     const argv = ["share", "localhost:3000", "--card", "c", "--hostname", "h.example.com"];
@@ -2383,8 +2147,8 @@ describe("kitshn share", () => {
 
 describe("kitshn op", () => {
   it.each([
-    [null, "kitshn share <file> --card clip"],
-    ["index.html", "kitshn deploy"],
+    [null, "kitshn publish <file or folder> --to clip"],
+    ["index.html", "kitshn publish <file or folder> --to clip"],
   ])(
     "keeps the card ID and next step in the last line after a refused raw upload to %s",
     async (path, next) => {

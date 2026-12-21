@@ -1,0 +1,572 @@
+// `kitshn publish <file|folder>`: one command, one address. It runs the steps of a map drop (`card.create` with
+// `siteDrop`, then `sendRelease`), and remembers on this machine which page it made from which path. It saves each
+// request before it sends it, so the same command continues after a lost answer, and never makes a second page.
+import {
+  PRIVATE_ROOM_ID,
+  SESSION_HOST_PREFIX,
+  SITE_DROP_LIMIT,
+  ASK_RECOVERY_LIMIT,
+  canonicalJson,
+  configHostnames,
+  dropManifest,
+  type ReleaseProgress,
+  type SiteDrop,
+  type SiteRelease,
+} from "@kitshn/core/client";
+import { contentType } from "@kitshn/core/media";
+import { isRelativePath } from "@kitshn/core/paths";
+import {
+  ADDRESS_IN_USE,
+  RELEASE_CHANGED,
+  isPublished,
+  markdownPage,
+  sendRelease,
+  slug,
+} from "@kitshn/core/publish";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  openAsBlob,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { CliError, errorText, fail } from "../cli-error.ts";
+import { HttpAnswerError, askLink, type OpAnswer } from "./client.ts";
+import { EXIT, dataOf, isRecord, nameWithId, safeText, usage, type CliIo } from "./common.ts";
+import { pollAsk, readState, type CardRef, type Remote } from "./remote.ts";
+import { roomOf, zoneOf } from "./share.ts";
+import { siteOutputProblem, edgeSiteRulesProblem } from "./site-output.ts";
+import { uploadOne } from "./site-upload.ts";
+
+export interface PublishOptions {
+  readonly to: string | undefined;
+  readonly name: string | undefined;
+  readonly room: string | undefined;
+  readonly public: boolean;
+  readonly fresh: boolean;
+  readonly json: boolean;
+  readonly approvalMs: number | null;
+}
+
+type State = Awaited<ReturnType<typeof readState>>;
+type Files = SiteDrop["files"];
+
+// ── The files ───────────────────────────────────────────────────────────────
+
+interface Source {
+  readonly kind: SiteDrop["source"];
+  readonly files: Files;
+  readonly body: (path: string) => Promise<Blob>;
+  /** What stays on this machine: hidden and skipped names, and links. */
+  readonly leftOut: readonly string[];
+}
+
+async function sha256(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/** The files below `root`, and what stays out. It never opens a folder that stays out. */
+function walk(root: string, prefix = ""): { readonly paths: string[]; readonly leftOut: string[] } {
+  const paths: string[] = [];
+  const leftOut: string[] = [];
+  for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
+    const path = prefix + entry.name;
+    if (!isPublished(path) || !(entry.isFile() || entry.isDirectory()))
+      leftOut.push(entry.isDirectory() ? path + "/" : path);
+    else if (entry.isFile()) paths.push(path);
+    else {
+      const below = walk(root, path + "/");
+      paths.push(...below.paths);
+      leftOut.push(...below.leftOut);
+    }
+  }
+  return { paths, leftOut };
+}
+
+async function readSource(target: string, name: string): Promise<Source> {
+  if (!isPublished(basename(target)))
+    return usage(`${basename(target)} is a hidden or skipped name. A page never takes it.`);
+  if (statSync(target).isFile()) {
+    const extension = extname(target).toLowerCase();
+    if (extension === ".md" || extension === ".markdown") {
+      const page = markdownPage(name, readFileSync(target, "utf8"));
+      const digest = createHash("sha256").update(page).digest("hex");
+      return {
+        kind: "markdown",
+        files: [{ path: "index.html", contentType: contentType("index.html"), sha256: digest }],
+        body: async () => new Blob([page]),
+        leftOut: [],
+      };
+    }
+    const html = extension === ".html" || extension === ".htm";
+    const path = html ? "index.html" : basename(target);
+    if (!isRelativePath(path))
+      return fail(`A page cannot hold ${JSON.stringify(path)}. Rename it without ?, # and %.`);
+    return {
+      kind: html ? "html" : "folder",
+      files: [{ path, contentType: contentType(path), sha256: await sha256(target) }],
+      body: () => openAsBlob(target),
+      leftOut: [],
+    };
+  }
+  const all = walk(target);
+  const dist = !all.paths.includes("index.html") && all.paths.includes("dist/index.html");
+  const folder = dist ? join(target, "dist") : target;
+  const { paths, leftOut } = dist ? walk(folder) : all;
+  const odd = paths.find((each) => !isRelativePath(each));
+  if (odd !== undefined)
+    return fail(`A page cannot hold ${JSON.stringify(odd)}. Rename it without ?, # and %.`);
+  if (paths.length === 0) return fail(`${folder} has no files to publish.`);
+  if (paths.length > SITE_DROP_LIMIT)
+    return fail(
+      `${folder} has ${paths.length} files, and a page takes up to ${SITE_DROP_LIMIT}. Use kitshn deploy with a recipe.`,
+    );
+  const problem = siteOutputProblem(folder, paths, undefined) ?? edgeSiteRulesProblem(folder, paths);
+  if (problem) return fail(problem);
+  const files: Files[number][] = [];
+  for (const path of paths.sort())
+    files.push({ path, contentType: contentType(path), sha256: await sha256(join(folder, path)) });
+  return {
+    kind: dist ? "dist" : "folder",
+    files,
+    body: (path) => openAsBlob(join(folder, path)),
+    leftOut: leftOut.sort(),
+  };
+}
+
+// ── What this machine remembers ─────────────────────────────────────────────
+
+/** The page of one path, with the last request for it. */
+interface Saved {
+  readonly path: string;
+  readonly name: string;
+  readonly roomId: string;
+  readonly cardId: string | null;
+  /** The address that this request asks for; null when it keeps the addresses of the page. */
+  readonly host: string | null;
+  readonly requestId: string;
+  /** The files of this request; empty before the first one. */
+  readonly digest: string;
+  /** Visitors see this version. */
+  readonly live: boolean;
+}
+
+/** One file per server, caller and path. */
+function memory(io: CliIo, server: string, viewer: string, path: string) {
+  const home = io.env["HOME"] || homedir();
+  const xdg = io.env["XDG_STATE_HOME"] ?? "";
+  const base = isAbsolute(xdg)
+    ? xdg
+    : process.platform === "win32"
+      ? io.env["LOCALAPPDATA"] || join(home, "AppData", "Local")
+      : join(home, ".local", "state");
+  const key = createHash("sha256")
+    .update(canonicalJson([new URL(server).origin, viewer, path]))
+    .digest("hex");
+  const file = join(base, "kitshn", "pages", key + ".json");
+  const read = () => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Saved) : null);
+  return {
+    read,
+    forget: () => rmSync(file, { force: true }),
+    /** Null once saved. When another run saved the first page of this path meanwhile, that page. */
+    write(page: Saved, first: boolean): Saved | null {
+      try {
+        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+        const text = JSON.stringify(page);
+        if (first) writeFileSync(file, text, { flag: "wx", mode: 0o600 });
+        else {
+          const next = `${file}.${randomUUID()}`;
+          writeFileSync(next, text, { mode: 0o600 });
+          renameSync(next, file);
+        }
+        return null;
+      } catch (error) {
+        const other = first && isRecord(error) && error["code"] === "EEXIST" ? read() : null;
+        return (
+          other ??
+          fail(`kitshn cannot remember this page in ${file}, so it sent nothing. ${errorText(error)}`)
+        );
+      }
+    },
+  };
+}
+
+// ── The page ────────────────────────────────────────────────────────────────
+
+const GENERIC = new Set(["dist", "build", "out", "output", "public", "site", "www", "index"]);
+
+/** `report/dist` and `report/index.html` are both the page "report". */
+function defaultName(path: string): string {
+  const folder = statSync(path).isDirectory();
+  const own = folder
+    ? basename(path)
+    : basename(path, /^\.(html?|md|markdown)$/i.test(extname(path)) ? extname(path) : "");
+  const parent = basename(dirname(path));
+  return ((GENERIC.has(own.toLowerCase()) ? parent : own) || "page").slice(0, 120);
+}
+
+/** The next address to try for `name`: `report`, `report-2`, `report-3`. */
+function nextHost(name: string, zone: string, server: string, current: string | null): string {
+  const label = slug(name);
+  let found = current === null;
+  for (let n = 1; n <= 100; n++) {
+    const suffix = n === 1 ? "" : `-${n}`;
+    const host = `${label.slice(0, 63 - suffix.length)}${suffix}.${zone}`;
+    const reserved =
+      n === 1 &&
+      (["kitshn", "pages", "files"].includes(label) ||
+        label.startsWith(SESSION_HOST_PREFIX) ||
+        host === new URL(server).hostname);
+    if (found && !reserved) return host;
+    found ||= host === current;
+  }
+  return fail(`kitshn found no free address for ${name}. Choose another name with --name.`);
+}
+
+/** The page of `--to`: a card id, an address or a title. */
+function pageOf(all: readonly CardRef[], wanted: string): CardRef {
+  const cards = all.filter((card) => card.look === "site" || card.look === "file");
+  const host = URL.canParse(wanted) ? new URL(wanted).hostname : wanted.toLowerCase();
+  const found =
+    cards.find((card) => card.id === wanted) ??
+    cards.find((card) => configHostnames(card.configs["workload"]).includes(host));
+  if (found) return found;
+  const named = cards.filter((card) => card.title.toLowerCase() === wanted.toLowerCase());
+  if (named.length > 1)
+    return usage(
+      `${named.length} cards are named ${wanted}: name one by id (${named.map((card) => card.id).join(", ")}).`,
+    );
+  const [page] = named;
+  if (page) return page;
+  return usage(`No page has the id, address or name ${wanted}.`);
+}
+
+/** The Room of a new page. `--public` only chooses among Rooms that everyone can open already. */
+function chooseRoom(state: State, options: PublishOptions): string {
+  const rooms = state.rooms.toSorted((a, b) => (a.name < b.name ? -1 : 1));
+  if (options.room !== undefined) {
+    const id = roomOf(rooms, options.room);
+    if (options.public && !rooms.find((room) => room.id === id)?.public)
+      return fail(
+        `${options.room} is not public. --public changes no access. Omit --room, or ask its owner.`,
+      );
+    return id;
+  }
+  const open = rooms.find((room) => (options.public ? room.public : room.id === PRIVATE_ROOM_ID));
+  if (open) return open.id;
+  if (options.public)
+    return fail(
+      "No Room that you see is public, and --public changes no access. Omit it, or ask an owner for one.",
+    );
+  const names = rooms.map((room) => nameWithId(room.name, room.id)).join(", ");
+  return usage(`You cannot see the Room Private. Choose a Room with --room: ${names || "none is visible"}.`);
+}
+
+// ── The command ─────────────────────────────────────────────────────────────
+
+/** A step that waits for an Ask. The same step runs once someone approves it. */
+class Waiting extends Error {
+  readonly askId: string;
+  readonly lost: boolean;
+  constructor(askId: string, lost: boolean) {
+    super("Waiting for approval.");
+    this.askId = askId;
+    this.lost = lost;
+  }
+}
+/** The files, the page or its viewers are no longer what this request covers. */
+class Changed extends Error {}
+
+const LIVE: ReadonlySet<string> = new Set(["routing", "cleanup", "confirmed"]);
+const STOPPED: ReadonlySet<string> = new Set(["expired", "changed", "superseded"]);
+/** How often a new address is checked, one second apart. */
+const ROUTE_CHECKS = 20;
+
+/** Every step repeats safely, so whatever cut this run off, the same command continues. */
+export const publish = (remote: Remote, target: string, options: PublishOptions): Promise<number> =>
+  run(remote, target, options).catch((error: unknown) => {
+    if (error instanceof CliError && !(error instanceof HttpAnswerError)) throw error;
+    return fail(`${errorText(error)}\nRun the same command again. It continues with the same page.`);
+  });
+
+async function run(remote: Remote, target: string, options: PublishOptions): Promise<number> {
+  const { client, io } = remote;
+  const given = resolve(io.cwd, target);
+  if (!existsSync(given)) return usage(`${target} does not exist.`);
+  const path = realpathSync(given);
+  const workflow = io.env["GITHUB_ACTIONS"] === "true" ? (io.env["GITHUB_RUN_ID"] ?? "run") : null;
+  if (workflow !== null && options.to === undefined)
+    return usage("A workflow run remembers no page. Name the page with --to.");
+
+  const settle = (name: string, answer: OpAnswer): unknown => {
+    if (!answer.ok && "askId" in answer && !answer.identityRequest)
+      throw new Waiting(answer.askId, answer.requestRecovery === "unavailable");
+    if (!answer.ok && "error" in answer && answer.error.message === RELEASE_CHANGED) throw new Changed();
+    return dataOf(client, name, answer);
+  };
+  const call = async (name: string, input: unknown) => settle(name, await client.call(name, input));
+
+  const state = await readState(client);
+  const store = workflow === null ? memory(io, client.server, state.viewerId, path) : null;
+  const say = (line: string) => io.err(safeText(line));
+
+  // Which page. A first publish that did not finish always continues, so a lost answer never makes a second page.
+  let page = store?.read() ?? null;
+  let known = page !== null;
+  if (options.to !== undefined) {
+    const card = pageOf(state.cards, options.to);
+    if (page?.cardId !== card.id)
+      page = {
+        path,
+        name: card.title,
+        roomId: card.roomId,
+        cardId: card.id,
+        host: null,
+        requestId: "",
+        digest: "",
+        live: false,
+      };
+  } else if (options.fresh && page && (page.live || page.host === null)) page = null;
+  // What became of a request whose answer this machine never got.
+  let row: ReleaseProgress | undefined;
+  if (page?.digest && !page.live) {
+    const { requestId, cardId } = page;
+    [row] = (await call("release.inspect", {
+      requestId,
+      ...(cardId ? { cardId } : {}),
+    })) as ReleaseProgress[];
+    if (row?.cardId) page = { ...page, cardId: row.cardId };
+  }
+  if (page?.cardId) {
+    const { cardId, name } = page;
+    const card = state.cards.find((each) => each.id === cardId);
+    if (!card) return fail(`The page ${nameWithId(name, cardId)} is gone. Make another one with --new.`);
+    if (options.room !== undefined && roomOf(state.rooms, options.room) !== card.roomId)
+      return fail(
+        `${nameWithId(name, cardId)} is in another Room. Move it on the map, or make another page with --new.`,
+      );
+    if (options.public && !card.public)
+      return fail(
+        `${nameWithId(name, cardId)} is not public, and --public changes no access. Make a page in a public Room with --new --public.`,
+      );
+    page = { ...page, name: card.title, roomId: card.roomId };
+  } else {
+    // Nothing is on the map yet, so a changed name or Room is still a change of the request.
+    const name = (options.name ?? page?.name ?? defaultName(path)).trim() || "page";
+    const roomId =
+      page && options.room === undefined && !options.public ? page.roomId : chooseRoom(state, options);
+    if (!page || page.name !== name || page.roomId !== roomId) {
+      const zone =
+        zoneOf(state) ?? usage("kitshn has no domain, so a page gets no address. Add a domain on the map.");
+      const blank = { path, cardId: null, digest: "", live: false, requestId: "" };
+      page = {
+        ...(page ?? blank),
+        name,
+        roomId,
+        host: nextHost(name, zone, client.server, null),
+        digest: "",
+      };
+    }
+  }
+  if (options.name !== undefined && options.name !== page.name)
+    say(`The page keeps its name ${page.name}. Rename it on the map.`);
+
+  const source = await readSource(path, page.name);
+  const digest = createHash("sha256").update(canonicalJson(source.files)).digest("hex");
+  const save = (next: Saved): Saved => {
+    const other = store?.write(next, !known) ?? null;
+    known = true;
+    return (page = other ?? next);
+  };
+  /** A new request for these files. The old one no longer describes what this command publishes. */
+  const restart = async (from: Saved) => {
+    const live = from.live || (row !== undefined && LIVE.has(row.state));
+    if (row && !live) {
+      const { requestId, askId } = row;
+      const answer = await client.call("release.cancel", { requestId }).catch(() => null);
+      // A new version of a page has no draft to stop, only its request.
+      if (!answer?.ok && askId) await client.call("ask.cancel", { askId }).catch(() => null);
+    }
+    row = undefined;
+    const requestId = workflow === null ? randomUUID() : `publish-${workflow}-${digest.slice(0, 16)}`;
+    return save({ ...from, requestId, digest, live: false, host: live ? null : from.host });
+  };
+  const declined = (from: Saved): never => {
+    if (from.cardId) save({ ...from, digest: "", live: from.host === null });
+    else store?.forget();
+    return fail(`The request for the page ${from.name} was declined. The same command asks again.`);
+  };
+
+  let saved: Saved = page;
+  if (row?.state === "denied" && saved.digest === digest) return declined(saved);
+  if (saved.digest !== digest || (row && STOPPED.has(row.state))) saved = await restart(saved);
+  let same = saved.live;
+
+  const create = async () => {
+    for (;;) {
+      const { name, roomId, requestId, host } = saved;
+      const answer = await client.call("card.create", {
+        name,
+        roomId,
+        placeId: null,
+        capabilities: { workload: { driver: "site", hostname: null, name } },
+        siteDrop: { requestId, source: source.kind, hostname: host, files: source.files },
+      });
+      if (host && !answer.ok && "error" in answer && answer.error.message === ADDRESS_IN_USE) {
+        const zone = host.slice(host.indexOf(".") + 1);
+        saved = save({ ...saved, requestId: randomUUID(), host: nextHost(name, zone, client.server, host) });
+        continue;
+      }
+      const created = settle("card.create", answer);
+      const cardId = isRecord(created) ? created["cardId"] : null;
+      if (typeof cardId !== "string") return fail("card.create answered with no card.");
+      saved = save({ ...saved, cardId });
+      return;
+    }
+  };
+  const send = async (): Promise<SiteRelease> => {
+    if (!saved.cardId) await create();
+    const { cardId, requestId, host } = saved;
+    const drop = { requestId, source: source.kind, hostname: host, files: source.files };
+    const { hostnames, ...files } = dropManifest(drop);
+    // Without `hostnames` the page keeps the addresses that it has now.
+    const manifest = host ? { ...files, hostnames } : files;
+    const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+    const sent = await sendRelease(
+      { cardId: cardId!, requestId, manifest },
+      {
+        call,
+        upload: async (input) => uploadOne(client, input, await source.body(input.path), settle),
+        sleep,
+        note: say,
+      },
+    );
+    if ("missing" in sent) return fail("kitshn still misses files of this page.");
+    let { release } = sent;
+    for (
+      let check = 0;
+      check < ROUTE_CHECKS && release.state !== "confirmed" && release.state !== "cleanup";
+      check++
+    ) {
+      if (check > 0) await sleep(1000);
+      const resend = release.state === "activating" ? { manifest } : {};
+      release = (await call("release.activate", {
+        cardId,
+        revision: release.revision,
+        ...resend,
+      })) as SiteRelease;
+    }
+    return release;
+  };
+
+  const until = options.approvalMs === null ? null : Date.now() + options.approvalMs;
+  let retried = false;
+  const approved = new Set<string>();
+  let release: SiteRelease | null = null;
+  while (release === null) {
+    try {
+      release = await send();
+    } catch (error) {
+      if (error instanceof Changed && !retried) {
+        // Somebody else can open the page now, or it moved. The new request shows the current state.
+        retried = true;
+        same = false;
+        saved = await restart(saved);
+        continue;
+      }
+      if (error instanceof Changed)
+        return fail("The page changed while this ran. Check it on the map, then run the same command again.");
+      if (!(error instanceof Waiting)) throw error;
+      const askUrl = askLink(client.server, error.askId);
+      const address = saved.host ? `https://${saved.host}` : null;
+      say(`Waiting for approval: ${askUrl}`);
+      if (error.lost) say(ASK_RECOVERY_LIMIT);
+      // One approval that does not run the step never starts a loop.
+      const left = until === null || approved.has(error.askId) ? 0 : until - Date.now();
+      const { state: answer } = left > 0 ? await pollAsk(remote, error.askId, left) : { state: "pending" };
+      if (answer === "denied") return declined(saved);
+      if (answer === "approved") {
+        approved.add(error.askId);
+        continue;
+      }
+      say(
+        `The page ${JSON.stringify(saved.name)}${address ? ` will be at ${address}` : ""}. Run the same command again after the approval.`,
+      );
+      if (options.json)
+        io.out(
+          JSON.stringify({
+            state: "waiting",
+            page: {
+              id: saved.cardId,
+              name: saved.name,
+              room: state.rooms.find((room) => room.id === saved.roomId)?.name ?? saved.roomId,
+            },
+            address,
+            version: null,
+            viewers: null,
+            leftOut: source.leftOut,
+            askId: error.askId,
+            askUrl,
+          }),
+        );
+      return EXIT.asked;
+    }
+  }
+
+  saved = save({ ...saved, live: true });
+  const { page: live, state: phase } = release;
+  if (!live)
+    return fail(`Published to ${saved.cardId}, but kitshn reports no page. Check the card on the map.`);
+  const { name, room, address, version, viewers } = live;
+  const change = same ? "none" : version === 1 ? "new" : "updated";
+  if (options.json) {
+    const state = phase === "confirmed" || phase === "cleanup" ? "live" : "starting";
+    io.out(
+      JSON.stringify({
+        state,
+        change,
+        page: { id: saved.cardId, name, room },
+        address,
+        version,
+        viewers,
+        leftOut: source.leftOut,
+      }),
+    );
+  } else io.out(address ?? `The page ${nameWithId(name, saved.cardId!)} has no address. Add one on the map.`);
+  const title = JSON.stringify(name);
+  const who = viewers.everyone
+    ? "Anyone on the internet can open it."
+    : viewers.people === 0
+      ? "Nobody can open it yet."
+      : `${viewers.people} ${viewers.people === 1 ? "person" : "people"} can open it.`;
+  say(
+    change === "new"
+      ? `New page ${title} in ${room}. ${who}`
+      : `${change === "none" ? "No changes. " : ""}Version ${version} of ${title}.`,
+  );
+  const wanted = slug(name);
+  const label = address ? new URL(address).hostname.split(".")[0]! : wanted;
+  if (change === "new" && label !== wanted && label.startsWith(wanted.slice(0, 50)))
+    say(
+      `${wanted}${new URL(address!).hostname.slice(label.length)} is taken, so the page has another address.`,
+    );
+  if (phase !== "confirmed" && phase !== "cleanup")
+    say("kitshn still connects the address. It can take a minute.");
+  const { leftOut } = source;
+  if (leftOut.length)
+    say(
+      `Left out: ${leftOut.slice(0, 10).join(", ")}${leftOut.length > 10 ? ` and ${leftOut.length - 10} more` : ""}. A page takes no hidden files, links or dependencies.`,
+    );
+  return EXIT.ok;
+}

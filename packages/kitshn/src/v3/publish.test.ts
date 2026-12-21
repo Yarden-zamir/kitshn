@@ -1,0 +1,495 @@
+// `kitshn publish` against a fake kitshn that keeps pages, requests and approvals, and can lose an answer after the
+// step took effect.
+import { ADDRESS_IN_USE, RELEASE_CHANGED } from "@kitshn/core/publish";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EXIT, runCli } from "./cli.ts";
+import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
+
+type Files = readonly { readonly path: string; readonly sha256: string; readonly contentType: string }[];
+interface Request {
+  readonly id: string;
+  /** Made by `card.create`, so `release.cancel` can stop it. */
+  readonly draft: boolean;
+  cardId: string | null;
+  askId: string | null;
+  readonly name: string;
+  readonly roomId: string;
+  readonly host: string | null;
+  files: Files;
+  readonly sent: Map<string, string>;
+  state: "asked" | "staging" | "routing" | "confirmed" | "denied" | "changed" | "cancelled";
+  version: number;
+}
+
+let dir: string;
+let server: FakeKitshn;
+let out: string[];
+let err: string[];
+/** Ops whose next answer gets lost after they ran. */
+let lose: string[];
+/** Every page and version needs an approval. */
+let asks: boolean;
+let requests: Request[];
+let cards: {
+  id: string;
+  name: string;
+  roomId: string;
+  host: string | null;
+  look: string;
+  publicView: boolean;
+}[];
+let viewers: { everyone: boolean; people: number };
+let refuseNext: Record<string, string>;
+
+const ROOMS = [
+  { id: "private", name: "Private", parentRoomId: null, wires: [] },
+  { id: "team", name: "Team", parentRoomId: null, wires: [] },
+];
+let rooms: unknown[];
+
+const live = (cardId: string | null) => requests.filter((each) => each.cardId === cardId && each.version > 0);
+const report = (request: Request) => ({
+  revision: "rev-" + request.id,
+  state: request.state,
+  placeId: "place-edge",
+  ...(request.version
+    ? {
+        page: {
+          name: request.name,
+          room: ROOMS.find((room) => room.id === request.roomId)!.name,
+          address: `https://${cards.find((card) => card.id === request.cardId)!.host}`,
+          version: request.version,
+          viewers,
+        },
+      }
+    : {}),
+});
+
+function gate(request: Request): Reply | null {
+  if (request.state === "changed") return refuse(RELEASE_CHANGED);
+  if (request.state !== "asked") return null;
+  request.askId ??= "ask-" + requests.length;
+  return ask(request.askId);
+}
+
+function answer(call: Recorded): Reply {
+  const name = call.path.replace("/op/", "");
+  // oxlint-disable-next-line typescript/no-explicit-any
+  const input = call.input as any;
+  const refusal = refuseNext[name];
+  if (refusal) {
+    delete refuseNext[name];
+    return refuse(refusal);
+  }
+  const find = (id: string) => requests.find((each) => each.id === id && each.state !== "cancelled");
+  const staged = () => requests.find((each) => "rev-" + each.id === input.revision)!;
+  switch (name) {
+    case "state.read":
+      return run({
+        viewer: { memberId: "me", name: "Me" },
+        zone: "example.com",
+        rooms,
+        cards: cards.map(({ host, ...card }) => ({
+          ...card,
+          capabilities: { workload: { config: { driver: "site", hostname: host } } },
+        })),
+      });
+    case "release.inspect": {
+      const found = find(input.requestId);
+      const state = found?.state === "asked" ? (found.cardId ? "deploy" : "create") : found?.state;
+      return run(found ? [{ requestId: found.id, cardId: found.cardId, askId: found.askId, state }] : []);
+    }
+    case "release.cancel": {
+      const found = find(input.requestId);
+      if (!found?.draft) return refuse(RELEASE_CHANGED);
+      found.state = "cancelled";
+      return run({});
+    }
+    case "card.create": {
+      const { requestId, hostname, files } = input.siteDrop;
+      let request = find(requestId);
+      const taken = [...cards, ...requests.filter((each) => each.state === "asked")].some(
+        (each) => each.host === hostname && each !== request,
+      );
+      if (taken) return refuse(ADDRESS_IN_USE);
+      if (!request) {
+        request = {
+          id: requestId,
+          draft: true,
+          cardId: null,
+          askId: null,
+          name: input.name,
+          roomId: input.roomId,
+          host: hostname,
+          files,
+          sent: new Map(),
+          state: asks ? "asked" : "staging",
+          version: 0,
+        };
+        requests.push(request);
+      } else expect(request.files).toEqual(files);
+      const waits = gate(request);
+      if (waits) return waits;
+      if (request.cardId) return refuse("This drop changed or was already accepted. Check Activity.");
+      request.cardId = "card-" + (cards.length + 1);
+      cards.push({
+        id: request.cardId,
+        name: request.name,
+        roomId: request.roomId,
+        host: null,
+        look: "site",
+        publicView: false,
+      });
+      return run({ cardId: request.cardId, changeId: "c" });
+    }
+    case "release.deploy": {
+      let request = find(input.requestId);
+      if (!request) {
+        const card = cards.find((each) => each.id === input.cardId)!;
+        request = {
+          id: input.requestId,
+          draft: false,
+          cardId: card.id,
+          askId: null,
+          name: card.name,
+          roomId: card.roomId,
+          host: input.manifest.hostnames?.[0] ?? null,
+          files: input.manifest.files,
+          sent: new Map(),
+          state: asks ? "asked" : "staging",
+          version: 0,
+        };
+        requests.push(request);
+      }
+      return gate(request) ?? run(report(request));
+    }
+    case "release.missing": {
+      const { files, sent } = staged();
+      const missing = files.filter((file) => !sent.has(file.path));
+      return run({ count: missing.length, files: missing.slice(0, 100) });
+    }
+    case "release.upload":
+      staged().sent.set(input.path, call.body.toString());
+      return run({ path: input.path });
+    case "release.activate": {
+      const request = staged();
+      if (request.state === "staging") {
+        expect(request.sent.size).toBe(request.files.length);
+        request.version = live(request.cardId).length + 1;
+        request.state = "routing";
+        const card = cards.find((each) => each.id === request.cardId)!;
+        card.host = request.host ?? card.host;
+      } else request.state = "confirmed";
+      return run(report(request));
+    }
+    case "ask.read":
+      return run({
+        state:
+          requests.find((each) => each.askId === input.askId)?.state === "denied" ? "denied" : "approved",
+      });
+    case "ask.cancel":
+      requests.find((each) => each.askId === input.askId)!.state = "cancelled";
+      return run({});
+    default:
+      return refuse("Unknown op " + name, "not-found");
+  }
+}
+const decide = (state: Request["state"]) => {
+  for (const request of requests) if (request.state === "asked") request.state = state;
+};
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "kitshn-publish-"));
+  [out, err, lose, requests, cards] = [[], [], [], [], []];
+  asks = false;
+  rooms = ROOMS;
+  viewers = { everyone: false, people: 2 };
+  refuseNext = {};
+  server = await fakeKitshn((call) => {
+    const reply = answer(call);
+    const at = lose.indexOf(call.path.replace("/op/", ""));
+    return at < 0 ? reply : (lose.splice(at, 1), { json: null, drop: true });
+  });
+});
+afterEach(async () => {
+  rmSync(dir, { recursive: true, force: true });
+  await server.close();
+});
+
+function files(entries: Record<string, string>) {
+  for (const [path, text] of Object.entries(entries)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+}
+async function publish(args: string[], env: Record<string, string> = {}) {
+  out.length = err.length = 0;
+  return runCli(["publish", ...args], {
+    env: {
+      KITSHN_SERVER: server.url,
+      KITSHN_TOKEN: "id:secret",
+      HOME: join(dir, "home"),
+      XDG_STATE_HOME: join(dir, "state"),
+      ...env,
+    },
+    cwd: dir,
+    out: (line) => out.push(line),
+    err: (line) => err.push(line),
+    write: () => {},
+    sleep: async () => {},
+  });
+}
+const calls = (name: string) => server.calls.filter((call) => call.path === "/op/" + name);
+const REPORT = { "report/index.html": "one", "report/style.css": "blue" };
+
+describe("kitshn publish", () => {
+  it("makes a page of a folder and leaves hidden files out", async () => {
+    files({ ...REPORT, "report/.env": "KEY=1", "report/node_modules/a.js": "a", "report/docs/.git/x": "x" });
+    symlinkSync("/etc/hosts", join(dir, "report/hosts"));
+    expect(await publish(["./report"]), err.join("\n")).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report.example.com"]);
+    expect(err).toEqual([
+      'New page "report" in Private. 2 people can open it.',
+      "Left out: .env, docs/.git/, hosts, node_modules/. A page takes no hidden files, links or dependencies.",
+    ]);
+    expect(Object.fromEntries(requests[0]!.sent)).toEqual({ "index.html": "one", "style.css": "blue" });
+  });
+
+  it("updates the page of the same folder, and never the page of another folder", async () => {
+    files({ ...REPORT, "other/report/index.html": "mine" });
+    await publish(["report"]);
+    expect(await publish(["./report/"])).toBe(EXIT.ok);
+    expect(err).toEqual(['No changes. Version 1 of "report".']);
+    files({ "report/index.html": "two" });
+    expect(await publish(["report"])).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report.example.com"]);
+    expect(err).toEqual(['Version 2 of "report".']);
+    expect(calls("release.deploy").at(-1)?.input).not.toHaveProperty("manifest.hostnames");
+
+    expect(await publish(["other/report"])).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report-2.example.com"]);
+    expect(err).toEqual([
+      'New page "report" in Private. 2 people can open it.',
+      "report.example.com is taken, so the page has another address.",
+    ]);
+    expect(await publish(["report", "--new"])).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report-3.example.com"]);
+    expect(cards).toHaveLength(3);
+  });
+
+  it.each([
+    "card.create",
+    "release.deploy",
+    "release.missing",
+    "release.upload",
+    "release.activate",
+    "release.inspect",
+  ])("makes one page when the answer of %s is lost", async (name) => {
+    files(REPORT);
+    if (name === "release.inspect") lose.push("card.create");
+    lose.push(name);
+    let code = await publish(["report"]);
+    // A lost upload repeats at once. Every other step continues with the next run.
+    if (name !== "release.upload") expect(err.at(-1)).toContain("Run the same command again.");
+    for (let runs = 0; code !== EXIT.ok && runs < 3; runs++) code = await publish(["report"]);
+    expect(code, err.join("\n")).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report.example.com"]);
+    expect(cards).toHaveLength(1);
+    expect(live("card-1").map((request) => request.version)).toEqual([1]);
+  });
+
+  it("asks once for a new page, continues after the approval and asks again for a new version", async () => {
+    asks = true;
+    files(REPORT);
+    expect(await publish(["report", "--room", "team", "--json"])).toBe(EXIT.asked);
+    expect(JSON.parse(out[0]!)).toEqual({
+      state: "waiting",
+      page: { id: null, name: "report", room: "Team" },
+      address: "https://report.example.com",
+      version: null,
+      viewers: null,
+      leftOut: [],
+      askId: "ask-1",
+      askUrl: server.url + "/ask/ask-1",
+    });
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    expect(err).toEqual([
+      `Waiting for approval: ${server.url}/ask/ask-1`,
+      'The page "report" will be at https://report.example.com. Run the same command again after the approval.',
+    ]);
+    expect(requests).toHaveLength(1);
+    decide("staging");
+    expect(await publish(["report", "--json"])).toBe(EXIT.ok);
+    expect(JSON.parse(out[0]!)).toEqual({
+      state: "live",
+      change: "new",
+      page: { id: "card-1", name: "report", room: "Team" },
+      address: "https://report.example.com",
+      version: 1,
+      viewers,
+      leftOut: [],
+    });
+    files({ "report/index.html": "two" });
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    expect(err[1]).toBe('The page "report". Run the same command again after the approval.');
+    decide("staging");
+    expect(await publish(["report"])).toBe(EXIT.ok);
+    expect(err).toEqual(['Version 2 of "report".']);
+  });
+
+  it("waits for the approval with --wait-for-approval", async () => {
+    asks = true;
+    files(REPORT);
+    const waiting = publish(["report", "--wait-for-approval", "5"]);
+    while (!requests[0]?.askId) await new Promise((done) => setTimeout(done, 1));
+    decide("staging");
+    expect(await waiting).toBe(EXIT.ok);
+    expect(out).toEqual(["https://report.example.com"]);
+  });
+
+  it("starts a new request for changed files, and reports a declined one", async () => {
+    asks = true;
+    files(REPORT);
+    await publish(["report"]);
+    files({ "report/index.html": "two" });
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    expect(requests.map((request) => request.state)).toEqual(["cancelled", "asked"]);
+    expect(requests[1]!.host).toBe("report.example.com");
+    decide("denied");
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    expect(err.at(-1)).toContain("was declined");
+    expect(readdirSync(join(dir, "state/kitshn/pages"))).toEqual([]);
+  });
+
+  it("withdraws the request for a version whose files changed before the approval", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    asks = true;
+    for (const text of ["two", "three"]) {
+      files({ "report/index.html": text });
+      expect(await publish(["report"])).toBe(EXIT.asked);
+    }
+    expect(requests.map((request) => request.state)).toEqual(["confirmed", "cancelled", "asked"]);
+  });
+
+  it("keeps the page of a lost answer when the next run names another name", async () => {
+    files(REPORT);
+    lose.push("card.create");
+    await publish(["report"]);
+    expect(await publish(["report", "--name", "Other"])).toBe(EXIT.ok);
+    expect(err).toContain("The page keeps its name report. Rename it on the map.");
+    expect(cards).toHaveLength(1);
+  });
+
+  it("asks again when kitshn says that the page or its viewers changed", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    asks = true;
+    files({ "report/index.html": "two" });
+    refuseNext["release.deploy"] = RELEASE_CHANGED;
+    expect(await publish(["report"])).toBe(EXIT.asked);
+    expect(calls("release.deploy").map((call) => (call.input as { requestId: string }).requestId)).toSatisfy(
+      (ids: string[]) => new Set(ids).size === 3,
+    );
+  });
+
+  it("publishes to a page that --to names, from another folder", async () => {
+    files({ ...REPORT, "next/index.html": "next" });
+    await publish(["report"]);
+    for (const to of ["report", "card-1", "report.example.com", "https://report.example.com/"]) {
+      files({ "next/index.html": "next for " + to });
+      expect(await publish(["next", "--to", to]), err.join("\n")).toBe(EXIT.ok);
+    }
+    expect(err).toEqual(['Version 5 of "report".']);
+    // The folder now belongs to that page.
+    files({ "next/index.html": "last" });
+    await publish(["next"]);
+    expect(err).toEqual(['Version 6 of "report".']);
+    expect(await publish(["next", "--to", "nothing"])).toBe(EXIT.usage);
+    expect(await publish(["next", "--to", "report", "--new"])).toBe(EXIT.usage);
+    expect(cards).toHaveLength(1);
+  });
+
+  it("publishes one file, and turns markdown into a page", async () => {
+    files({ "notes.md": "# Hello", "clip.mp4": "video" });
+    expect(await publish(["notes.md"])).toBe(EXIT.ok);
+    expect(out).toEqual(["https://notes.example.com"]);
+    expect(requests[0]!.sent.get("index.html")).toContain("<h1>Hello</h1>");
+    expect(await publish(["clip.mp4", "--name", "Demo clip"])).toBe(EXIT.ok);
+    expect(out).toEqual(["https://demo-clip.example.com"]);
+    expect(requests[1]!.files).toMatchObject([{ path: "clip.mp4", contentType: "video/mp4" }]);
+  });
+
+  it("takes the build folder of a project and names the page after the project", async () => {
+    files({ "shop/dist/index.html": "built", "shop/src/main.ts": "source" });
+    expect(await publish(["shop"])).toBe(EXIT.ok);
+    expect(requests[0]!.files.map((file) => file.path)).toEqual(["index.html"]);
+    expect(await publish(["shop/dist"])).toBe(EXIT.ok);
+    expect(requests[1]!.name).toBe("shop");
+  });
+
+  it("--public only chooses a Room that everyone can open", async () => {
+    files(REPORT);
+    expect(await publish(["report", "--public"])).toBe(EXIT.failed);
+    expect(err.join(" ")).toContain("No Room that you see is public");
+    const everyone = { who: "everyone", level: "view", ops: null, asks: null, endsAt: null };
+    rooms = [ROOMS[0], { ...ROOMS[1], wires: [everyone] }];
+    viewers = { everyone: true, people: 0 };
+    expect(await publish(["report", "--public"])).toBe(EXIT.ok);
+    expect(err).toEqual(['New page "report" in Team. Anyone on the internet can open it.']);
+    expect(server.calls.some((call) => call.path.startsWith("/op/wire."))).toBe(false);
+    // The page itself is not public in this fake, so the flag refuses instead of changing access.
+    expect(await publish(["report", "--public"])).toBe(EXIT.failed);
+  });
+
+  it.each([
+    [["report/.env"], "hidden or skipped name"],
+    [["nothing"], "does not exist"],
+    [["report", "--room", "Nowhere"], "No Room is named Nowhere"],
+  ])("refuses %j before it sends anything", async (args, text) => {
+    files({ ...REPORT, "report/.env": "KEY=1" });
+    expect(await publish(args)).toBe(EXIT.usage);
+    expect(err.join(" ")).toContain(text);
+    expect(calls("card.create")).toEqual([]);
+  });
+
+  it("names the Rooms when it cannot see Private", async () => {
+    files(REPORT);
+    rooms = [ROOMS[1]];
+    expect(await publish(["report"])).toBe(EXIT.usage);
+    expect(err.join(" ")).toContain("Choose a Room with --room: Team (team)");
+  });
+
+  it("needs --to in a workflow, and repeats a rerun with the same request", async () => {
+    files(REPORT);
+    const actions = { GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "77" };
+    expect(await publish(["report"], actions)).toBe(EXIT.usage);
+    await publish(["report"]);
+    files({ "report/index.html": "two" });
+    expect(await publish(["report", "--to", "card-1"], actions)).toBe(EXIT.ok);
+    expect(await publish(["report", "--to", "card-1"], actions)).toBe(EXIT.ok);
+    expect(live("card-1")).toHaveLength(2);
+    expect(requests[1]!.id).toMatch(/^publish-77-[0-9a-f]{16}$/);
+  });
+
+  it("says when the page is gone, or in another Room", async () => {
+    files(REPORT);
+    await publish(["report"]);
+    expect(await publish(["report", "--room", "team"])).toBe(EXIT.failed);
+    expect(err.at(-1)).toContain("is in another Room");
+    cards.length = 0;
+    expect(await publish(["report"])).toBe(EXIT.failed);
+    expect(err.at(-1)).toContain("is gone. Make another one with --new.");
+    expect(await publish(["report", "--new"])).toBe(EXIT.ok);
+  });
+
+  it("sends nothing when it cannot remember the page", async () => {
+    files({ ...REPORT, blocked: "a file, not a folder" });
+    expect(await publish(["report"], { XDG_STATE_HOME: join(dir, "blocked") })).toBe(EXIT.failed);
+    expect(err.at(-1)).toContain("so it sent nothing");
+    expect(calls("card.create")).toEqual([]);
+  });
+});

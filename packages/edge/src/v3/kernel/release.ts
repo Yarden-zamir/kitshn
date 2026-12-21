@@ -58,6 +58,7 @@ import {
   type ReleaseAccount,
   type RetiredWorker,
 } from "../plugins/cf-app.ts";
+import { RELEASE_CHANGED } from "@kitshn/core/publish";
 import { deletePrefix } from "../plugins/files.ts";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
@@ -156,7 +157,7 @@ interface ReleaseConfig extends DeployPluginConfig {
 }
 
 function changed(): never {
-  throw new PluginError("refused", "The release, authority or predecessor changed. Plan a new release.");
+  throw new PluginError("refused", RELEASE_CHANGED);
 }
 const hostlessStatic = (plan: Plan) =>
   plan.placeId === PLACE_EDGE_ID && !plan.hostnames.length && !plan.retire && !plan.managesData;

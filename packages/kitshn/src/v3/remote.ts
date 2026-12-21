@@ -5,7 +5,7 @@ import { connectIdentity, loginHeaders } from "./identity.ts";
 import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { PlaceMeshMode, SessionGrant, UidCheckMode } from "@kitshn/core/client";
-import { REQUEST_ID, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, REQUEST_ID, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -153,6 +153,8 @@ export interface CardRef {
   readonly roomId: string;
   readonly placeId: string | null;
   readonly ingress?: "lan" | "tunnel";
+  /** Everyone can open it. */
+  readonly public: boolean;
   /** The config of each capability of the card. */
   readonly configs: Readonly<Record<string, unknown>>;
 }
@@ -165,6 +167,8 @@ export const configOf = (card: CardRef, capability: string): Record<string, unkn
 export interface RoomRef {
   readonly id: string;
   readonly name: string;
+  /** Everyone can open what is in it. */
+  readonly public: boolean;
 }
 interface AskRef {
   readonly effects: readonly string[];
@@ -192,6 +196,21 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
       approverName: text(ask["approverName"]),
     }));
   const viewer = isRecord(state["viewer"]) ? state["viewer"] : {};
+  const rooms = list(state["rooms"]);
+  /** A Room passes its Wires on to the Rooms and cards in it. */
+  const opensToEveryone = (room: Record<string, unknown>): boolean => {
+    const parent = rooms.find((each) => each["id"] === room["parentRoomId"]);
+    return (
+      list(room["wires"]).some(
+        (wire) =>
+          wire["who"] === EVERYONE_MEMBER_ID &&
+          wire["ops"] === null &&
+          wire["asks"] === null &&
+          (typeof wire["endsAt"] !== "number" || wire["endsAt"] > Date.now()),
+      ) ||
+      (parent !== undefined && parent !== room && opensToEveryone(parent))
+    );
+  };
   return {
     /** The Member id of the caller, or empty when the answer names none. */
     viewerId: text(viewer["memberId"]),
@@ -214,13 +233,18 @@ export async function readState(client: OpClient, input: { readonly _passive?: t
       protocol: text(place["protocol"]),
       os: typeof place["os"] === "string" ? place["os"] : null,
     })),
-    rooms: list(state["rooms"]).map((room): RoomRef => ({ id: text(room["id"]), name: text(room["name"]) })),
+    rooms: rooms.map((room): RoomRef => ({
+      id: text(room["id"]),
+      name: text(room["name"]),
+      public: opensToEveryone(room),
+    })),
     cards: list(state["cards"]).map((card): CardRef => ({
       id: text(card["id"]),
       look: text(card["look"]),
       title: text(card["name"]) || text(card["id"]),
       roomId: text(card["roomId"]),
       placeId: typeof card["placeId"] === "string" ? card["placeId"] : null,
+      public: card["publicView"] === true,
       ...(card["ingress"] === "lan" || card["ingress"] === "tunnel" ? { ingress: card["ingress"] } : {}),
       configs: Object.fromEntries(
         Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [

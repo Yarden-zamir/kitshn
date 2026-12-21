@@ -1,4 +1,5 @@
 // What turns a file or folder into a page: the rules that the map and `kitshn publish` share. Pure, with no `effect`.
+import type { SiteDrop, SiteRelease } from "./deploys.ts";
 import { isHiddenName } from "./paths.ts";
 
 /** Folders and files that a page never takes: VCS data, dependencies, caches and OS litter. */
@@ -17,6 +18,8 @@ export const isPublished = (path: string) =>
 
 /** The refusal of an address that another card or page has, so a publisher can try the next one. */
 export const ADDRESS_IN_USE = "This Site address is already in use.";
+/** The refusal of a version that no longer matches its approval or its page, so a publisher can ask again. */
+export const RELEASE_CHANGED = "The release, authority or predecessor changed. Plan a new release.";
 
 /** A DNS label from a title: lower case, `-` between words, at most 63 characters. */
 export function slug(title: string): string {
@@ -125,4 +128,115 @@ ${out.join("\n")}
 </main></body>
 </html>
 `;
+}
+
+/** Uploads in flight at once. Each can hold one file open, so this also bounds open files. */
+export const UPLOAD_CONCURRENCY = 8;
+/** Attempts of one file, including the first. */
+export const UPLOAD_ATTEMPTS = 4;
+
+/** One file kept failing. What visitors see did not change. */
+export class UploadFailed extends Error {}
+
+export interface UploadPace {
+  readonly sleep?: (ms: number) => Promise<void>;
+  /** One line per retry. */
+  readonly note?: (line: string) => void;
+}
+
+/**
+ * Uploads `paths` with at most `UPLOAD_CONCURRENCY` calls in flight. `send` answers null once a file is stored, or the
+ * reason why a repeat can help, and throws what is final. The first final failure stops new uploads and retries, and
+ * throws once the calls in flight end, so nothing writes after this ends. Activate only after it resolves.
+ */
+export async function uploadAll(
+  paths: readonly string[],
+  send: (path: string) => Promise<string | null>,
+  { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), note }: UploadPace,
+): Promise<void> {
+  const queue = paths.values();
+  const failures: unknown[] = [];
+  const worker = async () => {
+    for (const path of queue)
+      for (let attempt = 1; !failures.length; attempt++) {
+        const reason = await send(path);
+        if (reason === null) break;
+        if (failures.length) return;
+        if (attempt >= UPLOAD_ATTEMPTS)
+          throw new UploadFailed(`release.upload of ${path} failed after ${attempt} attempts (${reason}).`);
+        const delay = 250 * 4 ** (attempt - 1);
+        note?.(
+          `release.upload of ${path} failed (${reason}). Retry ${attempt + 1} of ${UPLOAD_ATTEMPTS} in ${delay} ms.`,
+        );
+        await sleep(delay);
+      }
+  };
+  const guarded = () => worker().catch((error: unknown) => void failures.push(error));
+  await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, paths.length) }, guarded));
+  if (failures.length) throw failures[0];
+}
+
+/** The files that a staged version still needs: all of them counted, the first ones listed. */
+export interface MissingFiles {
+  readonly count: number;
+  readonly files: SiteDrop["files"];
+}
+
+export interface ReleaseFlow extends UploadPace {
+  /** The data of a call. It throws on an Ask, a refusal and a lost answer. */
+  readonly call: (
+    name: "release.deploy" | "release.missing" | "release.activate",
+    input: unknown,
+  ) => Promise<unknown>;
+  /** As `send` of `uploadAll`; null when this device does not have the files. */
+  readonly upload:
+    ((input: { cardId: string; revision: string; path: string }) => Promise<string | null>) | null;
+  readonly progress?: (sent: number, total: number) => void;
+}
+
+/**
+ * Stages one version of a page, sends the files that kitshn does not have yet, and activates it. Every step repeats
+ * safely with the same `requestId`, so a caller that lost an answer runs it again.
+ */
+export async function sendRelease(
+  page: {
+    readonly cardId: string;
+    /** A version that a call before this one staged. */
+    readonly revision?: string | null | undefined;
+    readonly requestId: string;
+    readonly manifest: { readonly files: SiteDrop["files"] };
+  },
+  flow: ReleaseFlow,
+): Promise<{ readonly release: SiteRelease } | { readonly missing: MissingFiles }> {
+  const { cardId, requestId, manifest } = page;
+  let { revision } = page;
+  if (!revision) {
+    const staged = (await flow.call("release.deploy", { cardId, requestId, manifest })) as SiteRelease;
+    if (staged.state !== "staging") return { release: staged };
+    revision = staged.revision;
+  }
+  const ref = { cardId, revision };
+  const total = manifest.files.length;
+  for (let before = Infinity; ;) {
+    const missing = (await flow.call("release.missing", ref)) as MissingFiles;
+    if (!missing.count) break;
+    const { upload } = flow;
+    if (!upload) return { missing };
+    if (missing.count >= before) throw new Error("Upload unconfirmed.");
+    before = missing.count;
+    let sent = total - missing.count;
+    const send = async (path: string) => {
+      const reason = await upload({ ...ref, path });
+      if (reason === null) flow.progress?.(++sent, total);
+      return reason;
+    };
+    await uploadAll(
+      missing.files.map((file) => file.path),
+      send,
+      flow,
+    );
+    // Activation lists storage again and refuses an incomplete version.
+    if (missing.files.length === missing.count) break;
+  }
+  return { release: (await flow.call("release.activate", { ...ref, manifest })) as SiteRelease };
 }

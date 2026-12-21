@@ -5,7 +5,11 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import { opClient } from "./client.ts";
-import { uploadSiteFiles, SITE_UPLOAD_ATTEMPTS, SITE_UPLOAD_CONCURRENCY } from "./site-upload.ts";
+import {
+  UPLOAD_ATTEMPTS as SITE_UPLOAD_ATTEMPTS,
+  UPLOAD_CONCURRENCY as SITE_UPLOAD_CONCURRENCY,
+} from "@kitshn/core/publish";
+import { uploadSiteFiles } from "./site-upload.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let dir: string;
