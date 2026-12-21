@@ -15,6 +15,7 @@ import {
   type KernelCall,
   type Level,
   type MemberId,
+  type PauseMode,
   type RoomId,
   type Target,
   hostsOf,
@@ -38,6 +39,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { Connections } from "../panels/Connection.tsx";
@@ -183,6 +185,13 @@ const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }
   connecting: { dot: "unknown", text: "Connecting" },
   open: { dot: "online", text: "Live" },
   closed: { dot: "offline", text: "Offline" },
+};
+
+/** What the Big Red Button of the topbar opens, in each pause mode. */
+const PAUSE_TIPS: Record<PauseMode, string> = {
+  off: "Pause stops changes and new Asks. Lockdown also closes public sites.",
+  pause: "kitshn is paused. Resume, or lock down to close public sites too.",
+  lockdown: "kitshn is in lockdown. Resume, or keep it paused with public sites open.",
 };
 
 /** The icon of each theme, for the `Toggle theme` entry of the palette. Settings holds the theme control. */
@@ -984,24 +993,26 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
-          <button
-            type="button"
-            className="brand"
-            aria-label="Kitshn map"
-            onClick={() => {
-              closePanel();
-              setOpenCard(null);
-              setSelection(NO_CARDS);
-              toMap();
-            }}
-          >
-            <Logo />
-            kitshn
-          </button>
-          <span className="live">
-            <Dot state={status.dot} label={status.text} />
-            <span aria-hidden="true">{status.text}</span>
-          </span>
+          <Tooltip content="Kitshn map">
+            <button
+              type="button"
+              className="brand"
+              aria-label="Kitshn map"
+              onClick={() => {
+                closePanel();
+                setOpenCard(null);
+                setSelection(NO_CARDS);
+                toMap();
+              }}
+            >
+              <Logo />
+            </button>
+          </Tooltip>
+          <Tooltip content={status.text}>
+            <span className="live" tabIndex={0}>
+              <Dot state={status.dot} label={status.text} />
+            </span>
+          </Tooltip>
           {looseJobs > 0 && (
             <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
           )}
@@ -1012,14 +1023,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             health={criticalCount}
             disabled={ready === null}
           />
-          <input
-            className="field top-search"
-            type="search"
-            aria-label="Search cards"
-            placeholder="Search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+          <TopSearch value={search} onChange={setSearch} />
           <Tooltip content="Find a Room, card, Member or action (⌘K).">
             <Button
               size="sm"
@@ -1028,7 +1032,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               aria-keyshortcuts="Meta+K Control+K"
               onClick={() => setPaletteOpen(true)}
             >
-              <Icon name="search" />
+              <Icon name="command" />
             </Button>
           </Tooltip>
           <span className="grow" />
@@ -1057,17 +1061,31 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           >
             <Icon name="people" /> <span className="top-label">Who</span>
           </Button>
-          <Tooltip content="Undo your last change on the map.">
+          <Tooltip
+            content={
+              topPending.undo === null
+                ? "Undo your last change on the map."
+                : topPending.undo.passkey
+                  ? "Confirm with your passkey to finish the Undo."
+                  : "Undoing your last change."
+            }
+          >
             <Button
               size="sm"
+              icon
+              aria-label={topPending.undo === null ? "Undo" : "Undoing…"}
               disabled={!store.canUndo || topPending.undo !== null}
               aria-busy={topPending.undo !== null}
               onClick={store.undo}
             >
-              {topPending.undo === null ? "Undo" : `${topPending.undo.passkey ? "🔑" : "⏳"} Undoing…`}
+              <Icon name={topPending.undo === null ? "undo" : topPending.undo.passkey ? "key" : "clock"} />
             </Button>
           </Tooltip>
-          <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
+          <Tooltip
+            content={
+              topPending.pause?.passkey ? "Confirm with your passkey to finish." : PAUSE_TIPS[pauseMode]
+            }
+          >
             <BigRedButton
               mode={pauseMode}
               pending={topPending.pause}
@@ -1619,6 +1637,88 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
  * redirects so it stacks on the top layer above any already-open modal (`NewRoomDialog`, `PauseDialog`, etc.) instead
  * of sitting inert behind its backdrop.
  */
+/**
+ * The card filter of the topbar: a search icon that opens a field, which stays open for as long as it holds text. The
+ * icon stays in place while the field is open, so no control moves under the pointer, and pressing it again closes
+ * the field. Escape or `×` clears and closes it too, and leaving it empty folds it back.
+ */
+function TopSearch({
+  value,
+  onChange,
+}: {
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const fieldId = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const shown = open || value !== "";
+  useEffect(() => {
+    if (shown || !refocus.current) return;
+    refocus.current = false;
+    toggle.current?.focus();
+  }, [shown]);
+  const close = () => {
+    refocus.current = true;
+    onChange("");
+    setOpen(false);
+  };
+  // A press keeps the focus where it is (Safari would drop it to `body`), so an empty field does not fold before the
+  // click lands.
+  const keepFocus = (event: ReactMouseEvent) => event.preventDefault();
+  return (
+    <span
+      className="top-search-group"
+      onBlur={(event) => {
+        if (value === "" && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+    >
+      <Tooltip content={shown ? "Clear the search and close it." : "Filter cards on the map."}>
+        <Button
+          ref={toggle}
+          size="sm"
+          icon
+          aria-label="Search cards"
+          aria-expanded={shown}
+          aria-controls={shown ? fieldId : undefined}
+          pressed={shown}
+          onMouseDown={keepFocus}
+          onClick={() => (shown ? close() : setOpen(true))}
+        >
+          <Icon name="search" />
+        </Button>
+      </Tooltip>
+      {shown && (
+        <span className="top-search-box">
+          <input
+            id={fieldId}
+            className="field top-search"
+            type="search"
+            aria-label="Search cards"
+            placeholder="Search"
+            // Opened by its button, so the focus follows the press.
+            autoFocus
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              close();
+            }}
+          />
+          <Tooltip content="Clear the search and close it.">
+            <Button size="sm" icon aria-label="Close search" onMouseDown={keepFocus} onClick={close}>
+              <Icon name="x" />
+            </Button>
+          </Tooltip>
+        </span>
+      )}
+    </span>
+  );
+}
+
 function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   const confirm = useRef<HTMLButtonElement>(null);
   // After the Dialog's own effect, whose `showModal` focuses its first button (Cancel).

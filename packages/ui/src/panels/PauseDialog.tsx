@@ -4,6 +4,7 @@ import type { OpInput, OpResult, PauseMode } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
+import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { messageOf } from "./load.tsx";
 
@@ -42,28 +43,30 @@ export function BigRedButton({
   pending,
   disabled,
   onOpen,
+  "aria-describedby": describedBy,
 }: {
   readonly mode: PauseMode;
-  /** A change of the pause mode under way: the button names it, with `🔑` while it waits for the passkey. */
+  /** A change of the pause mode under way: the button names it and shows a key while it waits for the passkey. */
   readonly pending?: { readonly mode: PauseMode; readonly passkey: boolean } | null;
   readonly disabled: boolean;
   readonly onOpen: () => void;
+  /** Set by a wrapping `Tooltip`. */
+  readonly "aria-describedby"?: string;
 }) {
   return (
     <Button
       size="sm"
+      icon
+      aria-describedby={describedBy}
       variant={mode === "off" ? "danger" : "primary"}
       className="big-red"
+      aria-label={pending ? PENDING_WORDS[pending.mode] : mode === "off" ? "Pause…" : "Resume kitshn…"}
       aria-haspopup="dialog"
       aria-busy={Boolean(pending)}
       disabled={disabled}
       onClick={onOpen}
     >
-      {pending
-        ? `${pending.passkey ? "🔑" : "⏳"} ${PENDING_WORDS[pending.mode]}`
-        : mode === "off"
-          ? "■ Pause…"
-          : "▶ Resume…"}
+      <Icon name={pending ? (pending.passkey ? "key" : "clock") : mode === "off" ? "pause" : "play"} />
     </Button>
   );
 }
