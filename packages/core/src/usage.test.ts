@@ -3,6 +3,7 @@ import {
   USAGE_QUOTAS,
   anomaliesToNotify,
   baselineHourly,
+  detectAnomalies,
   hourlyRate,
   tierOf,
   tierToNotify,
@@ -90,5 +91,57 @@ describe("rates", () => {
     expect(first.cooldowns).toEqual({ [anomaly.id]: 7 * 3_600_000 });
     expect(anomaliesToNotify([anomaly], first.cooldowns, 12 * 3_600_000).notify).toEqual([]);
     expect(anomaliesToNotify([anomaly], first.cooldowns, 13 * 3_600_000).notify).toEqual([anomaly]);
+  });
+});
+
+describe("runaway", () => {
+  const row = (id: string, hits: number, httpRequests = 0) => ({
+    id,
+    hits,
+    rowsRead: 0,
+    rowsWritten: 0,
+    httpRequests,
+  });
+  const runaways = (input: Partial<Parameters<typeof detectAnomalies>[0]>) =>
+    detectAnomalies({ samples: [], history: [], totals: {}, cards: [], ops: [], ...input }).map((a) => a.id);
+
+  it("flags nothing on a steady one-site install at 5.8% of the quota, though the site holds 90%", () => {
+    expect(
+      runaways({
+        totals: { doRequests: 5_800, workerRequests: 5_800 },
+        cards: [row("site", 5_220, 5_500)],
+        ops: [row("content", 5_220)],
+      }),
+    ).toEqual([]);
+  });
+
+  it("flags a culprit once the day's total reaches a quarter of the quota", () => {
+    expect(
+      runaways({
+        totals: { doRequests: 60_000 },
+        ops: [row("stores.check", 52_000), row("state.read", 8_000)],
+      }),
+    ).toEqual(["runaway:doRequests:op:stores.check"]);
+    expect(
+      runaways({
+        totals: { workerRequests: 48_000 },
+        cards: [row("blog", 0, 40_000), row("notes", 0, 8_000)],
+      }),
+    ).toEqual(["runaway:workerRequests:card:blog"]);
+    // 24,000 is under a quarter, and no rate says it paces higher.
+    expect(runaways({ totals: { doRequests: 24_000 }, cards: [row("blog", 20_000)] })).toEqual([]);
+  });
+
+  it("flags a culprit early in the day when the hourly rate paces to half the quota", () => {
+    const at = (minutes: number) => minutes * 60_000;
+    const samples = [
+      [at(0), { doRequests: 1_000 }],
+      [at(60), { doRequests: 4_000 }],
+    ] as const;
+    expect(runaways({ samples, totals: { doRequests: 4_000 }, cards: [row("loop", 3_000)] })).toEqual([
+      "runaway:doRequests:card:loop",
+    ]);
+    // Under the floor of the culprit, nothing.
+    expect(runaways({ samples, totals: { doRequests: 4_000 }, cards: [row("loop", 1_900)] })).toEqual([]);
   });
 });

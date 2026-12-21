@@ -8,7 +8,13 @@ import { getMeta, putCard, putMember, putMeta, putRoom, putWire, type Wire } fro
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
-import { USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
+import {
+  USAGE_META_KEY,
+  USAGE_TICK_MS,
+  decodeUsage,
+  emptyUsage,
+  type UsageState,
+} from "../src/v3/kernel/usage.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
 /** The free-plan usage of the kitshn Durable Object: in-memory counters, one row per tick, owner pushes. */
@@ -95,6 +101,8 @@ function analyticsApi(answer: {
   rowsRead?: number;
   hosts?: Record<string, number>;
   denied?: boolean;
+  /** Only the zone analytics refuse: a token with Account Analytics: Read and without Zone Analytics: Read. */
+  zonesDenied?: boolean;
 }) {
   const calls: string[] = [];
   const queries: string[] = [];
@@ -103,7 +111,7 @@ function analyticsApi(answer: {
     const name = /query (\w+)/.exec(query)![1]!;
     calls.push(name);
     queries.push(query);
-    if (answer.denied)
+    if (answer.denied || (answer.zonesDenied && name === "KitshnUsageHosts"))
       return Response.json({
         data: null,
         errors: [{ message: "not authorized", extensions: { code: "authz" } }],
@@ -225,7 +233,7 @@ describe("free-plan usage", () => {
     const first = await tick(object, day);
     // The R2 groups order by `datetime`, so the query must select it (Cloudflare refuses it otherwise).
     expect(api.queries.find((query) => query.includes("r2StorageAdaptiveGroups"))).toContain(
-      "dimensions { bucketName datetime }",
+      "dimensions { bucketName storageClass datetime }",
     );
     expect(first).toEqual([
       expect.objectContaining({
@@ -334,5 +342,67 @@ describe("free-plan usage", () => {
     });
     expect(calls.after).toBe(calls.reconciled);
     expect(decodeUsage(await storedRow(object))?.analytics.status).toBe("ok");
+  });
+  it("asks the zone analytics again only hours after the token showed that it may not read them", async () => {
+    const object = await seed();
+    const api = analyticsApi({ doRequests: 10, zonesDenied: true });
+    await configure(object, api);
+    const now = Date.now();
+    await tick(object, now);
+    expect(api.calls.toSorted()).toEqual(["KitshnUsage", "KitshnUsageHosts", "KitshnUsageRows"]);
+    const { body } = await usage(object);
+    expect(body.analytics).toMatchObject({ status: "ok", zones: "missing-permission" });
+    // The account totals every tick; the zones not before 6 hours.
+    await tick(object, now + USAGE_TICK_MS);
+    await tick(object, now + 2 * USAGE_TICK_MS);
+    expect(api.calls.slice(3).toSorted()).toEqual([
+      "KitshnUsage",
+      "KitshnUsage",
+      "KitshnUsageRows",
+      "KitshnUsageRows",
+    ]);
+    expect((await usage(object)).body.analytics.zones).toBe("missing-permission");
+    await tick(object, now + 6 * HOUR);
+    expect(api.calls.slice(7)).toContain("KitshnUsageHosts");
+  });
+
+  it("does not push a usage anomaly of a card that the owner ignored on that card, and pushes the others", async () => {
+    /** Today: `app` holds 60% of the DO requests, `blog` 67% of the SQL rows read; both totals matter. */
+    const runaways = async (muteApp: boolean) => {
+      const object = await seed();
+      const now = Date.now();
+      await runInDurableObject(stub(object), (_, state) => {
+        putCard(
+          state.storage.sql,
+          legacyCard({
+            id: "blog",
+            kind: "file",
+            placeId: null,
+            roomId: "team",
+            body: { hostname: "blog.example.com", name: "blog.txt" },
+          }),
+        );
+        const row: UsageState = {
+          ...emptyUsage(now),
+          flushedAt: now - 1,
+          local: [50_000, 3_000_000, 0, 0],
+          cards: { app: [30_000, 0, 0, 0], blog: [1_000, 2_000_000, 0, 0] },
+        };
+        putMeta(state.storage.sql, USAGE_META_KEY, JSON.stringify(row));
+      });
+      if (muteApp) {
+        const muted = await request(object, "ana", "/api/notifications/mute", {
+          method: "POST",
+          body: JSON.stringify({ kind: "usage_anomaly", cardId: "app", until: "forever" }),
+        });
+        expect(muted.status).toBe(200);
+      }
+      return (await tick(object, now)).map((push) => push.title);
+    };
+    expect((await runaways(false)).toSorted()).toEqual([
+      "Runaway usage: Durable Object requests from the card app.txt",
+      "Runaway usage: SQL rows read from the card blog.txt",
+    ]);
+    expect(await runaways(true)).toEqual(["Runaway usage: SQL rows read from the card blog.txt"]);
   });
 });
