@@ -3873,11 +3873,77 @@ describe("live WebSocket", () => {
     return { socket, events };
   }
 
-  it("refreshes only the Ask audience when one-use approval confirms an unchanged capability", async () => {
+  // Every graph row write changes graph_revision, including tags and member edges.
+  const activity = (object: string) =>
+    inDb(object, (sql) => ({
+      revision: getMeta(sql, "graph_revision"),
+      ...sql
+        .exec<{ count: number; latest: number }>("SELECT count(*) AS count, max(id) AS latest FROM changes")
+        .one(),
+    }));
+
+  it("keeps equal edits out of Activity and other tabs, so Undo reverts the last real edit", async () => {
     const object = await seed();
-    const input = { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } };
-    expect((await op(object, "ana", "card.set_capability", input)).body.ok).toBe(true);
-    const askId = (await op(object, "agent", "card.set_capability", input)).body.askId;
+    const data = { cardId: "app", name: "App", notes: "draft", icon: "builtin" };
+    const grant = { ...share("app"), who: "ci", level: "control", ops: ["card.set_tags", "card.set_data"] };
+    const member = { kind: "set", name: "Crew", memberIds: ["ci", "bob"] };
+    const edit = async (name: string, input: unknown) => {
+      const { body } = await op(object, "ana", name, input);
+      expect(body, name).toMatchObject({ ok: true });
+      return body.data!;
+    };
+    await edit("card.set_data", data);
+    await edit("card.set_tags", { cardId: "app", tags: ["archived", "disabled"] });
+    const { wireId } = await edit("wire.set", grant);
+    const { memberId } = await edit("member.set", { ...member, memberId: null });
+    const before = await activity(object);
+    const bob = await listen(object, "bob");
+    try {
+      const same = async (name: string, input: unknown) => {
+        expect(await edit(name, input), name).toMatchObject({ changeId: "0" });
+      };
+      await same("card.set_data", { cardId: "app", name: "App" });
+      await same("card.set_data", data);
+      await same("card.set_tags", { cardId: "app", tags: ["disabled", "archived"] });
+      await same("card.move", { cardId: "app", toRoomId: "team" });
+      await same("room.rename", { roomId: "team", name: "team" });
+      await same("wire.set", { ...grant, wireId, ops: grant.ops.toReversed() });
+      await same("member.set", { ...member, memberId, memberIds: member.memberIds.toReversed() });
+      expect((await op(object, "bob", "card.set_data", data)).status).toBe(403);
+      expect(await activity(object)).toEqual(before);
+      const next = { ...data, notes: "final" };
+      const { changeId } = await edit("card.set_data", next);
+      await same("card.set_data", next);
+      const after = await activity(object);
+      expect(after.count).toBe(before.count + 1);
+      expect(after.revision).not.toBe(before.revision);
+      expect(String(after.latest)).toBe(changeId);
+      const undo = await edit("change.undo", { changeId: String(after.latest) });
+      expect(await inDb(object, (sql) => getCard(sql, "app"))).toMatchObject({
+        name: "App",
+        icon: "builtin",
+        notes: "draft",
+      });
+      await until(() => bob.events.length >= 2);
+      expect(bob.events).toEqual([
+        { type: "graph.changed", changeId },
+        { type: "graph.changed", changeId: undo.changeId },
+      ]);
+    } finally {
+      bob.socket.close();
+    }
+  });
+
+  it.each([
+    [
+      "card.set_capability",
+      { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } },
+    ],
+    ["card.set_data", { cardId: "app", name: "App" }],
+  ] as const)("refreshes only the Ask audience when approving an equal edit with %s", async (name, input) => {
+    const object = await seed();
+    expect((await op(object, "ana", name, input)).body.ok).toBe(true);
+    const askId = (await op(object, "agent", name, input)).body.askId;
     expect(askId).toBeTruthy();
     expect(
       (
@@ -3890,13 +3956,15 @@ describe("live WebSocket", () => {
         })
       ).body.ok,
     ).toBe(true);
+    const before = await activity(object);
     const ana = await listen(object, "ana");
     const bob = await listen(object, "bob");
     try {
-      expect((await op(object, "agent", "card.set_capability", input)).body.data).toEqual({ changeId: "0" });
+      expect((await op(object, "agent", name, input)).body.data).toEqual({ changeId: "0" });
       await until(() => ana.events.length > 0);
       expect(ana.events).toEqual([{ type: "ask.used", askId }]);
       expect(bob.events).toEqual([]);
+      expect(await activity(object)).toEqual(before);
       expect(await inDb(object, (sql) => decodeSpec(getAsk(sql, askId!)!.spec).usedAt)).toBeGreaterThan(0);
     } finally {
       ana.socket.close();

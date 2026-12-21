@@ -756,11 +756,14 @@ async function run(
       const data = writeMetadata(sql, writer, call, (summary) => {
         if (writer.patch.some((row) => row.table !== "cards" && row.table !== "rooms"))
           throw new Error("Unexpected metadata patch");
+        if (!writer.patch.length) return NO_CHANGE;
         return recordChange(sql, writer, caller.memberId, summary, at, null, null);
       });
       return {
         result: { ok: true, data },
-        events: [{ event: { type: "graph.changed", changeId: data.changeId }, to: "all" }],
+        events: unchanged(data)
+          ? []
+          : [{ event: { type: "graph.changed", changeId: data.changeId }, to: "all" }],
       };
     });
     if (outcome) return outcome;
