@@ -79,11 +79,13 @@ jobs:
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
           ! grep -q '^import' dist/index.d.ts
+      # The release compiles each daemon ahead of time on its own platform (K-601). This runner is linux-x64.
       - name: Build the native daemon for this runner (K-618)
-        working-directory: packages/daemon
         env:
           KITSHN_SHA: ${{ steps.source.outputs.commit }}
-        run: node scripts/build.ts --v3 linux-x64
+        run: |
+          sh packages/daemon/scripts/build-release.sh linux-x64 "$KITSHN_SHA"
+          gzip -t packages/daemon/dist/release/kitshn-linux-x64.gz
       - run: node scripts/check-app-skill-package.ts
       - name: Test Active Sites offline and check each recipe with the built CLI
         run: |
@@ -105,11 +107,177 @@ jobs:
 
   # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
   # Only publish can write. It handles release files and tags without a checkout.
-  build-release:
+  #
+  # release/native-daemons: `--aot` compiles a daemon only for the platform that runs it, so each platform builds on
+  # its own runner (docs/internals/machines.md).
+  daemon:
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     needs: [check]
+    name: daemon ${{ matrix.platform }}
+    strategy:
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: darwin-arm64
+            runner: macos-15
+          # GitHub's last Intel Mac image. It retires on 2027-11-29 (actions/runner-images#15456).
+          - platform: darwin-x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      KITSHN_SHA: ${{ needs.check.outputs.sha }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Build the daemon of this platform (K-601)
+        run: sh packages/daemon/scripts/build-release.sh "$PLATFORM" "$KITSHN_SHA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kitshn-daemon-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: packages/daemon/dist/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  # Optional: build the Windows daemon on an owner's machine through kitshn (docs/operations/windows-builder.md).
+  # Off until the repository variable KITSHN_WINDOWS_BUILDER names a machine. The job holds no GitHub write token and runs no
+  # code of the commit here: the CLI comes from the live server's release, and the build runs on the builder. Any
+  # failure leaves `daemon` empty, and windows-actions builds instead. Provider builds of a PR head never go there.
+  windows-kitshn:
+    if: >-
+      vars.KITSHN_WINDOWS_BUILDER != '' && !inputs.pr &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: kitshn-windows-builder
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      daemon: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      KITSHN_SHA: ${{ needs.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$KITSHN_SHA"
+      # The CLI of the release that the server runs, as kitshn-deploy.yml fetches it.
+      - id: cli
+        name: kitshn CLI
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER: ${{ vars.KITSHN_SERVER }}
+        run: |
+          [[ "$SERVER" =~ ^https://[a-z0-9.-]+$ ]] || { echo "kitshn: KITSHN_SERVER is not an https origin."; exit 1; }
+          version=$(curl -fsSL "$SERVER/deploy/version")
+          [[ "$version" =~ ^[0-9a-f]{12}$ ]] || { echo "kitshn: $SERVER names no release ($version)."; exit 1; }
+          cd "$RUNNER_TEMP"
+          gh release download "edge-$version" -R "$GITHUB_REPOSITORY" -p kitshn.mjs -p SHA256SUMS --clobber
+          grep ' kitshn.mjs$' SHA256SUMS | sha256sum -c -
+      # `run --sync` sends the files that git shows, runs the build there and copies back only the one file. An Ask,
+      # an offline builder or a failed build exits non-zero.
+      - id: build
+        name: Build on the Windows builder
+        if: steps.cli.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          SERVER: ${{ vars.KITSHN_SERVER }}
+          BUILDER: ${{ vars.KITSHN_WINDOWS_BUILDER }}
+        run: |
+          [[ "$BUILDER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "kitshn: KITSHN_WINDOWS_BUILDER is not a machine name."; exit 1; }
+          out=packages/daemon/dist/release/kitshn-windows-x64.exe.gz
+          # An offline builder fails here, before any files go out.
+          node "$RUNNER_TEMP/kitshn.mjs" connection "$BUILDER" --server "$SERVER" --json > /dev/null
+          node "$RUNNER_TEMP/kitshn.mjs" run "$BUILDER" --server "$SERVER" --sync --out "$out" -- \
+            sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"
+          test -s "$out"
+          gzip -t "$out"
+      - id: upload
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kitshn-windows-kitshn-${{ github.run_attempt }}
+          path: packages/daemon/dist/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  # The fallback when no Windows builder is set or its build failed: GitHub's own Windows runner.
+  windows-actions:
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.windows-kitshn.outputs.daemon == '' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [check, windows-kitshn]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      daemon: ${{ steps.upload.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      KITSHN_SHA: ${{ needs.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        # Keep LF endings for the shared shell script and .bun-version on Git for Windows.
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Build the daemon of this platform (K-601)
+        run: sh packages/daemon/scripts/build-release.sh windows-x64 "$KITSHN_SHA"
+      - id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: kitshn-windows-actions-${{ github.run_attempt }}
+          path: packages/daemon/dist/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  build-release:
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.daemon.result == 'success' &&
+      (needs.windows-kitshn.outputs.daemon != '' || needs.windows-actions.outputs.daemon != '') &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [check, daemon, windows-kitshn, windows-actions]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -129,28 +297,32 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: pnpm install --frozen-lockfile
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      # `--v3` writes dist/v3 with the file names that join and the daemon update (releaseAsset) download.
-      - name: Build the v3 daemon for each platform (K-601)
-        working-directory: packages/daemon
-        run: |
-          test "$(bun --version)" = "$(cat ../../.bun-version)" || { echo "Bun $(bun --version) is not the Bun of .bun-version"; exit 1; }
-          node scripts/build.ts --v3
+      - run: pnpm install --frozen-lockfile
       # The v3 CLI ships as kitshn.mjs: the deploy workflow downloads that name, and the package bin points to it.
       - name: Build the v3 kitshn CLI and pack the kitshn package (K-801, K-803)
         working-directory: packages/kitshn
         run: |
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
-      - run: node scripts/check-app-skill-package.ts
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.check.outputs.worker || 'missing' }}
           merge-multiple: true
           path: ${{ runner.temp }}/worker
+      # Download the winning Windows daemon by exact artifact ID so a partial upload never conflicts and reruns stay pinned.
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.windows-kitshn.outputs.daemon || needs.windows-actions.outputs.daemon || 'missing' }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/windows
+      # Each matrix platform keeps its attempt in its name so a rerun of failed jobs picks the newest build of each platform.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kitshn-daemon-*
+          path: ${{ runner.temp }}/daemons
       - name: Collect the release files
         run: |
           # Not "assets/": the repo has a folder of that name.
@@ -164,11 +336,60 @@ jobs:
           # K-636: each release includes its bootstrap.
           cp packages/edge/public/install "$out/kitshn-install.sh"
           cp packages/edge/public/install.ps1 "$out/kitshn-install.ps1"
-          # Each daemon includes a trimmed Bun runtime. Compress it for downloads and updates.
-          for daemon in packages/daemon/dist/v3/kitshn-*; do
-            gzip -9 -n -c "$daemon" > "$out/${daemon##*/}.gz"
+          # Reject any unexpected artifact folder or extra file inside a downloaded daemon artifact.
+          while IFS= read -r -d '' dir; do
+            base="${dir##*/}"
+            [[ "$base" =~ ^kitshn-daemon-(linux-x64|linux-arm64|darwin-arm64|darwin-x64)-[1-9][0-9]*$ ]] || {
+              echo "Unexpected daemon artifact: $base"; exit 1;
+            }
+            platform="${BASH_REMATCH[1]}"
+            files=()
+            while IFS= read -r -d '' entry; do
+              files+=("${entry##*/}")
+            done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+            test "${files[*]}" = "kitshn-$platform.gz" || {
+              echo "Unexpected files in $base: ${files[*]}"; exit 1;
+            }
+          done < <(find "$RUNNER_TEMP/daemons" -mindepth 1 -maxdepth 1 -print0)
+          win_files=()
+          while IFS= read -r -d '' entry; do
+            win_files+=("${entry##*/}")
+          done < <(find "$RUNNER_TEMP/windows" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+          test "${win_files[*]}" = "kitshn-windows-x64.exe.gz" || {
+            echo "Unexpected files in windows artifact: ${win_files[*]}"; exit 1;
+          }
+          # K-601: one daemon per platform, each built and version-checked on its own platform. The names are the
+          # ones that join and the daemon update (releaseAsset) download.
+          for platform in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+            name="kitshn-$platform"
+            for attempt in $(seq "$GITHUB_RUN_ATTEMPT" -1 1); do
+              daemon="$RUNNER_TEMP/daemons/kitshn-daemon-$platform-$attempt/$name.gz"
+              if [ -f "$daemon" ]; then
+                cp "$daemon" "$out/"
+                break
+              fi
+            done
+            test -s "$out/$name.gz" || { echo "No daemon for $platform"; exit 1; }
+            gzip -t "$out/$name.gz"
           done
+          cp "$RUNNER_TEMP/windows/kitshn-windows-x64.exe.gz" "$out/"
+          test -s "$out/kitshn-windows-x64.exe.gz"
+          gzip -t "$out/kitshn-windows-x64.exe.gz"
+          # Exactly the expected files, in C order, none empty.
+          expected=(kitshn-darwin-arm64.gz kitshn-darwin-x64.gz kitshn-edge.tar.gz kitshn-install.ps1 kitshn-install.sh
+            kitshn-linux-arm64.gz kitshn-linux-x64.gz kitshn-windows-x64.exe.gz kitshn.mjs kitshn.tgz)
+          actual=()
+          while IFS= read -r -d '' file; do
+            test -s "$file"
+            actual+=("${file##*/}")
+          done < <(find "$out" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+          test "${actual[*]}" = "${expected[*]}"
           (cd "$out" && sha256sum -- * > SHA256SUMS)
+          # The package check below runs the published linux-x64 daemon, not a rebuild.
+          mkdir -p packages/daemon/dist/v3
+          gzip -dc "$out/kitshn-linux-x64.gz" > packages/daemon/dist/v3/kitshn-linux-x64
+          chmod +x packages/daemon/dist/v3/kitshn-linux-x64
+      - run: node scripts/check-app-skill-package.ts
       - id: assets
         uses: actions/upload-artifact@v7
         with:
@@ -176,8 +397,11 @@ jobs:
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
 
+  # Usually one of the two Windows jobs is skipped, and GitHub skips every later job whose condition has no status
+  # function (actions/runner#2205). So publish and deploy name the result of each job they need.
   publish:
     if: >-
+      !cancelled() && needs.check.result == 'success' && needs.build-release.result == 'success' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     needs: [check, build-release]
@@ -274,6 +498,7 @@ jobs:
 
   deploy:
     if: >-
+      !cancelled() && needs.check.result == 'success' && needs.publish.result == 'success' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     needs: [check, publish]

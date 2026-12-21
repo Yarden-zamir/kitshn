@@ -4772,6 +4772,81 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("refuses exec.run on a machine for GitHub OIDC pull-request and feature-branch previews even with an exec.run Wire (H4)", async () => {
+    const daemon = await execDaemon();
+    const dispatched: string[] = [];
+    daemon.onRequest((message) => {
+      dispatched.push(message.type);
+      return message.type === "job-start"
+        ? { code: 0, signal: null, stdout: "built\n", stderr: "", truncated: false }
+        : new Error("unexpected");
+    });
+    const keys = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(keys.publicKey)), kid: "test-builder-oidc", alg: "RS256" };
+    const fetchKeys = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === GITHUB_ISSUER + "/.well-known/jwks") return Response.json({ keys: [jwk] });
+      throw Error("Unexpected request outside the signing key fixture");
+    });
+    const oidcEnv = { ...v3Env, DEPLOY_OWNER_IDS: "7" };
+    const call = async (event_name: string, ref: string) => {
+      const token = await new SignJWT({
+        repository: "acme/kitshn",
+        repository_id: "99",
+        repository_owner: "acme",
+        repository_owner_id: "7",
+        ref,
+        environment: "kitshn-windows-builder",
+        event_name,
+        actor: "acme",
+        actor_id: "7",
+        run_id: "5678",
+        run_attempt: "1",
+      })
+        .setProtectedHeader({ alg: "RS256", kid: jwk.kid })
+        .setIssuer(GITHUB_ISSUER)
+        .setAudience("https://" + HOST)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(keys.privateKey);
+      return worker.fetch(
+        new Request("https://" + HOST + "/deploy/op/exec.run", {
+          method: "POST",
+          headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+          body: JSON.stringify({ cardId: "vps-1", argv: ["echo", "built"], wait: true }),
+        }),
+        oidcEnv,
+      );
+    };
+    try {
+      // First trusted call registers the repo Member; then grant control limited to exec.run on vps-1.
+      expect((await call("push", "refs/heads/main")).status).toBe(403);
+      await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
+        putWire(durable.storage.sql, {
+          ...shareWire("vps-1"),
+          id: "builder-exec",
+          who: "repo:acme/kitshn",
+          level: "control",
+          ops: ["exec.run"],
+        });
+      });
+      const pr = await call("pull_request", "refs/pull/42/merge");
+      expect(pr.status).toBe(403);
+      expect(await pr.json()).toMatchObject({ ok: false, error: { code: "refused" } });
+      const feature = await call("push", "refs/heads/feature");
+      expect(feature.status).toBe(403);
+      expect(await feature.json()).toMatchObject({ ok: false, error: { code: "refused" } });
+      expect(dispatched).toEqual([]);
+      const main = await call("push", "refs/heads/main");
+      expect(main.status).toBe(200);
+      expect(await main.json()).toMatchObject({ ok: true, data: { exitCode: 0, stdout: "built\n" } });
+      expect(dispatched).toEqual(["job-start"]);
+    } finally {
+      fetchKeys.mockRestore();
+      daemon.socket.close();
+    }
+  });
+
   it("answers a Pass for a Session, which the daemon redeems once, for the key that it names", async () => {
     const daemon = await execDaemon();
     try {
