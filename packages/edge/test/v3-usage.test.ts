@@ -1,14 +1,29 @@
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { KITSHN_ROOM_ID } from "@kitshn/core";
 import type { UsageSummary } from "@kitshn/core/usage";
 import { sqlScope, type SqlScope } from "../src/v3/db/cost.ts";
-import { getMeta, putCard, putMember, putMeta, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
+import {
+  ALARM_OWED_KEY,
+  getMeta,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 import { generateVapidJwk } from "../src/v3/kernel/push.ts";
 import { VAPID_META_KEY, writeDevices, type PushDevice } from "../src/v3/kernel/parity.ts";
-import { USAGE_META_KEY, USAGE_TICK_MS, decodeUsage } from "../src/v3/kernel/usage.ts";
+import {
+  USAGE_META_KEY,
+  USAGE_TICK_MS,
+  decodeUsage,
+  emptyUsage,
+  type UsageState,
+} from "../src/v3/kernel/usage.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 
 /** The free-plan usage of the kitshn Durable Object: in-memory counters, one row per tick, owner pushes. */
@@ -95,6 +110,8 @@ function analyticsApi(answer: {
   rowsRead?: number;
   hosts?: Record<string, number>;
   denied?: boolean;
+  /** Only the zone analytics refuse: a token with Account Analytics: Read and without Zone Analytics: Read. */
+  zonesDenied?: boolean;
 }) {
   const calls: string[] = [];
   const queries: string[] = [];
@@ -103,7 +120,7 @@ function analyticsApi(answer: {
     const name = /query (\w+)/.exec(query)![1]!;
     calls.push(name);
     queries.push(query);
-    if (answer.denied)
+    if (answer.denied || (answer.zonesDenied && name === "KitshnUsageHosts"))
       return Response.json({
         data: null,
         errors: [{ message: "not authorized", extensions: { code: "authz" } }],
@@ -165,6 +182,18 @@ const tick = (object: string, now: number) =>
     }));
   });
 
+/** Runs the alarm of an instance and says which run it was: the full alarm, or the wake only for the usage tick. */
+async function wake(instance: { alarm(): Promise<void> }): Promise<"alarm" | "alarm.usage"> {
+  const meter = (instance as unknown as { usage: { peek(): { ops: ReadonlyMap<string, number[]> } } }).usage;
+  const count = (op: string) => meter.peek().ops.get(op)?.[0] ?? 0;
+  const before = { full: count("alarm"), usage: count("alarm.usage") };
+  await instance.alarm();
+  const full = count("alarm") > before.full;
+  const usageOnly = count("alarm.usage") > before.usage;
+  if (full === usageOnly) throw new Error("The alarm ran neither or both runs.");
+  return full ? "alarm" : "alarm.usage";
+}
+
 describe("free-plan usage", () => {
   it("counts requests per operation and card in memory: requests and reads write no row", async () => {
     const object = await seed();
@@ -225,7 +254,7 @@ describe("free-plan usage", () => {
     const first = await tick(object, day);
     // The R2 groups order by `datetime`, so the query must select it (Cloudflare refuses it otherwise).
     expect(api.queries.find((query) => query.includes("r2StorageAdaptiveGroups"))).toContain(
-      "dimensions { bucketName datetime }",
+      "dimensions { bucketName storageClass datetime }",
     );
     expect(first).toEqual([
       expect.objectContaining({
@@ -334,5 +363,156 @@ describe("free-plan usage", () => {
     });
     expect(calls.after).toBe(calls.reconciled);
     expect(decodeUsage(await storedRow(object))?.analytics.status).toBe("ok");
+  });
+  it("asks the zone analytics again only hours after the token showed that it may not read them", async () => {
+    const object = await seed();
+    const api = analyticsApi({ doRequests: 10, zonesDenied: true });
+    await configure(object, api);
+    const now = Date.now();
+    await tick(object, now);
+    expect(api.calls.toSorted()).toEqual(["KitshnUsage", "KitshnUsageHosts", "KitshnUsageRows"]);
+    const { body } = await usage(object);
+    expect(body.analytics).toMatchObject({ status: "ok", zones: "missing-permission" });
+    // The account totals every tick; the zones not before 6 hours.
+    await tick(object, now + USAGE_TICK_MS);
+    await tick(object, now + 2 * USAGE_TICK_MS);
+    expect(api.calls.slice(3).toSorted()).toEqual([
+      "KitshnUsage",
+      "KitshnUsage",
+      "KitshnUsageRows",
+      "KitshnUsageRows",
+    ]);
+    expect((await usage(object)).body.analytics.zones).toBe("missing-permission");
+    await tick(object, now + 6 * HOUR);
+    expect(api.calls.slice(7)).toContain("KitshnUsageHosts");
+  });
+
+  it("does not push a usage anomaly of a card that the owner ignored on that card, and pushes the others", async () => {
+    /** Today: `app` holds 60% of the DO requests, `blog` 67% of the SQL rows read; both totals matter. */
+    const runaways = async (muteApp: boolean) => {
+      const object = await seed();
+      const now = Date.now();
+      await runInDurableObject(stub(object), (_, state) => {
+        putCard(
+          state.storage.sql,
+          legacyCard({
+            id: "blog",
+            kind: "file",
+            placeId: null,
+            roomId: "team",
+            body: { hostname: "blog.example.com", name: "blog.txt" },
+          }),
+        );
+        const row: UsageState = {
+          ...emptyUsage(now),
+          flushedAt: now - 1,
+          local: [50_000, 3_000_000, 0, 0],
+          cards: { app: [30_000, 0, 0, 0], blog: [1_000, 2_000_000, 0, 0] },
+        };
+        putMeta(state.storage.sql, USAGE_META_KEY, JSON.stringify(row));
+      });
+      if (muteApp) {
+        const muted = await request(object, "ana", "/api/notifications/mute", {
+          method: "POST",
+          body: JSON.stringify({ kind: "usage_anomaly", cardId: "app", until: "forever" }),
+        });
+        expect(muted.status).toBe(200);
+      }
+      return (await tick(object, now)).map((push) => push.title);
+    };
+    expect((await runaways(false)).toSorted()).toEqual([
+      "Runaway usage: Durable Object requests from the card app.txt",
+      "Runaway usage: SQL rows read from the card blog.txt",
+    ]);
+    expect(await runaways(true)).toEqual(["Runaway usage: SQL rows read from the card blog.txt"]);
+  });
+
+  it("after hibernation, a wake with only the usage tick due runs no reconciler; owed or past-due work still runs it", async () => {
+    const object = await seed();
+    const api = analyticsApi({ doRequests: 10 });
+    await configure(object, api);
+    const owed = () =>
+      runInDurableObject(stub(object), (_, state) => getMeta(state.storage.sql, ALARM_OWED_KEY));
+    expect(await runInDurableObject(stub(object), (instance) => wake(instance))).toBe("alarm");
+    // The full run stored what it owes, so a fresh instance knows it.
+    expect(await owed()).toBe("none");
+    /** The last tick and poll were a whole tick ago. */
+    const ageTick = () =>
+      runInDurableObject(stub(object), (_, state) => {
+        const row = decodeUsage(getMeta(state.storage.sql, USAGE_META_KEY))!;
+        const old = Date.now() - USAGE_TICK_MS - 1;
+        const aged: UsageState = { ...row, flushedAt: old, analytics: { ...row.analytics, polledAt: old } };
+        putMeta(state.storage.sql, USAGE_META_KEY, JSON.stringify(aged));
+        return old;
+      });
+    /** A fresh instance, as after hibernation: its memory is gone and only the rows remain. */
+    const freshWake = async (before?: (sql: SqlStorage) => void) => {
+      await evictDurableObject(stub(object));
+      return runInDurableObject(stub(object), async (instance, state) => {
+        instance.analytics = { accountId: "acct", token: "token", zoneIds: ["zone-1"] };
+        instance.analyticsFetch = api.fetcher;
+        before?.(state.storage.sql);
+        let reconciled = 0;
+        const reconcile = (instance as unknown as { reconcile: (...args: unknown[]) => Promise<unknown> })
+          .reconcile;
+        (instance as unknown as { reconcile: typeof reconcile }).reconcile = function (...args) {
+          reconciled++;
+          return reconcile.apply(this, args);
+        };
+        const polled = api.calls.length;
+        const run = await wake(instance);
+        return { run, reconciled, polled: api.calls.length - polled };
+      });
+    };
+    const old = await ageTick();
+    expect(await freshWake()).toEqual({ run: "alarm.usage", reconciled: 0, polled: 3 });
+    expect(decodeUsage(await storedRow(object))!.flushedAt).toBeGreaterThan(old);
+    // A retry owed before the eviction (here a graph change) runs the full alarm on the fresh wake.
+    await runInDurableObject(stub(object), async (instance) => {
+      await (instance as unknown as { scheduleAlarm(at: number): Promise<void> }).scheduleAlarm(Date.now());
+    });
+    expect(Number(await owed())).toBeLessThanOrEqual(Date.now());
+    await ageTick();
+    expect(await freshWake()).toMatchObject({ run: "alarm", reconciled: 1 });
+    expect(await owed()).toBe("none");
+    // A CLI passkey login past its expiry on a fresh wake: the full alarm sweeps it at once.
+    await ageTick();
+    expect(
+      await freshWake((sql) =>
+        sql.exec(
+          "INSERT INTO secrets (name, value) VALUES (?, ?)",
+          "passkey-cli:late",
+          JSON.stringify({ expiresAt: Date.now() - 1_000 }),
+        ),
+      ),
+    ).toMatchObject({ run: "alarm", reconciled: 1 });
+    expect(
+      await runInDurableObject(stub(object), (_, state) =>
+        state.storage.sql.exec("SELECT name FROM secrets WHERE name = ?", "passkey-cli:late").toArray(),
+      ),
+    ).toEqual([]);
+  });
+
+  it("runs the full alarm at once, not a retry time later, when past-due work waits at a usage tick", async () => {
+    const object = await seed();
+    await configure(object, analyticsApi({ doRequests: 10 }));
+    const result = await runInDurableObject(stub(object), async (instance, state) => {
+      const first = await wake(instance);
+      const sql = state.storage.sql;
+      sql.exec(
+        "INSERT INTO secrets (name, value) VALUES (?, ?)",
+        "passkey-cli:late",
+        JSON.stringify({ expiresAt: Date.now() - 1_000 }),
+      );
+      (instance as unknown as { usageTickAt: number }).usageTickAt = 0;
+      const second = await wake(instance);
+      const left = sql.exec("SELECT name FROM secrets WHERE name = ?", "passkey-cli:late").toArray();
+      // Nothing due but the usage tick: the wake runs only the tick.
+      (instance as unknown as { usageTickAt: number }).usageTickAt = 0;
+      const third = await wake(instance);
+      return { runs: [first, second, third], left };
+    });
+    expect(result.runs).toEqual(["alarm", "alarm", "alarm.usage"]);
+    expect(result.left).toEqual([]);
   });
 });

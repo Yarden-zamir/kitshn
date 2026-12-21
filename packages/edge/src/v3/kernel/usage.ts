@@ -201,6 +201,29 @@ export interface AnalyticsState {
   readonly polledAt: number | null;
   readonly zones: AnalyticsStatus;
   readonly zonesMessage: string | null;
+  /** The last poll of the zone analytics, which back off alone when the token may not read them. */
+  readonly zonesPolledAt: number | null;
+}
+
+/**
+ * Which metrics came from the Cloudflare analytics: bit `i` stands for `USAGE_QUOTAS[i]`, set when the account had a
+ * total for it. A rate or a baseline compares a metric only with values of the same source, since kitshn's own count
+ * covers one Durable Object and the analytics the whole account. null: a row from before the sources were kept.
+ */
+export type SourceMask = number | null;
+
+export const cloudMask = (cloud: UsageTotals | null): number =>
+  USAGE_QUOTAS.reduce((mask, quota, i) => (cloud?.[quota.key] === undefined ? mask : mask | (1 << i)), 0);
+
+/** The totals of an entry, without the metrics that another source measured than the one of `mask` now. */
+function sameSource(totals: UsageTotals, entry: SourceMask, mask: number): UsageTotals {
+  if (entry === null) return {};
+  const kept: UsageTotals = {};
+  for (const [i, quota] of USAGE_QUOTAS.entries()) {
+    const value = totals[quota.key];
+    if (value !== undefined && ((entry >> i) & 1) === ((mask >> i) & 1)) kept[quota.key] = value;
+  }
+  return kept;
 }
 
 /** The one `meta` row (`USAGE_META_KEY`). Keep it small: it is written at most once a tick. */
@@ -217,11 +240,14 @@ export interface UsageState {
   /** Today's account totals from the last poll that answered. */
   readonly cloud: UsageTotals | null;
   readonly analytics: AnalyticsState;
-  /** The tier that each quota already notified today. */
+  /**
+   * The tier that each quota already notified: today for a daily quota, and for R2 storage until it falls below that
+   * tier again.
+   */
   readonly tiers: Readonly<Partial<Record<UsageMetric, UsageTier>>>;
-  readonly samples: readonly (readonly [number, UsageTotals])[];
+  readonly samples: readonly (readonly [number, UsageTotals, SourceMask])[];
   /** The totals of the last whole days, newest last. */
-  readonly history: readonly (readonly [string, UsageTotals])[];
+  readonly history: readonly (readonly [string, UsageTotals, SourceMask])[];
   /** The last push of each anomaly (`UsageAnomaly.id`). */
   readonly cooldowns: Readonly<Record<string, number>>;
 }
@@ -234,7 +260,14 @@ export const emptyUsage = (now: number, analytics: AnalyticsStatus = "unconfigur
   cards: {},
   ops: {},
   cloud: null,
-  analytics: { status: analytics, message: null, polledAt: null, zones: analytics, zonesMessage: null },
+  analytics: {
+    status: analytics,
+    message: null,
+    polledAt: null,
+    zones: analytics,
+    zonesMessage: null,
+    zonesPolledAt: null,
+  },
   tiers: {},
   samples: [],
   history: [],
@@ -254,6 +287,8 @@ const tallies = (value: unknown): Record<string, Tally> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, Tally] => isTally(entry[1])))
     : {};
+const mask = (value: unknown): SourceMask =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 const STATUSES: readonly AnalyticsStatus[] = ["ok", "unconfigured", "pending", "missing-permission", "error"];
 const status = (value: unknown): AnalyticsStatus =>
   STATUSES.includes(value as AnalyticsStatus) ? (value as AnalyticsStatus) : "pending";
@@ -289,33 +324,48 @@ export function decodeUsage(raw: string | null): UsageState | null {
       polledAt: time(a["polledAt"]),
       zones: status(a["zones"]),
       zonesMessage: text(a["zonesMessage"]),
+      zonesPolledAt: time(a["zonesPolledAt"]),
     },
     tiers: isTotals(row["tiers"]) ? (row["tiers"] as UsageState["tiers"]) : {},
     samples: Array.isArray(row["samples"])
-      ? row["samples"].filter(
-          (s): s is [number, UsageTotals] => Array.isArray(s) && typeof s[0] === "number" && isTotals(s[1]),
+      ? row["samples"].flatMap((s: unknown) =>
+          Array.isArray(s) && typeof s[0] === "number" && isTotals(s[1])
+            ? [[s[0], s[1], mask(s[2])] as const]
+            : [],
         )
       : [],
     history: Array.isArray(row["history"])
-      ? row["history"].filter(
-          (s): s is [string, UsageTotals] => Array.isArray(s) && typeof s[0] === "string" && isTotals(s[1]),
+      ? row["history"].flatMap((s: unknown) =>
+          Array.isArray(s) && typeof s[0] === "string" && isTotals(s[1])
+            ? [[s[0], s[1], mask(s[2])] as const]
+            : [],
         )
       : [],
     cooldowns: isTotals(row["cooldowns"]) ? (row["cooldowns"] as Record<string, number>) : {},
   };
 }
 
-/** A new UTC day: yesterday's totals join the history and every counter, tier and sample starts again. */
+/**
+ * A new UTC day: yesterday's totals join the history and every counter, daily tier and sample starts again. R2 storage
+ * is a level, not a daily count, so its tier stays: it does not notify the same tier again each midnight.
+ */
 export function rollDay(state: UsageState, now: number, r2Bytes: number | null = null): UsageState {
   const day = utcDay(now);
   if (day === state.day) return state;
   const yesterday = plainTotals(totalsOf(state, null, r2Bytes));
   const measured = Object.keys(yesterday).length > 0;
+  const levels = Object.fromEntries(
+    Object.entries(state.tiers).filter(([metric]) => !quotaOf(metric as UsageMetric).daily),
+  );
   return {
     ...emptyUsage(now, state.analytics.status),
     analytics: state.analytics,
     flushedAt: state.flushedAt,
-    history: [...state.history, ...(measured ? [[state.day, yesterday] as const] : [])].slice(-HISTORY_DAYS),
+    tiers: levels,
+    history: [
+      ...state.history,
+      ...(measured ? [[state.day, yesterday, cloudMask(state.cloud)] as const] : []),
+    ].slice(-HISTORY_DAYS),
     cooldowns: state.cooldowns,
   };
 }
@@ -432,9 +482,10 @@ export function anomaliesOf(
   cards: readonly UsageRow[],
   ops: readonly UsageRow[],
 ): UsageAnomaly[] {
+  const source = cloudMask(state.cloud);
   return detectAnomalies({
-    samples: state.samples,
-    history: state.history.map(([, day]) => day),
+    samples: state.samples.map(([at, sample, from]) => [at, sameSource(sample, from, source)] as const),
+    history: state.history.map(([, day, from]) => sameSource(day, from, source)),
     totals,
     cards,
     ops,
@@ -524,7 +575,7 @@ export function usageTick(input: {
   state = {
     ...state,
     flushedAt: now,
-    samples: [...state.samples, [now, plain] as const].slice(-STORED_SAMPLES),
+    samples: [...state.samples, [now, plain, cloudMask(state.cloud)] as const].slice(-STORED_SAMPLES),
   };
   const cards = rowsOf(state.cards, null, STORED_CARDS);
   const ops = rowsOf(state.ops, null, STORED_OPS);
@@ -533,6 +584,9 @@ export function usageTick(input: {
   for (const quota of USAGE_QUOTAS) {
     const used = plain[quota.key];
     if (used === undefined) continue;
+    // A level that fell below the tier it notified notifies that tier again when it climbs back.
+    if (!quota.daily && tierOf(used, quota.limit) < (tiers[quota.key] ?? 0))
+      tiers[quota.key] = tierOf(used, quota.limit);
     const tier = tierToNotify(tiers[quota.key] ?? 0, used, quota.limit);
     if (tier === null || tier === 0) continue;
     tiers[quota.key] = tier;
@@ -563,7 +617,8 @@ export interface AnalyticsResult {
   readonly status: AnalyticsStatus;
   readonly message: string | null;
   readonly totals: UsageTotals;
-  readonly zones: AnalyticsStatus;
+  /** null: this poll skipped the zones (`zonesDue`), so their last answer stands. */
+  readonly zones: AnalyticsStatus | null;
   readonly zonesMessage: string | null;
   /** Today's HTTP requests of each hostname. */
   readonly hosts: ReadonlyMap<string, number>;
@@ -600,8 +655,13 @@ export function applyAnalytics(
       status: result.status,
       message: result.message,
       polledAt: now,
-      zones: result.zones,
-      zonesMessage: result.zonesMessage,
+      ...(result.zones === null
+        ? {
+            zones: state.analytics.zones,
+            zonesMessage: state.analytics.zonesMessage,
+            zonesPolledAt: state.analytics.zonesPolledAt,
+          }
+        : { zones: result.zones, zonesMessage: result.zonesMessage, zonesPolledAt: now }),
     },
   };
 }
@@ -614,9 +674,22 @@ export function analyticsDue(state: UsageState, now: number): boolean {
   return now - polledAt >= wait;
 }
 
+/** Whether a poll at `now` asks the zone analytics too: rarely once the token showed that it may not read them. */
+export function zonesDue(state: UsageState, now: number): boolean {
+  const { zones, zonesPolledAt } = state.analytics;
+  return (
+    zones !== "missing-permission" ||
+    zonesPolledAt === null ||
+    now - zonesPolledAt >= ANALYTICS_DENIED_BACKOFF_MS
+  );
+}
+
 const GRAPHQL = "https://api.cloudflare.com/client/v4/graphql";
 
-/** `r2StorageAdaptiveGroups` reports every 10 minutes: 6 hours is about 36 rows of each bucket. */
+/**
+ * `r2StorageAdaptiveGroups` reports every 10 minutes, one row per bucket and storage class (Standard and
+ * InfrequentAccess): 6 hours is about 36 rows of each pair.
+ */
 export const R2_WINDOW_MS = 6 * 60 * 60 * 1000;
 export const ACCOUNT_QUERY = `query KitshnUsage($account: String!, $start: Time!, $end: Time!, $r2start: Time!) {
   viewer { accounts(filter: { accountTag: $account }) {
@@ -624,7 +697,7 @@ export const ACCOUNT_QUERY = `query KitshnUsage($account: String!, $start: Time!
     objects: durableObjectsInvocationsAdaptiveGroups(limit: 1, filter: { datetime_geq: $start, datetime_lt: $end }) { sum { requests } }
     periodic: durableObjectsPeriodicGroups(limit: 1, filter: { datetime_geq: $start, datetime_lt: $end }) { sum { activeTime } }
     r2: r2StorageAdaptiveGroups(limit: 200, filter: { datetime_geq: $r2start, datetime_lt: $end }, orderBy: [datetime_DESC]) {
-      max { payloadSize metadataSize } dimensions { bucketName datetime }
+      max { payloadSize metadataSize } dimensions { bucketName storageClass datetime }
     }
   } }
 }`;
@@ -715,6 +788,7 @@ export async function pollAnalytics(
   config: UsageAnalyticsConfig,
   now: number,
   fetcher: typeof fetch = fetch,
+  options: { readonly zones: boolean } = { zones: true },
 ): Promise<AnalyticsResult> {
   const day = utcDay(now);
   const start = `${day}T00:00:00Z`;
@@ -723,7 +797,7 @@ export async function pollAnalytics(
   const [account, rows, zones] = await Promise.all([
     graphql(fetcher, config.token, ACCOUNT_QUERY, { account: config.accountId, start, end, r2start }),
     graphql(fetcher, config.token, ROWS_QUERY, { account: config.accountId, start, end }),
-    config.zoneIds.length === 0
+    config.zoneIds.length === 0 || !options.zones
       ? Promise.resolve(null)
       : graphql(fetcher, config.token, ZONES_QUERY, { zones: config.zoneIds, start, end }),
   ]);
@@ -735,16 +809,21 @@ export async function pollAnalytics(
     totals.workerRequests = num(dig(at, "workers", 0, "sum", "requests"));
     totals.doRequests = num(dig(at, "objects", 0, "sum", "requests"));
     totals.doGbSeconds = Math.round(gbSeconds(num(dig(at, "periodic", 0, "sum", "activeTime"))) * 10) / 10;
-    const buckets = new Map<string, number>();
+    // One row per bucket and storage class: the newest row of each pair is its current size, and the pairs add up.
+    // Without the class, the newest row of a bucket can be its empty InfrequentAccess row.
+    const sizes = new Map<string, number>();
     const r2 = dig(at, "r2");
     if (Array.isArray(r2))
       for (const group of r2) {
-        const bucket = str(dig(group, "dimensions", "bucketName"));
-        // Newest first: the first row of each bucket is its current size.
-        if (!buckets.has(bucket))
-          buckets.set(bucket, num(dig(group, "max", "payloadSize")) + num(dig(group, "max", "metadataSize")));
+        const key = JSON.stringify([
+          str(dig(group, "dimensions", "bucketName")),
+          str(dig(group, "dimensions", "storageClass")),
+        ]);
+        // Newest first: the first row of each pair is its current size.
+        if (!sizes.has(key))
+          sizes.set(key, num(dig(group, "max", "payloadSize")) + num(dig(group, "max", "metadataSize")));
       }
-    if (buckets.size > 0) totals.r2Bytes = [...buckets.values()].reduce((a, b) => a + b, 0);
+    if (sizes.size > 0) totals.r2Bytes = [...sizes.values()].reduce((a, b) => a + b, 0);
   } else {
     status = account.denied ? "missing-permission" : "error";
     message = account.denied
@@ -760,7 +839,7 @@ export async function pollAnalytics(
     message = `SQL rows come from kitshn's own count: ${rows.message}`;
   }
   const hosts = new Map<string, number>();
-  let zoneStatus: AnalyticsStatus = "unconfigured";
+  let zoneStatus: AnalyticsStatus | null = config.zoneIds.length === 0 ? "unconfigured" : null;
   let zonesMessage: string | null = null;
   if (zones !== null) {
     if (zones.ok) {

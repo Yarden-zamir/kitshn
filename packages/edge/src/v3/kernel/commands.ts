@@ -354,13 +354,18 @@ export async function prepareCommand(
 }
 
 const DAY = 86_400_000;
-// One daily wake, with bounded batches after a long outage. Never schedule a wake per receipt.
-export function nextReceiptSweep(sql: SqlStorage, now: number) {
+/** The day boundary when the oldest receipt expires, or null: none. It may be past. */
+export function receiptSweepAt(sql: SqlStorage) {
   const first = sql
     .exec<{ at: number | null }>("SELECT min(accepted_at) AS at FROM command_receipts")
     .one().at;
-  if (first === null) return null;
-  return Math.max(now + 60_000, Math.ceil((first + RECEIPT_TTL) / DAY) * DAY);
+  return first === null ? null : Math.ceil((first + RECEIPT_TTL) / DAY) * DAY;
+}
+
+// One daily wake, with bounded batches after a long outage. Never schedule a wake per receipt.
+export function nextReceiptSweep(sql: SqlStorage, now: number) {
+  const at = receiptSweepAt(sql);
+  return at === null ? null : Math.max(now + 60_000, at);
 }
 
 export function sweepReceipts(sql: SqlStorage, now: number) {
