@@ -118,15 +118,16 @@ try {
     const first = page.getByRole("region", { name: "lee@example.org" });
     await first.getByText("Publish the garden notes").waitFor();
     await page.getByText("All caught up.").waitFor();
-    await page.screenshot({ path: out + "/inbox-" + colorScheme + ".png", fullPage: true });
+    await first.getByRole("button", { name: "Close", exact: true }).click();
+    await page.screenshot({ path: out + "/inbox-" + colorScheme + ".png", fullPage: false });
     await first.getByRole("button", { name: "Review", exact: true }).click();
     const approve = first.getByRole("button", { name: "Approve once" });
     await approve.waitFor();
-    await page.waitForFunction(() => document.querySelector(".review")?.getBoundingClientRect().top < 110);
+    await page.waitForFunction(() => document.querySelector(".review")?.getBoundingClientRect().top < 260);
     const bounds = await approve.boundingBox();
     assert.ok(bounds && bounds.y + bounds.height <= 620);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 440);
-    await page.screenshot({ path: out + "/prompt-" + colorScheme + ".png", fullPage: true });
+    await page.screenshot({ path: out + "/prompt-" + colorScheme + ".png", fullPage: false });
     await page.evaluate(() => {
       window.mode = "resolved";
       window.dispatchEvent(new Event("focus"));
@@ -139,10 +140,11 @@ try {
     });
     await first.getByRole("button", { name: "Review", exact: true }).click();
     const code = first.getByLabel("Code from the requesting device");
+    assert.ok(await first.getByRole("button", { name: "Verify", exact: true }).isDisabled());
     await code.fill("A101FE09");
     const verifyBounds = await first.getByRole("button", { name: "Verify", exact: true }).boundingBox();
     assert.ok(verifyBounds && verifyBounds.y + verifyBounds.height <= 620);
-    await page.screenshot({ path: out + "/verification-" + colorScheme + ".png", fullPage: true });
+    await page.screenshot({ path: out + "/verification-" + colorScheme + ".png", fullPage: false });
     await first.getByRole("button", { name: "Verify", exact: true }).click();
     await first.getByText("All caught up.").waitFor();
     assert.equal(await page.evaluate(() => window.response.code), "a101fe09");
@@ -152,16 +154,17 @@ try {
       window.dispatchEvent(new Event("focus"));
     });
     await first.getByText("Publish the garden notes").waitFor();
-    await first.getByText("Manage access").click();
+    await first.getByRole("button", { name: "Manage access" }).click();
+    await page.screenshot({ path: out + "/manage-" + colorScheme + ".png" });
     await first.getByText("Temporary access").click();
     await first.getByText("Alex · Garden · edit").waitFor();
     await page.setViewportSize({ width: 340, height: 620 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 340);
-    await page.screenshot({ path: out + "/settings-" + colorScheme + ".png", fullPage: true });
+    await page.screenshot({ path: out + "/settings-" + colorScheme + ".png", fullPage: false });
     await first.getByText("Review temporary grant").click();
     await first.getByText("Grant access").waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 340);
-    await page.screenshot({ path: out + "/temporary-" + colorScheme + ".png", fullPage: true });
+    await page.screenshot({ path: out + "/temporary-" + colorScheme + ".png", fullPage: false });
     await first.getByText("Cancel", { exact: true }).click();
     await page.evaluate(() => {
       window.mode = "offline";
@@ -176,6 +179,7 @@ try {
     });
     await first.getByText("All caught up.").waitFor();
     assert.equal(await page.evaluate(() => window.sent), 1);
+    await first.getByRole("button", { name: "Manage access" }).click();
     await first.getByText("Sign out").click();
     await first.getByText("Sign-out is pending.").waitFor();
     await first.getByText("Refresh").click();

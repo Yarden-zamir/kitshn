@@ -2,16 +2,14 @@ import { TemporaryAccess } from "../../ui/src/ask/TemporaryAccess.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { RequestView, RequestResponse } from "@kitshn/core/client";
+import type { RequestView } from "@kitshn/core/client";
 import { Button } from "../../ui/src/primitives/Button.tsx";
-import { Tag } from "../../ui/src/primitives/Tag.tsx";
+import { IllustratedHeader } from "../../ui/src/primitives/IllustratedHeader.tsx";
+import { Icon } from "../../ui/src/primitives/Icons.tsx";
 import { Alerts, visible, type Account, type Snapshot, type Action } from "./inbox.ts";
 
-type Prompt = ComponentType<{
-  request: RequestView;
-  onRespond: (response: RequestResponse) => Promise<void>;
-  onClose: () => void;
-}>;
+import type { RequestPromptProps } from "../../ui/src/ask/RequestPrompt.tsx";
+type Prompt = ComponentType<RequestPromptProps>;
 const message = (e: unknown) =>
   typeof e === "string" ? e : "Kitshn could not confirm the result. Refresh to check.";
 const until = (end: number) =>
@@ -23,6 +21,7 @@ function Browser({ origin, request }: { origin: string; request?: string | undef
     <>
       <Button
         size="sm"
+        className="quiet"
         onClick={() => {
           setError("");
           void invoke("browser", { origin, request: request ?? null }).catch((e) => setError(message(e)));
@@ -54,7 +53,8 @@ function Connection({
   const [code, setCode] = useState("");
   const [review, setReview] = useState<RequestView | null>(null);
   const [busy, setBusy] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const settings = useRef<HTMLDialogElement>(null);
+  const initialLoad = useRef(true);
   const running = useRef(false);
   const queued = useRef(false);
   const removed = useRef(false);
@@ -85,10 +85,13 @@ function Connection({
         setFallback(undefined);
         current.current = result.account;
         setSnapshot(result);
+        const incoming = visible(result, Date.now());
+        const first = initialLoad.current && incoming.length === 1 && Prompt ? incoming[0]! : null;
+        initialLoad.current = false;
         setReview((old) =>
           old && visible(result, Date.now()).some((r) => JSON.stringify(r) === JSON.stringify(old))
             ? old
-            : null,
+            : first,
         );
         if (result.bound) setNotice("");
         if (action.type === "enroll")
@@ -102,6 +105,7 @@ function Connection({
       } catch (e) {
         setReview(null);
         setSnapshot(null);
+        settings.current?.close();
         setFallback(action.type === "respond" ? action.reviewed.id : undefined);
         setError(message(e));
         if (action.type !== "refresh" && action.type !== "reconnect" && action.type !== "signOut")
@@ -116,7 +120,7 @@ function Connection({
         }
       }
     },
-    [remove],
+    [remove, Prompt],
   );
   useEffect(() => {
     const refresh = () => void run({ type: "refresh" });
@@ -125,10 +129,12 @@ function Connection({
     });
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
+    window.addEventListener("refresh-inbox", refresh);
     refresh();
     return () => {
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
+      window.removeEventListener("refresh-inbox", refresh);
       void off.then((stop) => stop());
     };
   }, [initial.id, run]);
@@ -147,41 +153,69 @@ function Connection({
   }, [account.expiresAt, snapshot, run]);
   useEffect(() => {
     // Keep the account and origin in view when opening a prompt lower down the inbox.
-    if (review) connection.current?.scrollIntoView({ block: "start" });
-    else setCode("");
+    if (
+      review &&
+      connection.current &&
+      (review.rows.some((r) => r.actions.includes("verify")) ||
+        connection.current.getBoundingClientRect().top > 250)
+    )
+      connection.current.scrollIntoView({ block: "start" });
+    if (!review) setCode("");
   }, [review]);
   const pending = snapshot ? visible(snapshot, Date.now()) : [];
   const fp = account.fingerprint;
   const registered = snapshot?.devices.some((d) => d.id === fp);
   return (
-    <section ref={connection} aria-label={account.email} aria-busy={busy}>
-      <div className="line">
-        <strong>{account.email}</strong>
-        <Tag tone={pending.length ? "accent" : "stone"}>
-          {busy ? "Checking" : snapshot ? pending.length + " pending" : "Offline"}
-        </Tag>
+    <section className="account" ref={connection} aria-label={account.email} aria-busy={busy}>
+      <div className="identity">
+        <span className="initial">{account.email[0]?.toUpperCase()}</span>
+        <div>
+          <strong>{account.email}</strong>
+          <div className="mono muted">{account.origin}</div>
+        </div>
+        {snapshot && !pending.length && (
+          <span className="caught">
+            <Icon name="check" /> All caught up.
+          </span>
+        )}
+        {snapshot && (
+          <button
+            className="manage-button"
+            aria-label="Manage access"
+            onClick={() => settings.current?.showModal()}
+          >
+            •••
+          </button>
+        )}
       </div>
-      <div className="mono muted">{account.origin}</div>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {review ? (
         <div className="review">
-          {review.rows.some((r) => r.actions.includes("verify")) && snapshot?.bound && (
-            <label>
-              Code from the requesting device
-              <input
-                className="field mono"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={8}
-                value={code}
-                onChange={(e) => setCode(e.target.value.trim().toLowerCase())}
-              />
-            </label>
-          )}
           {Prompt && (
             <Prompt
+              tray
               request={review}
+              verification={
+                snapshot?.bound
+                  ? {
+                      ready: /^[a-f0-9]{8}$/.test(code),
+                      field: (
+                        <label className="match-code">
+                          Code from the requesting device
+                          <input
+                            className="field mono"
+                            autoComplete="off"
+                            spellCheck={false}
+                            maxLength={8}
+                            value={code}
+                            onChange={(e) => setCode(e.target.value.trim().toLowerCase())}
+                          />
+                        </label>
+                      ),
+                    }
+                  : undefined
+              }
               onClose={() => setReview(null)}
               onRespond={async (response) => {
                 if (response.action === "verify" && snapshot?.bound && !/^[a-f0-9]{8}$/.test(code))
@@ -225,100 +259,113 @@ function Connection({
           </article>
         ))
       )}
-      {snapshot && !pending.length && <p>All caught up.</p>}
-      <div className="row">
-        <Button size="sm" disabled={busy} onClick={() => void run({ type: "refresh" })}>
-          Refresh
-        </Button>
-        {snapshot ? (
-          <Button size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            {expanded ? "Hide settings" : "Manage access"}
+      {!snapshot && (
+        <div className="row tools">
+          <Button size="sm" disabled={busy} onClick={() => void run({ type: "refresh" })}>
+            Refresh
           </Button>
-        ) : (
-          <>
-            <Button disabled={busy} size="sm" onClick={() => void run({ type: "reconnect" })}>
-              Reconnect
-            </Button>
-            <Browser origin={account.origin} request={fallback} />
-            <Button size="sm" disabled={busy} onClick={() => void run({ type: "signOut" })}>
-              Sign out
-            </Button>
-          </>
-        )}
-      </div>
-      {expanded && snapshot && (
-        <div className="manage">
-          <h3>Verify on this device</h3>
+          <Button disabled={busy} size="sm" onClick={() => void run({ type: "reconnect" })}>
+            Reconnect
+          </Button>
+          <Browser origin={account.origin} request={fallback} />
+          <Button size="sm" disabled={busy} onClick={() => void run({ type: "signOut" })}>
+            Sign out
+          </Button>
+        </div>
+      )}
+      {snapshot && (
+        <dialog ref={settings} className="manage" aria-label="Manage access">
+          <div className="line">
+            <h2>Manage access</h2>
+            <button aria-label="Close settings" onClick={() => settings.current?.close()}>
+              <Icon name="x" />
+            </button>
+          </div>
           <p>
-            Kitshn trusts the key you confirm with your Access passkey. Your device checks your presence.
-            Kitshn cannot confirm which biometric or hardware you used.
+            <strong>{account.email}</strong>
+            <br />
+            {account.origin}
           </p>
-          {fp ? (
-            <>
-              <div className="mono">{fp}</div>
-              {snapshot.bound === fp ? (
-                <p>Linked to this session.</p>
-              ) : (
-                <div className="row">
-                  <Button
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void run({ type: registered ? "bind" : "enroll", fingerprint: fp })}
-                  >
-                    {registered ? "Link to session" : "Confirm in browser"}
-                  </Button>
-                  {!registered && (
-                    <Button size="sm" disabled={busy} onClick={() => void run({ type: "cancelKey" })}>
-                      Discard key
-                    </Button>
-                  )}
-                </div>
-              )}
-            </>
-          ) : (
-            <Button size="sm" disabled={busy} onClick={() => void run({ type: "prepare" })}>
-              Create device key
-            </Button>
-          )}
           <TemporaryAccess
             account={account}
             snapshot={snapshot}
             changed={() => void run({ type: "refresh" })}
             send={(body) => invoke("temporary", { id: account.id, version: account.version, body })}
           />
-          {(["devices", "sessions"] as const).map((kind) => (
-            <div key={kind}>
-              <h3>{{ devices: "Trusted devices", sessions: "Other sessions" }[kind]}</h3>
-              {snapshot[kind].length === 0 && <p className="muted">None</p>}
-              {snapshot[kind].map((entry) => (
-                <div key={entry.id} className="line">
-                  <div>
-                    {entry.label}
-                    {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
+          <details>
+            <summary>
+              <Icon name="key" /> Verify on this device
+            </summary>
+            <p>
+              Kitshn trusts the key you confirm with your Access passkey. Your device checks your presence.
+              Kitshn cannot confirm which biometric or hardware you used.
+            </p>
+            {fp ? (
+              <>
+                <div className="mono">{fp}</div>
+                {snapshot.bound === fp ? (
+                  <p>Linked to this session.</p>
+                ) : (
+                  <div className="row">
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void run({ type: registered ? "bind" : "enroll", fingerprint: fp })}
+                    >
+                      {registered ? "Link to session" : "Confirm in browser"}
+                    </Button>
+                    {!registered && (
+                      <Button size="sm" disabled={busy} onClick={() => void run({ type: "cancelKey" })}>
+                        Discard key
+                      </Button>
+                    )}
                   </div>
-                  <Button
-                    size="sm"
-                    disabled={busy}
-                    aria-label={"Revoke " + entry.label}
-                    onClick={() => void run({ type: "revoke", kind, target: entry.id })}
-                  >
-                    Revoke
-                  </Button>
-                </div>
-              ))}
-            </div>
-          ))}
-          <p>
-            Current session ends {until(account.expiresAt)}. Signing out also ends other sessions using this
-            Access token.
-          </p>
+                )}
+              </>
+            ) : (
+              <Button size="sm" disabled={busy} onClick={() => void run({ type: "prepare" })}>
+                Create device key
+              </Button>
+            )}
+          </details>
+          <details>
+            <summary>
+              <Icon name="machine" /> Devices and sessions
+            </summary>
+            {(["devices", "sessions"] as const).map((kind) => (
+              <div key={kind}>
+                <h3>{{ devices: "Trusted devices", sessions: "Other sessions" }[kind]}</h3>
+                {snapshot[kind].length === 0 && <p className="muted">None</p>}
+                {snapshot[kind].map((entry) => (
+                  <div key={entry.id} className="line">
+                    <div>
+                      {entry.label}
+                      {entry.expiresAt && <div className="muted">Until {until(entry.expiresAt)}</div>}
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      aria-label={"Revoke " + entry.label}
+                      onClick={() => void run({ type: "revoke", kind, target: entry.id })}
+                    >
+                      Revoke
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            ))}
+            <p>
+              Current session ends {until(account.expiresAt)}. Signing out also ends other sessions using this
+              Access token.
+            </p>
+          </details>
           <div className="row">
             <Button size="sm" disabled={busy} variant="danger" onClick={() => void run({ type: "signOut" })}>
               Sign out
             </Button>
             <Browser origin={account.origin} />
           </div>
-        </div>
+        </dialog>
       )}
     </section>
   );
@@ -342,16 +389,20 @@ export function Desktop({ Prompt }: { Prompt?: Prompt }) {
   }, []);
   const remove = useCallback((id: string) => setAccounts((list) => list.filter((a) => a.id !== id)), []);
   return (
-    <main>
-      <header>
-        <img
-          width="36"
-          height="36"
-          src={new URL("../../ui/public/favicon.svg", import.meta.url).href}
-          alt=""
-        />
-        <h1>Inbox</h1>
-      </header>
+    <main className={accounts.length === 1 ? "single" : ""}>
+      <IllustratedHeader
+        title="Inbox"
+        action={
+          <button aria-label="Refresh inbox" onClick={() => window.dispatchEvent(new Event("refresh-inbox"))}>
+            ↻
+          </button>
+        }
+      >
+        {" "}
+        <span className="inbox-count">
+          {loading ? "Checking…" : accounts.length === 1 ? "Requests" : accounts.length + " accounts"}
+        </span>
+      </IllustratedHeader>
       {unavailable > 0 && (
         <p role="alert">
           {unavailable} saved connections unavailable. Unlock protected storage and reopen Kitshn.
@@ -360,8 +411,8 @@ export function Desktop({ Prompt }: { Prompt?: Prompt }) {
       {accounts.map((a) => (
         <Saved key={a.id} account={a} remove={remove} Prompt={Prompt} />
       ))}
-      <section>
-        <h2>Connect a Kitshn</h2>
+      <details className="connect" open={!accounts.length && !loading}>
+        <summary>{accounts.length ? "Connect another Kitshn" : "Connect a Kitshn"}</summary>
         <p>Sign in as a person in your system browser.</p>
         <form
           onSubmit={(e) => {
@@ -398,7 +449,7 @@ export function Desktop({ Prompt }: { Prompt?: Prompt }) {
           </div>
           {error && <p role="alert">{error}</p>}
         </form>
-      </section>
+      </details>
     </main>
   );
 }

@@ -1,5 +1,6 @@
 import type { RequestAction, RequestResponse, RequestView } from "@kitshn/core/client";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Portrait } from "../primitives/Portrait.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { countdown } from "./model.ts";
@@ -7,6 +8,8 @@ import "./request.css";
 
 export interface RequestPromptProps {
   readonly request: RequestView;
+  readonly tray?: boolean;
+  readonly verification?: { field: ReactNode; ready: boolean } | undefined;
   /** The authenticated host revalidates the review and handles challenges, including device code matching. */
   readonly onRespond: (response: RequestResponse) => Promise<void>;
   readonly onClose: () => void;
@@ -55,7 +58,7 @@ export function RequestPrompt(props: RequestPromptProps) {
   return <Review key={JSON.stringify(props.request)} {...props} />;
 }
 
-function Review({ request, onRespond, onClose }: RequestPromptProps) {
+function Review({ request, tray, verification, onRespond, onClose }: RequestPromptProps) {
   const now = useRequestClock();
   const [submission, setSubmission] = useState<"idle" | "busy" | "sent" | "failed">("idle");
   const locked = useRef(false);
@@ -93,7 +96,7 @@ function Review({ request, onRespond, onClose }: RequestPromptProps) {
         </strong>
       </header>
       <div>
-        <span className="label">Requested by</span>
+        {tray ? <Portrait id={request.caller} size={34} /> : <span className="label">Requested by</span>}
         <div>
           <strong>
             <RequestText value={request.caller} />
@@ -109,6 +112,7 @@ function Review({ request, onRespond, onClose }: RequestPromptProps) {
       <section>
         <h2>
           <RequestText value={request.op} /> on <RequestText value={request.target} />
+          {tray && "?"}
         </h2>
         {request.effects.length > 0 && (
           <ul>
@@ -168,13 +172,14 @@ function Review({ request, onRespond, onClose }: RequestPromptProps) {
                 Only verify a request you started. Check the code on the originating device when prompted.
               </small>
             )}
+            {choices.includes("verify") && submission !== "sent" && verification?.field}
             {nonce && choices.length > 0 && submission !== "sent" && (
               <div className="request-actions">
                 {choices.map((action) => (
                   <Button
                     key={action}
                     variant={action === "deny" ? "default" : "primary"}
-                    disabled={submission === "busy"}
+                    disabled={submission === "busy" || (action === "verify" && verification?.ready === false)}
                     onClick={() => void respond({ requestId: request.id, rowId: row.id, nonce, action })}
                   >
                     {labels[action]}

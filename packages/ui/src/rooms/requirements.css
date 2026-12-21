@@ -37,3 +37,171 @@
 .sharing-receipts {
   margin-bottom: 12px;
 }
+.wire-editor.illustrated-editor {
+  background: var(--surface);
+  padding: 0 18px 12px;
+  border: 0;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.illustrated-editor .illustrated {
+  margin: 0 -18px 4px;
+}
+.recipient,
+.approver-choice,
+.wire-option summary,
+.requirement-heading button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.recipient {
+  padding-block: 6px;
+}
+.recipient strong {
+  font-size: 1.22rem;
+  letter-spacing: -0.03em;
+}
+.recipient button,
+.requirement-heading button {
+  font-weight: 750;
+  min-height: 40px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.illustrated-editor > .seg {
+  justify-self: stretch;
+}
+.illustrated-editor > .seg button {
+  font-size: 0.88rem;
+  min-height: 42px;
+  padding-inline: 4px;
+}
+.wire-option {
+  border-bottom: var(--bw) solid var(--hairline);
+  padding-bottom: 6px;
+}
+.wire-option summary {
+  font-size: 0.91rem;
+  min-height: 38px;
+  cursor: pointer;
+  font-weight: 750;
+  gap: 6px;
+}
+.wire-option summary::-webkit-details-marker {
+  display: none;
+}
+.wire-option summary span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-align: right;
+  font-weight: 650;
+}
+.wire-option[open] summary span .icon {
+  rotate: 180deg;
+}
+.requirement-heading strong {
+  font-size: 1.1rem;
+  letter-spacing: -0.03em;
+}
+.requirement-heading button {
+  gap: 4px;
+}
+.approver-choice {
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+}
+.approver-choice small,
+.approver-choice strong {
+  display: block;
+}
+.approver-choice small {
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+.approver-choice strong {
+  font-size: 1rem;
+}
+.requirement-item:has(.approver-choice) {
+  display: flex;
+  align-items: center;
+  flex-direction: row-reverse;
+  padding: 9px 10px;
+}
+.requirement-item:has(.approver-choice) .pick {
+  flex: 1;
+  min-width: 0;
+}
+.requirement-item:has(.approver-choice) .share-line strong {
+  display: none;
+}
+.requirement-item > .share-line > .btn {
+  background: none;
+  box-shadow: none;
+  border: 0;
+  font-size: 1rem;
+  min-width: 36px;
+}
+.illustrated-editor > .matrix-actions {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 10px;
+  margin: 8px 0 0;
+}
+.illustrated-editor > .matrix-actions > .btn {
+  min-height: 46px;
+  font-size: 0.95rem;
+}
+.illustrated-editor > .matrix-actions > .primary {
+  grid-area: 1 / 2;
+}
+.illustrated-editor > .matrix-actions > .danger {
+  grid-area: 2 / 1 / 3 / 3;
+  justify-self: center;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: light-dark(#ac3027, #ff9d92);
+  font-size: 0.82rem;
+  min-height: 36px;
+}
+.illustrated-editor > .seg {
+  width: 100%;
+}
+.illustrated-editor > .seg button {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.illustrated-editor .scene-caption {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+@media (max-width: 540px) {
+  body:has(.share-inline > div:not([hidden]) > .illustrated-editor) .matrix:has(.illustrated-editor) {
+    position: fixed;
+    inset: 0 !important;
+    width: 100%;
+    max-height: 100dvh;
+    border-radius: 0;
+    z-index: 100;
+  }
+  .matrix:has(.share-inline > div:not([hidden]) > .illustrated-editor) > .matrix-head {
+    display: none;
+  }
+}
+.current-access {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.current-access summary {
+  cursor: pointer;
+}
+.share-inline > div:not([hidden]) > .illustrated-editor {
+  margin: 0 -12px;
+}
+.illustrated-editor .recipient {
+  padding: 0;
+}

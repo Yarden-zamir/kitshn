@@ -14,6 +14,7 @@ import {
 import { createContext, use, type ReactNode } from "react";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
+import { Portrait } from "../primitives/Portrait.tsx";
 import { memberIcon } from "./MatrixDiff.tsx";
 import { cardFace } from "./face.ts";
 import { CardMark } from "./CardMark.tsx";
@@ -134,7 +135,7 @@ export function MemberChip({
   const content = (
     <>
       <span className="entity-chip-icon" aria-hidden="true">
-        <Icon name={memberIcon(member)} />
+        <Portrait id={member.id} kind={memberIcon(member)} size={22} />
       </span>
       <span className="clip">{member.name}</span>
     </>

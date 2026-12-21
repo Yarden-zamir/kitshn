@@ -735,10 +735,12 @@ export function useSharing(props: Props) {
       ) : null}
       {lookup && editor && (
         <div hidden={!!intent || !!error || changes.active}>
-          {selected && (
-            <WireInfo identity={identity} graph={graph} lookup={lookup} wire={selected} now={now} />
-          )}
           <WireEditor
+            currentAccess={
+              selected && (
+                <WireInfo identity={identity} graph={graph} lookup={lookup} wire={selected} now={now} />
+              )
+            }
             identity={identity}
             stale={
               !!identity &&

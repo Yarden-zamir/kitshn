@@ -18,6 +18,8 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
+import { Portrait } from "../primitives/Portrait.tsx";
+import { IllustratedHeader } from "../primitives/IllustratedHeader.tsx";
 import { Requirements } from "./Requirements.tsx";
 import {
   matchesSource,
@@ -25,8 +27,8 @@ import {
   type IdentityEdit,
   type IdentitySharing,
 } from "./identity-sharing.ts";
-import { duplicateNames, nameOf } from "./sharing.ts";
-import { useState } from "react";
+import { duplicateNames, nameOf, titleOf, lifetime } from "./sharing.ts";
+import { useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
@@ -171,6 +173,7 @@ const PAGE = 6;
 function MemberChoices({
   members,
   selected,
+  compact,
   choose,
   label,
   graph,
@@ -178,6 +181,7 @@ function MemberChoices({
 }: {
   members: readonly Member[];
   selected: MemberId | null;
+  compact?: boolean;
   choose: (id: MemberId) => void;
   label: string;
   graph?: Graph;
@@ -209,7 +213,7 @@ function MemberChoices({
       pressed={m.id === selected}
       onClick={() => select(m.id)}
     >
-      {icon && <Icon name={icon(m.id)} />}
+      {icon && <Portrait id={m.id} kind={icon(m.id)} size={22} />}
       <span>{m.name}</span>
       {duplicates.has(m.name.trim().toLowerCase()) && (
         <small className="mono">
@@ -218,6 +222,24 @@ function MemberChoices({
       )}
     </Button>
   );
+  if (compact && current && collapsed)
+    return (
+      <button
+        type="button"
+        className="approver-choice"
+        autoFocus={collapsed === "picked"}
+        onClick={() => setCollapsed(false)}
+      >
+        <Portrait id={current.id} kind={icon?.(current.id)} />
+        <span>
+          <small>Approval from</small>
+          <strong>
+            {current.name} <Icon name="down" />
+          </strong>
+          {duplicates.has(current.name.trim().toLowerCase()) && <small>{current.id}</small>}
+        </span>
+      </button>
+    );
   if (crowded && current && collapsed)
     return (
       <>
@@ -303,6 +325,7 @@ export interface WireEditorProps {
   readonly canRemove?: boolean;
   readonly review?: boolean;
   readonly graph: Graph;
+  readonly currentAccess?: ReactNode;
   readonly target: Target;
   /** null: a new Wire. */
   readonly wire: Wire | null;
@@ -436,6 +459,7 @@ export function WireEditor(props: WireEditorProps) {
   if (unsafe)
     return (
       <div className="wire-editor">
+        {props.currentAccess}
         <p role="alert">
           {stale
             ? "Access changed. Reopen this Wire."
@@ -448,6 +472,7 @@ export function WireEditor(props: WireEditorProps) {
   if (wire && (props.canEdit === false || !holder || !canAssignMember(holder))) {
     return (
       <div className="wire-editor" role="group" aria-label={`Wire of ${memberName(wire.who)}`}>
+        {props.currentAccess}
         {!props.review && <strong>{memberName(wire.who)}</strong>}
         {holder?.kind === "leaf" && holder.verifier === "proxy_token" && (
           <p className="matrix-note">Remove this Wire to revoke the proxy token.</p>
@@ -461,6 +486,8 @@ export function WireEditor(props: WireEditorProps) {
       </div>
     );
   }
+  const card = target.targetKind === "card" ? graph.cards.get(target.targetId) : undefined;
+  const room = card && graph.rooms.get(card.roomId);
   const expiryOptions = [
     ...(wire ? [{ value: "keep" as const, label: "Keep" }] : []),
     ...EXPIRY_PRESETS.map(({ value, label }) => ({ value, label })),
@@ -468,12 +495,35 @@ export function WireEditor(props: WireEditorProps) {
     ...(props.review ? [{ value: "custom" as const, label: "Until…" }] : []),
   ];
 
+  const expiryControl = (
+    <Segmented label="Expiry" options={expiryOptions} value={expiry} onChange={setExpiry} />
+  );
   return (
     <div
-      className="wire-editor"
+      className={extended ? "wire-editor illustrated-editor" : "wire-editor"}
       role="group"
       aria-label={wire ? `Wire of ${memberName(wire.who)}` : "New Wire"}
     >
+      {!extended && props.currentAccess}
+      {extended && (
+        <IllustratedHeader
+          title="Sharing"
+          action={
+            <button type="button" aria-label="Close editor" onClick={props.onClose}>
+              <Icon name="x" />
+            </button>
+          }
+        >
+          {room && (
+            <>
+              <Icon name="folder" />
+              <bdi>{room.name}</bdi> ›{" "}
+            </>
+          )}
+          <Icon name={card ? "file" : "folder"} />
+          <bdi>{titleOf(graph, target)}</bdi>
+        </IllustratedHeader>
+      )}
       {wire === null ? (
         <>
           <span className="label">{props.invite ? "Invite someone" : "Who"}</span>
@@ -506,6 +556,19 @@ export function WireEditor(props: WireEditorProps) {
             )}
           </div>
         </>
+      ) : extended ? (
+        <div className="recipient">
+          <Portrait id={wire.who} kind={props.memberIcon(wire.who)} />
+          <div>
+            <strong>{memberName(wire.who)}</strong>
+            <div className="muted">
+              {{ view: "Can view", use: "Can use", control: "Can control" }[level]} {titleOf(graph, target)}
+            </div>
+          </div>
+          <button type="button" onClick={props.onClose}>
+            Change <Icon name="down" />
+          </button>
+        </div>
       ) : (
         !props.review && (
           <strong className="wire-who">
@@ -514,16 +577,57 @@ export function WireEditor(props: WireEditorProps) {
         )
       )}
 
-      <span className="label">Level</span>
-      <Segmented label="Level" options={LEVEL_OPTIONS} value={level} onChange={setLevel} />
+      {extended && props.currentAccess && (
+        <details className="current-access">
+          <summary>Current access</summary>
+          {props.currentAccess}
+        </details>
+      )}
+      <span className="label">{extended ? "Access level" : "Level"}</span>
+      <Segmented
+        label="Level"
+        options={
+          extended
+            ? LEVELS.map((value) => ({
+                ariaLabel: LEVEL_MARK[value],
+                value,
+                label: (
+                  <>
+                    <Icon name={value === "view" ? "eye" : value === "use" ? "bolt" : "sliders"} />{" "}
+                    {{ view: "View", use: "Use", control: "Control" }[value]}
+                  </>
+                ),
+              }))
+            : LEVEL_OPTIONS
+        }
+        value={level}
+        onChange={setLevel}
+      />
       {who !== null && opensToAnyone(graph, who, level, target) && (
         <p className="everyone-danger" role="note">
           {`Anyone on the internet, signed in or not, gets ${LEVEL_MARK[level]} here${onTopRoom(target) ? " and on every Room and card" : ""}.`}
         </p>
       )}
       <>
-        <span className="label">Expiry</span>
-        <Segmented label="Expiry" options={expiryOptions} value={expiry} onChange={setExpiry} />
+        {extended ? (
+          <details className="wire-option">
+            <summary>
+              <Icon name="clock" /> Expiry{" "}
+              <span>
+                {expiry === "keep"
+                  ? lifetime(wire?.endsAt ?? null)
+                  : expiryOptions.find((o) => o.value === expiry)?.label}{" "}
+                <Icon name="down" />
+              </span>
+            </summary>
+            {expiryControl}
+          </details>
+        ) : (
+          <>
+            <span className="label">Expiry</span>
+            {expiryControl}
+          </>
+        )}
         {custom && (
           <Field
             type="datetime-local"
@@ -563,8 +667,14 @@ export function WireEditor(props: WireEditorProps) {
         {extended && identity ? (
           <>
             {!props.invite && (
-              <details open={!!wire?.ops}>
-                <summary>Operations</summary>
+              <details className="wire-option" open={!!wire?.ops}>
+                <summary>
+                  <Icon name="stack" /> Operations{" "}
+                  <span>
+                    {ops.length ? ops.length + " selected" : "All " + level + " operations"}{" "}
+                    <Icon name="down" />
+                  </span>
+                </summary>
                 <div className="wire-options">
                   <OpsField graph={graph} ops={ops} onChange={setOps} />
                 </div>
@@ -580,6 +690,8 @@ export function WireEditor(props: WireEditorProps) {
                   members={[...graph.members.values()]
                     .filter(canAssignMember)
                     .sort((a, b) => a.name.localeCompare(b.name))}
+                  compact
+                  icon={props.memberIcon}
                   selected={selected}
                   choose={choose}
                   label="Find an approver"
@@ -624,6 +736,7 @@ export function WireEditor(props: WireEditorProps) {
           onClick={save}
         >
           {props.review ? "Review access" : wire ? "Save" : "Add Wire"}
+          {extended && <span aria-hidden="true"> →</span>}
         </Button>
         {dismiss}
       </div>

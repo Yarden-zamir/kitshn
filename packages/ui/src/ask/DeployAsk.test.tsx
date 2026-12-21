@@ -338,3 +338,14 @@ describe("move-to-site Ask", () => {
     expect(proxies.textContent).toContain("Public spend");
   });
 });
+
+it("shows the original proposal with environment metadata and skipped Wires", async () => {
+  renderDeploy(missingRoom);
+  const title = screen.getByText("Proposed recipe changes");
+  await userEvent.click(title);
+  await screen.findByText("DB_PASSWORD · secret · required");
+  const proposal = title.parentElement!;
+  expect(proposal.textContent).toContain("DB_PASSWORD · secret · required");
+  expect(proposal.textContent).toContain("Skipped · ops-team");
+  expect(proposal.textContent).toContain("action.migrate");
+});

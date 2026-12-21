@@ -1,3 +1,4 @@
+import { Icon } from "../primitives/Icons.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
@@ -35,7 +36,7 @@ export function TemporaryAccess(props: Props) {
   return (
     <div className="request-inbox">
       <Button aria-expanded={open} onClick={() => setOpen(!open)}>
-        Temporary access
+        <Icon name="clock" /> Temporary access
       </Button>
       {open && <Panel key={scope} {...props} scope={scope} />}
     </div>

@@ -6,6 +6,7 @@ import {
 } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
+import { Icon } from "../primitives/Icons.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
 import { ageLabel, methodLabel, methodLimit, type IdentitySharing } from "./identity-sharing.ts";
@@ -105,11 +106,19 @@ export function Requirements({
   const { providers, defaultAgeMs } = identity.trust;
   return (
     <div className="identity-stack" role="group" aria-label="Requirements">
-      <div className="share-line">
+      <div className="share-line requirement-heading">
         <strong>Requirements</strong>
-        {rows.length === 0 && <span>None</span>}
+        {!rows.length && <span className="muted">None</span>}
+        <button
+          type="button"
+          aria-label="+ Add requirement"
+          aria-expanded={adding}
+          disabled={rows.length >= 32}
+          onClick={() => setAdding(!adding)}
+        >
+          <Icon name="plus" /> Add
+        </button>
       </div>
-      {rows.length > 0 && <p>All rows must pass on this Wire. Other Wires can grant access separately.</p>}
       {rows.filter((r) => r.kind === "approval").length > 1 && (
         <p>Each row needs a different approver. Any eligible member of a set can approve for it.</p>
       )}
@@ -125,7 +134,7 @@ export function Requirements({
         return (
           <div
             key={index + "-" + row.kind}
-            className="identity-stack identity-row"
+            className="identity-stack identity-row requirement-item"
             role="group"
             aria-label={title}
           >
@@ -136,7 +145,7 @@ export function Requirements({
                 aria-label={"Remove requirement " + (index + 1)}
                 onClick={() => change(rows.filter((_, i) => i !== index))}
               >
-                Remove
+                <Icon name="x" />
               </Button>
             </div>
             {row.kind === "approval" && (
@@ -273,9 +282,11 @@ export function Requirements({
           {error}
         </p>
       )}
-      <Button size="sm" pressed={adding} disabled={rows.length >= 32} onClick={() => setAdding(!adding)}>
-        + Add requirement
-      </Button>
+      {rows.length > 0 && (
+        <p className="muted">
+          Every requirement must pass for this Wire. Other Wires can grant access separately.
+        </p>
+      )}
       {adding && (
         <div className="identity-stack identity-row">
           <Button size="sm" onClick={() => add({ kind: "approval", memberId: "" as MemberId })}>

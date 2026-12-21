@@ -280,6 +280,7 @@ try {
         await click(/^doc, file/);
         await page.getByText("Who has access").waitFor();
         await click(/^bob/);
+        await page.getByText("Current access", { exact: true }).click();
         await page.getByText("Approval by alice", { exact: true }).waitFor();
         await page.keyboard.press("Escape");
         await page.keyboard.press("Control+k");
