@@ -70,17 +70,27 @@ export function Portrait({
             </>
           )}
         </>
+      ) : kind === "people" ? (
+        <>
+          <path fill="#c4b5fd" d="M15 45q1-21 15-21t16 21" />
+          <path fill="#fff" d="M20 15q0-10 10-10t9 11q5-1 2 5l-3 1q-2 6-9 6-10-1-9-13Z" />
+          <path fill="#19191b" d="M19 14Q16 3 29 4q13-1 10 12l-4 1-4-8q-4 5-12 5Z" />
+          <path d="M27 16v1m6-1v1m-6 4q2 3 5 0" strokeWidth="2.2" />
+          <path fill="#ffd23f" d="M-2 45q2-14 15-14t16 14" />
+          <path fill="#fff" d="M5 24q0-11 10-11t10 11q0 10-10 10-7 0-9-6-6-3-1-4Z" />
+          <path fill="#19191b" d="M5 24Q0 21 5 16q-1-6 7-5 4-3 8 1 5 0 4 7-4 2-7-3-2 6-9 5l-1 4Z" />
+          <path d="M13 23v1m7-1v1m-6 4q3 3 5 0" strokeWidth="2.2" />
+        </>
+      ) : kind === "branch" ? (
+        <g strokeWidth="3">
+          <path d="M12 9v26m0-3c0-15 20-3 20-19" strokeWidth="4" />
+          <circle cx="12" cy="9" r="5" fill="#fff" />
+          <circle cx="12" cy="35" r="5" fill="#fff" />
+          <circle cx="32" cy="12" r="6" fill="#ffd23f" />
+        </g>
       ) : (
         <>
-          {kind === "people" ? (
-            <>
-              <circle cx="12" cy="19" r="9" fill="#fff" />
-              <circle cx="32" cy="19" r="9" fill="#fff" />
-              <circle cx="22" cy="25" r="12" fill="#fff" />
-            </>
-          ) : kind === "branch" ? (
-            <path fill="white" d="M10 6h24v32H10q-4 0-4-4V10q0-4 4-4ZM7 33h27M13 7v25M30 7v9l-4-3-4 3V7" />
-          ) : kind === "globe" ? (
+          {kind === "globe" ? (
             <circle fill="white" cx="22" cy="22" r="17" />
           ) : (
             <>
