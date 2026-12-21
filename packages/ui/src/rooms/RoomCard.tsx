@@ -338,7 +338,7 @@ const PLAIN_SITE: TileSite = { look: PLAIN_LOOK, meta: null, src: null };
  * room for 5 letters, and each word that may need a cut costs a clip on every frame of a pan.
  */
 const words = (name: string): ReactNode[] =>
-  (name.trim().match(/\s+|[^\s/:.-]+[/:.-]*|[/:.-]+/g) ?? []).map((part, index, { length }) =>
+  (name.trim().match(/\s+|[^\s/:-]+[/:-]*|[/:-]+/g) ?? []).map((part, index, { length }) =>
     part.trim() === "" ? (
       " "
     ) : (
