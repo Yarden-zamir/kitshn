@@ -1,21 +1,19 @@
 ---
 name: kitshn-pr-flow
-description: Check, publish and integrate an authorized kitshn v3 change.
+description: Implement a kitshn v3 change in a worktree, publish it as a pull request and bring it to approval. Use as the implementer of a kitshn change.
 ---
 
-# Deliver kitshn
+# Deliver a kitshn change
 
-Follow [the workflow](../../../docs/v3/WORKFLOW.md). Implementation includes publication unless the user restricts it. Merging requires separate authorization. A request to merge includes pushing any unpublished commits and opening or updating the PR first.
+[The workflow](../../../docs/v3/WORKFLOW.md) holds the rules for [implementation](../../../docs/v3/WORKFLOW.md#implement), [review](../../../docs/v3/WORKFLOW.md#review) and [breaking changes](../../../docs/v3/WORKFLOW.md#breaking-changes). The coordinator approves and merges.
 
-1. Follow [Publish while you work](../../../docs/v3/WORKFLOW.md#publish-while-you-work) from the first edit. Use conventional commits without tool credits.
-2. Push the first useful commit from the task worktree and open or update the draft immediately. Start its description with 🤖. Explain the outcome, remaining work and evidence. Include `### Decisions` with reasons for material choices.
-3. Push and refresh the PR as implementation proceeds. For visual changes use the UI skill and `gh-pr-images` to show the current desktop and mobile states in both themes. Verify the images and links in the published body. Preserve other authors' edits.
-4. Correct affected documentation. Run the full check on the integration candidate. For UI work run `pnpm --filter @kitshn/ui build` too. Record outcomes against the tested revision.
-5. Review the immutable candidate. Resolve findings and verify the integrated tree. If inputs change, repeat affected checks.
-6. Only the coordinator or an explicitly authorized owner marks ready and queues. Before marking ready and again before queueing, verify that the remote branch and PR head both match the reviewed local commit. If they differ, reconcile the changes and repeat the affected checks and review. Verify the actual queue or merge state afterward. A failed query gives no confirmation. The coordinator watches pending checks with T3.
-7. After merge, check the deployed revision and the affected path. Report unverified boundaries.
-
-Compare suspected unrelated failures with the base. Keep live consumer drift separate from required local contracts. If a queue entry conflicts with an earlier entry, inspect the combined tree before changing the candidate.
+1. Push the first useful commit and open the draft. Use conventional commits without tool credits. Start the description with 🤖 and link the design issue.
+2. Describe the result for a user first. Add `### Decisions` with reasons for choices that someone could question. If you found a better way than the design, say what you changed and why.
+3. Run single test files and the type check of the package you touch. `pnpm --filter <package> run test <file>` selects the right runner. CI runs everything else on each push.
+4. For the UI, use the `kitshn-ui` skill and `gh-pr-images`. Look at every screenshot yourself before you publish it. Run `pnpm --filter @kitshn/ui build` too, because it checks the bundle.
+5. Update the docs, examples and generated files that the change makes wrong.
+6. When it is done, check that the remote head is your local commit, wait for CI and report: pull request, head, what works, what is not verified. Leave it as a draft.
+7. Answer each review finding with a fix and a test, or with a reason. Compare a failure that looks unrelated with `main`, and report it instead of rerunning it.
 
 ## Build constraints
 
