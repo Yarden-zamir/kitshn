@@ -168,6 +168,7 @@ import {
   type HostClaim,
   type HostClaimant,
 } from "./zones.ts";
+import { MAX_ENV_CHECK_CARDS } from "../shared/store-env.ts";
 import { envBindings, envOfCard, recipeCards, recipeMap } from "./recipes.ts";
 import {
   checkStoredEnvs,
@@ -1201,7 +1202,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
-    store.putMeta(sql, "stores_revision", crypto.randomUUID());
+    store.putMeta(sql, store.STORES_REVISION_KEY, crypto.randomUUID());
     this.publish([
       {
         event: { type: "card.alerts", cardId: change.storeId },
@@ -3802,9 +3803,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (request.method !== "POST") return error(405, "invalid", "Send store checks with POST.");
       const parsed = Option.flatMap(
         await readJson(request),
-        Schema.decodeUnknownOption(Schema.Struct({ cardIds: Schema.Array(CardIdSchema) })),
+        Schema.decodeUnknownOption(
+          Schema.Struct({
+            cardIds: Schema.Array(CardIdSchema).check(Schema.isMaxLength(MAX_ENV_CHECK_CARDS)),
+          }),
+        ),
       );
-      if (Option.isNone(parsed)) return error(400, "invalid", "Send a list of card IDs.");
+      if (Option.isNone(parsed))
+        return error(400, "invalid", `Send a list of at most ${MAX_ENV_CHECK_CARDS} card IDs.`);
       checkIds = parsed.value.cardIds;
     }
     const mapRead =

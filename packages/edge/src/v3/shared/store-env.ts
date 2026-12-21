@@ -221,6 +221,9 @@ const breaksPreview = (spec: EnvSpec, status: KeyStatus) =>
   blocks(status) ||
   (status === "preview-off" && spec.kind !== "literal" && spec.preview !== "block" && spec.optional !== true);
 
+/** Maximum number of card IDs in one passive map read. */
+export const MAX_ENV_CHECK_CARDS = 500;
+
 export interface EnvCheckInput {
   readonly cardId: CardId;
   readonly appKey: string | null;

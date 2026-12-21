@@ -364,7 +364,7 @@ export function readState(
         .map((g) => [g.level, g.ops]),
     ]);
   const storesRevision = digest(
-    JSON.stringify([viewer, apps, sources, store.getMeta(sql, "stores_revision")]),
+    JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
   );
   const reserved = new Set(
     sql

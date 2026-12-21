@@ -1,7 +1,7 @@
 // The compiled recipes that production deploys store (docs/internals/deploys.md K-803): `{ current, previous }` per
 // GitHub repo id in `plugin_kv`, with an index from each app card to its repo. The map, MCP, agents and
 // `kitshn check --server` read them, so nobody runs repo code to see what an app declares.
-import { previewOf, runtimeConfig } from "@kitshn/core";
+import { canonicalJson, previewOf, runtimeConfig } from "@kitshn/core";
 import type { Card, CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -70,7 +70,7 @@ export function saveRecipe(
   repoId: string,
   repo: string,
   snapshot: RecipeSnapshot,
-): StoredRecipeType {
+): StoredRecipeType & { readonly mapChanged: boolean } {
   return storage.transactionSync(() => {
     const { sql } = storage;
     const previous = recipeByRepoId(sql, repoId)?.current ?? null;
@@ -99,7 +99,13 @@ export function saveRecipe(
     const active = new Set(Object.values(current.cards));
     for (const id of owned) if (!active.has(id)) store.deletePluginKv(sql, RECIPE_CARD_KIND, id);
     for (const id of active) if (!owned.has(id)) store.putPluginKv(sql, RECIPE_CARD_KIND, id, owner);
-    return stored;
+    // The map uses the compiled apps and card ownership. A fresh deploy timestamp or commit alone
+    // needs no reload. Reclaiming a card can change its recipe even when this repo saved identical JSON.
+    const mapChanged =
+      previous === null ||
+      [...active].some((id) => !owned.has(id)) ||
+      canonicalJson([previous.apps, previous.cards]) !== canonicalJson([current.apps, current.cards]);
+    return { ...stored, mapChanged };
   });
 }
 

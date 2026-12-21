@@ -1264,6 +1264,32 @@ describe("canvas lenses", () => {
     expect(check).toHaveBeenCalledTimes(4);
   });
 
+  it("keeps the previous badge until the refresh settles", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const check = vi.spyOn(source.stores, "checkMany");
+    renderApp(source);
+    const label = /^notes-api: 1 env key blocks/;
+    await screen.findByLabelText(label);
+    const held = Promise.withResolvers<Awaited<ReturnType<typeof source.stores.checkMany>>>();
+    check.mockReturnValueOnce(held.promise);
+    // The other badge loses passive access in the same snapshot and must disappear immediately.
+    expect(screen.getByLabelText(/^notes: \d+ env keys? block/)).toBeTruthy();
+    const load = source.load;
+    vi.spyOn(source, "load").mockImplementation(async () => ({
+      ...(await load()),
+      recipeCards: ["notes-api" as CardId],
+    }));
+    await act(() => source.stores.set("notes-api-values" as CardId, "CACHE_TTL", "12", false, false));
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText(label)).toBeTruthy();
+    expect(screen.queryByLabelText(/^notes: \d+ env keys? block/)).toBeNull();
+    await act(async () => {
+      held.resolve([]);
+      await held.promise;
+    });
+    expect(screen.queryByLabelText(label)).toBeNull();
+  });
+
   it("checks all apps in one batch and reuses the result across lens changes", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const check = vi.spyOn(source.stores, "checkMany");

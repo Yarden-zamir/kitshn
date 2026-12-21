@@ -25,6 +25,24 @@ describe("httpRoomsSource", () => {
     expect(init.signal).toBe(signal);
   });
 
+  it("partitions large maps into bounded checks and combines the answers", async () => {
+    const batches: number[] = [];
+    const ids = Array.from({ length: 1001 }, (_, i) => ("app-" + i) as CardId);
+    const send = vi.fn(async (_url: string, init: RequestInit) => {
+      const { cardIds } = jsonBody(init.body) as { cardIds: string[] };
+      batches.push(cardIds.length);
+      return Response.json(
+        cardIds.map((cardId) => ({ cardId, keys: [], blocksDeploy: [], breaksPreviews: [], bindings: {} })),
+      );
+    });
+    vi.stubGlobal("fetch", send);
+    const checks = await httpRoomsSource.stores.checkMany(ids);
+    expect(batches).toEqual([500, 500, 1]);
+    expect(checks.map((check) => check.cardId)).toEqual(ids);
+    send.mockRejectedValueOnce(new Error("offline"));
+    const partial = await httpRoomsSource.stores.checkMany(ids);
+    expect(partial.map((check) => check.cardId)).toEqual(ids.slice(500));
+  });
   it.each([
     ["hello.md", "", "text/markdown; charset=utf-8"],
     ["hello.md", "text/plain", "text/markdown; charset=utf-8"],

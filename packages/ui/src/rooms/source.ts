@@ -75,7 +75,7 @@ export interface RoomsSnapshot {
   readonly admin: boolean;
   /** The `ui_layout` body of the map scope. */
   readonly layout: Layout;
-  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
   readonly recipeCards?: readonly CardId[];
   /** Viewer-specific revision of stored envs, source grants and value edits. */
   readonly storesRevision?: string;

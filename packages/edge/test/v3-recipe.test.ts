@@ -16,6 +16,7 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
+import { EVERYONE_IDENTITY } from "../src/v3/kernel/router.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { RECIPE_CARD_KIND, recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
@@ -515,6 +516,21 @@ async function stateRecipes(object: string, who: Identity) {
   return (await response.json()) as { recipeNeeds: unknown; recipeCards?: string[]; storesRevision: string };
 }
 
+function requestChecks(object: string, who: Identity | null, cardIds: string[]) {
+  return worker.fetch(
+    new Request("https://kit.example.com/api/stores/checks", {
+      method: "POST",
+      body: JSON.stringify({ cardIds }),
+      headers: {
+        "content-type": "application/json",
+        [TEST_OBJECT_HEADER]: object,
+        ...(who && { [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }) }),
+      },
+    }),
+    testEnv,
+  );
+}
+
 describe("stored compiled recipes (K-803)", () => {
   const snapshot = (commit: string) => ({
     source: { commit, sha256: "a".repeat(64) },
@@ -525,6 +541,85 @@ describe("stored compiled recipes (K-803)", () => {
     },
     apps: { app: { compose: { file: "compose.yml", hostname: "shop.example.com" } } },
     cards: { app: "web" },
+  });
+
+  it("refuses map checks without a known signed-in person", async () => {
+    const object = await seed();
+    for (const [who, status] of [
+      [null, 401],
+      [{ ...EVERYONE_IDENTITY }, 401],
+      [{ verifier: "token", externalId: "unknown" }, 403],
+      [shop, 403],
+      [{ verifier: "person", externalId: "unknown@example.com" }, 403],
+    ] as const) {
+      const response = await requestChecks(object, who, ["web"]);
+      expect(response.status, who?.verifier ?? "anonymous").toBe(status);
+    }
+  });
+
+  it("bounds map checks before deduplicating card IDs", async () => {
+    const object = await seed();
+    const ids = Array.from({ length: 500 }, () => "web");
+    expect((await requestChecks(object, ana, ids)).status).toBe(200);
+    expect((await requestChecks(object, ana, [...ids, "web"])).status).toBe(400);
+  });
+
+  it("omits only the app with a corrupt sealed row from map checks", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const { sql } = storage;
+      putCard(sql, card("healthy", { roomId: "team", capabilities: { workload: { driver: "compose" } } }));
+      saveRecipe(storage, "777", "acme/shop", {
+        ...snapshot("corrupt"),
+        at: 1,
+        apps: {
+          web: { env: { DB: { kind: "secret" } } },
+          healthy: { env: { MAX: { kind: "value", type: "int", from: "vals" } } },
+        },
+        cards: { web: "web", healthy: "healthy" },
+      });
+    });
+    const good = await data(object, ana, "stores.check", { cardId: "healthy" });
+    const before = await requestChecks(object, ana, ["web", "healthy"]);
+    expect(await before.json()).toHaveLength(2);
+    await inDb(object, (sql) => {
+      sql.exec(`UPDATE "values" SET value='corrupt' WHERE card_id='web-secrets' AND key='DB'`);
+    });
+    const response = await requestChecks(object, ana, ["web", "healthy"]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([good]);
+  });
+
+  it("broadcasts recipe changes once for equivalent deployments and again after an env edit", async () => {
+    const object = await seed();
+    let changes = 0;
+    await runInDurableObject(stub(object), (instance) => {
+      const publish = instance.publish.bind(instance);
+      instance.publish = (events) => {
+        changes += events.filter(({ event }) => event.type === "recipe.changed").length;
+        publish(events);
+      };
+    });
+    const base = snapshot("one");
+    await data(object, shop, "deploy.recipe_save", base);
+    expect(changes).toBe(1);
+    await data(object, shop, "deploy.recipe_save", snapshot("next-commit"));
+    expect(changes).toBe(1);
+    await data(object, shop, "deploy.recipe_save", {
+      ...base,
+      apps: { app: { ...base.apps.app, env: ENV } },
+    });
+    expect(changes).toBe(2);
+  });
+
+  it("refreshes the map when an unchanged recipe reclaims a card", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const original = { ...snapshot("one"), at: 1 };
+      saveRecipe(storage, "777", "acme/shop", original);
+      saveRecipe(storage, "888", "acme/other", { ...snapshot("other"), at: 2 });
+      expect(saveRecipe(storage, "777", "acme/shop", { ...original, at: 3 }).mapChanged).toBe(true);
+    });
   });
 
   it("checks stored envs in one passive map read and omits inaccessible, conditional and missing apps", async () => {
@@ -565,18 +660,7 @@ describe("stored compiled recipes (K-803)", () => {
     });
     await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
     const batch = async (who: Identity) => {
-      const response = await worker.fetch(
-        new Request("https://kit.example.com/api/stores/checks", {
-          method: "POST",
-          body: JSON.stringify({ cardIds }),
-          headers: {
-            "content-type": "application/json",
-            [TEST_OBJECT_HEADER]: object,
-            [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
-          },
-        }),
-        testEnv,
-      );
+      const response = await requestChecks(object, who, cardIds);
       expect(response.status).toBe(200);
       return await response.json();
     };

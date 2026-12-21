@@ -1009,10 +1009,17 @@ export function RoomsMap(props: RoomsMapProps) {
       ]),
     [snapshot.viewer, snapshot.storesRevision, checkable, graph],
   );
-  const [result, setResult] = useState<{ key: string; checks: ReadonlyMap<CardId, AppEnvCheck> } | null>(
-    null,
-  );
-  const checks = result?.key === checkKey ? result.checks : NO_CHECKS;
+  const [result, setResult] = useState<{ viewer: MemberId; answers: readonly AppEnvCheck[] } | null>(null);
+  // Keep the last badges during refresh, but never across viewers or for a card that lost access.
+  const checks = useMemo(() => {
+    if (!result || result.viewer !== snapshot.viewer || !checkable) return NO_CHECKS;
+    const allowed = new Set(checkable.split("\0"));
+    return new Map(
+      result.answers
+        .filter((answer) => allowed.has(answer.cardId))
+        .map((answer) => [answer.cardId as CardId, answer]),
+    );
+  }, [result, snapshot.viewer, checkable]);
   const { recipeNeeds, cardHealth, placements } = snapshot;
   const prepared = useMemo(
     () =>
@@ -1085,14 +1092,13 @@ export function RoomsMap(props: RoomsMapProps) {
       round.current = controller;
       void checkMany(checkable.split("\0") as CardId[], controller.signal).then(
         (answers) => {
-          if (!controller.signal.aborted)
-            setResult({
-              key: checkKey,
-              checks: new Map(answers.map((answer) => [answer.cardId as CardId, answer])),
-            });
+          if (!controller.signal.aborted) setResult({ viewer: snapshot.viewer, answers });
         },
         () => {
-          if (!controller.signal.aborted) round.current = null;
+          if (!controller.signal.aborted) {
+            round.current = null;
+            setResult(null);
+          }
         },
       );
     };
@@ -1101,7 +1107,7 @@ export function RoomsMap(props: RoomsMapProps) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", start);
     };
-  }, [checkKey, checkMany, checkable, wantChecks]);
+  }, [checkKey, checkMany, checkable, wantChecks, snapshot.viewer]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
   const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);

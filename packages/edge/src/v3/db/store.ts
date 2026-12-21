@@ -76,6 +76,9 @@ const first = <T>(rows: ReadonlyArray<T>): T | null => rows[0] ?? null;
 
 // ── meta ──────────────────────────────────────────────────────────────────────
 
+/** Stays with the local values table across state restores. */
+export const STORES_REVISION_KEY = "stores_revision";
+
 export const getMeta = (sql: SqlStorage, key: string): string | null =>
   first(sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray())?.value ?? null;
 
@@ -1422,7 +1425,7 @@ const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 // An ordinary restore must not recreate a delegated identity (OAuth or proxy token) or its grants, even after
 // its connection disappears. Keep unrelated sets (NULL verifier) and ordinary Wires.
 const exportFilter: Partial<Record<ExportedTable, string>> = {
-  meta: `WHERE key NOT IN ('${PROJECTION_DRAIN_KEY}','${SHARING_SYNC_KEY}')`,
+  meta: `WHERE key NOT IN ('${PROJECTION_DRAIN_KEY}','${SHARING_SYNC_KEY}','${STORES_REVISION_KEY}')`,
   members: "WHERE verifier IS NULL OR verifier NOT IN ('oauth', 'proxy_token')",
   wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token'))
     AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token')))`,

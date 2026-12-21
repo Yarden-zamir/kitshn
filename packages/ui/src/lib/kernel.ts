@@ -54,7 +54,7 @@ export interface KernelState {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata per visible card id. */
   readonly siteMeta: Readonly<Record<string, unknown>>;
-  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
   readonly recipeCards?: readonly CardId[];
   /** Viewer-specific revision of stored envs, source grants and value edits. */
   readonly storesRevision?: string;

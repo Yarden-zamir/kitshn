@@ -743,7 +743,9 @@ export async function checkStoredEnvs(
       keys: (id) => [...(rows.get(id)?.keys() ?? [])],
     },
   }).view(runs);
-  return Promise.all(apps.map((app) => checkAppEnv(app, view)));
+  // A damaged sealed row must not hide other apps' badges or expose its error in the response.
+  const results = await Promise.allSettled(apps.map((app) => checkAppEnv(app, view)));
+  return results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
 }
 
 /** The env ops of app cards (K-808). */

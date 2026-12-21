@@ -14,7 +14,12 @@ import {
   type MemberId,
 } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/reads";
-import type { AppEnvCheck, EnvBindings, EnvSchema } from "@kitshn/edge/store-env";
+import {
+  MAX_ENV_CHECK_CARDS,
+  type AppEnvCheck,
+  type EnvBindings,
+  type EnvSchema,
+} from "@kitshn/edge/store-env";
 import { isRecord, readJson } from "../lib/kernel.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
@@ -151,6 +156,17 @@ export function decodeStoreList(value: unknown): StoreList {
   return { kind, keys, values, previewValues };
 }
 
+async function checkBatch(cardIds: readonly CardId[], signal?: AbortSignal) {
+  const data = await readJson("/api/stores/checks", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cardIds }),
+    signal: signal ?? null,
+  });
+  if (!Array.isArray(data)) throw new Error("Invalid map env checks.");
+  return data.map(decodeEnvCheck);
+}
+
 export const httpStores: StoresSource = {
   list: async (cardId) =>
     decodeStoreList(
@@ -181,14 +197,12 @@ export const httpStores: StoresSource = {
       ),
     ),
   async checkMany(cardIds, signal) {
-    const data = await readJson("/api/stores/checks", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cardIds }),
-      signal: signal ?? null,
-    });
-    if (!Array.isArray(data)) throw new Error("Invalid map env checks.");
-    return data.map(decodeEnvCheck);
+    const requests = [];
+    for (let i = 0; i < cardIds.length; i += MAX_ENV_CHECK_CARDS)
+      requests.push(checkBatch(cardIds.slice(i, i + MAX_ENV_CHECK_CARDS), signal));
+    const results = await Promise.allSettled(requests);
+    if (results.length && results.every((result) => result.status === "rejected")) throw results[0]!.reason;
+    return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
   },
   async setBindings(cardId, bindings) {
     pluginData(await callPluginOpWithPasskey("stores.set_bindings", { cardId, bindings }));
