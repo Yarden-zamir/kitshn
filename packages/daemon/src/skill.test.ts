@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  rmdirSync,
   realpathSync,
   symlinkSync,
   unlinkSync,
@@ -14,9 +15,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { skillVersion } from "kitshn/skill";
+import { fetchSkill, skillVersion } from "kitshn/skill";
 import {
   checkSkill,
+  globalSkillPaths,
   installGlobalSkill,
   installRepoSkill,
   refreshGlobalSkill,
@@ -276,6 +278,118 @@ it("picks up a later installation on a surviving connection and retries a missed
     updates.dropped();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(attempts).toBe(2);
+  } finally {
+    updates.dropped();
+    vi.useRealTimers();
+  }
+});
+
+it("protects hand-written global files while allowing a linked folder with a managed copy", () => {
+  const home = stowedHome();
+  const { dir, links } = globalSkillPaths(home);
+  mkdirSync(join(dir, ".."), { recursive: true });
+  const folder = mkdtempSync(join(tmpdir(), "kitshn-folder-"));
+  symlinkSync(folder, dir);
+  const file = join(dir, "SKILL.md");
+  writeFileSync(file, SKILL);
+  expect(() => installGlobalSkill(home, A, SKILL)).toThrow(file);
+  expect(refreshGlobalSkill(home, A, SKILL)).toContain(file);
+  expect(readFileSync(file, "utf8")).toBe(SKILL);
+  expect(links.some((link) => existsSync(link))).toBe(false);
+  unlinkSync(file);
+  installGlobalSkill(home, A, SKILL);
+  expect(refreshGlobalSkill(home, B, SKILL)).toContain("edge-" + B);
+  expect(skillVersion(readFileSync(file, "utf8"))).toBe(B);
+});
+
+it("keeps a group-writable umask out of new skills", () => {
+  const home = stowedHome();
+  const mask = process.umask(0o002);
+  try {
+    installGlobalSkill(home, A, SKILL);
+  } finally {
+    process.umask(mask);
+  }
+  const { dir } = globalSkillPaths(home);
+  expect(lstatSync(dir).mode & 0o777).toBe(0o755);
+  expect(lstatSync(join(dir, "SKILL.md")).mode & 0o777).toBe(0o644);
+});
+
+it("retries a failed atomic rename in the same process", () => {
+  const home = stowedHome();
+  installGlobalSkill(home, A, SKILL);
+  const { dir, links } = globalSkillPaths(home);
+  const log = join(dir, "refused");
+  const link = links[0]!;
+  unlinkSync(link);
+  symlinkSync("../../mine", link);
+  mkdirSync(log);
+  expect(() => refreshGlobalSkill(home, B, SKILL)).toThrow();
+  expect(existsSync(log + ".tmp-" + process.pid)).toBe(false);
+  rmdirSync(log);
+  expect(refreshGlobalSkill(home, B, SKILL)).toContain("links to ../../mine");
+  unlinkSync(link);
+  expect(refreshGlobalSkill(home, B, SKILL)).toContain("edge-" + B);
+});
+
+it("waits for reconnect after an unsupported response and logs once until recovery", async () => {
+  const home = stowedHome();
+  installGlobalSkill(home, A, SKILL);
+  const logs: string[] = [];
+  let attempts = 0;
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    (line) => logs.push(line),
+    (server) =>
+      fetchSkill(server, undefined, async () => {
+        attempts++;
+        if (attempts === 1) return new Response(null, { status: 404 });
+        if (attempts === 2)
+          return new Response("<html>", { headers: { "content-type": "text/html", "x-kitshn-version": A } });
+        if (attempts === 3) return new Response(SKILL, { headers: { "content-type": "text/markdown" } });
+        return new Response(SKILL, { headers: { "content-type": "text/markdown", "x-kitshn-version": B } });
+      }),
+  );
+  vi.useFakeTimers();
+  try {
+    for (let n = 1; n <= 3; n++) {
+      await updates.accepted();
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(attempts).toBe(n);
+      expect(logs).toHaveLength(1);
+    }
+    await updates.accepted();
+    expect(logs[1]).toContain("edge-" + B);
+  } finally {
+    updates.dropped();
+    vi.useRealTimers();
+  }
+});
+
+it("backs off network failures to an hour and resets after recovery", async () => {
+  const home = stowedHome();
+  installGlobalSkill(home, A, SKILL);
+  let attempts = 0;
+  const updates = skillUpdates(
+    home,
+    "https://kit.example",
+    () => {},
+    async () => {
+      if (++attempts !== 7) throw new Error("offline");
+      return { version: B, text: SKILL };
+    },
+  );
+  vi.useFakeTimers();
+  try {
+    await updates.accepted();
+    let expected = 1;
+    for (const minutes of [5, 10, 20, 40, 60, 60, 60, 5]) {
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+      expect(attempts).toBe(expected);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toBe(++expected);
+    }
   } finally {
     updates.dropped();
     vi.useRealTimers();

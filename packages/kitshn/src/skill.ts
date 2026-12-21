@@ -27,6 +27,8 @@ export function skillText(guide?: string): string {
   return text;
 }
 
+export class GuidesUnavailable extends Error {}
+
 /** Read the version and text in one response so a deployment cannot put the wrong version on a copy. */
 export async function fetchSkill(server: string, guide?: string, fetcher: Fetch = fetch) {
   if (!isServerUrl(server)) throw new Error("Invalid kitshn server address.");
@@ -36,6 +38,13 @@ export async function fetchSkill(server: string, guide?: string, fetcher: Fetch 
     signal: AbortSignal.timeout(5000),
   });
   const version = response.headers.get("x-kitshn-version");
+  if (
+    response.status === 404 ||
+    (response.status === 200 && (!version || response.headers.get("content-type")?.startsWith("text/html")))
+  )
+    throw new GuidesUnavailable(
+      "The installation does not serve this guide. Check again on the next connection.",
+    );
   if (
     response.status !== 200 ||
     !response.headers.get("content-type")?.startsWith("text/markdown") ||
