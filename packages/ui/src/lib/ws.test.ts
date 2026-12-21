@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SETTLE_MS } from "./reload.ts";
 import { connectLive, liveUrl, type LiveStatus } from "./ws.ts";
 
 class FakeSocket {
@@ -33,6 +34,7 @@ function setup() {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -76,6 +78,26 @@ describe("connectLive", () => {
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.closed).toBe(true);
     expect(statuses.at(-1)).toBe("closed");
+  });
+
+  it("compares the version once after the Worker names another release on a socket that stays", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(() => Promise.reject(new TypeError("offline")));
+    vi.stubGlobal("fetch", fetcher);
+    const script = document.createElement("script");
+    script.type = "module";
+    script.setAttribute("src", "/assets/index-1.js");
+    vi.spyOn(document, "querySelector").mockReturnValue(script);
+    const { sockets, messages, connection } = setup();
+    sockets[0]!.onopen?.();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(fetcher).not.toHaveBeenCalled();
+    sockets[0]!.onmessage?.(new MessageEvent("message", { data: '{"type":"release.changed"}' }));
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith("/ui.json", expect.anything());
+    expect(sockets).toHaveLength(1);
+    expect(messages).toEqual([]);
+    connection.close();
   });
 
   it("stops trying in a hidden tab after the longest wait, and connects at once when the tab returns", () => {

@@ -2,7 +2,14 @@
 // section 3). stdout and stderr keep their order and show apart, by a channel mark and a filter. The end shows as
 // text: the exit code of the Job, or why its Session closed. No spinner, no pulse.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { StreamChannel, StreamEnd, StreamLine, StreamSource } from "../lib/stream.ts";
+import { useHold } from "../lib/reload.ts";
+import {
+  endWhenHidden,
+  type StreamChannel,
+  type StreamEnd,
+  type StreamLine,
+  type StreamSource,
+} from "../lib/stream.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Segmented, type SegmentedOption } from "../primitives/Segmented.tsx";
@@ -127,6 +134,8 @@ export function SessionViewer({
   });
   if (running.from !== source) setRunning({ from: source, stream: gated ? null : source });
   const active = running.stream;
+  // Somebody may read along without a touch. A hidden tab ends the stream, which lets the page go.
+  useHold(state.kind === "connecting" || state.kind === "live");
   /** Bumped by Restart and Reconnect, which start the source again. */
   const [run, setRun] = useState(0);
   const [query, setQuery] = useState("");
@@ -142,7 +151,7 @@ export function SessionViewer({
       return;
     }
     setState({ kind: "connecting" });
-    return active({
+    return endWhenHidden(active)({
       onLive: () => setState({ kind: "live" }),
       onLine: (line) => {
         setState((current) => (current.kind === "connecting" ? { kind: "live" } : current));

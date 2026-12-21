@@ -2,6 +2,7 @@
 // backoff and hands each parsed message to the caller, who narrows it. A hidden tab stops trying once the backoff
 // reaches its maximum, and connects again at once when it comes back into view.
 import { useEffect, useEffectEvent, useState } from "react";
+import { isRecord } from "./kernel.ts";
 import { checkVersionSoon } from "./reload.ts";
 import { onTabVisible, tabHidden } from "./visible.ts";
 
@@ -43,12 +44,18 @@ export function connectLive(options: LiveOptions): LiveConnection {
     socket = current;
     current.onopen = () => {
       attempt = 0;
+      // A deploy that forces an update drops the socket, and a drop can also hide the notice below.
       if (dropped) checkVersionSoon();
       dropped = false;
       onStatus?.("open");
     };
     // A message that is not JSON is a server bug: JSON.parse throws and the error reaches the console.
-    current.onmessage = (event: MessageEvent) => onMessage(JSON.parse(String(event.data)));
+    current.onmessage = (event: MessageEvent) => {
+      const message: unknown = JSON.parse(String(event.data));
+      // The usual sign of a deploy: the socket stays, and the Worker says once that another release runs.
+      if (isRecord(message) && message.type === "release.changed") checkVersionSoon();
+      else onMessage(message);
+    };
     current.onclose = () => {
       if (socket !== current) return;
       socket = null;

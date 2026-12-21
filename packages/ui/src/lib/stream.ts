@@ -78,17 +78,17 @@ export function refusalEnd(
   return { kind: "failed", text: `kitshn refused ${what.toLowerCase()}: ${reason}` };
 }
 
-/** How long live logs keep running in a hidden tab. */
-export const HIDDEN_LOGS_MS = 5 * 60_000;
+/** How long a stream keeps running in a hidden tab. */
+export const HIDDEN_STREAM_MS = 5 * 60_000;
 
-/** Ends a stream once its tab was hidden for `HIDDEN_LOGS_MS`. Its lines stay, and the viewer offers a restart. */
+/** Ends a stream once its tab was hidden for `HIDDEN_STREAM_MS`. Its lines stay, and the viewer offers a restart. */
 export const endWhenHidden =
   (source: StreamSource): StreamSource =>
   (handlers) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const watch = () => {
       clearTimeout(timer);
-      if (tabHidden()) timer = setTimeout(end, HIDDEN_LOGS_MS);
+      if (tabHidden()) timer = setTimeout(end, HIDDEN_STREAM_MS);
     };
     const unlisten = onVisibility(watch);
     const unwatch = () => {
@@ -105,7 +105,7 @@ export const endWhenHidden =
     const end = () => {
       unwatch();
       stop();
-      handlers.onEnd({ kind: "done", text: "The logs stopped because nobody looked at this tab." });
+      handlers.onEnd({ kind: "done", text: "The output stopped because nobody looked at this tab." });
     };
     watch();
     return () => {

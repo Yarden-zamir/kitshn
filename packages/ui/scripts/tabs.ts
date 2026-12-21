@@ -42,7 +42,8 @@ interface Tab {
   readonly requests: string[];
   readonly loads: () => number;
   readonly build: () => Promise<Build>;
-  readonly deploy: () => Promise<void>;
+  /** `notice`: the socket stays and the Worker says that another release runs. `drop`: a forced update cuts it. */
+  readonly deploy: (sign?: "notice" | "drop") => Promise<void>;
   readonly send: (event: object) => void;
   readonly pass: (ms: number) => Promise<void>;
   readonly show: (visible: boolean) => Promise<void>;
@@ -119,8 +120,14 @@ async function tab(path: string, run: (tab: Tab) => Promise<void>, options: Brow
         const script = page.locator('script[type="module"][src^="/assets/"]').first();
         return (await script.getAttribute("src"))!.startsWith("/assets/b-") ? "b" : "a";
       },
-      async deploy() {
+      async deploy(sign = "notice") {
         world.live = "b";
+        if (sign === "notice") {
+          assert.ok(sockets.size > 0, "The tab has a live socket");
+          sockets.forEach((socket) => socket.send('{"type":"release.changed"}'));
+          await settle();
+          return pass(SETTLE_MS);
+        }
         for (const socket of sockets) await socket.close();
         sockets.clear();
         await pass(1_000);
@@ -157,6 +164,12 @@ const BOTH: Readonly<Record<string, (tab: Tab) => Promise<void>>> = {
     await show(true);
     assert.equal(loads(), 2);
     assert.equal(await prompt.count(), 0);
+  },
+  async "a deploy that cuts the socket reaches a hidden tab too"({ show, deploy, build, loads }) {
+    await show(false);
+    await deploy("drop");
+    assert.equal(await build(), "b");
+    assert.equal(loads(), 2);
   },
   async "a visible tab asks while somebody uses it, and reloads once nobody touched it for two minutes"(tab) {
     const { page, deploy, build, loads, pass, prompt } = tab;

@@ -30,7 +30,7 @@ export interface ReloadView {
 export const IDLE_MS = 120_000;
 /** An answer this soon after the tab came into view reloads it before anybody reads it. */
 export const RETURN_MS = 1_000;
-/** A deploy drops the socket before each location serves the new files, so the tab looks a little later. */
+/** The Worker announces a deploy before each location serves the new files, so the tab looks a little later. */
 export const SETTLE_MS = 30_000;
 /** A failed login must not loop, and a later expiry must reload again. */
 export const LOGIN_COOLDOWN_MS = 60_000;
@@ -154,7 +154,7 @@ export function checkVersion(): Promise<void> {
   return checking;
 }
 
-/** The live socket came back, which is what a deploy looks like from here. */
+/** The Worker said that another release runs, or the live socket came back after a drop (ws.ts). */
 export function checkVersionSoon() {
   clearTimeout(settle);
   settle = setTimeout(() => void checkVersion(), SETTLE_MS);
