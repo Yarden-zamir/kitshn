@@ -4,7 +4,6 @@
 import {
   PLACE_EDGE_ID,
   type Card,
-  type CardId,
   type GraphInput,
   type JsonObject,
   type Room,

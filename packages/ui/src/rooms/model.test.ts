@@ -11,14 +11,18 @@ import { describe, expect, it } from "vitest";
 import { applyCall, k105Refusal, newWireCall } from "./apply.ts";
 import { demoGraph } from "./demo.ts";
 import { parseDrop, resolveCardDrop, tierDrop } from "./drop.ts";
-import { EMPTY_LAYOUT } from "./grid.ts";
+import { largeDemoGraph } from "./demo-large.ts";
+import { EMPTY_LAYOUT, fitZoom } from "./grid.ts";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
+  arrangeRooms,
   directPublicTargetKeys,
+  flowWidth,
   isLit,
   layoutRooms,
+  layoutRoomsFrom,
   litCardIds,
   mapRooms,
   memberReach,
@@ -28,6 +32,7 @@ import {
   rollup,
   roomColors,
   sumWires,
+  type RoomBox,
 } from "./model.ts";
 import type { RoomsSnapshot } from "./source.ts";
 
@@ -396,5 +401,54 @@ describe("Room colors", () => {
     expect(colors.has(PRIVATE_ROOM_ID)).toBe(false);
     expect(colors.has(KITSHN_ROOM_ID)).toBe(false);
     expect(colors.get("media" as RoomId)).toBe(colors.get("home-lab" as RoomId));
+  });
+});
+
+describe("the flow of Rooms that nobody placed", () => {
+  const { rooms, cards, members, wires } = largeDemoGraph(0);
+  const graph = buildGraph({ rooms, cards, members, wires });
+  const laptop = { width: 1424, height: 816 };
+  const apart = (boxes: readonly RoomBox[]) =>
+    boxes.every((a, i) =>
+      boxes
+        .slice(i + 1)
+        .every(
+          (b) =>
+            a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y,
+        ),
+    );
+
+  it("fills the screen: 21 Rooms with 137 cards stay readable at Fit on a laptop", () => {
+    const width = flowWidth(graph, EMPTY_LAYOUT, laptop);
+    const boxes = layoutRoomsFrom(graph, {}, {}, undefined, undefined, width);
+    expect(apart(boxes)).toBe(true);
+    const zoom = fitZoom(boxes, laptop.width, laptop.height);
+    expect(zoom).toBeGreaterThan(fitZoom(layoutRooms(graph, EMPTY_LAYOUT), laptop.width, laptop.height));
+    expect(zoom).toBeGreaterThanOrEqual(0.4);
+  });
+
+  it("leaves placed Rooms where they are at every width", () => {
+    const rooms = { "large-media": { x: 700, y: 300, cols: 4 }, "large-games": { x: -300, y: 40, cols: 4 } };
+    for (const width of [600, 1400, 4000]) {
+      const boxes = layoutRoomsFrom(graph, rooms, {}, undefined, undefined, width);
+      expect(apart(boxes)).toBe(true);
+      for (const [id, { x, y }] of Object.entries(rooms))
+        expect(boxes.find((box) => box.room.id === id)).toMatchObject({ x, y });
+    }
+  });
+
+  it("Arrange places every Room and moves the window of a Folder with its Room", () => {
+    const folder = "large-home-automation-sensors";
+    const before = {
+      ...EMPTY_LAYOUT,
+      rooms: { "large-home-automation": { x: 5000, y: 5000, cols: 6 } },
+      windows: { [folder]: { x: 5100, y: 5200, cols: 2, rows: 2 } },
+    };
+    const after = arrangeRooms(graph, before, laptop);
+    const home = after.rooms["large-home-automation"]!;
+    expect(Object.keys(after.rooms)).toHaveLength(21);
+    expect(home.cols).toBe(6);
+    expect(home.x).toBeLessThan(5000);
+    expect(after.windows[folder]).toMatchObject({ x: home.x + 100, y: home.y + 200 });
   });
 });
