@@ -24,7 +24,8 @@ The table describes possible effects. Access depends on the caller and target. S
 | [`connection`](#connection-npm-and-daemon) | npm and daemon | Checks one Session endpoint without starting a Job. | Read agent status, tunnel sample time and the result for this route. | A route check cannot prove command permission or application health. |
 | [`stats`](#stats-npm-and-daemon) | npm and daemon | Reads recorded resource usage. | Check the card, sample times and window. | Only machine and Compose metrics. |
 | [`access`](#access-npm-and-daemon) | npm and daemon | Looks up card access or proposes a grant, edit or revocation. --preview only reviews the change. | Check the Ask decision and look up effective access again for the affected Member. | Edits and revocations apply only to direct card Wires. A partial view can hide inherited access. |
-| [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a port or publishes a file. A public port share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | File uploads require an existing single-file card. No exact approval replay for file bytes. |
+| [`publish`](#publish-npm-and-daemon) | npm and daemon | Makes a page of a file or folder, or a new version of it. Changes no access. | Open the printed address. Check who can open it and which files it left out. | Up to 500 files. No headers, navigation fallback or Active Site. |
+| [`share`](#share-npm-and-daemon) | npm and daemon | Exposes a local port. A public share grants access to everyone. | Check the destination, audience and served content. Verify temporary access ends. | Ports only. Use publish for files. |
 | [`run`](#run-npm-and-daemon) | npm and daemon | Runs a process as the daemon user. Sync can transfer workspace files both ways. | Check the exit status or follow the returned Job ID and inspect outputs. | A client-owned Session can stop on disconnect. |
 | [`draft`](#draft-npm-and-daemon) | npm and daemon | Prepares a detached Action for review using passive discovery. | Check the exact card, Action and inputs in the map palette before submitting. | No dispatch or authority transfer. Excludes free text, secrets and foreground work. |
 | [`do`](#do-npm-and-daemon) | npm and daemon | Runs the selected card Action. Its code determines external effects. | Check the result or Job, then verify the intended change in the app. | An approved Ask alone cannot prove execution. |
@@ -351,11 +352,29 @@ kitshn access edit wire-1 --require-passkey --preview
 kitshn access revoke wire-1 --preview
 ~~~
 
+### `publish` (npm and daemon)
+
+~~~text
+kitshn publish <file|folder> [--name <name>] [--room <room>] [--public] [--new] [--wait-for-approval <s>] [--json]
+kitshn publish <file|folder> --to <page|address>
+~~~
+
+**Flags**  `--to <page>`, `--new`, `--name <name>`, `--room <room>`, `--public`, `--wait-for-approval <s>`, `--json`, `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+
+**Daemon only**  `--as-machine`
+
+**Examples**
+
+~~~text
+kitshn publish ./dist
+kitshn publish notes.md --room Team
+kitshn publish ./dist --to report.example.com
+~~~
+
 ### `share` (npm and daemon)
 
 ~~~text
 kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public] [--wait-for-approval <s>]
-kitshn share <file> --card <id> [--wait-for-approval <s>]
 kitshn share localhost:<port> --card <id> --hostname <name>
 ~~~
 
@@ -368,7 +387,6 @@ kitshn share localhost:<port> --card <id> --hostname <name>
 ~~~text
 kitshn share 3000
 kitshn share 3000 --ttl 30m --public
-kitshn share report.pdf --card report
 ~~~
 
 ### `run` (npm and daemon)

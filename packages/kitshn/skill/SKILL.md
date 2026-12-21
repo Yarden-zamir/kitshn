@@ -15,7 +15,7 @@ Identify the caller, target Card, environment, intended audience and result the 
 - **Find a target.** Check `kitshn whoami`, then `kitshn ls <query>` and `kitshn show <card> <action>` when needed. Use an exact ID for a change. A visible Action still needs authorization. With MCP, check `tools/list` for `_meta["kitshn.com/passive"] === 1` on `state.read` before requesting `{"_passive":true}`. If support is absent, use known IDs or ask for a selection.
 - **Check readiness.** Use [kitshn ready](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#check-an-operation) for a proposed Wire, static Site upload, Session or release activation. With ordinary MCP, require the passive marker on `state.readiness` itself. Send `_passive: true` and only the listed fields. Check the exact Wire terms. Read the JSON decision before acting. Stop on unknown evidence or a confirmed result. Only a separate, explicit route check contacts the machine. For a staged Site, inspect the original release before continuing. Request approval or proof only for an action the user wants. A ready answer expires with the conditions it checked. Execute once under the same identity, with a request ID where supported. Verify the effect.
 - **Unexpected manual step.** Trace the workflow from the affected person’s starting point. Check whether Kitshn can send the request or resume the operation. Preserve the person’s consent. If a product you maintain forces routine users through an avoidable workaround, fix the cause within scope. Otherwise record the failing step, intended experience, owner and decision needed.
-- **Publish a file or folder.** Check for a Card from an earlier attempt, including one that already claims the hostname. A `card.create` Ask covers creation. Its duration does not authorize an upload or public access. Keep the returned Card ID. If a publishing tool fails after creation, resume on that Card. For one file use `kitshn share report.pdf --card report --wait-for-approval 300` and pass the printed Ask link to the approver while the command waits. For a built folder use a Site recipe with the existing Site Card ID and `kitshn deploy`. Verify the uploaded content before requesting any change to its audience. If public access was requested, check the existing audience, propose only the missing `everyone` view grant, then verify a signed-out download.
+- **Publish a file or folder.** Run `kitshn publish <path> --json` and give the person the `address`. On exit 3, give them `askUrl` and run the same command again after the approval, or add `--wait-for-approval 300`. Repeat the same command after a lost reply too. It continues with the same page. Use `--to <address>` for a page that you did not make from this path. `--public` only chooses a Room that everyone can open already. If there is none, tell the person instead of granting access. Name the files in `leftOut` that they may expect. See [the command](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#publish-a-file-or-folder-kitshn-publish).
 - **Multiple access changes.** Complete and verify one change before submitting the next on the same Card, Room or group. Each decision covers the audience at review time. A change for one recipient can invalidate another recipient’s pending Ask. Refresh access and request only what is still missing.
 - **Missing access.** Check the effective Wires and the actual response. A refusal without an Ask leaves no pending approval. For a new grant to another Member, check for duplicates and specify the recipient, Card, rights and lifetime. If your Wire requires approval for `wire.set`, you can [propose the grant](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#call-ops-and-handle-approvals) with `wireId: null` even beyond your own access. The approver must hold those rights. Replacing an existing Wire requires you to hold them yourself.
 - **Pending Ask.** Share the actual review link and name the operation it covers. Run `kitshn asks wait <ask-id> --timeout 300 --json` once and keep its exit status. Exit 3 means still pending. Avoid repeated scheduled checks or duplicate requests. Read `ask.read.nextAction`. On `followJob`, check that card and Job. On `verify` or missing guidance, inspect the target without resubmitting. Only the original client can continue on `retryExact` with the same input and artifact. A workflow or detached Job may have started automatically. One-time consent can create a lasting Wire.
@@ -450,29 +450,43 @@ The temporary card inherits the machine’s Room unless you pass `--room`. Choos
 
 Use `kitshn share 5173 --wait-for-approval 120` to wait up to 120 seconds per step. Choose Once at the Ask link. The CLI repeats only the approved step when `ask.read` returns `retryExact`. If the CLI exits with approval pending or loses the reply, check the Ask, Activity and the card before starting another share. No cleanup timer runs after exit.
 
-### Replace a file at its existing address
+### Publish a file or folder: `kitshn publish`
 
-Use `kitshn share report.pdf --card <card-id>` for one file. To keep a local command open during an exact-file review, run `kitshn share report.pdf --card report --wait-for-approval 300`. The CLI checks the file again and retries once only for an unused approval of the same upload. A timeout or another Ask exits 3. GitHub Actions and older servers without verified uploads return an Ask immediately when one is required. The Card controls the file name, address and access. Omit `--hostname`. The `--public` flag belongs to temporary port shares.
+```text
+$ kitshn publish ./dist
+https://report.example.com
+New page "report" in Private. 2 people can open it.
 
-1. Reuse the Card ID if creation succeeded but a later step failed. An approval of `card.create` covers only that step.
-2. For a first upload to an empty single-file Site or a replacement of an imported library file, the CLI binds the request to the file revision, access, size and SHA-256 digest. If the upload needs approval, wait for the decision. Repeat the exact command with the same file only on `retryExact`. Changed bytes or a changed destination require a new review. Imported pages cannot use this path.
-3. A raw `files.publish` call without a binding requires direct access. For an ordinary file that already has content or an older server without a binding, ask a controller to review temporary `control` limited to `files.publish` on this Card. If you can propose that grant, use `kitshn access grant report <member-id> --level control --op files.publish --until <expiry> --preview` with the exact ID from `kitshn whoami` and a future timestamp with timezone. Check existing Wires before submitting. A direct grant allows multiple uploads until expiry.
-4. Verify the file before requesting public access. Only if requested, preview `kitshn access grant report everyone --level view --until <expiry> --preview`. Choose the intended lifetime and follow the preview’s confirmation instructions. Check the resulting access and download the file signed out before sharing its address. A missing address or interrupted reply needs verification before a retry.
+$ kitshn publish ./dist
+https://report.example.com
+Version 2 of "report".
+```
 
-Check the Card in `kitshn op state.read` before creating one. A single-file Site already has `capabilities.workload.config.driver` set to `site` and a `file` name. Reuse it. A new download needs that workload, for example `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}`. Without a hostname or an existing library address, granting view access alone creates no download URL. Check inherited Wires before uploading.
+The same path updates the same page. Another folder with the same name gets a page of its own at the next free address. This machine remembers which page belongs to which path, under `~/.local/state/kitshn/pages` or `$XDG_STATE_HOME`.
 
-Verify the exact returned HTTPS address without credentials. Replace the example URL and source file. Expect HTTP 200 and identical bytes. A redirect to sign-in or an HTML login page fails this check.
+| You want | Use |
+| --- | --- |
+| Another Room than Private | `--room Team` |
+| A page that anyone can open | `--public`. It picks a Room that everyone can open already and never changes access. |
+| Another name and address | `--name "Trip report"` |
+| A second page from the same path | `--new` |
+| A new version of a page from another path or machine | `--to report.example.com`, or its Card ID or name |
+| Output for a script | `--json` |
 
-~~~sh
-(
-download=$(mktemp) || exit 1
-code=$(curl -q -sS -o "$download" -w '%{http_code}' https://report.example.com/report.pdf) &&
-  test "$code" = 200 && cmp report.pdf "$download"
-result=$?
-rm -f "$download"
-exit "$result"
-)
-~~~
+A folder with `index.html` becomes a site. A project with `dist/index.html` publishes `dist/`. Markdown becomes a styled page. Any other file opens at its address. Hidden files, links and `node_modules` stay out, and the command names what it left out. A page takes up to 500 files. Use a [Site recipe](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/recipes.md) for more, and for headers or an Active Site.
+
+### When a page needs an approval
+
+The command prints the request link and exits 3. Run the same command again after the approval, or wait with `--wait-for-approval 300`. One request covers the page, its address, exactly these files and who can open it. The approver can also allow new versions for a day. Then the command asks again only when somebody can open the page who could not at that approval. **Revoke now** on the request and Lockdown both end the day.
+
+### When something goes wrong
+
+- **Lost connection or stopped command.** Run the same command again. It continues with the same page.
+- **Declined request.** The same command sends a new request.
+- **The page is gone.** Somebody deleted its Card. Make another one with `--new`.
+- **A workflow run.** It remembers no page, so name one with `--to`.
+
+Kitshn keeps the last 10 versions of a page.
 
 ### Keep services and Actions running on this machine: `kitshn apply`
 
@@ -518,7 +532,7 @@ kitshn jobs stop box job-123
 | Forward a loopback port or connect to a TCP card | `kitshn forward box 8080:8888` or `kitshn connect game` |
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
 | Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
-| Publish a file on an existing card | `kitshn share report.pdf --card report` |
+| Publish a file or folder | `kitshn publish report.pdf` |
 | Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
 | Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
 | Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |

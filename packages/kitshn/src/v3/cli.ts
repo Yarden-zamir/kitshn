@@ -103,7 +103,7 @@ import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
 import { listReadiness, ready } from "./ready.ts";
-import { discover, } from "./discover.ts";
+import { discover } from "./discover.ts";
 import { logLimitError, validateCommand, SHARE_FILE } from "./grammar.ts";
 import { publish } from "./publish.ts";
 import { commandHelp, overview, shellQuote, unknownCommand, usageHint } from "./help.ts";

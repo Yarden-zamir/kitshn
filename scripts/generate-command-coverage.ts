@@ -68,10 +68,15 @@ const coverage: Record<string, Coverage> = {
     "Check the card, sample times and window.",
     "Only machine and Compose metrics.",
   ],
+  "app:publish": [
+    "Makes a page of a file or folder, or a new version of it. Changes no access.",
+    "Open the printed address. Check who can open it and which files it left out.",
+    "Up to 500 files. No headers, navigation fallback or Active Site.",
+  ],
   "app:share": [
-    "Exposes a port or publishes a file. A public port share grants access to everyone.",
+    "Exposes a local port. A public share grants access to everyone.",
     "Check the destination, audience and served content. Verify temporary access ends.",
-    "File uploads require an existing single-file card. No exact approval replay for file bytes.",
+    "Ports only. Use publish for files.",
   ],
   "app:run": [
     "Runs a process as the daemon user. Sync can transfer workspace files both ways.",

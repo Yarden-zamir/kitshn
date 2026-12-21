@@ -161,7 +161,7 @@ export function workloadDriver(card: HasCapabilities): WorkloadDriver | null {
 }
 
 /**
- * The one object name of a `site` in single-file mode (`kitshn share <file>`): it serves that object at every path.
+ * The one object name of a `site` in single-file mode (an older file card, before pages): it serves that object at every path.
  * Null for a site of many files and for a card that is no site.
  */
 export function siteFile(card: HasCapabilities): string | null {

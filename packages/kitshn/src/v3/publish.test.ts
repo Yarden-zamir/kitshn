@@ -334,7 +334,9 @@ describe("kitshn publish", () => {
     });
     files({ "report/index.html": "two" });
     expect(await publish(["report"])).toBe(EXIT.asked);
-    expect(err[1]).toBe('The page "report". Run the same command again after the approval.');
+    expect(err[1]).toBe(
+      'The new version of "report" is not live yet. Run the same command again after the approval.',
+    );
     decide("staging");
     expect(await publish(["report"])).toBe(EXIT.ok);
     expect(err).toEqual(['Version 2 of "report".']);
@@ -456,11 +458,14 @@ describe("kitshn publish", () => {
     expect(calls("card.create")).toEqual([]);
   });
 
-  it("names the Rooms when it cannot see Private", async () => {
+  it("takes the only Room that it sees, and names several", async () => {
     files(REPORT);
-    rooms = [ROOMS[1]];
+    rooms = [ROOMS[1], { ...ROOMS[1], id: "docs", name: "Docs" }];
     expect(await publish(["report"])).toBe(EXIT.usage);
-    expect(err.join(" ")).toContain("Choose a Room with --room: Team (team)");
+    expect(err.join(" ")).toContain("Choose a Room with --room: Docs (docs), Team (team)");
+    rooms = [ROOMS[1]];
+    expect(await publish(["report"])).toBe(EXIT.ok);
+    expect(err[0]).toContain('New page "report" in Team.');
   });
 
   it("needs --to in a workflow, and repeats a rerun with the same request", async () => {

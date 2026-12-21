@@ -2,6 +2,7 @@
 // `siteDrop`, then `sendRelease`), and remembers on this machine which page it made from which path. It saves each
 // request before it sends it, so the same command continues after a lost answer, and never makes a second page.
 import {
+  KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   SESSION_HOST_PREFIX,
   SITE_DROP_LIMIT,
@@ -269,7 +270,10 @@ function chooseRoom(state: State, options: PublishOptions): string {
     return fail(
       "No Room that you see is public, and --public changes no access. Omit it, or ask an owner for one.",
     );
-  const names = rooms.map((room) => nameWithId(room.name, room.id)).join(", ");
+  // An agent often sees only the Room that it works in.
+  const own = rooms.filter((room) => room.id !== KITSHN_ROOM_ID);
+  if (own.length === 1) return own[0]!.id;
+  const names = own.map((room) => nameWithId(room.name, room.id)).join(", ");
   return usage(`You cannot see the Room Private. Choose a Room with --room: ${names || "none is visible"}.`);
 }
 
@@ -291,7 +295,7 @@ class Changed extends Error {}
 const LIVE: ReadonlySet<string> = new Set(["routing", "cleanup", "confirmed"]);
 const STOPPED: ReadonlySet<string> = new Set(["expired", "changed", "superseded"]);
 /** How often a new address is checked, one second apart. */
-const ROUTE_CHECKS = 20;
+const ROUTE_CHECKS = 8;
 
 /** Every step repeats safely, so whatever cut this run off, the same command continues. */
 export const publish = (remote: Remote, target: string, options: PublishOptions): Promise<number> =>
@@ -501,7 +505,7 @@ async function run(remote: Remote, target: string, options: PublishOptions): Pro
         continue;
       }
       say(
-        `The page ${JSON.stringify(saved.name)}${address ? ` will be at ${address}` : ""}. Run the same command again after the approval.`,
+        `${address ? `The page ${JSON.stringify(saved.name)} will be at ${address}` : `The new version of ${JSON.stringify(saved.name)} is not live yet`}. Run the same command again after the approval.`,
       );
       if (options.json)
         io.out(
