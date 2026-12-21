@@ -58,6 +58,7 @@ import {
   type ReleaseAccount,
   type RetiredWorker,
 } from "../plugins/cf-app.ts";
+import { deletePrefix } from "../plugins/files.ts";
 import { configureNeeds, siteGrants } from "../plugins/site-config.ts";
 import { sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { askAudience, callerRepo, decodeSpec, repoRunOf } from "./asks.ts";
@@ -66,13 +67,24 @@ import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { loadGraph, daemonCaller } from "./graph.ts";
 import { configHostnames, daemonTunnels } from "./hosts.ts";
-import { commit, gateDeployEnsure, PAUSED_MESSAGE, pauseModeOf, spendApproval } from "./op.ts";
+import { audienceOf, pageAsk, pageConsent, pageText } from "./page.ts";
+import { libraryAddress } from "./library.ts";
+import {
+  askableVerdict,
+  commit,
+  gateDeployEnsure,
+  PAUSED_MESSAGE,
+  pauseModeOf,
+  spendApproval,
+} from "./op.ts";
 import { DeployAppKey, deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
   siteIngress,
   routeEvidence,
   activeSiteRevision,
   hasPendingRetirement,
+  KEEP_VERSIONS,
+  lastVersion,
   revisionPrefix,
   type ReleaseRow,
 } from "./release-store.ts";
@@ -103,6 +115,14 @@ const Ref = Schema.Struct(ref);
 type Retirement = RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string };
 interface Plan {
   mapDrop?: boolean;
+  /** A page (page.ts): `version` counts from its first activation, `only` is the one file of a page with one file. */
+  page?: boolean;
+  version?: number;
+  only?: string;
+  /** The Ask of the page that covers this release, so it makes no Ask of its own. */
+  consentId?: AskId;
+  /** The zone of a new address, which a caller may lack and still ask for. */
+  askable?: Requirement[];
   principal?: string;
   cancelled?: boolean;
   fallback?: string;
@@ -125,7 +145,7 @@ interface Plan {
 interface ReleaseConfig extends DeployPluginConfig {
   readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
-  readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
+  readonly bucket: Pick<R2Bucket, "put" | "list" | "get" | "delete"> | null;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
   readonly checkShapes: (
     id: CardId,
@@ -153,6 +173,10 @@ const outcome = (row: ReleaseRow): SiteRelease => ({
 });
 const gate = { level: "control" as const, gate: "handler" as const, requires: () => [] };
 const OP = "release.deploy";
+
+/** The manifest of a page: only files, and its addresses or none to keep them. Anything else is a recipe. */
+const isPage = ({ hostnames: _, ...rest }: Manifest) =>
+  canonicalJson(rest) === canonicalJson({ key: "site", move: false, files: rest.files });
 
 function validateFiles(files: Manifest["files"]) {
   const problem = fileProblem(files);
@@ -183,7 +207,7 @@ function notReleasable(card: Card, from: ReturnType<typeof workloadDriver>, call
 
 function target(config: ReleaseConfig, graph: Graph, card: Card, caller: PluginCaller, manifest: Manifest) {
   const from = workloadDriver(card);
-  if (from === "site" && !siteFile(card)) return card.placeId ?? PLACE_EDGE_ID;
+  if (from === "site" && (!siteFile(card) || isPage(manifest))) return card.placeId ?? PLACE_EDGE_ID;
   if (!manifest.move || (from !== "compose" && from !== "cf-worker") || caller.preview)
     throw new PluginError("invalid", notReleasable(card, from, caller));
   const repo = callerRepo(graph, caller.memberId);
@@ -274,6 +298,27 @@ async function predecessor(
     return { kind: "compose", placeId: placeId as CardId, project, release: tag };
   }
   return null;
+}
+
+/**
+ * Removes the older versions of a page once its live version is confirmed, and the drafts that can no longer go live.
+ * Bytes first: a failure keeps the row, so the next confirmed version tries again.
+ */
+async function prunePages(sql: SqlStorage, bucket: Parameters<typeof deletePrefix>[0], cardId: CardId) {
+  const rows = sql
+    .exec<{ revision: string }>(
+      `SELECT r.revision FROM site_releases r JOIN site_releases live ON live.card_id=r.card_id AND live.current=1
+       WHERE r.card_id=? AND r.current=0 AND live.state='confirmed' AND json_extract(r.plan,'$.page')=1
+         AND r.revision NOT IN (
+           SELECT revision FROM site_releases WHERE card_id=r.card_id AND activated IS NOT NULL ORDER BY revision DESC LIMIT ${KEEP_VERSIONS})
+         AND (r.activated IS NOT NULL OR r.revision<live.revision)`,
+      cardId,
+    )
+    .toArray();
+  for (const { revision } of rows) {
+    await deletePrefix(bucket, revisionPrefix(cardId, revision));
+    sql.exec("DELETE FROM site_releases WHERE revision=? AND current=0", revision);
+  }
 }
 
 export const freshReleaseRoute = (at: number | null, now: number) => at !== null && fresh(at, now);
@@ -382,7 +427,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
       changed();
     const now = Date.now();
     const policy = (passkey: boolean) =>
-      evaluateRule(graph, { caller: caller.memberId, passkey, requirements: plan.requirements }, now);
+      askableVerdict(graph, { caller: caller.memberId, passkey }, plan.requirements, plan.askable ?? [], now);
     const actual = policy(caller.passkey ?? false);
     const needsProof = actual.verdict === "refuse" && actual.reason === "missing" && actual.passkeyHelps;
     if (needsProof && !inspectOnly) throw new PluginError("passkey", "Confirm with your passkey.");
@@ -390,10 +435,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const verdict = needsProof ? policy(true) : actual;
     if (
       verdict.verdict === "refuse" ||
-      (verdict.verdict === "ask" && (!plan.approvalId || (caller.noAsk && !inspectOnly)))
+      (verdict.verdict === "ask" && ((!plan.approvalId && !plan.consentId) || (caller.noAsk && !inspectOnly)))
     )
       changed();
-    if (plan.approvalId) {
+    // A live version needs no consent any more. Until then each step checks who can open the page now.
+    const live = plan.page && row.current;
+    if (
+      plan.consentId &&
+      !live &&
+      verdict.verdict === "ask" &&
+      !consentOf(graph, { ...caller, ...(needsProof ? { passkey: true } : {}) }, row, plan, now)
+    )
+      changed();
+    if (plan.approvalId && !live) {
       const ask = store.getAsk(sql, plan.approvalId);
       if (!ask || ask.state !== "approved" || (!row.current && ask.expiresAt <= now)) changed();
       const spec = decodeSpec(ask.spec);
@@ -431,6 +485,45 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         changed();
     }
     return { graph, card, plan, needsProof };
+  }
+  const consentOf = (
+    graph: Graph,
+    caller: PluginCaller,
+    { card_id: cardId, request_id: requestId }: Pick<ReleaseRow, "card_id" | "request_id">,
+    { hostnames, requirements, askable = [] }: Plan,
+    now = Date.now(),
+  ) =>
+    pageConsent(
+      sql,
+      graph,
+      { memberId: caller.memberId, passkey: caller.passkey ?? false },
+      { cardId, requestId, hostnames, requirements, askable },
+      now,
+    );
+  /** What the publisher reads of a live page. */
+  function report(caller: PluginCaller, row: ReleaseRow): SiteRelease {
+    const plan = planOf(row);
+    const graph = loadGraph(sql);
+    const card = graph.cards.get(row.card_id);
+    if (!plan.page || !plan.version || !card) return outcome(row);
+    const target = cardTarget(card.id);
+    const now = Date.now();
+    const controls = evaluateRule(
+      graph,
+      { caller: caller.memberId, passkey: true, requirements: [{ ...target, level: "control", op: null }] },
+      now,
+    );
+    const [host] = plan.hostnames;
+    return {
+      ...outcome(row),
+      page: {
+        name: card.name,
+        room: graph.rooms.get(card.roomId)?.name ?? card.roomId,
+        address: host ? `https://${host}` : libraryAddress(sql, card.id, config.context?.().zone ?? null),
+        version: plan.version,
+        viewers: audienceOf(graph, target, now, controls.verdict === "run"),
+      },
+    };
   }
   const owned = (caller: PluginCaller, input: Ref) => {
     const row = rowOf(input);
@@ -481,7 +574,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         );
       if (!prior.current && prior.state !== "staging" && prior.state !== "activating") changed();
       verify(caller, prior);
-      return outcome(prior);
+      return report(caller, prior);
     }
     const { graph, card } = getCard(caller, cardId);
     const need: Requirement = { ...cardTarget(cardId), level: "control", op: OP };
@@ -530,10 +623,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     if ((moving || placeId !== PLACE_EDGE_ID) && !hostnames.length)
       throw new PluginError("invalid", "Give the replacement Site a hostname.");
     validateDestination(graph, card, placeId, hostnames);
-    const requirements: Requirement[] = [
-      need,
-      ...(config.zoneRequirements?.({ cardId, hostnames }, OP) ?? []),
-    ];
+    const askable = config.zoneRequirements?.({ cardId, hostnames }, OP) ?? [];
+    const requirements: Requirement[] = [need, ...askable];
     if (manifest.active) {
       const problem = placeId === PLACE_EDGE_ID ? null : machineDataProblem(manifest.active);
       if (problem) throw new PluginError("invalid", problem);
@@ -575,7 +666,16 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
     const artifactDigest = await jobSpecHash(
       manifest.files.map(({ path, sha256 }): SiteArtifactFile => ({ path, sha256 })),
     );
+    const page = placeId === PLACE_EDGE_ID && !retire && isPage(manifest);
+    if (page && manifest.files.length > 1 && libraryAddress(sql, cardId, config.context?.().zone ?? null))
+      throw new PluginError(
+        "invalid",
+        `${cardId} is one imported file. Publish one file to it, or a new page.`,
+      );
     const plan: Plan = {
+      ...(page
+        ? { page, askable, ...(manifest.files.length === 1 ? { only: manifest.files[0]!.path } : {}) }
+        : {}),
       principal: releasePrincipal(graph, caller.memberId, digest),
       ...(fallback ? { fallback } : {}),
       managesData: manifest.active !== undefined,
@@ -622,46 +722,64 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           principal: releasePrincipal(graph, caller.memberId, id),
         })
       : null;
-    const gateResult = await gateDeployEnsure(
-      storage,
-      { memberId: caller.memberId, passkey: caller.passkey ?? false },
-      {
-        op: OP,
-        askKey: key,
-        requirements,
-        now: Date.now(),
-        deferUse: true,
-        ...(reference
-          ? {
-              onAsk: (ask: string) => {
-                sql.exec(
-                  "UPDATE asks SET spec=json_set(spec,'$.releaseRequest',?) WHERE id=? AND json_extract(spec,'$.releaseRequest') IS NULL",
-                  reference,
-                  ask,
-                );
-                if (
-                  drop &&
-                  !sql.exec(
-                    "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=? AND draft IS NOT NULL AND (ask_id IS NULL OR ask_id=?)",
-                    ask,
-                    caller.memberId,
-                    drop.request_id,
-                    ask,
-                  ).rowsWritten
-                )
-                  changed();
-              },
-            }
-          : {}),
-        text: `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
-        bind: { plan, digest, requestId: id ?? null },
-        ...(repoRun ? { repoRun } : {}),
-        ...(caller.noAsk ? { noAsk: true } : {}),
-        ...(transition
-          ? { deploy: { roomId: card.roomId, missingRoom: null, wires: [], envSummary: [], transition } }
-          : {}),
-      },
-    );
+    const pageRequest = {
+      name: card.name,
+      cardId,
+      requestId: id ?? digest,
+      roomId: card.roomId,
+      hostnames,
+      files: manifest.files,
+    };
+    const consentId =
+      page && id && !caller.noAsk
+        ? consentOf(graph, caller, { card_id: cardId, request_id: id }, plan)
+        : null;
+    if (consentId) plan.consentId = consentId;
+    const gateResult: { approvalId?: AskId } = consentId
+      ? {}
+      : await gateDeployEnsure(
+          storage,
+          { memberId: caller.memberId, passkey: caller.passkey ?? false },
+          {
+            op: OP,
+            askKey: key,
+            requirements,
+            now: Date.now(),
+            deferUse: true,
+            ...(reference
+              ? {
+                  onAsk: (ask: string) => {
+                    sql.exec(
+                      "UPDATE asks SET spec=json_set(spec,'$.releaseRequest',?) WHERE id=? AND json_extract(spec,'$.releaseRequest') IS NULL",
+                      reference,
+                      ask,
+                    );
+                    if (
+                      drop &&
+                      !sql.exec(
+                        "UPDATE site_drops SET ask_id=? WHERE caller=? AND request_id=? AND draft IS NOT NULL AND (ask_id IS NULL OR ask_id=?)",
+                        ask,
+                        caller.memberId,
+                        drop.request_id,
+                        ask,
+                      ).rowsWritten
+                    )
+                      changed();
+                  },
+                }
+              : {}),
+            text: page
+              ? pageText(card.name, hostnames, !!head)
+              : `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
+            bind: { plan, digest, requestId: id ?? null },
+            ...(page ? { askable, page: pageAsk(sql, graph, caller.memberId, pageRequest, Date.now()) } : {}),
+            ...(repoRun ? { repoRun } : {}),
+            ...(caller.noAsk ? { noAsk: true } : {}),
+            ...(transition
+              ? { deploy: { roomId: card.roomId, missingRoom: null, wires: [], envSummary: [], transition } }
+              : {}),
+          },
+        );
     // A new approval after expiry must not resume the old approval's staging row.
     plan.approvalId = gateResult.approvalId ?? null;
     if (drop) {
@@ -835,6 +953,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         hostnames,
         ...(hostnames[0] ? { address: hostnames[0] } : {}),
       };
+      // A page of one file becomes a release. Its old address still answers with the new file.
+      delete next["file"];
       if (manifest.hostnames !== undefined) {
         delete next["hostname"];
         if (!hostnames.length) delete next["address"];
@@ -869,13 +989,14 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
         row.request_id,
         row.card_id,
       );
+      const version = plan.page ? 1 + lastVersion(sql, card.id) : undefined;
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
       sql.exec("UPDATE site_releases SET current=0 WHERE card_id=? AND current=1", card.id);
       sql.exec(
         "UPDATE site_releases SET current=1,state=?,data_ready=?,files=NULL,plan=?,activated=?,socket=? WHERE revision=?",
         hostlessStatic(plan) ? "confirmed" : "routing",
         plan.managesData ? 0 : 1,
-        JSON.stringify({ ...plan, ...rules }),
+        JSON.stringify({ ...plan, ...rules, ...(version ? { version } : {}) }),
         activated,
         socket,
         row.revision,
@@ -1261,7 +1382,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin & { inspect: Inspec
           const task = resume(caller, input, input.manifest);
           inFlight.add(input.cardId);
           try {
-            return await task;
+            const { state } = await task;
+            if (state === "confirmed" && bucket) await prunePages(sql, bucket, input.cardId);
+            return report(caller, rowOf(input));
           } finally {
             inFlight.delete(input.cardId);
           }

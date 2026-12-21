@@ -1625,7 +1625,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
-  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get"> | null {
+  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get" | "delete"> | null {
     return null;
   }
 

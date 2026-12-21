@@ -1400,49 +1400,43 @@ it.each(["pending", "approved", "staged", "expired", "passkey"])(
     const { requestId, files } = input.siteDrop;
     const inspect = async () => (await request("release.inspect", { requestId })).body.data;
     const ask = await request("card.create", input);
+    const { askId } = ask.body;
     expect(ask.body).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect(await inspect()).toMatchObject([{ state: "create", askId: ask.body.askId }]);
+    expect(await inspect()).toMatchObject([{ state: "create", askId }]);
     expect((await op(object, guest, "command.status", { requestId })).body.data).toMatchObject({
       outcome: "ask",
-      askId: ask.body.askId,
+      askId,
     });
-    const approve = async (askId: string | undefined) => {
-      const answer = await op(object, ana, "ask.answer", {
-        askId,
-        answer: "approve",
-        duration: "once",
-        targetScope: "card",
-        opScope: "op",
-      });
-      expect(answer.body).toMatchObject({ ok: true });
-    };
-    await approve(ask.body.askId);
+    const reason = async () =>
+      ((await op(object, guest, "ask.read", { askId })).body.data!["nextAction"] as { reason: string })
+        .reason;
+    if (phase === "pending") {
+      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
+      expect([await reason(), await inspect()]).toEqual(["cancelled", []]);
+      return;
+    }
+    const approved = await op(object, ana, "ask.answer", {
+      askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+    expect(approved.body).toMatchObject({ ok: true });
+    if (phase === "approved") {
+      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
+      expect([await reason(), await inspect()]).toEqual(["withdrawn", []]);
+      expect((await request("card.create", input)).body.ok).toBe(false);
+      return;
+    }
     const created = await request("card.create", input);
     expect(created.body).toMatchObject({ ok: true });
     const cardId = created.body.data!["cardId"] as string;
     const manifest = { key: "site", move: false, hostnames: [], files };
-    const start = () =>
-      request("release.deploy", {
-        cardId,
-        requestId,
-        manifest,
-      });
-    const release = await start();
-    expect(release.body).toMatchObject({ ok: false, askId: expect.any(String) });
-    expect((await start()).body.askId).toBe(release.body.askId);
+    const start = () => request("release.deploy", { cardId, requestId, manifest });
     await evictDurableObject(stub(object));
-    expect(await inspect()).toMatchObject([{ state: "deploy", askId: release.body.askId }]);
+    expect(await inspect()).toMatchObject([{ state: "deploy", askId: null }]);
     expect((await op(object, ana, "release.inspect", { requestId })).body.data).toEqual([]);
-    if (phase !== "pending") await approve(release.body.askId);
-    if (phase === "pending" || phase === "approved") {
-      expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
-      expect((await op(object, guest, "ask.read", { askId: release.body.askId })).body.data).toMatchObject({
-        nextAction: { kind: "stop", reason: phase === "pending" ? "cancelled" : "withdrawn" },
-      });
-      expect(await inspect()).toEqual([]);
-      expect((await start()).body.ok).toBe(false);
-      return;
-    }
     const staged = await start();
     expect(staged.body).toMatchObject({ ok: true, data: { state: "staging" } });
     const ref = { cardId, revision: staged.body.data!["revision"] };
@@ -1455,23 +1449,15 @@ it.each(["pending", "approved", "staged", "expired", "passkey"])(
         })
       ).body.data;
     expect(await readiness()).toMatchObject({ reason: keyed ? "caller-proof" : "staging" });
-
-    expect((await op(object, guest, "ask.read", { askId: release.body.askId })).body.data).toMatchObject({
-      used: false,
-      nextAction: { kind: "verify" },
-    });
     if (phase === "staged") {
       expect((await request("release.cancel", { requestId })).body.ok).toBe(true);
-      expect((await op(object, guest, "ask.read", { askId: release.body.askId })).body.data).toMatchObject({
-        nextAction: { kind: "stop", reason: "withdrawn" },
-      });
       expect((await op(object, guest, "release.missing", ref)).body.ok).toBe(false);
       return;
     }
     await inDb(object, (sql) => {
-      sql.exec("UPDATE asks SET expires_at=0 WHERE id=?", release.body.askId!);
+      sql.exec("UPDATE asks SET expires_at=0 WHERE id=?", askId!);
     });
-    expect(await inspect()).toMatchObject([{ state: "expired" }]);
+    expect(await inspect()).toMatchObject([{ state: "changed" }]);
     expect(await readiness()).toMatchObject({ reason: "changed" });
     expect((await upload(object, guest, cardId, ref.revision)).ok).toBe(false);
     expect((await request("release.cancel", { requestId })).body.ok).toBe(true);

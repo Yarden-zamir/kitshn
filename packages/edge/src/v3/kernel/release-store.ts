@@ -179,3 +179,17 @@ export function observeSiteRoutes(
 export const reserveSite = (sql: SqlStorage, cardId: CardId) => {
   sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?, '')", cardId);
 };
+
+/** How many versions of a page went live. Releases from before pages had a number count once each. */
+export function lastVersion(sql: SqlStorage, cardId: CardId) {
+  const { version, count } = sql
+    .exec<{ version: number | null; count: number }>(
+      "SELECT max(json_extract(plan,'$.version')) AS version, count(*) AS count FROM site_releases WHERE card_id=? AND activated IS NOT NULL",
+      cardId,
+    )
+    .one();
+  return version ?? count;
+}
+
+/** A page keeps this many versions, with the live one. */
+export const KEEP_VERSIONS = 10;

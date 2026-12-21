@@ -15,6 +15,9 @@ export const SKIPPED_NAMES: ReadonlySet<string> = new Set([
 export const isPublished = (path: string) =>
   !path.split("/").some((part) => isHiddenName(part) || SKIPPED_NAMES.has(part));
 
+/** The refusal of an address that another card or page has, so a publisher can try the next one. */
+export const ADDRESS_IN_USE = "This Site address is already in use.";
+
 /** A DNS label from a title: lower case, `-` between words, at most 63 characters. */
 export function slug(title: string): string {
   const words = title
