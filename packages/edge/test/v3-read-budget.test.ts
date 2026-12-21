@@ -801,7 +801,7 @@ async function measure(state: DurableObjectState, n: number) {
       now += POLICY_REFRESH_MS;
       return message({ type: "policy-refresh", revision: revision(), ...data });
     };
-    return { app, mark, started, ack, refresh, cost: measured.cost };
+    return { app, mark, started, ack, refresh, message, cost: measured.cost };
   }
   try {
     const warm = start();
@@ -970,6 +970,27 @@ async function measure(state: DurableObjectState, n: number) {
     expect(batch).toEqual({ jobs: 250, changes: Math.min(250, n + 1 - store.CHANGES_KEPT_COUNT) });
     const { rowsRead, rowsWritten } = sweep.cost();
     costs.retention = { rowsRead, rowsWritten };
+    // budget/socket-quiet: a frame from a daemon after hibernation pays for the wake, so the daemon sends none
+    // that the Worker would drop. The frames that remain read almost nothing beyond the wake.
+    for (const [key, data] of [
+      ["coldSessionHealth", { type: "session-health", sample: { observedAt: now, state: "ready" } }],
+      ["coldLinkAudit", { type: "link-audit", cardId: "c0", name: "web", status: 200 }],
+    ] as const) {
+      const probe = start();
+      await Promise.all(probe.started);
+      probe.mark("probeWake");
+      await probe.message(data);
+      probe.mark(key);
+    }
+    // budget/graph-snapshot and budget/schema-probe: a wake reads the map from one stored value and checks tables
+    // without scanning sqlite_master.
+    const graphWake = start();
+    await Promise.all(graphWake.started);
+    graphWake.mark("probeWake");
+    expect(
+      graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null).kind,
+    ).toBe("objects");
+    graphWake.mark("snapshotContent");
     return costs;
   } finally {
     clock.mockRestore();
@@ -1085,6 +1106,10 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   for (const key of ["publicSite", "publicFile", "contentAuth", "libraryAuth"])
     expect(costs[key]!.rowsWritten).toBe(0);
   expect(costs.wake!.rowsWritten).toBe(0);
+  expect(costs.coldContent!.rowsRead).toBeLessThanOrEqual(5);
+  expect(costs.snapshotContent!.rowsRead).toBeLessThanOrEqual(6);
+  for (const key of ["coldSessionHealth", "coldLinkAudit"])
+    expect(costs[key]!.rowsRead).toBeLessThanOrEqual(2);
   const refreshes = (machines * DAY) / POLICY_REFRESH_MS;
   const calls = {
     wake: 3000,
