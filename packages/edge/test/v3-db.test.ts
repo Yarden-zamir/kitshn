@@ -2045,7 +2045,9 @@ describe("state export", () => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
       putValue(sql, { cardId: "store", key: "KEY", value: "secret", encrypted: false });
+      store.putMeta(sql, "stores_revision", "local");
       const rows = stateRows(sql);
+      expect(rows.meta.some((row) => row.key === "stores_revision")).toBe(false);
       expect(Object.keys(rows).toSorted()).toEqual(
         Object.keys(TABLES)
           .filter(

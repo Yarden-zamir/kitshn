@@ -14,8 +14,13 @@ import {
   type MemberId,
 } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/reads";
-import type { AppEnvCheck, EnvBindings, EnvSchema } from "@kitshn/edge/store-env";
-import { isRecord } from "../lib/kernel.ts";
+import {
+  MAX_ENV_CHECK_CARDS,
+  type AppEnvCheck,
+  type EnvBindings,
+  type EnvSchema,
+} from "@kitshn/edge/store-env";
+import { isRecord, readJson } from "../lib/kernel.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { canRunPassive } from "../lib/passive.ts";
@@ -87,6 +92,7 @@ export interface StoresSource {
   readonly delete: (cardId: CardId, key: string, preview: boolean, secret: boolean) => Promise<void>;
   /** `stores.check`: every env key of an app card in production and in previews. */
   readonly check: (input: EnvCheckInput, signal?: AbortSignal) => Promise<AppEnvCheck>;
+  readonly checkMany: (cardIds: readonly CardId[], signal?: AbortSignal) => Promise<readonly AppEnvCheck[]>;
   /** `stores.set_bindings`: the stores wired to an app card, its pins, aliases and convention opt-out. */
   readonly setBindings: (cardId: CardId, bindings: EnvBindings) => Promise<void>;
   /** `actions.configure`: the Actions of a card, such as the hidden test Action of a key; null removes them all. */
@@ -150,6 +156,17 @@ export function decodeStoreList(value: unknown): StoreList {
   return { kind, keys, values, previewValues };
 }
 
+async function checkBatch(cardIds: readonly CardId[], signal?: AbortSignal) {
+  const data = await readJson("/api/stores/checks", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cardIds }),
+    signal: signal ?? null,
+  });
+  if (!Array.isArray(data)) throw new Error("Invalid map env checks.");
+  return data.map(decodeEnvCheck);
+}
+
 export const httpStores: StoresSource = {
   list: async (cardId) =>
     decodeStoreList(
@@ -179,6 +196,14 @@ export const httpStores: StoresSource = {
         await callPluginOp("stores.check", input, null, { silent: true, ...(signal ? { signal } : {}) }),
       ),
     ),
+  async checkMany(cardIds, signal) {
+    const requests = [];
+    for (let i = 0; i < cardIds.length; i += MAX_ENV_CHECK_CARDS)
+      requests.push(checkBatch(cardIds.slice(i, i + MAX_ENV_CHECK_CARDS), signal));
+    const results = await Promise.allSettled(requests);
+    if (results.length && results.every((result) => result.status === "rejected")) throw results[0]!.reason;
+    return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
+  },
   async setBindings(cardId, bindings) {
     pluginData(await callPluginOpWithPasskey("stores.set_bindings", { cardId, bindings }));
   },

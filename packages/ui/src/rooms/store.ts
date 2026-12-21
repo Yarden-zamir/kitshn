@@ -536,7 +536,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       if (pending && event.state === "approved")
         void runBatch([pending.call], { ...pending.options, click: false });
     }
-    // Badge helpers preserve snapshot.graph by reference. A new graph starts another stores.check round.
+    // Live badge updates need no state reload.
     if (event.type === "card.health") {
       setSnapshot((current) =>
         current === null ? null : withCardHealth(current, event.cardId, event.health),
@@ -590,6 +590,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
     if (
       event.type === "graph.changed" ||
+      event.type === "recipe.changed" ||
       event.type === "card.alerts" ||
       (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
     ) {
