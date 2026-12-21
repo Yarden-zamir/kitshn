@@ -8,13 +8,11 @@ import {
   type SiteRelease,
 } from "@kitshn/core/client";
 import { contentType } from "@kitshn/core/media";
-import { isHiddenName } from "@kitshn/core/paths";
+import { isPublished, markdownPage } from "@kitshn/core/publish";
 import { PluginOpRefused } from "../../lib/plugin-op.ts";
 import type { PluginOpResult } from "../../lib/op.ts";
 import type { SitePage } from "./deploy.ts";
 import type { DropOps, DropResult } from "./types.ts";
-import { SKIPPED_NAMES } from "./normalize.ts";
-import { markdownPage } from "./text.ts";
 
 type SiteOps = Omit<DropOps, "deployBundle">;
 type Draft = NonNullable<ReleaseProgress["draft"]>;
@@ -70,7 +68,7 @@ export async function selectedPages(draft: Draft, files: readonly File[]) {
         if (!path.startsWith("dist/")) continue;
         path = path.slice(5);
       }
-      if (path.split("/").some((part) => isHiddenName(part) || SKIPPED_NAMES.has(part))) continue;
+      if (!isPublished(path)) continue;
     } else if (source === "markdown") data = new Blob([markdownPage(draft.name, await file.text())]);
     if (pages.has(path)) throw new Error("The selection includes a duplicate path.");
     pages.set(path, data);
