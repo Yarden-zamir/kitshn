@@ -12,7 +12,7 @@ import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
-import { pluginData } from "../lib/plugin-op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 export interface Change {
@@ -189,7 +189,8 @@ export interface PanelsSource {
   readonly removePush: (id: string) => Promise<void>;
   readonly signOutAll: () => Promise<SignOutResult>;
   readonly identity: {
-    readonly status: () => Promise<IdentityStatus>;
+    /** null: the viewer must confirm a passkey first. Only `confirm: true` may ask for it. */
+    readonly status: (confirm: boolean) => Promise<IdentityStatus | null>;
     readonly set: (enabled: boolean, acceptOffline: boolean) => Promise<void>;
   };
   readonly waitingRuns: () => Promise<readonly WaitingRun[]>;
@@ -582,8 +583,12 @@ export const httpPanelsSource: PanelsSource = {
     return data as unknown as SignOutResult;
   },
   identity: {
-    async status() {
-      const data = pluginData(await callPluginOpWithPasskey("identity.status", {}));
+    async status(confirm) {
+      const result = confirm
+        ? await callPluginOpWithPasskey("identity.status", {}, null, { passkey: true })
+        : await callPluginOp("identity.status", {});
+      if (!confirm && !result.ok && "error" in result && result.error.code === "passkey") return null;
+      const data = pluginData(result);
       if (
         !isRecord(data) ||
         !["off", "starting", "on"].includes(String(data.state)) ||

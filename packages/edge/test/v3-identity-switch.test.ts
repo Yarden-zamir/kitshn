@@ -17,6 +17,7 @@ import {
 } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge } from "../src/v3/kernel/connect.ts";
+import { machineProjectionMode } from "../src/v3/kernel/external-projection.ts";
 import { COMPLETION_GRACE_MS, type IdentityStatus } from "../src/v3/kernel/identity-switch.ts";
 import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
@@ -38,15 +39,28 @@ const DRAIN_MS = LEASE_MS + 5000;
 
 afterEach(() => vi.restoreAllMocks());
 
+const admin = {
+  id: "admin",
+  targetKind: "room" as const,
+  targetId: KITSHN_ROOM_ID,
+  level: "control" as const,
+  who: "owner" as MemberId,
+  ops: null,
+  endsAt: null,
+  asks: null,
+  needsPasskey: false,
+};
+
 /** The live Access app and policy of the passkey login, as the installer makes them. */
 function stubCloudflare() {
   stubAccessCerts();
-  const live = { down: false, session: "10m" };
+  const live = { down: false, session: "10m", onRead: () => {} };
   const stub = vi.mocked(globalThis.fetch);
   const certs = stub.getMockImplementation()!;
   stub.mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname !== "api.cloudflare.com") return certs(input, init);
+    live.onRead();
     if (live.down) return new Response("down", { status: 503 });
     const page = (row: object) =>
       Response.json({
@@ -97,28 +111,15 @@ async function fixture(state: DurableObjectState) {
   for (const id of ["owner", "sam"])
     putMember(sql, { kind: "leaf", id, verifier: "person", externalId: id + "@example.com", body: {} });
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
-  putWire(sql, {
-    id: "admin",
-    targetKind: "room",
-    targetId: KITSHN_ROOM_ID,
-    level: "control",
-    who: "owner",
-    ops: null,
-    endsAt: null,
-    asks: null,
-    needsPasskey: false,
-  });
+  putWire(sql, admin);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
   const fetchAs = async (person: string, path: string, init: RequestInit = {}) => {
+    const claims = person === "bot" ? { common_name: "bot-client" } : { email: person + "@example.com" };
     const passkey = path.startsWith("/op/passkey/");
-    const token = await accessToken(
-      passkey ? "step" : "admin",
-      { email: person + "@example.com" },
-      {
-        issuedAt: Math.floor(Date.now() / 1000),
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      },
-    );
+    const token = await accessToken(passkey ? "step" : "admin", claims, {
+      issuedAt: Math.floor(Date.now() / 1000),
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    });
     return worker.fetch(
       new Request(origin + path, {
         ...init,
@@ -266,7 +267,7 @@ scenario("the map stays readable while a combined Wire is suspended", async (f) 
   expect((await f.fetchAs("owner", "/api/state")).status).toBe(200);
 });
 
-scenario("only an owner with a passkey starts it, and an agent asks", async (f) => {
+scenario("only an owner with a passkey starts it", async (f) => {
   expect(await f.op("identity.set", { enabled: true }, { passkey: false })).toMatchObject({
     ok: false,
     error: { code: "passkey" },
@@ -286,6 +287,92 @@ scenario("an old daemon and an unaccepted offline machine stop the start", async
   expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
   expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
   expect(await f.set(true, { acceptOffline: true })).toMatchObject({ ok: true, data: { state: "starting" } });
+});
+
+scenario("the wait covers the leases that were sent while Cloudflare answered", async (f) => {
+  f.live.onRead = () => {
+    f.live.onRead = () => {};
+    f.advance(30_000);
+  };
+  const started = await f.set(true);
+  expect(started.ok && started.data.readyAt! - Date.now()).toBeGreaterThan(DRAIN_MS - 5000);
+});
+
+scenario(
+  "a machine that drops or returns with an older daemon during the wait does not hold it up",
+  async (f) => {
+    putCard(f.sql, place("place-a"));
+    putCard(f.sql, place("place-b"));
+    f.machines.set("place-a", true);
+    f.machines.set("place-b", true);
+    expect(await f.set(true)).toMatchObject({ ok: true, data: { state: "starting" } });
+    f.machines.set("place-a", null);
+    f.machines.set("place-b", false);
+    f.advance(DRAIN_MS);
+    await f.map.alarm();
+    expect((await f.status()).state).toBe("on");
+    expect(machineProjectionMode(f.sql, "4.7.0", Date.now())).toBe("withhold");
+  },
+);
+
+scenario(
+  "an agent waits for a person to approve each change, and the approver sees what it costs",
+  async (f) => {
+    putWire(f.sql, { ...admin, id: "bot", who: "bot", asks: "owner" as MemberId });
+    putCard(f.sql, place("place-gone"));
+    const change = async (input: object) => {
+      const call = () => f.op("identity.set", input, { person: "bot", passkey: false });
+      const asked = await call();
+      if (asked.ok || !("askId" in asked)) throw new Error(JSON.stringify(asked));
+      const ask = await (
+        await f.fetchAs("owner", `/api/asks/${asked.askId}`)
+      ).json<{ text: string; effects: string[] }>();
+      const answer = {
+        askId: asked.askId,
+        answer: "approve",
+        duration: "once",
+        targetScope: "card",
+        opScope: "op",
+      };
+      expect(await f.op("ask.answer", answer)).toMatchObject({ ok: true });
+      return { ask, result: await call() };
+    };
+    const on = await change({ enabled: true, acceptOffline: true });
+    expect(on.ask.text).toBe(
+      "set combined approvals and trusted devices to true, even with offline machines",
+    );
+    expect(on.ask.effects).toEqual([
+      expect.stringMatching(/never go back to a release/),
+      expect.stringMatching(/offline machines may keep their current rules.*place-gone/),
+    ]);
+    expect(on.result).toMatchObject({ ok: true, data: { state: "starting" } });
+    const off = await change({ enabled: false });
+    expect(off.ask.effects).toEqual([expect.stringMatching(/give no access/)]);
+    expect(off.result).toMatchObject({ ok: true, data: { state: "off" } });
+  },
+);
+
+scenario("an agent with full control turns it off alone, but cannot turn it on", async (f) => {
+  putWire(f.sql, { ...admin, id: "bot", who: "bot" });
+  const asBot = (enabled: boolean) => f.op("identity.set", { enabled }, { person: "bot", passkey: false });
+  expect(await asBot(true)).toMatchObject({ ok: false, error: { code: "passkey" } });
+  await f.set(true);
+  expect(await asBot(false)).toMatchObject({ ok: true, data: { state: "off" } });
+});
+
+scenario("an owner whose share needs a passkey can still reach the switch once it is on", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  expect(await f.set(true)).toMatchObject({ ok: true });
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  const state = async (person: string) =>
+    (await f.fetchAs(person, "/api/state", { headers: { "Kitshn-Identity": "1" } })).json<object>();
+  // Whole-map reads carry no passkey, so this owner is no `admin` there.
+  expect(await state("owner")).toMatchObject({ admin: false, canSwitchIdentity: true });
+  expect(await state("sam")).toMatchObject({ admin: false, canSwitchIdentity: false });
+  expect(await f.op("identity.status", {}, { passkey: false })).toMatchObject({ error: { code: "passkey" } });
+  expect(await f.op("identity.status", {})).toMatchObject({ ok: true, data: { state: "on" } });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
 });
 
 scenario("a changed passkey policy ends the start, and an outage only delays it", async (f) => {

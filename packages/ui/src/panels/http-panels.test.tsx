@@ -522,6 +522,7 @@ describe("over the Worker", () => {
       <SettingsPanel
         source={source}
         admin
+        canSwitchIdentity
         now={NOW}
         subscribeBrowser={subscribeBrowser}
         {...settingsProps}

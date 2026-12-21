@@ -819,6 +819,7 @@ export function demoRoomsSource({
     pauseMode: "off",
     viewer: DEMO_VIEWER,
     admin: true,
+    canSwitchIdentity: true,
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     recipeCards: Object.values(DEMO_RECIPE.current.cards) as CardId[],

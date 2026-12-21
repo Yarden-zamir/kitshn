@@ -6,7 +6,7 @@ import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
 import { KITSHN_ROOM_ID, type RequestView } from "@kitshn/core";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { accessToken, stubAccessCerts } from "./access.ts";
 import { migrateV3 } from "../src/v3/db/schema.ts";
 import {
@@ -25,7 +25,7 @@ import {
 import { card } from "../src/v3/db/testkit.ts";
 import { beginProjectionDrain } from "../src/v3/kernel/external-projection.ts";
 import type { RuntimePolicy } from "../src/v3/identity/runtime.ts";
-import worker, { serveAssets, ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
+import worker, { ProductionKitshnV3, type V3Env } from "../src/v3/worker.ts";
 
 const settings = {
   ...(env as unknown as V3Env),
@@ -709,31 +709,43 @@ scenario(
 );
 
 scenario(
-  "only compatible map and approval documents advertise authenticated requests",
+  "the installation marks its map and approval documents while identity is on, also for a browser with an older copy",
   async ({ map, flags }) => {
+    const html = { "content-type": "text/html; charset=utf-8", etag: '"old"' };
     const bindings = {
       ...settings,
       KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"],
       ASSETS: {
-        fetch: async () =>
-          new Response("<html><head></head></html>", {
-            headers: { "content-type": "text/html; charset=utf-8", etag: "old" },
-          }),
+        fetch: async (request: Request) =>
+          request.headers.get("if-none-match") === '"old"'
+            ? new Response(null, { status: 304, headers: { etag: '"old"' } })
+            : new Response("<html><head></head></html>", { headers: html }),
       } as unknown as Fetcher,
     };
-    expect(await (await worker.fetch(new Request(origin), bindings)).text()).not.toContain("kitshn-identity");
-    const page = (path: string) =>
-      serveAssets(new Request(origin + path), bindings.ASSETS, () => map.identityUiEnabled());
-    for (const path of ["/", "/ask/test"]) {
-      const response = await page(path);
-      expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.headers.get("etag")).toBeNull();
-      expect(await response.text()).toContain('name="kitshn-identity"');
-    }
+    const page = (path: string, headers: Record<string, string> = {}) =>
+      worker.fetch(new Request(origin + path, { headers }), bindings);
+    const held = { "if-none-match": '"old"', "sec-fetch-dest": "document" };
+    for (const path of ["/", "/ask/test"])
+      for (const headers of [{}, held]) {
+        const response = await page(path, headers);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("etag")).toBeNull();
+        expect(await response.text()).toContain('name="kitshn-identity"');
+      }
+    // A script keeps its cached copy.
+    expect((await page("/assets/app.js", { ...held, "sec-fetch-dest": "script" })).status).toBe(304);
     for (const path of ["/join/device", "/join/join.html"])
       expect(await (await page(path)).text()).not.toContain("kitshn-identity");
     flags.enabled = false;
     expect(await (await page("/")).text()).not.toContain("kitshn-identity");
+    expect((await page("/", held)).status).toBe(304);
+    // The page loads without the marker when the authority does not answer.
+    flags.enabled = true;
+    vi.spyOn(map, "identityUiEnabled").mockRejectedValue(new Error("down"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const unknown = await page("/");
+    expect([unknown.status, (await unknown.text()).includes("kitshn-identity")]).toEqual([200, false]);
   },
 );
 

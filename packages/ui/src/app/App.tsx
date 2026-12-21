@@ -142,6 +142,7 @@ import { healthIssues } from "../views/health.ts";
 import { CardUsage } from "../rooms/CardUsage.tsx";
 import { ReleasesView } from "../views/ReleasesView.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
+import { StaleBanner } from "./StaleBanner.tsx";
 import { ViewNav } from "./ViewNav.tsx";
 import {
   MAP_ROUTE,
@@ -1196,6 +1197,7 @@ export function App({
             </Button>
           </Tooltip>
         </header>
+        <StaleBanner onReload={reloadPage} />
         {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
         {store.load.status === "failed" ? (
@@ -1454,6 +1456,7 @@ export function App({
                 demo={demo}
                 source={source.panels}
                 admin={snapshot.admin}
+                canSwitchIdentity={snapshot.canSwitchIdentity === true}
                 now={now}
                 theme={theme}
                 onTheme={changeTheme}

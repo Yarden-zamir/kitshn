@@ -4040,6 +4040,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       );
       return json({
         ...state,
+        // `identity.set` runs on the ordinary rules, so its caller may hold the switch and still not read the whole map.
+        canSwitchIdentity: holdsTopRoom(loadGraph(sql), memberId, "identity.set", now),
         siteStorageBound: !!this.releaseBucket(),
         connections: Object.fromEntries(
           state.cards

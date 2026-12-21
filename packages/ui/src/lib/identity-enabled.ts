@@ -7,11 +7,23 @@ export function identityEnabled() {
   );
 }
 
+let stale = false;
+const watchers = new Set<() => void>();
+
 /**
- * Whether an owner turned identity on or off after this page loaded, from the `Kitshn-Identity` header of a refusal.
- * Only a new page matches. Its marker then agrees with the server, so a reload never loops.
+ * Reads the `Kitshn-Identity` header of a refusal: whether the server has identity on. A page whose marker disagrees
+ * loaded before an owner changed that, and only a new page matches. Without HTTPS no page ever gets the marker.
  */
-export const stalePage = (server: string | null) =>
-  typeof document !== "undefined" &&
-  location.protocol === "https:" &&
-  server === (identityEnabled() ? "off" : "on");
+export function noteServerIdentity(server: string | null) {
+  if (typeof document === "undefined" || location.protocol !== "https:") return;
+  if (stale || server !== (identityEnabled() ? "off" : "on")) return;
+  stale = true;
+  for (const watcher of watchers) watcher();
+}
+export const pageIsStale = () => stale;
+export function watchStalePage(watcher: () => void) {
+  watchers.add(watcher);
+  return () => void watchers.delete(watcher);
+}
+/** For tests: a new page starts fresh. */
+export const resetStalePage = () => void (stale = false);

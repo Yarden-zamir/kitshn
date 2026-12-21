@@ -26,9 +26,11 @@ export function IdentitySwitch({
   /** Whether this page runs with combined approvals on. */
   readonly marked?: boolean;
 }) {
-  const read = useLoad(() => source.identity.status());
+  // Opening Settings must not ask for a passkey, so a status that needs one waits for a click.
+  const [confirmed, setConfirmed] = useState(false);
+  const read = useLoad(() => source.identity.status(confirmed));
   const [step, setStep] = useState<Step>({ status: "idle" });
-  const starting = read.state.status === "ready" && read.state.data.state === "starting";
+  const starting = read.state.status === "ready" && read.state.data?.state === "starting";
   const poll = useEffectEvent(read.reload);
   useEffect(() => {
     if (!starting) return;
@@ -50,7 +52,24 @@ export function IdentitySwitch({
   const confirm = () => setStep({ status: "confirm" });
   const sending = step.status === "sending";
 
-  const controls = (data: IdentityStatus) => {
+  const controls = (data: IdentityStatus | null) => {
+    if (data === null)
+      return (
+        <>
+          <p>Your share needs a passkey before you can see or change this.</p>
+          <div className="ops-row">
+            <Button
+              size="sm"
+              onClick={() => {
+                setConfirmed(true);
+                read.reload();
+              }}
+            >
+              Confirm passkey
+            </Button>
+          </div>
+        </>
+      );
     const { state, blockers, readyAt, suspendedWires } = data;
     if (state === "starting")
       return (

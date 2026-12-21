@@ -72,6 +72,15 @@ describe("IdentitySwitch", () => {
     expect(await screen.findByText("2 shares give no access while this is off.")).toBeTruthy();
   });
 
+  it("asks an owner whose share needs a passkey only after a click", async () => {
+    const status = vi.fn(async (confirm: boolean) => (confirm ? off : null));
+    const source = { identity: { status } } as unknown as PanelsSource;
+    render(<IdentitySwitch source={source} marked />);
+    await userEvent.click(await button("Confirm passkey"));
+    expect(await button("Turn on…")).toBeTruthy();
+    expect(status.mock.calls).toEqual([[false], [true]]);
+  });
+
   it("shows why a start was refused", async () => {
     const { set } = open(off);
     set.mockRejectedValueOnce(new Error("kitshn is paused. Resume it first."));

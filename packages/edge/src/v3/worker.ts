@@ -1182,6 +1182,8 @@ const ASK_ROUTE = "/ask/";
  */
 export const JOIN_DEVICE_PAGE = "/join/join.html";
 
+const isHtml = (response: Response) => /^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "");
+
 /**
  * The built `@kitshn/ui`: `/ask/<askId>` gets the Approval page, which reads the id from its own URL; a GET of
  * `/join/device` gets the device invite page, which reads the code from the fragment; every other path gets its asset,
@@ -1196,12 +1198,32 @@ export async function serveAssets(
   if (assets === undefined) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
   const joinPage = url.pathname === DEVICE_JOIN_PATH && request.method === "GET";
-  const asset =
+  const read = (from: Request) =>
     url.pathname.startsWith(ASK_ROUTE) && url.pathname.length > ASK_ROUTE.length
-      ? await assets.fetch(new Request(new URL(ASK_PAGE, url), request))
+      ? assets.fetch(new Request(new URL(ASK_PAGE, url), from))
       : joinPage
-        ? await assets.fetch(new Request(new URL(JOIN_DEVICE_PAGE, url), request))
-        : await assets.fetch(request);
+        ? assets.fetch(new Request(new URL(JOIN_DEVICE_PAGE, url), from))
+        : assets.fetch(from);
+  let asset = await read(request);
+  const marks =
+    identityUi !== undefined &&
+    request.method === "GET" &&
+    !/^\/join(?:\/|$)/.test(url.pathname) &&
+    (asset.status === 304
+      ? (request.headers.get("sec-fetch-dest") ?? "document") === "document"
+      : asset.status === 200 && isHtml(asset)) &&
+    // Without an answer the page still loads and works as before. The kernel refuses what needs the marker.
+    (await identityUi().catch((error: unknown) => {
+      console.error("v3 identity marker not readable", error);
+      return false;
+    }));
+  if (marks && asset.status === 304) {
+    // The browser holds this page from before the marker, so it needs the whole page again.
+    const whole = new Request(request);
+    whole.headers.delete("if-none-match");
+    whole.headers.delete("if-modified-since");
+    asset = await read(whole);
+  }
   const framed = new Response(asset.body, asset);
   framed.headers.set("x-frame-options", "DENY");
   framed.headers.append("content-security-policy", "frame-ancestors 'none'");
@@ -1210,14 +1232,7 @@ export async function serveAssets(
     framed.headers.set("cache-control", "no-store");
     framed.headers.set("referrer-policy", "no-referrer");
   }
-  if (
-    identityUi &&
-    request.method === "GET" &&
-    asset.status === 200 &&
-    !/^\/join(?:\/|$)/.test(url.pathname) &&
-    /^text\/html(?:;|$)/i.test(framed.headers.get("content-type") ?? "") &&
-    (await identityUi())
-  ) {
+  if (marks && asset.status === 200 && isHtml(asset)) {
     framed.headers.set("cache-control", "no-store");
     framed.headers.delete("etag");
     framed.headers.delete("last-modified");
@@ -1566,6 +1581,6 @@ export default {
     if (join !== null) return join;
     const kernel = await routeKernel(request, stub, verify);
     if (kernel !== null) return kernel;
-    return serveAssets(request, env.ASSETS);
+    return serveAssets(request, env.ASSETS, () => stub.identityUiEnabled());
   },
 } satisfies ExportedHandler<V3Env>;

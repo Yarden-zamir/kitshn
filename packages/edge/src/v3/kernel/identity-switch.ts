@@ -149,7 +149,7 @@ export async function identityStatus(source: IdentitySwitchSource, now: number) 
 const record = (sql: SqlStorage, member: MemberId, summary: string, now: number) =>
   addChange(sql, { at: now, member, summary, patch: [], undoes: null, undoBlocked: null });
 
-async function start(source: IdentitySwitchSource, member: MemberId, acceptOffline: boolean, now: number) {
+async function start(source: IdentitySwitchSource, member: MemberId, acceptOffline: boolean) {
   const { storage } = source;
   const { sql } = storage;
   if (stored(sql).state !== "off") return;
@@ -157,6 +157,8 @@ async function start(source: IdentitySwitchSource, member: MemberId, acceptOffli
   const began = storage.transactionSync(() => {
     // Another start may have committed while Cloudflare answered.
     if (stored(sql).state !== "off") return false;
+    // The leases end after the commit, so the time of the request would end the wait too early.
+    const now = Date.now();
     const blockers = [
       ...localBlockers(source, now),
       ...(policy === null ? [] : [policy]),
@@ -202,9 +204,28 @@ async function stop(source: IdentitySwitchSource, member: MemberId, now: number)
   if (stopped) await source.changed();
 }
 
+/** What an approver of a change must know, besides the change itself. */
+function consequences(source: IdentitySwitchSource, enabled: boolean, acceptOffline: boolean): string[] {
+  const { sql } = source.storage;
+  if (!enabled) return ["Shares that need combined approvals give no access until this is on again"];
+  const { offline } = machines(source);
+  return [
+    ...(identityEnabled(sql)
+      ? []
+      : ["This kitshn can never go back to a release from before combined approvals, even after a turn off"]),
+    ...(acceptOffline
+      ? [
+          `Starts although offline machines may keep their current rules until they reconnect${offline.length === 0 ? "" : `: ${list(offline)}`}`,
+        ]
+      : []),
+  ];
+}
+
 /**
- * The alarm after the drain. It checks again, because the settings may have changed meanwhile. A crash between the
- * storage version and the switch leaves `starting`, and the next run repeats both steps.
+ * The alarm after the drain. It checks the settings again, because they may have changed meanwhile, but not the machines: each one that was
+ * connected at the start takes only leased rules, which have ended by now even if it went offline, and an older daemon
+ * that connects meanwhile gets no rules. A crash between the storage version and the switch leaves `starting`, and the
+ * next run repeats both steps.
  */
 export async function completeIdentitySwitch(source: IdentitySwitchSource, now: number): Promise<void> {
   const { storage } = source;
@@ -251,7 +272,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
     ops: {
       status: callOp({
         description:
-          "Check whether combined approvals and trusted devices are off, starting or on, and what stops the start. Owners only.",
+          "Check whether combined approvals and trusted devices are off, starting or on, and what stops the start.",
         input: Schema.Struct({}),
         output: Status,
         level: "view",
@@ -261,7 +282,7 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
       }),
       set: callOp({
         description:
-          "Turn combined approvals and trusted devices on or off. Turning on takes about two minutes: read identity.status until it says on. enabled: false also cancels a start. acceptOffline: true starts although offline machines may keep their current rules until they reconnect.",
+          "Turn combined approvals and trusted devices on or off. Turning on needs a passkey or an approval and takes about two minutes: read identity.status until it says on. enabled: false also cancels a start. acceptOffline: true starts although offline machines may keep their current rules until they reconnect.",
         input: Schema.Struct({
           enabled: Schema.Boolean,
           acceptOffline: Schema.optionalKey(Schema.Boolean),
@@ -271,7 +292,10 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
         // Turning off and cancelling must work during a Pause. A start refuses a Pause itself (`localBlockers`).
         lowersAccess: true,
         requires: () => onTopRoom("control"),
-        ask: { text: "set combined approvals and trusted devices to {enabled}" },
+        ask: {
+          text: "set combined approvals and trusted devices to {enabled}[, even with offline machines{acceptOffline}]",
+        },
+        oneTimeReview: ({ enabled, acceptOffline = false }) => consequences(source, enabled, acceptOffline),
         beforeAsk({ enabled }) {
           const blockers = enabled ? localBlockers(source, Date.now()) : [];
           if (blockers.length > 0)
@@ -282,10 +306,13 @@ export function identityPlugin(source: IdentitySwitchSource): Plugin {
           else {
             // The start proves that the passkey login works for a person, before anything depends on it.
             if (!caller.passkey && caller.approvalId === undefined)
-              throw new PluginError("passkey", "Confirm with your passkey to turn this on.");
-            await start(source, caller.memberId, acceptOffline, now);
+              throw new PluginError(
+                "passkey",
+                "Turning this on needs a person: confirm with your passkey, or call through a share that asks for approval.",
+              );
+            await start(source, caller.memberId, acceptOffline);
           }
-          return identityStatus(source, now);
+          return identityStatus(source, Date.now());
         },
       }),
     },

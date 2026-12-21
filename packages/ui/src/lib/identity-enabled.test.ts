@@ -1,19 +1,36 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { stalePage } from "./identity-enabled.ts";
+import { noteServerIdentity, pageIsStale, resetStalePage, watchStalePage } from "./identity-enabled.ts";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  resetStalePage();
+  vi.unstubAllGlobals();
+});
 
 const page = (marked: boolean, protocol = "https:") => {
+  resetStalePage();
   vi.stubGlobal("location", { protocol });
   vi.stubGlobal("document", { querySelector: () => (marked ? { getAttribute: () => "1" } : null) });
 };
+const staleAfter = (server: string | null) => {
+  noteServerIdentity(server);
+  return pageIsStale();
+};
 
-it("asks for a new page only when the marker of this one disagrees with the server", () => {
+it("marks a page stale only when its marker disagrees with the server, and tells once", () => {
   page(true);
-  expect([stalePage("off"), stalePage("on"), stalePage(null)]).toEqual([true, false, false]);
+  expect([staleAfter("on"), staleAfter(null), staleAfter("off")]).toEqual([false, false, true]);
   page(false);
-  expect([stalePage("off"), stalePage("on"), stalePage(null)]).toEqual([false, true, false]);
-  // Without HTTPS a page never gets the marker, so a reload would loop.
+  const told = vi.fn();
+  const stop = watchStalePage(told);
+  expect([staleAfter("off"), staleAfter(null), staleAfter("on"), staleAfter("on")]).toEqual([
+    false,
+    false,
+    true,
+    true,
+  ]);
+  stop();
+  expect(told).toHaveBeenCalledOnce();
+  // Without HTTPS a page never gets the marker, so a reload would not help.
   page(false, "http:");
-  expect(stalePage("on")).toBe(false);
+  expect(staleAfter("on")).toBe(false);
 });

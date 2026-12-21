@@ -14,9 +14,9 @@ With combined approvals on, a share can need several approvals, a recent passkey
 2. Fix anything that the section lists, then select **Check again**.
 3. Select **Turn on…**, confirm, and use your passkey.
 4. Wait about two minutes. Your machines switch to the new rules first. You can cancel until then.
-5. Select **Reload** when the section says that it is on. Reload other open tabs too.
+5. Select **Reload** when the section says that it is on. Reload other open tabs too. A tab that kitshn no longer accepts shows a banner with **Reload**, so you can finish what you are writing first.
 
-If a machine is offline, kitshn asks before it continues. That machine may keep its current rules until it reconnects.
+If a machine is offline when you start, kitshn asks before it continues. That machine may keep its current rules until it reconnects. A machine that goes offline while you wait does not stop the start, because its old rules end within the two minutes. A machine that connects with an older daemon gets no rules until you update it.
 
 If a check fails while you wait, kitshn stops the start and leaves everything as it was. The History names the reason.
 
@@ -28,7 +28,7 @@ Select **Turn off…** in the same section. It takes effect at once and also wor
 
 ## Use the CLI
 
-An agent or script can read the status. `identity.set` needs a passkey, so a call from an agent asks an owner first.
+Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person: an agent can do it only through a share that asks for approval. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking.
 
 ```sh
 kitshn op identity.status

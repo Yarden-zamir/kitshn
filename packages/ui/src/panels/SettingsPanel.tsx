@@ -90,6 +90,8 @@ export interface SettingsPanelProps {
   readonly source: PanelsSource;
   /** Only an admin may sign everyone out and read the runtime status. */
   readonly admin: boolean;
+  /** The viewer may turn combined approvals on or off. An owner whose share needs a passkey is not an `admin` here. */
+  readonly canSwitchIdentity: boolean;
   readonly now: number;
   /** The theme of the app; `⌘K` Toggle theme changes it too. */
   readonly theme: Theme;
@@ -136,7 +138,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         {admin && <RuntimeSection source={source} onInspectPlugins={onInspectPlugins} />}
         <PushSection source={source} subscribeBrowser={subscribeBrowser} />
         <NotificationSection source={source} now={now} />
-        {admin && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
+        {props.canSwitchIdentity && <IdentitySwitch source={source} {...(props.demo && { marked: true })} />}
         <section className="ops-group" aria-label="Security and sessions">
           <h3>Security & sessions</h3>
           <div className="settings-row">

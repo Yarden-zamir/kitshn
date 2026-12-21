@@ -1,6 +1,6 @@
 // The JSON reads of the KitshnV3 Durable Object (packages/edge/src/v3/kernel/do.ts) and their decoders. The
 // shapes mirror `V3State` (kernel/state.ts) and `askView` (kernel/asks.ts).
-import { identityEnabled, stalePage } from "./identity-enabled.ts";
+import { identityEnabled, noteServerIdentity } from "./identity-enabled.ts";
 import {
   LEVELS,
   STANDARD_VERIFIERS,
@@ -36,6 +36,8 @@ export interface SiteReleaseStatus {
 
 export interface KernelState {
   readonly siteStorageBound?: boolean;
+  /** The viewer may turn combined approvals on or off, even when `admin` is false because their Wire needs a passkey. */
+  readonly canSwitchIdentity?: boolean;
   readonly reservedSites?: readonly string[];
   readonly placements?: Readonly<Record<string, import("@kitshn/core/client").Placement>>;
   readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
@@ -165,7 +167,7 @@ export async function readJson(path: string, init: RequestInit = {}): Promise<un
     throw new KernelReadError(path, 401);
   }
   if (!response.ok) {
-    if (stalePage(response.headers.get("Kitshn-Identity"))) location.reload();
+    noteServerIdentity(response.headers.get("Kitshn-Identity"));
     throw new KernelReadError(path, response.status);
   }
   return response.json();
