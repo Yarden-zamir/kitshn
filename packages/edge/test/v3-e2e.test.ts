@@ -2621,7 +2621,7 @@ describe("hosts of the production Worker", () => {
     }
     const notes = await get("family-notes.example.com");
     expect(notes.status).toBe(200);
-    expect(notes.headers.get("cache-control")).toBe("private, no-store");
+    expect(notes.headers.get("cache-control")).toBe("private, no-cache");
     await notes.body?.cancel();
     const open = await get("family-open.example.com");
     expect(open.headers.get("cache-control")).toBe("no-cache");

@@ -68,10 +68,15 @@ it("preserves map assets, login, unrelated discovery and the previous admin host
 
 it("leaves Site paths to the Site", async () => {
   const publicHost = vi.fn(async () => ({ kind: "private" }));
-  const site = { ...settings, KITSHN: { getByName: () => ({ publicHost }) } as unknown as V3Env["KITSHN"] };
+  const content = vi.fn(async () => ({ kind: "private" }));
+  const site = {
+    ...settings,
+    KITSHN: { getByName: () => ({ publicHost, content }) } as unknown as V3Env["KITSHN"],
+  };
   const response = await worker.fetch(new Request("https://site.example.com/oauth/token"), site);
   expect(response.status).toBe(403);
   expect(publicHost).toHaveBeenCalledWith("site.example.com");
+  expect(content).toHaveBeenCalledWith(expect.objectContaining({ pathname: "/oauth/token" }), null);
 });
 
 it("keeps legacy MCP and ops behind their existing verifier", async () => {

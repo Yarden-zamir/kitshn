@@ -1,9 +1,10 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { putCard, putCfObject, putMember, putMeta, putRoom, putWire } from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
-import { SIGNED_OUT_KEY, type ContentRequest } from "../src/v3/kernel/content.ts";
+import { resolveContent, SIGNED_OUT_KEY, type ContentRequest } from "../src/v3/kernel/content.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import type { ContentLogin } from "../src/v3/plugins/cf-access.ts";
 import { createSiteCache, serveHost, type V3Env } from "../src/v3/worker.ts";
@@ -303,24 +304,242 @@ it("switches release keys, withdraws public access and observes lockdown at the 
   await denied();
 });
 
-it("shares only pending private auth lookups and refuses the same signed token after sign-out", async () => {
-  const { request, headers, change, match, store, rpc } = await fixture();
+it("forwards a signed tunnel burst without auth and keeps Active Site paths separate", async () => {
+  const { request, headers, rpc, advance } = await fixture();
+  rpc.publicHost.mockResolvedValueOnce(
+    await bindings.KITSHN.getByName("empty").publicHost("missing.example.com"),
+  );
+  const origin = vi.mocked(fetch);
+  for (const path of ["/", "/login"]) {
+    origin.mockResolvedValueOnce(new Response("origin"));
+    expect(await (await request(path, { headers })).text()).toBe("origin");
+    advance(2_499);
+  }
+  expect(rpc.publicHost).toHaveBeenCalledTimes(1);
+  expect(rpc.contentAuth).not.toHaveBeenCalled();
+  expect(rpc.content).not.toHaveBeenCalled();
+  expect(rpc.activeSite).not.toHaveBeenCalled();
+  expect(await (await request("/_kitshn/me", { headers })).json()).toMatchObject({ signedIn: true });
+  expect(rpc.activeSite).toHaveBeenCalledTimes(1);
+  advance(2);
+  expect(await (await request("/")).text()).toBe("home");
+  expect(rpc.publicHost).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks private reads and validators through a warm burst, lockdown, withdrawal and sign-out", async () => {
+  const { request, headers, change, match, store, rpc, get, head, advance } = await fixture();
   await change((sql) => {
     sql.exec("DELETE FROM wires WHERE id='everyone'");
   });
   const visits = await Promise.all(Array.from({ length: 8 }, () => request("/file.js", { headers })));
-  expect(rpc.publicHost).toHaveBeenCalledTimes(1);
-  expect(rpc.contentAuth).toHaveBeenCalledTimes(1);
-  expect(rpc.content).toHaveBeenCalledTimes(8);
+  const tag = visits[0]!.headers.get("etag")!;
   for (const visit of visits) {
-    expect(visit.headers.get("cache-control")).toBe("private, no-store");
+    expect(visit.headers.get("cache-control")).toBe("private, no-cache");
     expect(await visit.text()).toBe("asset");
   }
-  await change((sql) => putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + 1)));
-  expect((await request("/file.js", { headers })).status).toBe(403);
+  advance(4_999);
+  const conditional = () => request("/file.js", { headers: { ...headers, "if-none-match": "W/" + tag } });
+  const same = await conditional();
+  expect(same.status).toBe(304);
+  expect(same.body).toBeNull();
+  expect(same.headers.get("etag")).toBe(tag);
+  expect(same.headers.get("cache-control")).toBe("private, no-cache");
+  expect(get).toHaveBeenCalledTimes(8);
+  expect(head).toHaveBeenCalledTimes(1);
+  expect(rpc.publicHost).toHaveBeenCalledTimes(1);
+  expect(rpc.contentAuth).toHaveBeenCalledTimes(1);
+  expect(rpc.content).toHaveBeenCalledTimes(9);
+  await change((sql) => putMeta(sql, PAUSE_MODE_KEY, "lockdown"));
+  expect((await conditional()).status).toBe(403);
+  await change((sql) => {
+    putMeta(sql, PAUSE_MODE_KEY, "off");
+    sql.exec("DELETE FROM wires WHERE id='partner'");
+  });
+  expect((await conditional()).status).toBe(403);
+  await change((sql) => {
+    share(sql, "partner");
+    putMeta(sql, SIGNED_OUT_KEY, String(Date.now() + 1));
+  });
+  expect((await conditional()).status).toBe(403);
+  expect(rpc.content).toHaveBeenCalledTimes(12);
+  expect(rpc.contentAuth).toHaveBeenCalledTimes(1);
+  expect(head).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(8);
+  advance(1);
+  expect((await conditional()).status).toBe(403);
+  expect(rpc.publicHost).toHaveBeenCalledTimes(2);
   expect(rpc.contentAuth).toHaveBeenCalledTimes(2);
   expect(match).not.toHaveBeenCalled();
   expect(store).not.toHaveBeenCalled();
+});
+
+it("rejects a retired app immediately and does not retain empty audiences", async () => {
+  const { request, headers, hostname, change, rpc } = await fixture();
+  await change((sql) => {
+    sql.exec("DELETE FROM wires WHERE id='everyone'");
+    sql.exec("DELETE FROM cf_objects");
+  });
+  const read = () => request("/", { headers });
+  expect((await read()).status).toBe(403);
+  await change((sql) =>
+    putCfObject(sql, {
+      kind: "access_app",
+      key: id + ":" + hostname,
+      desired: null,
+      applied: { id: "app", aud: "site-aud" },
+      error: null,
+      retryAt: null,
+    }),
+  );
+  expect(await (await read()).text()).toBe("home");
+  await change((sql) => {
+    sql.exec("DELETE FROM cf_objects");
+  });
+  expect((await read()).status).toBe(403);
+  expect(rpc.contentAuth).toHaveBeenCalledTimes(2);
+});
+
+it("uses fresh audiences to choose between distinct logins and for Active Site routes", async () => {
+  const { request, headers, change, hostname, rpc } = await fixture();
+  await change((sql) => {
+    sql.exec("DELETE FROM wires WHERE id='everyone'");
+  });
+  expect(await (await request("/", { headers })).text()).toBe("home");
+  await change((sql) =>
+    putCfObject(sql, {
+      kind: "access_app",
+      key: id + ":" + hostname + "/_kitshn/login",
+      desired: null,
+      applied: { id: "app2", aud: "new-aud" },
+      error: null,
+      retryAt: null,
+    }),
+  );
+  const issuedAt = Math.floor(Date.now() / 1000) + 1;
+  const newer = await accessToken("new-aud", { email: "other@example.com" }, { issuedAt });
+  expect((await request("/", { headers: { ...headers, "cf-access-jwt-assertion": newer } })).status).toBe(
+    403,
+  );
+  expect(rpc.content.mock.calls.at(-1)![1]?.email).toBe("other@example.com");
+  const fresh = await accessToken("new-aud", { email: "partner@example.com" });
+  expect(
+    await (await request("/_kitshn/me", { headers: { "cf-access-jwt-assertion": fresh } })).json(),
+  ).toMatchObject({ signedIn: true });
+  expect(rpc.contentAuth).toHaveBeenCalledTimes(3);
+});
+
+it("checks the current private host app without scanning unrelated Access apps", async () => {
+  const { request, change, headers, rpc } = await fixture();
+  await change((sql) => {
+    sql.exec("DELETE FROM wires WHERE id='everyone'");
+    for (let i = 0; i < 100; i++)
+      sql.exec("INSERT INTO cf_objects(kind,key) VALUES('access_app',?)", "other" + i);
+  });
+  expect(await (await request("/", { headers })).text()).toBe("home");
+  const [target, login] = rpc.content.mock.calls[0]!;
+  await change((sql) => {
+    const sample = trackSql(sql);
+    expect(resolveContent(sample.sql, target, { login, now: Date.now() }).kind).toBe("objects");
+    expect(sample.cost().rowsRead).toBeLessThan(30);
+  });
+});
+
+it("never treats a newly shared plain AUD as a passkey on a warm private site", async () => {
+  const { request, change, hostname, rpc } = await fixture();
+  const app = (sql: SqlStorage, path: string) =>
+    putCfObject(sql, {
+      kind: "access_app",
+      key: id + ":" + hostname + path,
+      desired: null,
+      applied: { id: "step", aud: "step-aud" },
+      error: null,
+      retryAt: null,
+    });
+  await change((sql) => {
+    sql.exec("DELETE FROM wires WHERE id='everyone'");
+    sql.exec("UPDATE wires SET needs_passkey=1 WHERE id='partner'");
+    app(sql, "/_kitshn/login/passkey");
+  });
+  const token = await accessToken("step-aud", { email: "partner@example.com" });
+  const visit = () => request("/", { headers: { cookie: "__Host-kitshn-passkey-token=" + token } });
+  expect(await (await visit()).text()).toBe("home");
+  await change((sql) => app(sql, "/_kitshn/login"));
+  expect((await visit()).status).toBe(403);
+  expect(rpc.contentAuth).toHaveBeenCalledTimes(1);
+});
+
+it("revalidates private file replacements without using the Cache API", async () => {
+  const { request, hostname, change, headers, get, match, store } = await fixture();
+  await change((sql) => {
+    sql.exec("DELETE FROM wires WHERE id='everyone'");
+    putCard(
+      sql,
+      card(id, {
+        roomId: "family",
+        capabilities: { workload: { driver: "site", hostname, file: "report.txt" } },
+      }),
+    );
+  });
+  const key = "files/" + id + "/report.txt";
+  await bindings.BUCKET!.put(key, "first", { httpMetadata: { contentType: "text/plain" } });
+  const first = await request("/", { headers });
+  expect(await first.text()).toBe("first");
+  const check = (method: string) =>
+    request("/", { method, headers: { ...headers, "if-none-match": first.headers.get("etag")! } });
+  for (const method of ["GET", "HEAD"]) expect((await check(method)).status).toBe(304);
+  expect(get).toHaveBeenCalledTimes(1);
+  await bindings.BUCKET!.put(key, "second", { httpMetadata: { contentType: "text/plain" } });
+  expect(await (await check("GET")).text()).toBe("second");
+  expect(match).not.toHaveBeenCalled();
+  expect(store).not.toHaveBeenCalled();
+});
+
+it("retries failed auth in the joining request and retains only settled metadata", async () => {
+  const { auth } = createSiteCache(() => 0);
+  const ctx = { waitUntil: vi.fn() };
+  const failed = Promise.withResolvers<never>();
+  const load = vi.fn(async () => ({ audiences: { login: ["app"], passkey: [] }, signedOutAt: 0 }));
+  const owner = auth("site", () => failed.promise, ctx);
+  const joined = auth("site", load, ctx);
+  expect(load).not.toHaveBeenCalled();
+  expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+  const rejection = expect(owner).rejects.toThrow("ended");
+  failed.reject(new Error("ended"));
+  await rejection;
+  const value = await joined;
+  expect(await auth("site", load)).toEqual(value);
+  expect(load).toHaveBeenCalledTimes(1);
+  const slow = Promise.withResolvers<typeof value>();
+  const unprotected = auth("other", () => slow.promise);
+  expect(await auth("other", load)).toEqual(value);
+  slow.resolve({ ...value, signedOutAt: 10 });
+  await unprotected;
+  expect(await auth("other", load)).toEqual(value);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("compares weak cached ETags with strong and weak validators", async () => {
+  const { request, match, get } = await fixture();
+  for (const tag of ['"rev"', 'W/"rev"', '"different"']) {
+    match.mockResolvedValueOnce(
+      new Response("asset", {
+        headers: {
+          etag: 'W/"rev"',
+          "x-kitshn-client-cache-control": "no-cache",
+          "content-length": "5",
+        },
+      }),
+    );
+    const response = await request("/file.js", { headers: { "if-none-match": tag } });
+    expect(response.headers.get("etag")).toBe('W/"rev"');
+    if (tag === '"different"') expect(await response.text()).toBe("asset");
+    else {
+      expect(response.status).toBe(304);
+      expect(response.body).toBeNull();
+      expect(response.headers.has("content-length")).toBe(false);
+    }
+  }
+  expect(get).not.toHaveBeenCalled();
 });
 
 it("rechecks sign-out when a shared auth reply predates revocation", async () => {
@@ -390,31 +609,40 @@ it("reuses anonymous Active Site routing while fetching each page from SiteDO", 
   expect((await request(sdk, { method: "HEAD" })).status).toBe(200);
   expect(site).toHaveBeenCalledTimes(2);
   expect(rpc.activeSite).toHaveBeenCalledTimes(1);
-  for (const init of [
+  const cookies = "__Host-kitshn-recovery=" + "a".repeat(32) + "; __cf_bm=bot";
+  for (const path of [data, sdk])
+    expect((await request(path, { headers: { cookie: cookies } })).status).toBe(200);
+  expect(rpc.activeSite).toHaveBeenCalledTimes(1);
+  const bypass: RequestInit[] = [
     { headers },
-    { headers: { cookie: "other=1" } },
+    { headers: { cookie: cookies + "; __Host-kitshn-login-token=invalid" } },
+    { headers: { cookie: "__Host-kitshn-passkey-token=invalid" } },
+    { headers: { "cf-access-jwt-assertion": "invalid" } },
+    { headers: { "cf-access-client-id": "client" } },
+    { headers: { "cf-access-client-secret": "secret" } },
     { headers: { authorization: "Bearer x" } },
     { method: "POST" },
     { method: "PUT" },
     { method: "DELETE" },
-  ]) {
+  ];
+  for (const init of bypass) {
+    const before = rpc.activeSite.mock.calls.length;
     await request(data, init);
+    expect(rpc.activeSite).toHaveBeenCalledTimes(before + 1);
   }
-  expect(rpc.activeSite).toHaveBeenCalledTimes(7);
   expect(rpc.activeSite.mock.calls[1]![1]?.email).toBe("partner@example.com");
-  expect(rpc.contentAuth).toHaveBeenCalledTimes(1);
   expect((await request(data)).status).toBe(200);
-  expect(rpc.activeSite).toHaveBeenCalledTimes(7);
+  expect(rpc.activeSite).toHaveBeenCalledTimes(1 + bypass.length);
   advance(5_000);
   await change((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
   for (let i = 0; i < 2; i++) expect((await request(data)).status).toBe(200);
-  expect(rpc.activeSite).toHaveBeenCalledTimes(9);
+  expect(rpc.activeSite).toHaveBeenCalledTimes(3 + bypass.length);
   await change((sql) => {
     putMeta(sql, PAUSE_MODE_KEY, "off");
     sql.exec("DELETE FROM wires WHERE id='everyone'");
   });
   for (let i = 0; i < 2; i++) expect((await request(data)).ok).toBe(false);
-  expect(rpc.activeSite).toHaveBeenCalledTimes(11);
+  expect(rpc.activeSite).toHaveBeenCalledTimes(5 + bypass.length);
   expect(match).not.toHaveBeenCalled();
   expect(store).not.toHaveBeenCalled();
 });
