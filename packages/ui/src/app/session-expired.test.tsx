@@ -115,6 +115,30 @@ describe("an expired Access session", () => {
     expect(screen.queryByText(INBOX_401)).toBeNull();
     expect(reloadPage).not.toHaveBeenCalled();
   });
+
+  it("keeps a loaded map and its draft, and signs in again once the draft is done", async () => {
+    const base = demoRoomsSource({ latencyMs: 0, live: false });
+    const load = vi.fn(base.load);
+    let push: Parameters<RoomsSource["subscribe"]>[0] = () => {};
+    const { reloadPage } = renderLive({
+      load,
+      subscribe(onEvent, onStatus) {
+        push = onEvent;
+        return base.subscribe(onEvent, onStatus);
+      },
+    });
+    await screen.findByRole("region", { name: "Room Games" });
+    let release = () => {};
+    act(() => void (release = holdPage()));
+    load.mockImplementation(expired("/api/state"));
+    act(() => push({ type: "graph.changed", changeId: null }));
+    await userEvent.click(await screen.findByRole("button", { name: /Sign in again/ }));
+    expect(screen.getByRole("region", { name: "Room Games" })).toBeTruthy();
+    expect(screen.getByText(/You have unfinished work here/)).toBeTruthy();
+    expect(reloadPage).not.toHaveBeenCalled();
+    act(release);
+    expect(reloadPage).toHaveBeenCalledOnce();
+  });
 });
 
 describe("a map load that fails for another reason", () => {

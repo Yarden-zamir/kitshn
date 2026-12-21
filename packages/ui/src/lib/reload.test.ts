@@ -1,0 +1,263 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  askReload,
+  checkVersion,
+  checkVersionSoon,
+  holdPage,
+  IDLE_MS,
+  LOGIN_COOLDOWN_MS,
+  loginExpired,
+  loginWorks,
+  reloadView,
+  RETURN_MS,
+  SETTLE_MS,
+  watchPage,
+} from "./reload.ts";
+
+const OLD = "/assets/index-old.js";
+const NEW = "/assets/index-new.js";
+const live = (entry: string) => () =>
+  Promise.resolve(new Response(JSON.stringify({ entries: ["/assets/ask-1.js", entry] })));
+
+const fetcher = vi.fn<() => Promise<Response>>();
+const reload = vi.fn();
+let stop = () => {};
+let state: DocumentVisibilityState = "visible";
+
+/** The page as a build made it. happy-dom must not try to load the script. */
+function page(entry: string) {
+  Object.assign((window as unknown as { happyDOM: { settings: object } }).happyDOM.settings, {
+    handleDisabledFileLoadingAsSuccess: true,
+  });
+  document.head.innerHTML = `<script type="module" src="${entry}"></script>`;
+}
+const flush = () => vi.advanceTimersByTimeAsync(0);
+async function show(next: DocumentVisibilityState) {
+  state = next;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await flush();
+}
+const touch = () => window.dispatchEvent(new Event("pointermove"));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  state = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+  vi.stubGlobal("fetch", fetcher);
+  fetcher.mockImplementation(live(NEW));
+  page(OLD);
+  open();
+});
+/** A page load: the tab forgets everything except its sessionStorage. */
+function open() {
+  stop();
+  stop = watchPage(reload);
+  touch();
+}
+afterEach(() => {
+  stop();
+  document.head.innerHTML = "";
+  vi.resetAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("a newer version", () => {
+  it("reloads a hidden tab at once, and only once per version", async () => {
+    state = "hidden";
+    await checkVersion();
+    expect(reload).toHaveBeenCalledTimes(1);
+    // A stale cache served the old page again.
+    await checkVersion();
+    await show("visible");
+    await show("hidden");
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reloadView().reason).toBe("version");
+    fetcher.mockImplementation(live("/assets/index-newer.js"));
+    await checkVersion();
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends at the button when two versions alternate during a deploy", async () => {
+    state = "hidden";
+    for (let turn = 0; turn < 10; turn += 1) {
+      const [own, other] = turn % 2 === 0 ? [OLD, NEW] : [NEW, OLD];
+      page(own);
+      fetcher.mockImplementation(live(other));
+      await checkVersion();
+    }
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks a person who touched the tab, and reloads once they leave it alone or hide it", async () => {
+    await checkVersion();
+    expect(reload).not.toHaveBeenCalled();
+    expect(reloadView()).toEqual({ reason: "version", held: false, asked: false });
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1000);
+    touch();
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1000);
+    expect(reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads when the person hides the tab, or presses the button", async () => {
+    await checkVersion();
+    await show("hidden");
+    expect(reload).toHaveBeenCalledTimes(1);
+    askReload();
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("reloads a tab that came back into view a moment ago, and asks when the answer is late", async () => {
+    const answerAfter = (ms: number) => () =>
+      new Promise<void>((done) => setTimeout(done, ms)).then(live(NEW));
+    await show("hidden");
+    await vi.advanceTimersByTimeAsync(5_000);
+    fetcher.mockImplementation(answerAfter(RETURN_MS));
+    await show("visible");
+    await vi.advanceTimersByTimeAsync(RETURN_MS);
+    expect(reload).not.toHaveBeenCalled();
+    expect(reloadView().reason).toBe("version");
+    open();
+    fetcher.mockImplementation(live(OLD));
+    await checkVersion();
+    await show("hidden");
+    await vi.advanceTimersByTimeAsync(5_000);
+    fetcher.mockImplementation(answerAfter(RETURN_MS - 1));
+    await show("visible");
+    await vi.advanceTimersByTimeAsync(RETURN_MS - 1);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("never reloads a held page, not even after the button, until the last hold ends", async () => {
+    state = "hidden";
+    const draft = holdPage();
+    const upload = holdPage();
+    await checkVersion();
+    await show("visible");
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 2);
+    askReload();
+    expect(reloadView()).toEqual({ reason: "version", held: true, asked: true });
+    draft();
+    expect(reload).not.toHaveBeenCalled();
+    upload();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the server again before a late reload, so a tab without network or login stays", async () => {
+    state = "hidden";
+    const draft = holdPage();
+    await checkVersion();
+    for (const answer of [
+      () => Promise.reject(new TypeError("offline")),
+      () => Promise.resolve(new Response("<html>Sign in</html>", { status: 200 })),
+      () => Promise.resolve(new Response(null, { status: 302 })),
+    ]) {
+      fetcher.mockImplementation(answer);
+      holdPage()();
+      draft();
+      await flush();
+      expect(reload).not.toHaveBeenCalled();
+    }
+    fetcher.mockImplementation(live(NEW));
+    holdPage()();
+    await flush();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the button away when the live build is this one again", async () => {
+    await checkVersion();
+    fetcher.mockImplementation(live(OLD));
+    await checkVersion();
+    expect(reloadView().reason).toBeNull();
+  });
+
+  it("looks once after the socket came back, however often it dropped", async () => {
+    checkVersionSoon();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS - 1);
+    checkVersionSoon();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays when the browser keeps no mark of the reload", async () => {
+    vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    state = "hidden";
+    await checkVersion();
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("an expired login", () => {
+  it("waits for a person, keeps a draft, and reloads once per cooldown", async () => {
+    state = "hidden";
+    loginExpired(false);
+    expect(reload).not.toHaveBeenCalled();
+    const draft = holdPage();
+    await show("visible");
+    expect(reload).not.toHaveBeenCalled();
+    expect(reloadView()).toEqual({ reason: "login", held: true, asked: false });
+    draft();
+    expect(reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    expect(reload).toHaveBeenCalledTimes(1);
+    loginExpired(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LOGIN_COOLDOWN_MS);
+    loginExpired(true);
+    expect(reload).toHaveBeenCalledTimes(2);
+    loginWorks();
+    expect(reloadView().reason).toBeNull();
+  });
+});
+
+/** The files whose fields hold no draft of their own, or whose draft lives in a Dialog, which holds the page. */
+const NO_HOLD = {
+  dialog: [
+    "app/Palette.tsx",
+    "ask/WebInbox.tsx",
+    "panels/JoinDialog.tsx",
+    "rooms/ActionGate.tsx",
+    "rooms/AddAction.tsx",
+    "rooms/CapabilityPicker.tsx",
+    "rooms/CardIconPicker.tsx",
+    "rooms/CardJobs.tsx",
+    "rooms/MemberEditor.tsx",
+    "rooms/NewCardDialog.tsx",
+    "rooms/NewMemberWizard.tsx",
+    "rooms/NewRoomDialog.tsx",
+    "rooms/drop/DropDialog.tsx",
+    "viewers/AccountsLoginModal.tsx",
+  ],
+  filter: [
+    "panels/HistoryPanel.tsx",
+    "panels/LibraryPanel.tsx",
+    "panels/WhoDirectory.tsx",
+    "viewers/SessionViewer.tsx",
+  ],
+  // The parent keeps the value and holds the page.
+  parent: [
+    "primitives/Field.tsx",
+    "primitives/Toggle.tsx",
+    "rooms/Requirements.tsx",
+    "viewers/ActiveSiteAutomation.tsx",
+  ],
+};
+
+it("makes every form say whether a reload would lose its draft", () => {
+  const src = resolve(import.meta.dirname, "..");
+  const read = (file: string) => readFileSync(resolve(src, file), "utf8");
+  const silent = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"))
+    .filter((file) => /<(Field|input|textarea|TextArea|NumberField)\b/.test(read(file)))
+    .filter((file) => !/use(Draft)?Hold\(/.test(read(file)));
+  // A new name here needs `useHold` or `useDraftHold` (lib/reload.ts), or a reason in NO_HOLD.
+  expect(silent.sort()).toEqual(Object.values(NO_HOLD).flat().sort());
+  for (const file of NO_HOLD.dialog) expect(read(file)).toContain("Dialog");
+});

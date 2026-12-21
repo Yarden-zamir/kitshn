@@ -42,9 +42,14 @@ export interface AskSource {
   readonly revoke: (askId: AskId, passkey?: boolean) => Promise<OpResult<"ask.answer">>;
   /**
    * Calls `onAsk` when another tab or approver changes an Ask, and with each pending Ask after a graph change, so its
-   * machine choices stay live. Returns the unsubscribe.
+   * machine choices stay live. `shown` names the Asks that the page shows as pending: one that left the pending list
+   * while the tab was hidden or offline gets its answer too. Returns the unsubscribe.
    */
-  readonly subscribe: (onAsk: (ask: AskView) => void, opened?: AskId) => () => void;
+  readonly subscribe: (
+    onAsk: (ask: AskView) => void,
+    opened?: AskId,
+    shown?: () => readonly AskId[],
+  ) => () => void;
   /** Checks the passkey login in the background, before a click on a passkey approval. */
   readonly probePasskey?: () => void;
   /** On the stack of a click: opens the passkey login popup when the check saw none, else null (`op.ts`). */
@@ -164,14 +169,10 @@ async function readAsk(askId: AskId): Promise<KernelAsk | null> {
 /** The pending Asks of this viewer as UI views. */
 export const pendingAskViews = async (): Promise<readonly AskView[]> => (await readPending()).map(toAskView);
 
-/** The pending Asks that the page got. One that leaves the pending list was answered or expired. */
-const queued = new Set<AskId>();
-
 export const httpSource: AskSource = {
   /** The pending queue, with `askId` in front when it is not pending (answered, expired, or the viewer's own). */
   async load(askId) {
     const [pending, one] = await Promise.all([readPending(), readAsk(askId)]);
-    for (const ask of pending) queued.add(ask.id);
     const queue = one === null || pending.some((ask) => ask.id === askId) ? pending : [one, ...pending];
     return queue.map(toAskView);
   },
@@ -180,7 +181,7 @@ export const httpSource: AskSource = {
     callOp("ask.answer", { askId, answer: "revoke" }, { passkey, interactive: true }),
   probePasskey: () => void probePasskeySession(),
   preparePasskey: preparePasskeyOnClick,
-  subscribe(onAsk, opened) {
+  subscribe(onAsk, opened, shown) {
     const push = async (askId: AskId, answerable: boolean) => {
       // A new Ask joins the queue only when this viewer can answer it; the caller gets `ask.created` too.
       const ask = answerable ? (await readPending()).find((each) => each.id === askId) : await readAsk(askId);
@@ -199,12 +200,8 @@ export const httpSource: AskSource = {
         .then(async (asks) => {
           asks.forEach((ask) => onAsk(toAskView(ask)));
           const pending = new Set(asks.map((ask) => ask.id));
-          for (const askId of new Set([...queued, ...(opened ? [opened] : [])]))
-            if (!pending.has(askId)) {
-              queued.delete(askId);
-              await push(askId, false);
-            }
-          for (const askId of pending) queued.add(askId);
+          for (const askId of new Set([...(opened ? [opened] : []), ...(shown?.() ?? [])]))
+            if (!pending.has(askId)) await push(askId, false);
         })
         .catch((error: unknown) => console.warn("Could not re-read the Asks", error))
         .finally(() => {

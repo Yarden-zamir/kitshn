@@ -12,6 +12,11 @@ Map explains relationships and access. The [other views](../v3/architecture.md#6
 
 The map previews the gesture. The [planner](../../packages/core/src/organize.ts) binds the selected Cards, source Rooms, inherited access, affected identities and matching direct Wires. The kernel applies `organize.createRoomAndMove` as one change. Reuse its request ID only for that same plan.
 
+## Open tabs
+
+- **map/open-tab-version** An open tab with an old UI calls ops that the Worker no longer has, and a reload at the wrong moment loses typed work. The build names its entry scripts in `/ui.json`. A tab compares them with its own after its socket reconnects and when it comes into view. [One rule](../../packages/ui/src/lib/reload.ts) then reloads a tab that is hidden or untouched for two minutes, once per version, and gives everybody else a button. Each form, upload or batch that a reload would lose holds the page with `useHold` or `useDraftHold`. The [reload tests](../../packages/ui/src/lib/reload.test.ts) check the rule and fail for a form that says nothing. The [browser check](../../packages/ui/scripts/tabs.ts) opens tabs against two builds.
+- **map/hidden-tab-quiet** Each change used to make every open tab read the whole map, so forgotten tabs spent the free plan. A hidden tab collects the changes and reads once when it returns. Send a read that a live event asks for through [`whenVisible`](../../packages/ui/src/lib/visible.ts). The [refresh tests](../../packages/ui/src/app/view-refresh.test.tsx) send 100 changes to a hidden tab.
+
 ## Rules
 
 The brand returns to the map. A double-click on a card, Room or Folder name starts rename when permitted. Mouse clicks on these labels wait 400 ms to distinguish a double-click. Touch and keyboard actions stay immediate. The rest of a live preview keeps its own interaction gesture.

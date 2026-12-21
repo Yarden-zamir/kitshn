@@ -6,6 +6,7 @@ import type { LiveEvent } from "../rooms/source.ts";
 import { App } from "./App.tsx";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   window.history.replaceState(null, "", "/");
 });
@@ -180,3 +181,33 @@ it("drops old Activity results when change.read is withdrawn without hiding any 
   );
   expect(screen.getByText("0 failed")).toBeTruthy();
 });
+
+it.each(["activity", "health", "releases/riffle"])(
+  "reads nothing for 100 changes while the tab is hidden, and once when it returns (%s)",
+  async (hash) => {
+    const { history, diagnostics, jobs, inbox, load, push } = await openView(hash);
+    const reads = [history, diagnostics, jobs, inbox, load];
+    const counts = () => reads.map((read) => read.mock.calls.length);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const before = counts();
+    for (let turn = 0; turn < 20; turn += 1) {
+      await push({ type: "graph.changed", changeId: null });
+      await push(job("running", "riffle"));
+      await push(job("failed", "docs"));
+      await push({ type: "ask.created", askId: "ask-deploy" });
+      await push({ type: "ask.used", askId: "ask-deploy" });
+    }
+    await advance(60_000);
+    expect(counts()).toEqual(before);
+    visibility.mockReturnValue("visible");
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await advance(1_000);
+    const extra = counts().map((count, index) => count - before[index]!);
+    expect(extra.at(-1)).toBe(1);
+    expect(extra.at(-2)).toBe(1);
+    expect(Math.max(...extra)).toBe(1);
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await advance(1_000);
+    expect(counts().map((count, index) => count - before[index]!)).toEqual(extra);
+  },
+);

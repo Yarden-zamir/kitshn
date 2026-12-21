@@ -31,7 +31,10 @@ function setup() {
   return { sockets, statuses, messages, connection };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe("connectLive", () => {
   it("builds the socket URL from the page", () => {
@@ -73,5 +76,26 @@ describe("connectLive", () => {
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.closed).toBe(true);
     expect(statuses.at(-1)).toBe("closed");
+  });
+
+  it("stops trying in a hidden tab after the longest wait, and connects at once when the tab returns", () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const { sockets, connection } = setup();
+    // Waits of 100 and 200 ms, then the longest one.
+    for (const wait of [100, 200]) {
+      sockets.at(-1)!.onclose?.();
+      vi.advanceTimersByTime(wait);
+    }
+    expect(sockets).toHaveLength(3);
+    sockets.at(-1)!.onclose?.();
+    vi.advanceTimersByTime(3_600_000);
+    expect(sockets).toHaveLength(3);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sockets).toHaveLength(4);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sockets).toHaveLength(4);
+    connection.close();
   });
 });

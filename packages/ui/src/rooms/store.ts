@@ -51,7 +51,7 @@ export const RELOAD_FAILED = "Could not reload the map";
 export type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
-  /** `auth` marks an expired Access session: only a top-level navigation signs the viewer in again. */
+  /** The last map stays on the screen, with every draft in its panels. `auth` marks an expired Access session: only a top-level navigation signs the viewer in again. */
   | { readonly status: "failed"; readonly message: string; readonly auth: boolean };
 
 /** What the map says when its read answers 401. */
@@ -392,9 +392,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         return;
       }
       if (auth && mounted.current) loginExpired(blank);
-      // A map that already shows stays, with every draft in its panels.
-      if (blank) setLoad({ status: "failed", message: auth ? MAP_SESSION_EXPIRED : message(error), auth });
-      else if (!auth) setNotice(`${RELOAD_FAILED}: ${message(error)}`);
+      setLoad({ status: "failed", message: auth ? MAP_SESSION_EXPIRED : message(error), auth });
+      if (!blank && !auth) setNotice(`${RELOAD_FAILED}: ${message(error)}`);
       return;
     }
     loginWorks();
@@ -674,7 +673,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     return () => {
       again.cancel();
       unsubscribe();
-      for (const askId of [...waiting.current.keys()]) takeWaiting(askId);
+      for (const askId of waiting.current.keys()) takeWaiting(askId);
     };
     // `reload` reads only `source`, so the effect depends on `source` alone.
   }, [source]);

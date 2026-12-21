@@ -6,7 +6,7 @@ import type { PluginOpResult } from "./op.ts";
 import type { PluginOpRefusal } from "./plugin-op.ts";
 import { isRecord } from "./kernel.ts";
 import { openSession, sessionKey, type CloseWhy, type SessionEnd, type SessionHandlers } from "./session.ts";
-import { tabHidden } from "./visible.ts";
+import { onVisibility, tabHidden } from "./visible.ts";
 
 /** `note`: a line from kitshn itself, such as a reconnect. */
 export type StreamChannel = "stdout" | "stderr" | "note";
@@ -90,9 +90,10 @@ export const endWhenHidden =
       clearTimeout(timer);
       if (tabHidden()) timer = setTimeout(end, HIDDEN_LOGS_MS);
     };
+    const unlisten = onVisibility(watch);
     const unwatch = () => {
       clearTimeout(timer);
-      document.removeEventListener("visibilitychange", watch);
+      unlisten();
     };
     const stop = source({
       ...handlers,
@@ -106,7 +107,6 @@ export const endWhenHidden =
       stop();
       handlers.onEnd({ kind: "done", text: "The logs stopped because nobody looked at this tab." });
     };
-    document.addEventListener("visibilitychange", watch);
     watch();
     return () => {
       unwatch();

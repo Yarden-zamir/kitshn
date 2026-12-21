@@ -204,4 +204,24 @@ describe("httpSource.subscribe", () => {
     expect(paths()).toEqual(["/api/asks/pending"]);
     unsubscribe();
   });
+
+  it("reads nothing for 100 events in a hidden tab, and the pending Asks once when it returns", async () => {
+    const paths = stubFetch({ "/api/asks/pending": { asks: [askBody()] } });
+    const page = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+    vi.stubGlobal("document", page);
+    vi.stubGlobal("window", { location: { protocol: "https:", host: "kit.example.com" } });
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const onAsk = vi.fn();
+    const unsubscribe = httpSource.subscribe(onAsk);
+    for (let turn = 0; turn < 50; turn += 1) {
+      FakeSocket.last?.send({ type: "graph.changed", changeId: null });
+      FakeSocket.last?.send({ type: "ask.created", askId: "ask-1" });
+    }
+    expect(paths()).toEqual([]);
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(onAsk).toHaveBeenCalledOnce());
+    expect(paths()).toEqual(["/api/asks/pending"]);
+    unsubscribe();
+  });
 });

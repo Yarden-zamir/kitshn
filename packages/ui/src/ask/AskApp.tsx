@@ -86,6 +86,8 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
   const [undoToast, setUndoToast] = useState<UndoToast>(null);
   const [busy, startBusy] = useTransition();
   const asks = queue.asks;
+  const pendingIds = useRef<readonly AskId[]>([]);
+  pendingIds.current = asks.flatMap((ask) => (ask.state.status === "pending" ? [ask.id] : []));
   const [sending, setSending] = useState<readonly AskId[]>([]);
   const undo = useRef<UndoWindow | null>(null);
   // An answer that is not sent, or that waits for its reply or a passkey.
@@ -115,13 +117,17 @@ export function AskApp({ askId, source, embedded, deployOf, nav }: AskAppProps) 
     () =>
       embedded !== undefined
         ? undefined
-        : source.subscribe((ask) => {
-            dispatch({ type: "live", ask });
-            if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
-              undo.current.decide("undo");
-              setNotice({ text: "Someone else answered this ask first." });
-            }
-          }, askId),
+        : source.subscribe(
+            (ask) => {
+              dispatch({ type: "live", ask });
+              if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
+                undo.current.decide("undo");
+                setNotice({ text: "Someone else answered this ask first." });
+              }
+            },
+            askId,
+            () => pendingIds.current,
+          ),
     [source, askId, embedded !== undefined],
   );
 

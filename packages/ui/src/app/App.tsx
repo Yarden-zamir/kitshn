@@ -155,7 +155,7 @@ import {
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 import { holdWhile, useHold } from "../lib/reload.ts";
 import { ReloadPrompt } from "../primitives/ReloadPrompt.tsx";
-import { whenVisible } from "../lib/visible.ts";
+import { whenVisible, type VisibleWork } from "../lib/visible.ts";
 
 /** The drop dialog loads with the rest of the drop code, on the first drop that needs a choice. */
 const DropDialog = lazy(() =>
@@ -480,8 +480,12 @@ export function App({
   };
   const readDue = useRef(() => {});
   // The reads that live events ask for: a hidden tab collects them and reads once when it is visible.
-  const [reads] = useState(() => whenVisible(() => readDue.current()));
-  useEffect(() => reads.cancel, [reads]);
+  const reads = useRef<VisibleWork | null>(null);
+  useEffect(() => {
+    const work = whenVisible(() => readDue.current());
+    reads.current = work;
+    return work.cancel;
+  }, []);
   useLayoutEffect(() => {
     readDue.current = () => {
       const { inbox, announce, live, system, jobs } = due.current;
@@ -505,7 +509,7 @@ export function App({
         system: before.system || graphChanged || askChanged || event.type === "place.status",
         jobs: before.jobs || graphChanged || (jobMoved && event.cardId === route.cardId),
       };
-      if (Object.values(due.current).some(Boolean)) reads.run();
+      if (Object.values(due.current).some(Boolean)) reads.current?.run();
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
@@ -686,7 +690,7 @@ export function App({
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   // Use the viewer's current projection. Opening the inspector would also fetch Jobs and diagnostics.
   const linkedId = route.view === "map" ? route.cardId : null;
-  const linked = linkedId && store.load.status === "ready" ? ready?.cards.get(linkedId) : undefined;
+  const linked = linkedId && store.load.status !== "loading" ? ready?.cards.get(linkedId) : undefined;
   const selection = useMemo(() => (linked ? new Set([linked.id]) : picked), [linked, picked]);
   const linkedRoom = linked?.roomId;
   useEffect(() => {
@@ -1182,7 +1186,7 @@ export function App({
         <ReloadPrompt reload={reloadPage} />
         {pauseMode !== "off" && <PauseBanner mode={pauseMode} onOpen={() => setPauseOpen(true)} />}
 
-        {store.load.status === "failed" ? (
+        {store.load.status === "failed" && snapshot === null ? (
           <main className="map dots map-message">
             {store.load.auth ? (
               <>

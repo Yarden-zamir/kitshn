@@ -2,15 +2,18 @@
 
 export const tabHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
-/** Calls `onVisible` each time the tab comes back into view. Returns the unsubscribe. */
-export function onTabVisible(onVisible: () => void): () => void {
+/** Calls `listener` each time the tab hides or comes back into view. Returns the unsubscribe. */
+export function onVisibility(listener: () => void): () => void {
   if (typeof document === "undefined") return () => {};
-  const listen = () => {
-    if (!tabHidden()) onVisible();
-  };
-  document.addEventListener("visibilitychange", listen);
-  return () => document.removeEventListener("visibilitychange", listen);
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
 }
+
+/** Calls `onVisible` each time the tab comes back into view. Returns the unsubscribe. */
+export const onTabVisible = (onVisible: () => void) =>
+  onVisibility(() => {
+    if (!tabHidden()) onVisible();
+  });
 
 export interface VisibleWork {
   /** Runs the work now. In a hidden tab: once, when it comes back into view, however often this is called. */
