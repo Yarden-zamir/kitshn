@@ -4931,6 +4931,7 @@ describe("demo seed and /api/state", () => {
         "pendingAsksCount",
         "placements",
         "recipeCards",
+        "storesRevision",
         "recipeNeeds",
         "rooms",
         "siteMeta",

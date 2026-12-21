@@ -62,8 +62,12 @@ describe("an expired Access session", () => {
 
   it("waits for a hidden tab to become visible before it reloads", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const listen = vi.spyOn(document, "addEventListener");
     const { reloadPage } = renderLive({ load: expired("/api/state") });
     await screen.findByRole("button", { name: "Sign in again" });
+    // The screen can show before React runs the passive effect that registers the listener (a busy CI worker), and
+    // `act` does not flush an effect that a render outside it scheduled. Wait for the listener itself.
+    await waitFor(() => expect(listen).toHaveBeenCalledWith("visibilitychange", expect.any(Function)));
     expect(reloadPage).not.toHaveBeenCalled();
     visibility.mockReturnValue("visible");
     act(() => void document.dispatchEvent(new Event("visibilitychange")));

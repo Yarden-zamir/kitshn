@@ -8,6 +8,7 @@ import {
   type HistoryQuery,
   type HistoryResponse,
 } from "@kitshn/core/history";
+import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
@@ -163,6 +164,8 @@ export interface HealthDiagnostics {
 export interface PanelsSource {
   /** System diagnostics require view on the top Room. */
   readonly diagnostics: () => Promise<HealthDiagnostics>;
+  /** The free-plan usage of today (`GET /api/usage`), under the rule of the diagnostics. */
+  readonly usage: () => Promise<UsageSummary>;
   /** The newest changes first; `cardId` keeps the ones that touch that card. */
   readonly changes: (cardId: CardId | null) => Promise<readonly Change[]>;
   /** One page of the unified History: changes, jobs and Asks, newest first. */
@@ -523,6 +526,17 @@ export const httpPanelsSource: PanelsSource = {
         },
       ),
     };
+  },
+  async usage() {
+    const body = await getJson("/api/usage");
+    if (
+      !isRecord(body) ||
+      typeof body.day !== "string" ||
+      !isRecord(body.analytics) ||
+      ![body.quotas, body.anomalies, body.cards, body.ops].every(Array.isArray)
+    )
+      throw new Error("/api/usage: expected the usage summary.");
+    return body as unknown as UsageSummary;
   },
   plugins: async () => decodePlugins(await getJson("/api/plugins")),
   library: async () =>

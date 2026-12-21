@@ -11,6 +11,38 @@ import { httpRoomsSource } from "./source.ts";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("httpRoomsSource", () => {
+  it("requests one passive map check for the complete list and accepts a filtered reply", async () => {
+    const check = { cardId: "web", keys: [], blocksDeploy: [], breaksPreviews: [], bindings: {} };
+    const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json([check]));
+    vi.stubGlobal("fetch", send);
+    const cardIds = ["web", "hidden"] as CardId[];
+    const signal = new AbortController().signal;
+    expect(await httpRoomsSource.stores.checkMany(cardIds, signal)).toEqual([check]);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [url, init] = send.mock.calls[0]!;
+    expect(url).toBe("/api/stores/checks");
+    expect(init).toMatchObject({ method: "POST", body: JSON.stringify({ cardIds }), redirect: "manual" });
+    expect(init.signal).toBe(signal);
+  });
+
+  it("partitions large maps into bounded checks and combines the answers", async () => {
+    const batches: number[] = [];
+    const ids = Array.from({ length: 1001 }, (_, i) => ("app-" + i) as CardId);
+    const send = vi.fn(async (_url: string, init: RequestInit) => {
+      const { cardIds } = jsonBody(init.body) as { cardIds: string[] };
+      batches.push(cardIds.length);
+      return Response.json(
+        cardIds.map((cardId) => ({ cardId, keys: [], blocksDeploy: [], breaksPreviews: [], bindings: {} })),
+      );
+    });
+    vi.stubGlobal("fetch", send);
+    const checks = await httpRoomsSource.stores.checkMany(ids);
+    expect(batches).toEqual([500, 500, 1]);
+    expect(checks.map((check) => check.cardId)).toEqual(ids);
+    send.mockRejectedValueOnce(new Error("offline"));
+    const partial = await httpRoomsSource.stores.checkMany(ids);
+    expect(partial.map((check) => check.cardId)).toEqual(ids.slice(500));
+  });
   it.each([
     ["hello.md", "", "text/markdown; charset=utf-8"],
     ["hello.md", "text/plain", "text/markdown; charset=utf-8"],
@@ -70,9 +102,10 @@ describe("httpRoomsSource", () => {
   });
 
   it("reads GET /api/state into a snapshot whose accounts and sets hold only the members that the viewer sees", async () => {
-    vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": stateBody() })));
+    vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": { ...stateBody(), storesRevision: "rev" } })));
     const snapshot = await httpRoomsSource.load();
 
+    expect(snapshot.storesRevision).toBe("rev");
     const family = snapshot.graph.members.find((member) => member.id === "family");
     expect(family).toMatchObject({ kind: "set", memberIds: ["ana"] });
     const account = snapshot.graph.members.find((member) => member.id === "ana-account");

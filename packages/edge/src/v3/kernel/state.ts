@@ -10,7 +10,6 @@ import {
   cardTarget,
   covers,
   effectiveAudience,
-  evaluateRule,
   fillKeyRefs,
   hasFullControl,
   isJsonObject,
@@ -39,6 +38,9 @@ import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
+import { digest } from "../identity/session.ts";
+import { passiveEnvInputs } from "../plugins/stores.ts";
+import { envStoreIds } from "../shared/store-env.ts";
 import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { cardAlertsOf } from "./expiry.ts";
@@ -74,6 +76,7 @@ export interface V3State {
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
   /** Cards with a stored recipe, including previews. Limited to visible cards that permit passive checks. */
   readonly recipeCards?: readonly CardId[];
+  readonly storesRevision: string;
   /** The recipe `needs` between cards in `cards` (app card → the cards that it needs), for the Links lens. */
   readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
   /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
@@ -339,9 +342,29 @@ export function readState(
     }
   }
   const releases = releaseRows(sql);
-  const recipes = recipeMap(sql, cards, true);
-  const unrestricted = grants.some(
-    (grant) => hasFullControl(grant) && !grant.needsPasskey && grant.asks === null,
+  const recipes = recipeMap(sql, cards);
+  const apps = passiveEnvInputs(
+    graph,
+    viewer,
+    now,
+    cards.map((card) => card.id),
+    recipes.inputs,
+  );
+  // Recipes and store rows are outside the graph. Include only the checkable apps and the viewer's
+  // passive grants on their sources. Never fingerprint a value, even a plain one.
+  const sourceIds = new Set(apps.flatMap((app) => [...envStoreIds(app)]));
+  const leaves = callerLeaves(graph, viewer);
+  const sources = shownCards
+    .filter((card) => sourceIds.has(card.id))
+    .map((card) => [
+      card.id,
+      card.capabilities.values_meta?.config,
+      effectiveAudience(graph, cardTarget(card.id), now)
+        .grants.filter((g) => leaves.has(g.leafId) && !g.needsPasskey && g.asks === null)
+        .map((g) => [g.level, g.ops]),
+    ]);
+  const storesRevision = digest(
+    JSON.stringify([viewer, apps, sources, store.getMeta(sql, store.STORES_REVISION_KEY)]),
   );
   const reserved = new Set(
     sql
@@ -379,19 +402,8 @@ export function readState(
       ]),
     ),
     recipeNeeds: recipes.recipeNeeds,
-    recipeCards: (recipes.recipeCards ?? []).filter(
-      (id) =>
-        unrestricted ||
-        evaluateRule(
-          graph,
-          {
-            caller: viewer,
-            passkey: false,
-            requirements: [{ ...cardTarget(id), level: "view", op: "stores.check" }],
-          },
-          now,
-        ).verdict === "run",
-    ),
+    recipeCards: apps.map((app) => app.cardId),
+    storesRevision,
     cardHealth: cardHealthOf(sql, graph, cards),
     cardIssues: cardIssuesOf(sql, graph, cards),
     liveMachines,

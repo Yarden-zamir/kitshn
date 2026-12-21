@@ -229,7 +229,7 @@ export function demoEnvOps({
   graph,
   rows,
   run,
-}: DemoEnvDeps): Pick<StoresSource, "check" | "setBindings" | "consumers"> {
+}: DemoEnvDeps): Pick<StoresSource, "checkMany" | "check" | "setBindings" | "consumers"> {
   const cardOf = (cardId: string) => graph().cards.find((each) => each.id === cardId) ?? null;
   // The demo viewer holds the top Room, so it sees every store and may use it.
   const view: StoreView = {
@@ -261,25 +261,27 @@ export function demoEnvOps({
     if (found === null) throw new PluginOpRefused(`No card ${cardId}.`);
     return found;
   };
+  const check: StoresSource["check"] = async (input) => {
+    await wait();
+    const found = appCard(input.cardId);
+    const app = appOfCard(DEMO_RECIPE, input.cardId);
+    const env = input.env ?? app?.env;
+    if (env === undefined) throw new PluginOpRefused(`${input.cardId} has no stored recipe yet; pass env.`);
+    return checkAppEnv(
+      {
+        cardId: input.cardId,
+        appKey: app?.key ?? null,
+        env,
+        bindings: input.bindings ?? bindingsOf(found),
+        previewSwap: app === null ? {} : previewSwap(app.key),
+        candidate: input.candidate ?? null,
+      },
+      view,
+    );
+  };
   return {
-    async check(input) {
-      await wait();
-      const found = appCard(input.cardId);
-      const app = appOfCard(DEMO_RECIPE, input.cardId);
-      const env = input.env ?? app?.env;
-      if (env === undefined) throw new PluginOpRefused(`${input.cardId} has no stored recipe yet; pass env.`);
-      return checkAppEnv(
-        {
-          cardId: input.cardId,
-          appKey: app?.key ?? null,
-          env,
-          bindings: input.bindings ?? bindingsOf(found),
-          previewSwap: app === null ? {} : previewSwap(app.key),
-          candidate: input.candidate ?? null,
-        },
-        view,
-      );
-    },
+    check,
+    checkMany: (cardIds) => Promise.all(cardIds.map((cardId) => check({ cardId }))),
     async setBindings(cardId, bindings) {
       appCard(cardId);
       for (const storeId of new Set([

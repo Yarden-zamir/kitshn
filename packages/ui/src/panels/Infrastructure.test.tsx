@@ -1,8 +1,13 @@
 import { jsonBody } from "../lib/kernel-fixture.ts";
 import { render, screen, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { Infrastructure } from "./Infrastructure.tsx";
+
+// A `fetch` spy and its unused `mockResolvedValueOnce` answers must not reach the next test.
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const zone = { name: "garden.example", id: "b".repeat(32) };
 const inventory = (extra: Record<string, unknown> = {}) =>

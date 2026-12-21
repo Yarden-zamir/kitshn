@@ -16,6 +16,7 @@ export type LiveEvent =
   | { readonly type: "graph.changed"; readonly changeId: ChangeId | null }
   /** A `ui_layout` scope changed. It never changes access. */
   | { readonly type: "layout.changed"; readonly scope: string }
+  | { readonly type: "recipe.changed" }
   | { readonly type: "ask.created"; readonly askId: AskId }
   | { readonly type: "ask.used"; readonly askId: AskId }
   | { readonly type: "ask.answered"; readonly askId: AskId; readonly state: "approved" | "denied" }

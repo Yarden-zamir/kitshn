@@ -129,6 +129,7 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
   };
 }
 
+export const STORE_CHECKS_PATH = "/api/stores/checks";
 export const STATE_PATH = "/api/state";
 export const LAYOUT_PATH = "/api/layout";
 export const ASKS_PREFIX = "/api/asks/";
@@ -138,6 +139,8 @@ export const ASKS_ALIAS_PREFIX = "/asks/";
 export const PLUGINS_PATH = "/api/plugins";
 /** The whole-system diagnosis (`diagnostics.read` without `cardId`) as a map read. */
 export const DIAGNOSTICS_PATH = "/api/diagnostics";
+/** The free-plan usage (usage.ts), under the rule of `DIAGNOSTICS_PATH`. */
+export const USAGE_PATH = "/api/usage";
 /** Read card metadata, the site favicon or the selected custom image. */
 export const CARDS_PREFIX = "/api/cards/";
 const SITE_ROUTES = ["meta", "favicon", "icon"] as const;
@@ -186,9 +189,11 @@ export const isKernelPath = (path: string) =>
   path === "/ws" ||
   path === CONNECT_PATH ||
   path === STATE_PATH ||
+  path === STORE_CHECKS_PATH ||
   path === LAYOUT_PATH ||
   path === PLUGINS_PATH ||
   path === DIAGNOSTICS_PATH ||
+  path === USAGE_PATH ||
   path === PASSKEY_CLI_API_PATH ||
   path === PASSKEY_CLI_POLL_PATH ||
   path === AUTH_START_PATH ||

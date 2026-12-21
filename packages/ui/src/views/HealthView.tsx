@@ -2,7 +2,8 @@
 // says that something is healthy when it could not read it: a read that fails or that only an owner may make says so.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
-import { useState } from "react";
+import type { UsageSummary } from "@kitshn/core/usage";
+import { useState, type ReactNode } from "react";
 import { messageOf, useLoad, type Load } from "../panels/load.tsx";
 import type { HealthDiagnostics, Machine, PanelsSource, WaitingRun } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -33,6 +34,7 @@ import {
 } from "./health.ts";
 import "./health.css";
 import { Responsible } from "./Responsible.tsx";
+import { UsageSection } from "./UsageSection.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
 
 interface HealthViewProps {
@@ -65,6 +67,7 @@ export function HealthView(props: HealthViewProps) {
     key,
     systemTick,
   );
+  const usage = useLoad<UsageSummary | null>(ownerOnly(admin, panels.usage), key, systemTick);
   const failures = useLoad<readonly HistoryItem[]>(
     async () => (await panels.history({ status: "failed", limit: 50, counts: false })).items,
     key,
@@ -91,6 +94,7 @@ export function HealthView(props: HealthViewProps) {
     liveMachines: snapshot.liveMachines,
     machines: admin ? data(machines.state, null) : null,
     diagnostics: admin ? data(diagnostics.state, null) : null,
+    usage: admin ? data(usage.state, null) : null,
     failures: data(failures.state, []),
     waitingRuns: data(runs.state, []).filter((run) => !allowed.has(run.runId)),
   });
@@ -106,6 +110,7 @@ export function HealthView(props: HealthViewProps) {
   const checks = [
     ["Machines", machines],
     ["System diagnostics", diagnostics],
+    ["Free plan usage", usage],
     ["Failed jobs", failures],
     ["Waiting runs", runs],
     ["Ignored issues", mutes],
@@ -120,6 +125,8 @@ export function HealthView(props: HealthViewProps) {
         return !admin || diagnostics.state.status !== "ready";
       case "machines":
         return !admin || machines.state.status !== "ready";
+      case "usage":
+        return !admin || usage.state.status !== "ready";
       case "actions":
         return failures.state.status !== "ready" || runs.state.status !== "ready";
       default:
@@ -300,6 +307,11 @@ export function HealthView(props: HealthViewProps) {
             onIgnore={ignore}
             loading={loading}
             incomplete={incomplete(area)}
+            extra={
+              area === "usage" && usage.state.status === "ready" && usage.state.data !== null ? (
+                <UsageSection usage={usage.state.data} graph={graph} nav={props.nav} />
+              ) : null
+            }
           />
         ))}
       </div>
@@ -315,6 +327,7 @@ const CLEAR_TEXT: Readonly<Record<HealthArea, string>> = {
   apps: "No app reports a crash, a failed health check or a stop.",
   permissions: "No key expires soon, no check fails, and no public Wire gives more than view.",
   integrations: "kitshn runs, and every integration that you can see is set up.",
+  usage: "Every free-plan quota is under 90%, and nothing uses it unusually.",
   actions: "No Action, command or backup failed recently, and no run waits at the preview gate.",
 };
 
@@ -332,6 +345,8 @@ function Area(
       readonly hidden: number;
       readonly loading: boolean;
       readonly incomplete: boolean;
+      /** Shown after the issues of the area: the free-plan bars of `usage`. */
+      readonly extra?: ReactNode;
     },
 ) {
   const { area, issues, loading, hidden } = props;
@@ -355,6 +370,7 @@ function Area(
           ))}
         </ul>
       )}
+      {props.extra}
     </section>
   );
 }

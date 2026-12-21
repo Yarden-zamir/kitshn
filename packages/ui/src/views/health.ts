@@ -39,6 +39,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
+import type { UsageQuotaView, UsageSummary } from "@kitshn/core/usage";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect } from "../lib/op.ts";
 import { when } from "../panels/load.tsx";
@@ -47,7 +48,7 @@ import { cardFace } from "../rooms/face.ts";
 import { HEALTH_BADGES, alertBadge, healthText } from "../rooms/health.ts";
 import { cardOpGate } from "../rooms/impact.ts";
 
-export const HEALTH_AREAS = ["machines", "apps", "permissions", "integrations", "actions"] as const;
+export const HEALTH_AREAS = ["machines", "apps", "permissions", "integrations", "usage", "actions"] as const;
 export type HealthArea = (typeof HEALTH_AREAS)[number];
 
 export const AREA_LABEL: Readonly<Record<HealthArea, string>> = {
@@ -55,6 +56,7 @@ export const AREA_LABEL: Readonly<Record<HealthArea, string>> = {
   apps: "Apps",
   permissions: "Permissions & keys",
   integrations: "Integrations",
+  usage: "Free plan usage",
   actions: "Actions & runs",
 };
 
@@ -101,6 +103,8 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
   reconcile_off: "Reconciliation off",
   edge_plugin_off: "Edge plugin off",
   daemon_legacy: "Old daemon",
+  usage_quota: "Free plan limit near",
+  usage_anomaly: "Unusual usage",
 };
 
 /** A plugin kind in words: `camera.storage_low` reads `storage low (camera)`. */
@@ -150,6 +154,8 @@ export interface HealthInput {
   /** `GET /api/machines` for an owner; null for anyone else, who sees the machines of the map. */
   readonly machines: readonly Machine[] | null;
   readonly diagnostics: HealthDiagnostics | null;
+  /** `GET /api/usage` for an owner; null or absent for anyone else. */
+  readonly usage?: UsageSummary | null;
   /** Failed and lost Jobs from the History feed. */
   readonly failures: readonly HistoryItem[];
   readonly waitingRuns: readonly WaitingRun[];
@@ -668,6 +674,69 @@ function reportedIssues(input: HealthInput): Issue[] {
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, warning: 1 };
 
 /** Every issue, critical first, in the order of the areas. */
+const count = (value: number) => Math.round(value).toLocaleString("en-US");
+
+/** A quota amount in its unit: requests and rows as counts, duration in GB-s, storage in GB. */
+export function usageAmount(quota: Pick<UsageQuotaView, "unit">, value: number): string {
+  if (quota.unit === "bytes") return `${(value / 1e9).toFixed(2)} GB`;
+  if (quota.unit === "GB-s") return `${count(value)} GB-s`;
+  return count(value);
+}
+
+/**
+ * The free-plan quotas at 90% or more (critical: Cloudflare stops serving at 100%) and the anomalies that the Worker
+ * flagged (warnings). 80% shows on its bar only. An anomaly names its card when the map holds it.
+ */
+function usageIssues(input: HealthInput): Issue[] {
+  const usage = input.usage;
+  if (!usage) return [];
+  const quotas = usage.quotas.flatMap((quota): Issue[] =>
+    quota.used === null || quota.tier < 90
+      ? []
+      : [
+          {
+            id: `usage:${quota.key}`,
+            kind: "usage_quota",
+            area: "usage",
+            severity: "critical",
+            title:
+              quota.tier === 100
+                ? `${quota.label}: free plan limit reached`
+                : `${quota.label} at ${quota.percent}% of the free plan`,
+            detail: `${usageAmount(quota, quota.used)} of ${usageAmount(quota, quota.limit)}${quota.daily ? " today (UTC). It resets at 00:00 UTC." : "."}${quota.source === "local" ? " Counted by kitshn itself, so the account may use more." : ""}`,
+            cardId: null,
+            target: null,
+            fixes: [],
+          },
+        ],
+  );
+  const anomalies = usage.anomalies.map((anomaly): Issue => {
+    const cardId =
+      anomaly.culprit?.kind === "card" && input.graph.cards.has(anomaly.culprit.id as CardId)
+        ? (anomaly.culprit.id as CardId)
+        : null;
+    const quota = usage.quotas.find((each) => each.key === anomaly.metric);
+    const who =
+      cardId !== null
+        ? ` from ${title(input.graph, cardId)}`
+        : anomaly.culprit?.kind === "op"
+          ? ` from ${anomaly.culprit.id}`
+          : "";
+    return {
+      id: `usage-anomaly:${anomaly.id}`,
+      kind: "usage_anomaly",
+      area: "usage",
+      severity: "warning",
+      title: `${anomaly.kind === "spike" ? "Usage spike" : "Runaway usage"}: ${quota?.label ?? anomaly.metric}${who}`,
+      detail: anomaly.reason,
+      cardId,
+      target: cardId === null ? null : cardTarget(cardId),
+      fixes: cardId === null ? [] : [{ kind: "card" }],
+    };
+  });
+  return [...quotas, ...anomalies];
+}
+
 export function healthIssues(input: HealthInput): Issue[] {
   return [
     ...machineIssues(input),
@@ -677,6 +746,7 @@ export function healthIssues(input: HealthInput): Issue[] {
     ...proxyIssues(input),
     ...reportedIssues(input),
     ...integrationIssues(input),
+    ...usageIssues(input),
     ...actionIssues(input),
   ].sort(
     (a, b) =>

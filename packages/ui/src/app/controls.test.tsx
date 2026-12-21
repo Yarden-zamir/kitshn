@@ -4,12 +4,14 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveEvent, RoomsSource } from "../rooms/source.ts";
-import { callOp, SESSION_EXPIRED } from "../lib/op.ts";
+import { callOp, resetPasskeySession, SESSION_EXPIRED } from "../lib/op.ts";
 import { App } from "./App.tsx";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   vi.restoreAllMocks();
+  // A passkey login that one test started must not answer the next one.
+  resetPasskeySession();
   // A test that opens a view (`#inbox`) must not open it for the next one.
   window.history.replaceState(null, "", "/");
 });

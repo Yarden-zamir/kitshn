@@ -16,6 +16,7 @@ import {
   putWire,
   type Wire,
 } from "../src/v3/db/store.ts";
+import { EVERYONE_IDENTITY } from "../src/v3/kernel/router.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import { RECIPE_CARD_KIND, recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
@@ -512,7 +513,22 @@ async function stateRecipes(object: string, who: Identity) {
     testEnv,
   );
   expect(response.status).toBe(200);
-  return (await response.json()) as { recipeNeeds: unknown; recipeCards?: string[] };
+  return (await response.json()) as { recipeNeeds: unknown; recipeCards?: string[]; storesRevision: string };
+}
+
+function requestChecks(object: string, who: Identity | null, cardIds: string[]) {
+  return worker.fetch(
+    new Request("https://kit.example.com/api/stores/checks", {
+      method: "POST",
+      body: JSON.stringify({ cardIds }),
+      headers: {
+        "content-type": "application/json",
+        [TEST_OBJECT_HEADER]: object,
+        ...(who && { [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }) }),
+      },
+    }),
+    testEnv,
+  );
 }
 
 describe("stored compiled recipes (K-803)", () => {
@@ -525,6 +541,164 @@ describe("stored compiled recipes (K-803)", () => {
     },
     apps: { app: { compose: { file: "compose.yml", hostname: "shop.example.com" } } },
     cards: { app: "web" },
+  });
+
+  it("refuses map checks without a known signed-in person", async () => {
+    const object = await seed();
+    for (const [who, status] of [
+      [null, 401],
+      [{ ...EVERYONE_IDENTITY }, 401],
+      [{ verifier: "token", externalId: "unknown" }, 403],
+      [shop, 403],
+      [{ verifier: "person", externalId: "unknown@example.com" }, 403],
+    ] as const) {
+      const response = await requestChecks(object, who, ["web"]);
+      expect(response.status, who?.verifier ?? "anonymous").toBe(status);
+    }
+  });
+
+  it("bounds map checks before deduplicating card IDs", async () => {
+    const object = await seed();
+    const ids = Array.from({ length: 500 }, () => "web");
+    expect((await requestChecks(object, ana, ids)).status).toBe(200);
+    expect((await requestChecks(object, ana, [...ids, "web"])).status).toBe(400);
+  });
+
+  it("omits only the app with a corrupt sealed row from map checks", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const { sql } = storage;
+      putCard(sql, card("healthy", { roomId: "team", capabilities: { workload: { driver: "compose" } } }));
+      saveRecipe(storage, "777", "acme/shop", {
+        ...snapshot("corrupt"),
+        at: 1,
+        apps: {
+          web: { env: { DB: { kind: "secret" } } },
+          healthy: { env: { MAX: { kind: "value", type: "int", from: "vals" } } },
+        },
+        cards: { web: "web", healthy: "healthy" },
+      });
+    });
+    const good = await data(object, ana, "stores.check", { cardId: "healthy" });
+    const before = await requestChecks(object, ana, ["web", "healthy"]);
+    expect(await before.json()).toHaveLength(2);
+    await inDb(object, (sql) => {
+      sql.exec(`UPDATE "values" SET value='corrupt' WHERE card_id='web-secrets' AND key='DB'`);
+    });
+    const response = await requestChecks(object, ana, ["web", "healthy"]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([good]);
+  });
+
+  it("broadcasts recipe changes once for equivalent deployments and again after an env edit", async () => {
+    const object = await seed();
+    let changes = 0;
+    await runInDurableObject(stub(object), (instance) => {
+      const publish = instance.publish.bind(instance);
+      instance.publish = (events) => {
+        changes += events.filter(({ event }) => event.type === "recipe.changed").length;
+        publish(events);
+      };
+    });
+    const base = snapshot("one");
+    await data(object, shop, "deploy.recipe_save", base);
+    expect(changes).toBe(1);
+    await data(object, shop, "deploy.recipe_save", snapshot("next-commit"));
+    expect(changes).toBe(1);
+    await data(object, shop, "deploy.recipe_save", {
+      ...base,
+      apps: { app: { ...base.apps.app, env: ENV } },
+    });
+    expect(changes).toBe(2);
+  });
+
+  it("refreshes the map when an unchanged recipe reclaims a card", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, { storage }) => {
+      const original = { ...snapshot("one"), at: 1 };
+      saveRecipe(storage, "777", "acme/shop", original);
+      saveRecipe(storage, "888", "acme/other", { ...snapshot("other"), at: 2 });
+      expect(saveRecipe(storage, "777", "acme/shop", { ...original, at: 3 }).mapChanged).toBe(true);
+    });
+  });
+
+  it("checks stored envs in one passive map read and omits inaccessible, conditional and missing apps", async () => {
+    const object = await seed();
+    const cardIds = ["web", "private-app", "protected", "approval", "missing", "web"];
+    await inDb(object, (sql) => {
+      for (const id of ["private-app", "protected", "approval"]) {
+        putCard(sql, card(id, { roomId: "team", capabilities: { workload: { driver: "compose" } } }));
+        putWire(sql, wire("deploy-" + id, { targetKind: "card", targetId: id, who: "repo:acme/shop" }));
+        if (id !== "private-app")
+          putWire(
+            sql,
+            wire("bob-" + id, {
+              targetKind: "card",
+              targetId: id,
+              who: "bob",
+              level: "view",
+              needsPasskey: id === "protected",
+              asks: id === "approval" ? "approvers" : null,
+            }),
+          );
+      }
+    });
+    const base = snapshot("batch");
+    const apps = Object.fromEntries(
+      cardIds.slice(0, 4).map((id) => [
+        id,
+        {
+          compose: { file: "compose.yml", hostname: id + ".example.com" },
+          env: id === "web" ? ENV : { PRIVATE_KEY: { kind: "secret", from: "shared" } },
+        },
+      ]),
+    );
+    await data(object, shop, "deploy.recipe_save", {
+      ...base,
+      apps,
+      cards: Object.fromEntries(Object.keys(apps).map((id) => [id, id])),
+    });
+    await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
+    const batch = async (who: Identity) => {
+      const response = await requestChecks(object, who, cardIds);
+      expect(response.status).toBe(200);
+      return await response.json();
+    };
+    const individual = () =>
+      Promise.all(Object.keys(apps).map((cardId) => data(object, ana, "stores.check", { cardId })));
+    expect(await batch(ana)).toEqual(await individual());
+    expect(await batch(bob)).toEqual([await data(object, bob, "stores.check", { cardId: "web" })]);
+    expect(await batch(eve)).toEqual([]);
+    const revision = async () => (await stateRecipes(object, ana)).storesRevision;
+    const before = await revision();
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "extra", name: "Unrelated", parentRoomId: null });
+      putCard(sql, card("unrelated", { roomId: "extra" }));
+      putWire(sql, wire("other", { targetKind: "card", targetId: "unrelated", who: "bob" }));
+    });
+    expect(await revision()).toBe(before);
+    const bobBefore = (await stateRecipes(object, bob)).storesRevision;
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("bob-values", { targetKind: "card", targetId: "vals", who: "bob", ops: ["values.read.MAX"] }),
+      ),
+    );
+    expect((await stateRecipes(object, bob)).storesRevision).not.toBe(bobBefore);
+    expect(await revision()).toBe(before);
+    await data(object, ana, "secrets.set", {
+      cardId: "web-secrets",
+      key: "PREV",
+      value: "test-override",
+      preview: true,
+    });
+    const after = await revision();
+    expect(after).not.toBe(before);
+    await data(object, ana, "values.delete", { cardId: "vals", key: "MAX", preview: false });
+    expect(await revision()).not.toBe(after);
+    const checks = await batch(ana);
+    expect(checks).toEqual(await individual());
+    for (const value of [...SECRETS, "test-override"]) expect(JSON.stringify(checks)).not.toContain(value);
   });
 
   it.each([true, false])(

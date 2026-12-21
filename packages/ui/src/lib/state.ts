@@ -63,6 +63,8 @@ export function decodeState(body: unknown): KernelState {
     (!Array.isArray(body.recipeCards) || !body.recipeCards.every((id) => typeof id === "string"))
   )
     throw new Error(`${where}: invalid recipe cards`);
+  if (body.storesRevision !== undefined && typeof body.storesRevision !== "string")
+    throw new Error(`${where}: invalid stores revision`);
   if (body.cardIssues !== undefined && !isCardIssues(body.cardIssues))
     throw new Error(`${where}: invalid card issues`);
   if (body.liveMachines !== undefined && !isLiveMachines(body.liveMachines))
