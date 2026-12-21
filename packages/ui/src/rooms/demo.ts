@@ -937,6 +937,10 @@ export function demoRoomsSource({
     secretKeys.set(cardId, secrets);
     return { card: found, rows, overrides, secrets };
   };
+  const valuesChanged = (cardId: CardId) => {
+    snapshot = { ...snapshot, storesRevision: crypto.randomUUID() };
+    emit({ type: "card.alerts", cardId });
+  };
   const stores: StoresSource = {
     async list(cardId) {
       await wait();
@@ -973,6 +977,7 @@ export function demoRoomsSource({
         if (secret) secrets.add(key);
         else secrets.delete(key);
       }
+      valuesChanged(cardId);
     },
     async delete(cardId, key, preview) {
       await wait();
@@ -982,6 +987,7 @@ export function demoRoomsSource({
         rows.delete(key);
         secrets.delete(key);
       }
+      valuesChanged(cardId);
     },
     async configureActions(cardId, actions, mode) {
       await wait();

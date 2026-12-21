@@ -1,3 +1,4 @@
+import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { IdentityUnavailable } from "../src/v3/identity/session.ts";
 import { unattendedGraph } from "../src/v3/kernel/unattended.ts";
 import { generateVapidJwk, type PushTarget } from "../src/v3/kernel/push.ts";
@@ -214,6 +215,34 @@ function scenario(name: string, test: (f: Awaited<ReturnType<typeof fixture>>) =
   );
 }
 
+scenario(
+  "map env checks use the signed viewer and never borrow a conditional grant",
+  async ({ storage, sql, login, grant }) => {
+    const sam = await login("sam", true);
+    putCard(sql, card("web", { roomId: "garden", capabilities: { workload: { driver: "compose" } } }));
+    saveRecipe(storage, "42", "example/web", {
+      at: Date.now(),
+      source: { commit: "batch", sha256: "a".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "example", name: "web", slug: "web" },
+      },
+      apps: { web: { env: { HIDDEN: { kind: "secret" } } } },
+      cards: { web: "web" },
+    });
+    await grant([verification]);
+    const checks = () => sam.post("/api/stores/checks", { cardIds: ["web"] }, { "Kitshn-Identity": "1" });
+    const gated = await checks();
+    expect(gated.status).toBe(200);
+    expect(await gated.json()).toEqual([]);
+    await grant([]);
+    const allowed = await checks();
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject([{ cardId: "web", keys: [{ key: "HIDDEN" }] }]);
+    expect((await sam.post("/api/stores/checks", { cardIds: ["web"] })).status).toBe(403);
+  },
+);
 scenario(
   "signed map, access and sharing reads agree on partial sources across revocation",
   async ({ sql, login, grant, admin, flags }) => {

@@ -54,8 +54,10 @@ export interface KernelState {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata per visible card id. */
   readonly siteMeta: Readonly<Record<string, unknown>>;
-  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  /** Visible cards with a stored recipe that the viewer can check without an Ask or passkey, including previews. */
   readonly recipeCards?: readonly CardId[];
+  /** Viewer-specific revision of stored envs, source grants and value edits. */
+  readonly storesRevision?: string;
   /** The recipe `needs` between visible cards (app card → the cards that it needs). */
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem; a missing card is healthy. */
@@ -149,11 +151,15 @@ export class KernelReadError extends Error {
   }
 }
 
-export async function getJson(path: string): Promise<unknown> {
+export async function readJson(path: string, init: RequestInit = {}): Promise<unknown> {
+  const headers = new Headers(init.headers);
+  if ((path === "/api/state" || path === "/api/stores/checks") && identityEnabled())
+    headers.set("Kitshn-Identity", "1");
   const response = await fetch(path, {
+    ...init,
     credentials: "same-origin",
     redirect: "manual",
-    ...(path === "/api/state" && identityEnabled() && { headers: { "Kitshn-Identity": "1" } }),
+    headers,
   });
   if (isRedirectResponse(response)) {
     throw new KernelReadError(path, 401);
@@ -161,6 +167,8 @@ export async function getJson(path: string): Promise<unknown> {
   if (!response.ok) throw new KernelReadError(path, response.status);
   return response.json();
 }
+
+export const getJson = (path: string) => readJson(path);
 
 const isRequirement = (value: unknown): value is Requirement =>
   isRecord(value) &&

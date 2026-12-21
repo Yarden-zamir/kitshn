@@ -129,6 +129,7 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
   };
 }
 
+export const STORE_CHECKS_PATH = "/api/stores/checks";
 export const STATE_PATH = "/api/state";
 export const LAYOUT_PATH = "/api/layout";
 export const ASKS_PREFIX = "/api/asks/";
@@ -186,6 +187,7 @@ export const isKernelPath = (path: string) =>
   path === "/ws" ||
   path === CONNECT_PATH ||
   path === STATE_PATH ||
+  path === STORE_CHECKS_PATH ||
   path === LAYOUT_PATH ||
   path === PLUGINS_PATH ||
   path === DIAGNOSTICS_PATH ||

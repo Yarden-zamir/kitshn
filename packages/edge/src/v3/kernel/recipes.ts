@@ -1,7 +1,7 @@
 // The compiled recipes that production deploys store (docs/internals/deploys.md K-803): `{ current, previous }` per
 // GitHub repo id in `plugin_kv`, with an index from each app card to its repo. The map, MCP, agents and
 // `kitshn check --server` read them, so nobody runs repo code to see what an app declares.
-import { previewOf } from "@kitshn/core";
+import { canonicalJson, previewOf, runtimeConfig } from "@kitshn/core";
 import type { Card, CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -9,10 +9,10 @@ import {
   type RecipeSnapshot,
   type StoredRecipe as StoredRecipeType,
 } from "../../../../kitshn/src/v3/context.ts";
-import { EnvSchema, type EnvSchema as EnvSchemaType } from "../../../../kitshn/src/v3/env.ts";
+import { EnvBindings, EnvSchema, type EnvSchema as EnvSchemaType } from "../../../../kitshn/src/v3/env.ts";
 import { PluginError } from "../plugins/contract.ts";
 import * as store from "../db/store.ts";
-import { recipeNeedsOf } from "../shared/store-env.ts";
+import { recipeNeedsOf, type EnvCheckInput } from "../shared/store-env.ts";
 
 const PreviewStores = Schema.Record(Schema.String, Schema.NullOr(Schema.String));
 
@@ -70,7 +70,7 @@ export function saveRecipe(
   repoId: string,
   repo: string,
   snapshot: RecipeSnapshot,
-): StoredRecipeType {
+): StoredRecipeType & { readonly mapChanged: boolean } {
   return storage.transactionSync(() => {
     const { sql } = storage;
     const previous = recipeByRepoId(sql, repoId)?.current ?? null;
@@ -99,7 +99,13 @@ export function saveRecipe(
     const active = new Set(Object.values(current.cards));
     for (const id of owned) if (!active.has(id)) store.deletePluginKv(sql, RECIPE_CARD_KIND, id);
     for (const id of active) if (!owned.has(id)) store.putPluginKv(sql, RECIPE_CARD_KIND, id, owner);
-    return stored;
+    // The map uses the compiled apps and card ownership. A fresh deploy timestamp or commit alone
+    // needs no reload. Reclaiming a card can change its recipe even when this repo saved identical JSON.
+    const mapChanged =
+      previous === null ||
+      [...active].some((id) => !owned.has(id)) ||
+      canonicalJson([previous.apps, previous.cards]) !== canonicalJson([current.apps, current.cards]);
+    return { ...stored, mapChanged };
   });
 }
 
@@ -125,9 +131,13 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
   if (stored === null) return null;
   const card = store.getCard(sql, cardId);
   const prodId = (card === null ? null : previewOf(card)) ?? cardId;
-  const entry = Object.entries(stored.current.cards).find(([, each]) => each === prodId);
+  return recipeEnv(stored.current, prodId);
+}
+
+function recipeEnv(current: RecipeSnapshot, prodId: string): CardEnv | null {
+  const entry = Object.entries(current.cards).find(([, each]) => each === prodId);
   if (entry === undefined) return null;
-  const app = stored.current.apps[entry[0]];
+  const app = current.apps[entry[0]];
   const fields = typeof app === "object" && app !== null ? (app as Record<string, unknown>) : {};
   const decoded = Schema.decodeUnknownOption(EnvSchema)(fields["env"] ?? {});
   const swap = Schema.decodeUnknownOption(PreviewStores)(
@@ -139,27 +149,48 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
     previewStores: swap._tag === "Some" ? swap.value : {},
     secrets: fields["secrets"] === undefined ? [] : [...strings(fields["secrets"]), prodId],
     stores: strings(fields["stores"]),
-    params: strings(stored.current.params),
+    params: strings(current.params),
   };
 }
 
-/** The `needs` of every stored recipe as card pairs, kept to the cards in `cards` (what the viewer sees). */
-export function recipeMap(sql: SqlStorage, cards: readonly Card[], includeCards: boolean) {
+export function envBindings(card: Parameters<typeof runtimeConfig>[0]) {
+  const decoded = Schema.decodeUnknownOption(EnvBindings)(runtimeConfig(card)?.["envBindings"] ?? {});
+  return decoded._tag === "Some" ? decoded.value : {};
+}
+
+/** Read each recipe once. The card index decides ownership when two repos have deployed the same card. */
+export function recipeMap(sql: SqlStorage, cards: readonly Card[]) {
   const visible = new Set<string>(cards.map((card) => card.id));
-  const currents = sql
-    .exec<{ blob: ArrayBuffer }>("SELECT blob FROM plugin_kv WHERE plugin_kind = ?", RECIPE_KIND)
-    .toArray()
-    .flatMap((row) => {
-      const decoded = decodeStored(new TextDecoder().decode(row.blob));
-      return decoded._tag === "Some" ? [decoded.value.current] : [];
-    });
-  const recipeNeeds = recipeNeedsOf(currents, (id) => visible.has(id));
-  if (!includeCards) return { recipeNeeds };
-  // A map without a stored recipe would otherwise make one unsuccessful stores.check per app.
-  // Reuse the snapshots already read for the Links lens. Previews use their production card.
-  const stored = new Set(currents.flatMap((current) => Object.values(current.cards)));
-  return {
-    recipeNeeds,
-    recipeCards: cards.filter((card) => stored.has(previewOf(card) ?? card.id)).map((card) => card.id),
-  };
+  const owners = new Map<string, string>();
+  const currents = new Map<string, RecipeSnapshot>();
+  const decoder = new TextDecoder();
+  for (const row of sql.exec<{ plugin_kind: string; scope_key: string; blob: ArrayBuffer }>(
+    "SELECT plugin_kind, scope_key, blob FROM plugin_kv WHERE plugin_kind IN (?, ?)",
+    RECIPE_KIND,
+    RECIPE_CARD_KIND,
+  )) {
+    if (row.plugin_kind === RECIPE_CARD_KIND) owners.set(row.scope_key, decoder.decode(row.blob));
+    else {
+      const decoded = decodeStored(decoder.decode(row.blob));
+      if (decoded._tag === "Some") currents.set(row.scope_key, decoded.value.current);
+    }
+  }
+  const recipeNeeds = recipeNeedsOf(currents.values(), (id) => visible.has(id));
+  function inputs(card: Card): EnvCheckInput | null {
+    const prodId = previewOf(card) ?? card.id;
+    const owner = owners.get(prodId);
+    const current = owner === undefined ? undefined : currents.get(owner);
+    if (!current) return null;
+    const stored = recipeEnv(current, prodId);
+    if (!stored) return null;
+    return {
+      cardId: card.id,
+      appKey: stored.appKey,
+      env: stored.env,
+      bindings: envBindings(card),
+      previewSwap: stored.previewStores,
+      candidate: null,
+    };
+  }
+  return { recipeNeeds, inputs };
 }

@@ -60,7 +60,6 @@ import {
   capabilityConfig,
   keyMetas,
   externalCapability,
-  runtimeConfig,
   runtimeCapability,
   hasFullControl,
   type JsonObject,
@@ -96,7 +95,7 @@ import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
-import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import { CardIdSchema, PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { singleFileKey } from "./library.ts";
 import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
@@ -169,8 +168,15 @@ import {
   type HostClaim,
   type HostClaimant,
 } from "./zones.ts";
-import { envOfCard, recipeCards } from "./recipes.ts";
-import { callerProdEnv, type StoreApps, type StoresConfig } from "../plugins/stores.ts";
+import { MAX_ENV_CHECK_CARDS } from "../shared/store-env.ts";
+import { envBindings, envOfCard, recipeCards, recipeMap } from "./recipes.ts";
+import {
+  checkStoredEnvs,
+  passiveEnvInputs,
+  callerProdEnv,
+  type StoreApps,
+  type StoresConfig,
+} from "../plugins/stores.ts";
 import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
@@ -383,6 +389,7 @@ import {
   PROOF_PREFIX,
   PLUGINS_PATH,
   STATE_PATH,
+  STORE_CHECKS_PATH,
   error,
   isParityPath,
   siteRoute,
@@ -1185,33 +1192,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
-  /**
-   * After a production write of a key: a key with an `expiresAt` that came or went refreshes the alerts of its card (an
-   * overwrite changes none), and a set key with a `testAction` runs that Action once (`runRetest`), so a rotated key
-   * turns `ok` at once. The retest runs after the write answered, with the delivery behind the write as its cause; a
-   * Pause, an offline machine or a failure never fails the write.
-   */
+  /** A key edit can change env badges even when the graph and expiry status stay the same. */
   private keyWritten(change: {
     readonly commandId?: string;
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
-    readonly created: boolean;
+    readonly preview: boolean;
     readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
+    store.putMeta(sql, store.STORES_REVISION_KEY, crypto.randomUUID());
+    this.publish([
+      {
+        event: { type: "card.alerts", cardId: change.storeId },
+        to: { card: change.storeId, key: change.key },
+      },
+    ]);
+    if (change.preview || change.deleted) return;
     const card = unattendedGraph(sql).cards.get(change.storeId);
-    const meta = card === undefined ? undefined : keyMetas(capabilityConfig(card, "values_meta"))[change.key];
-    if (meta === undefined) return;
-    if (meta.expiresAt !== undefined && (change.created || change.deleted))
-      this.publish([
-        {
-          event: { type: "card.alerts", cardId: change.storeId },
-          to: { card: change.storeId, key: change.key },
-        },
-      ]);
-    const testAction = meta.testAction;
-    if (change.deleted || testAction === undefined) return;
+    const testAction = card && keyMetas(capabilityConfig(card, "values_meta"))[change.key]?.testAction;
+    if (testAction === undefined) return;
     this.ctx.waitUntil(
       runRetest(
         this.scheduleDeps(),
@@ -2179,8 +2180,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bindings: (cardId) => {
         const card = store.getCard(sql, cardId);
         if (card === null) return null;
-        const decoded = Schema.decodeUnknownOption(EnvBindings)(runtimeConfig(card)?.["envBindings"] ?? {});
-        return decoded._tag === "Some" ? decoded.value : {};
+        return envBindings(card);
       },
       setBindings: (cardId, bindings: EnvBindingsType) => {
         const card = store.getCard(sql, cardId);
@@ -3654,6 +3654,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return undefined;
   }
 
+  private async storeChecks(
+    sql: SqlStorage,
+    graph: Graph,
+    viewer: MemberId,
+    now: number,
+    cardIds: readonly CardId[],
+  ) {
+    const key = this.masterKey();
+    if (!key) return error(503, "refused", "Stores are unavailable.");
+    const recipes = recipeMap(sql, []);
+    const apps = passiveEnvInputs(graph, viewer, now, cardIds, recipes.inputs);
+    const checks = await checkStoredEnvs(graph, viewer, now, apps, key, (ids) =>
+      store.valuesForCards(sql, ids),
+    );
+    return Response.json(checks, { headers: { "cache-control": "no-store" } });
+  }
+
   private mapResponse(
     sql: SqlStorage,
     graph: Graph,
@@ -3780,9 +3797,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       requiresPolicyReader(sql)
         ? this.identityRuntime()
         : null;
+    // Read the body before taking the authority snapshot. Map checks never enroll a caller or create an Ask.
+    let checkIds: readonly CardId[] | undefined;
+    if (path === STORE_CHECKS_PATH) {
+      if (request.method !== "POST") return error(405, "invalid", "Send store checks with POST.");
+      const parsed = Option.flatMap(
+        await readJson(request),
+        Schema.decodeUnknownOption(
+          Schema.Struct({
+            cardIds: Schema.Array(CardIdSchema).check(Schema.isMaxLength(MAX_ENV_CHECK_CARDS)),
+          }),
+        ),
+      );
+      if (Option.isNone(parsed))
+        return error(400, "invalid", `Send a list of at most ${MAX_ENV_CHECK_CARDS} card IDs.`);
+      checkIds = parsed.value.cardIds;
+    }
     const mapRead =
-      url.pathname === STATE_PATH &&
-      request.method === "GET" &&
+      ((url.pathname === STATE_PATH && request.method === "GET") || checkIds !== undefined) &&
       request.headers.get("Kitshn-Identity") === "1";
     const identityDispatch =
       (!mapRead && request.headers.has("Kitshn-Identity")) ||
@@ -3800,6 +3832,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       machineEvent ||
       !!automated ||
       !!mapRuntime ||
+      checkIds !== undefined ||
       identityDispatch ||
       infrastructureRead ||
       infrastructureWrite ||
@@ -3890,6 +3923,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map requires a signed-in person.");
       const now = Date.now();
       const map = policyMap(identitySnapshot(sql), member as MemberId, now);
+      if (checkIds) return this.storeChecks(sql, map.authority, member as MemberId, now, checkIds);
       const response = this.mapResponse(sql, map.authority, member as MemberId, now, map);
       response.headers.set("cache-control", "no-store");
       return response;
@@ -3898,6 +3932,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (requiresPolicyReader(sql) && !machineEvent && !automated?.bindings.runtime) ||
       (forwardedCaller.verifier === "person" &&
         (path === STATE_PATH ||
+          checkIds !== undefined ||
           supportsOperation(tool?.name ?? opName) ||
           [READ_MAP, "state.access"].includes(tool?.name ?? opName)) &&
         this.identityRuntime()?.bindings.runtime)
@@ -4102,9 +4137,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.ctx.acceptWebSocket(server, [TAB_TAG, memberId]);
       return new Response(null, { status: 101, webSocket: client });
     }
-    if (path === STATE_PATH || path === LAYOUT_PATH) {
+    if (path === STATE_PATH || path === LAYOUT_PATH || checkIds) {
       if (!canReadState(graph, memberId))
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
+      if (checkIds) return this.storeChecks(sql, graph, memberId, now, checkIds);
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
         return this.mapResponse(sql, graph, memberId, now);
