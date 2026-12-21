@@ -254,7 +254,11 @@ const CHECKS: readonly Check[] = [
       }
     });
   }),
-  map("palette", (page) => page.getByRole("button", { name: "Find" }).click()),
+  map("palette", async (page) => {
+    await page.getByRole("button", { name: "Search cards" }).click();
+    await page.getByRole("button", { name: "Commands" }).click();
+    await page.getByRole("dialog", { name: "Command palette" }).waitFor();
+  }),
   map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
   map("activity", async (page) => {
     await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();
@@ -271,13 +275,11 @@ const CHECKS: readonly Check[] = [
       await page.getByRole("region", { name: "Release detail" }).waitFor();
     }),
   ),
-  map("pause", (page) =>
-    page
-      .getByRole("button", { name: /pause/i })
-      .first()
-      .click()
-      .then(() => page.getByRole("dialog").waitFor()),
-  ),
+  map("pause", async (page) => {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Pause or lock down…" }).click();
+    await page.getByRole("dialog", { name: "Pause kitshn" }).waitFor();
+  }),
   map("create-menu", (page) =>
     page
       .getByRole("button", { name: "New" })
@@ -396,6 +398,15 @@ const CHECKS: readonly Check[] = [
   // The topbar keeps every control inside the window, and the hamburger menu opens from its right end inside it.
   map("topbar-menu", async (page) => {
     await inWindow(page, ".topbar");
+    await page.locator(".view-tab .badge").nth(1).waitFor();
+    await page.locator(".view-tab .badge").evaluateAll((badges) => {
+      for (const badge of badges) {
+        const tab = badge.closest("button")!.getBoundingClientRect();
+        const box = badge.getBoundingClientRect();
+        if (box.left < tab.left || box.top < tab.top || box.right > tab.right || box.bottom > tab.bottom)
+          throw new Error("Count outside its view tab: " + badge.textContent);
+      }
+    });
     await page.locator(".topbar").getByRole("button", { name: "Menu", exact: true }).click();
     await inWindow(page, ".menu");
   }),
@@ -403,6 +414,10 @@ const CHECKS: readonly Check[] = [
   map("lens-links", async (page) => {
     await openLens(page, "Links");
     await lensMenuClear(page);
+    const menu = await page.locator(".top-menu").boundingBox();
+    const logo = await page.locator(".brand").boundingBox();
+    if (!menu || !logo || Math.abs(menu.y - logo.y) > 3)
+      throw new Error("The menu wrapped below the logo with the Links lens active.");
   }),
   // The marks of each lens on one-row tiles never cover the icon, the text, the health badge or each other.
   map("lens-marks-placement", async (page) => {

@@ -29,19 +29,21 @@ export function ViewNav({ current, onSelect, inbox, health, disabled }: ViewNavP
           <button
             key={id}
             type="button"
-            className={cx("view-tab", id === "inbox" && "top-inbox")}
+            className="view-tab"
             aria-current={id === current ? "page" : undefined}
             aria-label={name}
             disabled={disabled && id !== "map" && id !== "inbox"}
             onClick={() => onSelect(id)}
           >
-            <Icon name={VIEWS[id].icon} />
+            <span className="view-tab-mark">
+              <Icon name={VIEWS[id].icon} />
+              {count > 0 && (
+                <span className={cx("badge", id === "health" && "badge-alert")} aria-hidden="true">
+                  {count > 99 ? "99+" : count}
+                </span>
+              )}
+            </span>
             <span className="view-tab-label">{VIEWS[id].label}</span>
-            {count > 0 && (
-              <span className={cx("badge", id === "health" && "badge-alert")} aria-hidden="true">
-                {count}
-              </span>
-            )}
           </button>
         );
       })}

@@ -1,5 +1,7 @@
 import {
+  Fragment,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -14,6 +16,8 @@ import { cx } from "./cx.ts";
 
 export interface MenuItem {
   readonly id: string;
+  /** Consecutive choices in the same section share a heading. */
+  readonly section?: string;
   readonly label: ReactNode;
   readonly onSelect: () => void;
   readonly danger?: boolean;
@@ -39,6 +43,8 @@ const EDGE = 8;
 export type MenuAnchor = { readonly x: number; readonly y: number };
 
 export interface MenuPopoverProps {
+  readonly className?: string;
+  readonly header?: ReactNode;
   readonly label: string;
   readonly items: readonly MenuItem[];
   /** The viewport point of the top-left corner (the top-right one with `align: "end"`). The popover stays inside the window. */
@@ -52,7 +58,17 @@ export interface MenuPopoverProps {
 }
 
 /** The popover of a menu, in a portal: arrow keys move, Escape closes, a press outside closes. */
-export function MenuPopover({ label, items, anchor, align, onClose, opener }: MenuPopoverProps) {
+export function MenuPopover({
+  label,
+  items,
+  anchor,
+  align,
+  onClose,
+  opener,
+  header,
+  className,
+}: MenuPopoverProps) {
+  const headerId = useId();
   const menu = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(
     () => new Set(items.filter((item) => item.branch?.expanded).map((item) => item.id)),
@@ -62,12 +78,17 @@ export function MenuPopover({ label, items, anchor, align, onClose, opener }: Me
     const element = menu.current;
     if (!element) return;
     // The layout size, not the box: the pop-in starts scaled down, which would let a menu near the edge spill over.
-    const { offsetWidth: width, offsetHeight: height } = element;
-    const left = align === "end" ? anchor.x - width : anchor.x;
-    element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
-    element.style.top = `${Math.max(EDGE, Math.min(anchor.y, window.innerHeight - height - EDGE))}px`;
+    const place = () => {
+      const { offsetWidth: width, offsetHeight: height } = element;
+      const left = align === "end" ? anchor.x - width : anchor.x;
+      element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
+      element.style.top = `${Math.max(EDGE, Math.min(anchor.y, window.innerHeight - height - EDGE))}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
     if (!element.contains(document.activeElement))
       element.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
+    return () => window.removeEventListener("resize", place);
   }, [anchor, align, expanded]);
 
   useEffect(() => {
@@ -121,35 +142,45 @@ export function MenuPopover({ label, items, anchor, align, onClose, opener }: Me
       ref={menu}
       role="menu"
       aria-label={label}
-      className={cx("menu", align === "end" && "end")}
+      aria-describedby={header ? headerId : undefined}
+      className={cx("menu", align === "end" && "end", className)}
       onKeyDown={onMenuKeyDown}
     >
-      {items.map((item) => {
-        const { branch } = item;
-        if (!branch) return option(item);
+      {header && <div id={headerId}>{header}</div>}
+      {items.map((item, index) => {
+        const { branch, section } = item;
         const open = expanded.has(item.id);
         return (
-          <div key={item.id} role="group" className="menu-branch">
-            <div>
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                aria-label={branch.label}
-                aria-expanded={open}
-                onClick={() => {
-                  const next = new Set(expanded);
-                  if (open) next.delete(item.id);
-                  else next.add(item.id);
-                  setExpanded(next);
-                }}
-              >
-                {open ? "▾" : "▸"}
-              </button>
-              {option(item)}
-            </div>
-            {open && branch.items.map(option)}
-          </div>
+          <Fragment key={item.id}>
+            {section && section !== items[index - 1]?.section && (
+              <div className="label menu-section">{section}</div>
+            )}
+            {!branch ? (
+              option(item)
+            ) : (
+              <div role="group" className="menu-branch">
+                <div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    aria-label={branch.label}
+                    aria-expanded={open}
+                    onClick={() => {
+                      const next = new Set(expanded);
+                      if (open) next.delete(item.id);
+                      else next.add(item.id);
+                      setExpanded(next);
+                    }}
+                  >
+                    {open ? "▾" : "▸"}
+                  </button>
+                  {option(item)}
+                </div>
+                {open && branch.items.map(option)}
+              </div>
+            )}
+          </Fragment>
         );
       })}
     </div>,

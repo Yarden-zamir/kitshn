@@ -761,6 +761,48 @@ describe("topbar + menu", () => {
   });
 });
 
+describe("topbar menu", () => {
+  it("keeps the status on the logo and in the open menu across a reconnect", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const subscribe = vi.spyOn(source, "subscribe");
+    render(<App demo={false} source={source} />);
+    await room("Games");
+    const brand = screen.getByRole("button", { name: "Kitshn map" });
+    await userEvent.click(screen.getByRole("button", { name: "Menu" }));
+    const menu = within(screen.getByRole("menu", { name: "Panels" }));
+    const onStatus = subscribe.mock.calls[0]![1];
+    for (const [state, label] of [
+      ["open", "Live"],
+      ["closed", "Offline"],
+      ["connecting", "Reconnecting…"],
+    ] as const) {
+      act(() => onStatus(state));
+      expect(within(brand).getByRole("img", { name: label })).toBeTruthy();
+      expect(document.getElementById(brand.getAttribute("aria-describedby")!)?.textContent).toContain(label);
+      expect(menu.getByText(label)).toBeTruthy();
+    }
+  });
+
+  it("skips section headings with the keyboard and returns focus to Menu", async () => {
+    renderApp();
+    await room("Games");
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Menu" });
+    await userEvent.click(trigger);
+    const menu = within(screen.getByRole("menu", { name: "Panels" }));
+    expect(menu.getByText("Demo")).toBeTruthy();
+    expect(menu.queryByRole("menuitem", { name: "Undo" })).toBeNull();
+    expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Command palette" }));
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Who" }));
+    await userEvent.keyboard("{End}");
+    expect(document.activeElement).toBe(menu.getByRole("menuitem", { name: "Pause or lock down…" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+});
+
 describe("⌘K palette", () => {
   it("opens with ⌘K, filters Rooms, cards, Members and actions, and runs the highlighted one", async () => {
     renderApp();
