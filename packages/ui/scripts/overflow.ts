@@ -188,13 +188,14 @@ function tileOverlaps(): string[] {
     const inner = { top, bottom: top + tile.clientHeight * scale };
     for (const el of tile.querySelectorAll(PARTS)) {
       const r = el.getBoundingClientRect();
-      if (
-        el instanceof HTMLElement &&
-        el.matches(".tile-name") &&
-        getComputedStyle(el).color !== "rgba(0, 0, 0, 0)" &&
-        el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight)
-      )
-        found.push(`${name(el)} clips its first line`);
+      if (el instanceof HTMLElement && el.matches(".tile-name")) {
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        const part = el.clientHeight % line;
+        if (part > 2 && line - part > 2) found.push(`${name(el)} cuts a line of text in half`);
+        const words = [...el.querySelectorAll<HTMLElement>(".word")];
+        if (words.some((word) => (word.textContent ?? "").length > 4 && word.offsetWidth < line * 1.5))
+          found.push(`${name(el)} has no room for 4 letters`);
+      }
       if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
         found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
     }
