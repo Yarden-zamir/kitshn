@@ -26,6 +26,19 @@ To check it, share something with two approvals. The recipient's request should 
 
 Select **Turn off…** in the same section. It takes effect at once and also works while kitshn is paused. Shares that only combined approvals can enforce give no access until you turn it on again. The section shows how many there are. Other shares keep working.
 
+## If passkey confirmation stops working
+
+After the first start, kitshn checks each passkey login more strictly, even while the feature is off. The login must be from the last ten minutes, and the passkey app in Cloudflare Access must have the settings that kitshn gave it.
+
+- If someone changed that app, run the kitshn installer again to repair it.
+- If kitshn cannot reach Cloudflare, try again in a minute.
+
+You can still pause kitshn and turn combined approvals off meanwhile.
+
+## Remove a person or device
+
+kitshn refuses to remove a person or device while a share needs their approval. Change the approvers of that share first.
+
 ## Use the CLI
 
 Reading the status needs view access to the whole kitshn, and changing it needs control. Turning it on also needs a person: an agent can do it only through a share that asks for approval. The request shows the approver that the first start is one-way and which machines are offline. An agent with full control can turn it off without asking.

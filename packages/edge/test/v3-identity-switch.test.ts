@@ -3,8 +3,9 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
-import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
+import { changeIdentity, identitySnapshot, type IdentityChange } from "../src/v3/db/identity-store.ts";
 import {
+  addMemberEdge,
   deleteWire,
   getMeta,
   identityEnabled,
@@ -114,11 +115,12 @@ async function fixture(state: DurableObjectState) {
   putMember(sql, { kind: "leaf", id: "bot", verifier: "token", externalId: "bot-client", body: {} });
   putWire(sql, admin);
   const bindings = { ...settings, KITSHN: { getByName: () => map } as unknown as V3Env["KITSHN"] };
-  const fetchAs = async (person: string, path: string, init: RequestInit = {}) => {
+  /** `age`: how many seconds ago the login was issued. */
+  const fetchAs = async (person: string, path: string, init: RequestInit = {}, age = 0) => {
     const claims = person === "bot" ? { common_name: "bot-client" } : { email: person + "@example.com" };
     const passkey = path.startsWith("/op/passkey/");
     const token = await accessToken(passkey ? "step" : "admin", claims, {
-      issuedAt: Math.floor(Date.now() / 1000),
+      issuedAt: Math.floor(Date.now() / 1000) - age,
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     });
     return worker.fetch(
@@ -133,12 +135,17 @@ async function fixture(state: DurableObjectState) {
       bindings,
     );
   };
-  const op = async (name: string, input: unknown, { passkey = true, person = "owner" } = {}) =>
+  const op = async (name: string, input: unknown, { passkey = true, person = "owner", age = 0 } = {}) =>
     (
-      await fetchAs(person, (passkey ? "/op/passkey/" : "/op/") + name, {
-        method: "POST",
-        body: JSON.stringify(input),
-      })
+      await fetchAs(
+        person,
+        (passkey ? "/op/passkey/" : "/op/") + name,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+        age,
+      )
     ).json<Answer>();
   const status = async () => {
     const answer = await op("identity.status", {}, { passkey: false });
@@ -297,6 +304,120 @@ scenario("a caller who loses control while Cloudflare answers starts nothing", a
   expect(await start()).toMatchObject({ ok: false, error: { code: "refused" } });
   expect((await f.status()).state).toBe("off");
   expect(f.history()).toEqual([]);
+});
+
+scenario("a login whose Member an owner gave to another person starts nothing", async (f) => {
+  putWire(f.sql, { ...admin, id: "second", who: "sam" as MemberId });
+  f.live.onRead = () => {
+    f.live.onRead = () => {};
+    putMember(f.sql, {
+      kind: "leaf",
+      id: "sam",
+      verifier: "person",
+      externalId: "new-sam@example.com",
+      body: {},
+    });
+  };
+  expect(await f.op("identity.set", { enabled: true }, { person: "sam" })).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
+  expect((await f.status()).state).toBe("off");
+  expect(await f.op("identity.set", { enabled: true }, { person: "new-sam" })).toMatchObject({
+    ok: true,
+    data: { state: "starting" },
+  });
+});
+
+scenario("a changed passkey policy stops passkey calls, but not a Pause or the turn off", async (f) => {
+  putWire(f.sql, { ...admin, needsPasskey: true });
+  // Before the first start, the login alone counts, as it always did.
+  f.live.session = "24h";
+  expect(await f.op("room.create", { name: "Before", parentRoomId: null })).toMatchObject({
+    ok: true,
+  });
+  f.live.session = "10m";
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  const create = (name: string, age = 0) => f.op("room.create", { name, parentRoomId: null }, { age });
+  expect(await create("Garden")).toMatchObject({ ok: true });
+  // The Access app of a longer session still signs a valid token.
+  expect(await create("Shed", 11 * 60)).toMatchObject({ ok: false, error: { code: "passkey" } });
+
+  f.advance(60_000);
+  f.live.session = "24h";
+  expect(await create("Shed")).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringMatching(/installer/) },
+  });
+  f.advance(60_000);
+  f.live.down = true;
+  expect(await create("Shed")).toMatchObject({ ok: false, error: { code: "offline" } });
+
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: false });
+  expect(await f.op("identity.status", {})).toMatchObject({ ok: true });
+  expect(await f.set(true)).toMatchObject({ ok: false });
+  expect(await f.set(false)).toMatchObject({ ok: true, data: { state: "off" } });
+
+  f.live.down = false;
+  f.live.session = "10m";
+  f.advance(60_000);
+  expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: true });
+});
+
+scenario("a person or device that a combined Wire asks stays until the Wire asks another", async (f) => {
+  await f.set(true);
+  f.advance(DRAIN_MS);
+  await f.map.alarm();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  const made = await f.op("member.set", {
+    kind: "leaf",
+    memberId: null,
+    name: "Alice",
+    verifier: "person",
+    externalId: "alice@example.com",
+  });
+  expect(made).toMatchObject({ ok: true });
+  const { memberId: alice, changeId } = (made as unknown as { data: { memberId: string; changeId: string } })
+    .data;
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  addMemberEdge(f.sql, "crew", "sam");
+  const change = (wires: NonNullable<IdentityChange["wires"]>) =>
+    changeIdentity(
+      f.storage,
+      { revision: identitySnapshot(f.sql).revision, wires },
+      { extendedWrites: true, supported: () => true, authorize: () => true },
+    );
+  change([
+    {
+      id: "all",
+      targetKind: "room",
+      targetId: "garden",
+      who: "owner",
+      level: "view",
+      ops: null,
+      endsAt: null,
+      requirements: [alice, "crew", "bot"].map((id) => ({
+        kind: "approval" as const,
+        memberId: id as MemberId,
+      })),
+    },
+  ]);
+  const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/Wires all\./) } };
+  const drop = (memberId: string) => f.op("member.delete", { memberId });
+  expect(await drop(alice)).toMatchObject(held);
+  // The last leaf of a set that the Wire asks.
+  expect(await drop("sam")).toMatchObject(held);
+  expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject(held);
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: false });
+  expect(identitySnapshot(f.sql).wires.map(({ id }) => id)).toContain("all");
+
+  change([{ id: "all", delete: true }]);
+  expect(await drop("sam")).toMatchObject({ ok: true });
+  expect(await f.op("device.revoke", { memberId: "bot" })).toMatchObject({ ok: true });
+  expect(await f.op("change.undo", { changeId })).toMatchObject({ ok: true });
 });
 
 scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {

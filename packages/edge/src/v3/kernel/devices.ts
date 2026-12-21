@@ -22,7 +22,7 @@ import {
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
 import { PluginError, callOp, type Plugin } from "../plugins/contract.ts";
-import { Writer } from "./changes.ts";
+import { approvedWires, Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
 import type { Broadcast } from "./events.ts";
 import { cardTitle, loadGraph, madeByInvite, serviceTokenIdOf } from "./graph.ts";
@@ -260,7 +260,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (leaf === undefined) throw new PluginError("not-found", `No member ${input.memberId}.`);
           if (leaf.kind !== "leaf" || leaf.verifier !== "token")
             throw new PluginError("invalid", `Member ${input.memberId} is no token.`);
-          const approves = [...graph.wires.values()].filter((wire) => wire.asks === leafId);
+          const approves = approvedWires(sql, graph).filter((wire) => wire.approvers.includes(leafId));
           if (approves.length > 0)
             throw new PluginError(
               "invalid",

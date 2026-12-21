@@ -149,6 +149,7 @@ import {
 } from "./asks.ts";
 import {
   Writer,
+  approvedWires,
   encodePatch,
   hasDependents,
   readChange,
@@ -200,6 +201,11 @@ export function pauseModeOf(sql: SqlStorage): PauseMode {
 export interface Caller {
   readonly commandId?: string;
   readonly memberId: MemberId;
+  /**
+   * Whether the login of this request still names the Member. An op that waits for another service asks again before
+   * it commits, because an owner can give the Member to another login meanwhile. Missing for kitshn's own calls.
+   */
+  readonly current?: () => boolean;
   readonly passkey: boolean;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
   readonly preview: boolean;
@@ -1609,6 +1615,7 @@ async function runPlugin(
       plugins.command?.dispatch(used?.id);
     });
   const authorized = () => {
+    if (caller.current?.() === false) return false;
     const current = loadGraph(sql);
     const at = Date.now();
     if (!used)
@@ -3101,7 +3108,7 @@ function undo(
   const capabilities = [...change.patch].reverse().filter((entry) => entry.table === "card_capabilities");
   for (const entry of [...rows, ...capabilities]) {
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
-    if (entry.before === null && hasDependents(loadGraph(sql), entry))
+    if (entry.before === null && hasDependents(loadGraph(sql), store.extendedWires(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
     const conflict = restoreConflict(sql, entry);
     if (conflict !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${conflict}`);
@@ -3749,7 +3756,7 @@ function memberDelete(
     throw invalid(
       `${member.name} is a token. Revoke it with device.revoke, which also deletes its Access service token.`,
     );
-  const approves = [...graph.wires.values()].filter((wire) => wire.asks === memberId);
+  const approves = approvedWires(sql, graph).filter((wire) => wire.approvers.includes(memberId));
   if (approves.length > 0)
     throw invalid(
       `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
@@ -3767,11 +3774,10 @@ function memberDelete(
   writer.member(memberId, null);
   // A Wire whose approver set loses its last leaf asks nobody, so it could never run.
   const after = loadGraph(sql);
-  const orphaned = [...after.wires.values()].filter(
-    (wire) =>
-      wire.asks !== null &&
-      (graph.leavesOf.get(wire.asks)?.size ?? 0) > 0 &&
-      leavesOf(after, wire.asks).size === 0,
+  const orphaned = approvedWires(sql, after).filter((wire) =>
+    wire.approvers.some(
+      (approver) => (graph.leavesOf.get(approver)?.size ?? 0) > 0 && leavesOf(after, approver).size === 0,
+    ),
   );
   if (orphaned.length > 0)
     throw invalid(

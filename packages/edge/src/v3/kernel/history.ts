@@ -754,6 +754,7 @@ export async function changeDetail(
     } as ChangePatchDiff;
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
+  const extended = store.extendedWires(sql);
   const reason =
     row.undo_blocked ??
     (undoneBy !== null
@@ -762,7 +763,7 @@ export async function changeDetail(
         ? "This change wrote no rows."
         : next.size > 0
           ? "A later change modified the same rows."
-          : patch.some((entry) => entry.before === null && hasDependents(graph, entry))
+          : patch.some((entry) => entry.before === null && hasDependents(graph, extended, entry))
             ? "Later changes depend on rows this change created."
             : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
   const blocked = reason ?? (await checkSiteMoves(sql, context.checkSiteFiles, undoMoves(patch)))();

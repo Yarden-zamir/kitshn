@@ -367,7 +367,21 @@ export function touchedLater(sql: SqlStorage, change: StoredChange): boolean {
 }
 
 /** True when deleting the row would drop or orphan rows that later changes made. */
-export function hasDependents(graph: Graph, entry: RowPatch): boolean {
+export function hasDependents(
+  graph: Graph,
+  extended: ReturnType<typeof store.extendedWires>,
+  entry: RowPatch,
+): boolean {
+  if (
+    extended.some((wire) =>
+      entry.table === "members"
+        ? wire.who === entry.id || wire.approvers.includes(entry.id as MemberId)
+        : (entry.table === "rooms" || entry.table === "cards") &&
+          wire.targetKind === (entry.table === "rooms" ? "room" : "card") &&
+          wire.targetId === entry.id,
+    )
+  )
+    return true;
   switch (entry.table) {
     case "rooms":
       return (
@@ -397,6 +411,18 @@ export function hasDependents(graph: Graph, entry: RowPatch): boolean {
     case "wires":
       return false;
   }
+}
+
+/** Every Wire that asks Members, with those Members. A combined Wire that the graph leaves out counts too. */
+export function approvedWires(sql: SqlStorage, graph: Graph) {
+  const extended = store.extendedWires(sql);
+  const ids = new Set<string>(extended.map((wire) => wire.id));
+  return [
+    ...[...graph.wires.values()].flatMap((wire) =>
+      wire.asks === null || ids.has(wire.id) ? [] : [{ id: wire.id as string, approvers: [wire.asks] }],
+    ),
+    ...extended.map(({ id, approvers }) => ({ id, approvers })),
+  ];
 }
 
 /** Whether a config names the Member whose grant one of its entries spends (an Action, a hook, an op button, ...). */

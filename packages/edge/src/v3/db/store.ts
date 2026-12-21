@@ -1,6 +1,7 @@
 import {
   CARD_TAGS,
   INITIAL_VERIFICATION_AGE_MS,
+  normalizeWireRequirements,
   ordinaryConditions,
   parseWireRequirements,
   type WireConditions,
@@ -725,6 +726,21 @@ export const ordinaryWire =
 export const isExtendedWire = (sql: SqlStorage, id: string): boolean =>
   identityEnabled(sql) &&
   sql.exec("SELECT 1 FROM wires WHERE id=? AND requirements_id IS NOT NULL", id).toArray().length > 0;
+
+/** The Wires with combined requirements. The ordinary graph leaves out those that it cannot enforce. */
+export const extendedWires = (sql: SqlStorage) =>
+  identityEnabled(sql)
+    ? sql
+        .exec<PolicyRow>(`${EXTENDED_WIRES} WHERE w.requirements_id IS NOT NULL ORDER BY w.id`)
+        .toArray()
+        .map((row) => {
+          const wire = policyWire(row);
+          const approvers = normalizeWireRequirements(wire).flatMap((each) =>
+            each.kind === "approval" ? [each.memberId] : [],
+          );
+          return { ...wire, approvers };
+        })
+    : [];
 
 /** Only for the deletion of its target or holder, which lowers access. The trigger removes the requirements. */
 export const dropExtendedWire = (sql: SqlStorage, id: string): void => {

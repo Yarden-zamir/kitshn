@@ -82,6 +82,7 @@ import {
   type Member,
   type Wire,
 } from "@kitshn/core";
+import { ACCESS_WINDOW_MS } from "@kitshn/core/client";
 import { DurableObject } from "cloudflare:workers";
 import {
   ATTEST_HEADER,
@@ -1724,6 +1725,39 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           };
     const blocked = this.checkPreviewGate(sql, admitted, policy);
     return blocked === null ? { ok: true, caller: admitted } : { ok: false, status: 403, message: blocked };
+  }
+
+  /**
+   * Why a passkey login does not count, or null. From the identity storage version on, a Wire can ask for the bounds
+   * that `ordinaryConditions` takes as given: a login of the last ten minutes, by the policy that kitshn expects.
+   * Pause and turning identity off must work without that proof, or a broken Access app would lock its owner out.
+   */
+  private async passkeyRefusal(
+    caller: typeof ForwardedCaller.Type,
+    op: string,
+    input: unknown,
+  ): Promise<Response | null> {
+    if (!store.identityEnabled(this.ctx.storage.sql)) return null;
+    const recovers =
+      op === "identity.status" ||
+      (isJsonObject(input) &&
+        ((op === "pause.set" && input["paused"] === true) ||
+          (op === "identity.set" && input["enabled"] === false)));
+    if (recovers) return null;
+    const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
+    // A Worker whose settings name no single passkey app has nothing to compare, so only the age counts.
+    const problem = old() ? null : await this.identitySetup().passkeyPolicy();
+    if (problem !== null)
+      return problem.code === "passkey-policy-unknown"
+        ? error(503, "offline", problem.message)
+        : error(403, "refused", problem.message);
+    return old()
+      ? error(
+          403,
+          "passkey",
+          "This passkey login is older than ten minutes. Confirm with your passkey again.",
+        )
+      : null;
   }
 
   /**
@@ -4099,11 +4133,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     // A login handle is optional on legacy operations. A signed-out Access
     // assertion stays signed out even when the client omits the handle.
-    if (forwarded.value.verifier === "person" && store.identityEnabled(sql)) {
-      const jwt = request.headers.get(ACCESS_JWT_HEADER);
-      if (jwt && sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length)
-        return error(401, "refused", "Sign in again.");
-    }
+    const jwt = forwarded.value.verifier === "person" ? request.headers.get(ACCESS_JWT_HEADER) : null;
+    const signedOut = () =>
+      jwt !== null &&
+      store.identityEnabled(sql) &&
+      sql.exec("SELECT 1 FROM auth_signouts WHERE digest=?", digest(jwt)).toArray().length > 0;
+    if (signedOut()) return error(401, "refused", "Sign in again.");
     const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
     const path = url.pathname.startsWith(ASKS_ALIAS_PREFIX)
       ? ASKS_PREFIX + url.pathname.slice(ASKS_ALIAS_PREFIX.length)
@@ -4211,6 +4246,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (!keepIdentity) {
       const seed = this.bootstrap(request);
       if (seed) await seed;
+    }
+    // Infrastructure checks the age itself and can repair the Cloudflare access that this check needs. The CLI page
+    // only hands over the token, which is checked at each use.
+    if (forwarded.value.passkey && !protectedInfrastructure && !isPasskeyCliPath(path)) {
+      const refusal = await this.passkeyRefusal(
+        forwarded.value,
+        tool?.name ?? opName,
+        tool?.arguments ?? Option.getOrNull(input),
+      );
+      if (refusal !== null) return refusal;
     }
     const admission = this.admit(sql, forwarded.value, keepIdentity);
     if (!admission.ok) return error(admission.status, "refused", admission.message);
@@ -4409,8 +4454,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const hint = path.startsWith("/op/") ? askHint(request) : NO_ASK_HINT;
     if (typeof hint === "string") return error(400, "invalid", hint);
+    const { verifier, externalId } = forwardedCaller;
+    const leaf = store.leafIdOf(sql, verifier, externalId);
     const caller: Caller = {
       memberId,
+      current: () =>
+        !signedOut() &&
+        this.admit(sql, forwardedCaller, true).ok &&
+        store.leafIdOf(sql, verifier, externalId) === leaf,
       passkey: forwardedCaller.passkey,
       preview: forwardedCaller.preview,
       ...(forwardedCaller.oidcPr === undefined ? {} : { oidcPr: forwardedCaller.oidcPr }),
