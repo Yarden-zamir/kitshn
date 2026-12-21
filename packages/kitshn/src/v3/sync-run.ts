@@ -69,12 +69,16 @@ cd -- "$d/$c" || exit ${SETUP_FAILED}
 /**
  * Makes a user-owned scratch folder for `--out`, unpacks stdin into it and runs the command in `$2`.
  * Uses `umask 077` in a subshell instead of `mkdir -m 700` because Git for Windows (MSYS2 `noacl`) fails `mkdir -m`
- * with `Permission denied`, while POSIX systems still create both directories mode `0700` without changing the child's umask.
+ * with `Permission denied`, while POSIX systems create both directories (and any missing intermediate directory) mode
+ * `0700` without changing the child's umask. A tolerant `chmod 700` after each creation also restores `0700` under a
+ * Linux default ACL (which bypasses `umask`) without failing on MSYS2 `noacl`.
  */
 export const UNPACK_AND_RUN = `base=${SCRATCH_BASE}
 (umask 077 && mkdir -p -- "$base") && [ -O "$base" ] && [ ! -L "$base" ] || exit ${SETUP_FAILED}
+chmod 700 -- "$base" 2>/dev/null || :
 d="$base/$1"; c=$2; shift 2
 rm -rf -- "$d" && (umask 077 && mkdir -- "$d") || exit ${SETUP_FAILED}
+chmod 700 -- "$d" 2>/dev/null || :
 tar -xf - -C "$d" || { echo "kitshn: could not unpack the files into $d." >&2; exit ${SETUP_FAILED}; }
 cd -- "$d/$c" || exit ${SETUP_FAILED}
 exec "$@"`;
