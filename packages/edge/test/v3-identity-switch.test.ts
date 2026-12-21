@@ -384,6 +384,9 @@ scenario("a changed passkey policy stops passkey calls, but not a Pause or the t
   expect(await create("Shed")).toMatchObject({ ok: false, error: { code: "offline" } });
 
   expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: true });
+  expect(await f.op("pause.set", { paused: true, lockdown: true })).toMatchObject({ ok: true });
+  // An ordinary Pause after a lockdown gives access back, as a resume does.
+  expect(await f.op("pause.set", { paused: true })).toMatchObject({ ok: false });
   expect(await f.op("pause.set", { paused: false })).toMatchObject({ ok: false });
   expect(await f.op("identity.status", {})).toMatchObject({ ok: true });
   expect(await f.set(true)).toMatchObject({ ok: false });
@@ -512,6 +515,44 @@ scenario("Undo brings a deleted Room, Card or person back with their combined Wi
     ok: false,
     error: { message: expect.stringMatching(/approver sam of Wire all is gone/) },
   });
+});
+
+scenario("Undo never leaves a combined Wire that nobody can approve", async (f) => {
+  await f.turnOn();
+  putRoom(f.sql, { id: "garden", name: "Garden", parentRoomId: null });
+  putMember(f.sql, {
+    kind: "leaf",
+    id: "alice",
+    verifier: "person",
+    externalId: "alice@example.com",
+    body: {},
+  });
+  putMember(f.sql, { kind: "set", id: "crew", body: { name: "Crew" } });
+  addMemberEdge(f.sql, "crew", "sam");
+  const run = async (name: string, input: object) => {
+    const answer = await f.op(name, input);
+    expect(answer).toMatchObject({ ok: true });
+    return (answer as unknown as { data: { changeId: string } }).data.changeId;
+  };
+  const crew = (...memberIds: string[]) =>
+    run("member.set", { kind: "set", memberId: "crew", name: "Crew", memberIds });
+  const undo = (changeId: string) => f.op("change.undo", { changeId });
+  const held = { ok: false, error: { code: "invalid", message: expect.stringMatching(/every approval/) } };
+
+  // The Wire came after the group grew.
+  const grown = await crew("sam", "alice");
+  f.share(combined(["sam", "crew"]));
+  expect(await undo(grown)).toMatchObject(held);
+  expect(f.shares()).toHaveLength(1);
+
+  // The group shrank while the Wire was gone.
+  const deleted = await run("room.delete", { roomId: "garden" });
+  await crew("sam");
+  expect(await undo(deleted)).toMatchObject(held);
+  expect(f.shares()).toHaveLength(0);
+  await crew("sam", "alice");
+  expect(await undo(deleted)).toMatchObject({ ok: true });
+  expect(f.shares()).toHaveLength(1);
 });
 
 scenario("Undo of an earlier edit never removes combined requirements that came later", async (f) => {

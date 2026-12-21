@@ -456,10 +456,25 @@ function answerable(graph: Graph, approvers: readonly MemberId[]) {
   );
 }
 
-/** The Wires that nobody could approve any more after a change of Members, so they could never run. */
-export function lostApprovals(sql: SqlStorage, before: Graph, after: Graph): string[] {
+/**
+ * The Wires that nobody could approve any more after a change of Members, so they could never run. `restored`: what an
+ * Undo wrote back. Its combined Wires count even if the Members changed before the Undo.
+ */
+export function lostApprovals(
+  sql: SqlStorage,
+  before: Graph,
+  after: Graph,
+  restored: readonly RowPatch[] = [],
+): string[] {
+  const back = new Set(
+    restored.flatMap((entry) =>
+      entry.table === "wires" && entry.before?.requirements !== undefined ? [entry.id] : [],
+    ),
+  );
   return approvedWires(sql, after)
-    .filter(({ approvers }) => answerable(before, approvers) && !answerable(after, approvers))
+    .filter(
+      ({ id, approvers }) => (back.has(id) || answerable(before, approvers)) && !answerable(after, approvers),
+    )
     .map(({ id }) => id);
 }
 

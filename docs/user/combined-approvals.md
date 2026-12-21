@@ -33,7 +33,7 @@ After the first start, kitshn checks each passkey login more strictly, even whil
 - If someone changed that app, run the kitshn installer again to repair it.
 - If kitshn cannot reach Cloudflare, try again in a minute.
 
-You can still pause kitshn and turn combined approvals off meanwhile.
+You can still pause kitshn, lock it down and turn combined approvals off meanwhile. Resuming needs a confirmed passkey if your access asks for one.
 
 ## Remove a person or device
 

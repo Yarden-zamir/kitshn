@@ -3115,6 +3115,12 @@ function undo(
     if (conflict !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${conflict}`);
     writer.restore(entry);
   }
+  const lost = lostApprovals(sql, graph, loadGraph(sql), change.patch);
+  if (lost.length > 0)
+    throw new OpFailure(
+      "invalid",
+      `Change ${changeId} cannot be undone: nobody could give every approval of the Wires ${lost.join(", ")}. Change their approvers or the Members of those approvers first.`,
+    );
   return { changeId: commit(sql, writer, caller, `change.undo ${changeId}`, now, change.id) };
 }
 

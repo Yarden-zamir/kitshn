@@ -1737,11 +1737,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     op: string,
     input: unknown,
   ): Promise<Response | null> {
-    if (!store.identityEnabled(this.ctx.storage.sql)) return null;
+    const { sql } = this.ctx.storage;
+    if (!store.identityEnabled(sql)) return null;
+    // An ordinary Pause gives access back when it replaces a lockdown.
+    const pauses = isJsonObject(input) && input["paused"] === true;
+    const loosens = pauses && input["lockdown"] !== true && pauseModeOf(sql) === "lockdown";
     const recovers =
       op === "identity.status" ||
       (isJsonObject(input) &&
-        ((op === "pause.set" && input["paused"] === true) ||
+        ((op === "pause.set" && pauses && !loosens) ||
           (op === "identity.set" && input["enabled"] === false)));
     if (recovers) return null;
     const old = () => Math.abs(Date.now() - (caller.issuedAt ?? 0) * 1000) > ACCESS_WINDOW_MS;
