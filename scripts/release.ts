@@ -85,6 +85,7 @@ export function verifiedRelease(json: string, sums: string, revision: string): R
   if (
     !/^[0-9a-f]{40}$/.test(revision) ||
     prior.revision !== revision ||
+    typeof prior.daemonRevision !== "string" ||
     !/^[0-9a-f]{40}$/.test(prior.daemonRevision) ||
     ![prior.worker, prior.cli, prior.daemon].every(
       (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value),
@@ -97,7 +98,7 @@ export function verifiedRelease(json: string, sums: string, revision: string): R
 
 function previous() {
   try {
-    const download = (name: string) => gh("release", "download", "edge", "-p", name, "-O", "-");
+    const download = (name: string, tag = "edge") => gh("release", "download", tag, "-p", name, "-O", "-");
     const sums = download("SHA256SUMS");
     const prior = verifiedRelease(download("release.json"), sums, tagRevision("edge"));
     // A rolling upload can stop after moving the tag or replacing just some files.
@@ -114,12 +115,17 @@ function previous() {
     const daemonTag = "edge-" + prior.daemonRevision.slice(0, 12);
     if (tagRevision(daemonTag) !== prior.daemonRevision) throw new Error("Daemon tag moved");
     const original = assets(daemonTag);
+    const originalSums = download("SHA256SUMS", daemonTag);
+    const native = verifiedRelease(download("release.json", daemonTag), originalSums, prior.daemonRevision);
+    if (native.daemonRevision !== prior.daemonRevision || native.daemon !== prior.daemon)
+      throw new Error("Daemon release disagrees with edge");
     for (const name of releaseFiles) {
       const hash = rolling[name];
       if (
         !hash?.startsWith("sha256:") ||
         !sums.split("\n").includes(hash.slice(7) + "  " + name) ||
-        (daemons.includes(name) && original[name] !== hash)
+        (daemons.includes(name) &&
+          (original[name] !== hash || !originalSums.split("\n").includes(hash.slice(7) + "  " + name)))
       )
         throw new Error("Incomplete release: " + name);
     }
@@ -154,7 +160,6 @@ if (import.meta.main) {
     writeFileSync(dist + "/release.json", JSON.stringify(manifest, null, 2) + "\n");
     output("release", release);
     output("rebuild", rebuild);
-    output("daemon", daemon);
     const summary = !release
       ? "All shipped inputs match edge. No release or deployment."
       : rebuild

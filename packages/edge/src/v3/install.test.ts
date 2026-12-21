@@ -204,6 +204,7 @@ function bootstrap(
   env: Record<string, string> = {},
   terminal?: string,
   mode = "--interactive",
+  daemonVersion?: string,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "kitshn-install-"));
   try {
@@ -214,6 +215,7 @@ function bootstrap(
     const bundle = join(dir, "bundle");
     mkdirSync(bundle);
     writeFileSync(join(bundle, "version"), "test-version");
+    if (daemonVersion) writeFileSync(join(bundle, "daemon-version"), daemonVersion);
     writeFileSync(join(bundle, "assets.json"), "{}");
     writeFileSync(join(bundle, "worker.js"), "export default {};");
     spawnSync("tar", ["-czf", join(dir, "bundle.tar.gz"), "-C", bundle, "."]);
@@ -858,6 +860,7 @@ describe("the bootstrap on a new account (K-1201)", () => {
 
   it("finishes", () => {
     expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_DAEMON_VERSION")).toBe("test-version");
     expect(run.stdout).toContain(`Installed kitshn test-version at https://${HOST}`);
   });
 
@@ -930,12 +933,20 @@ describe("the bootstrap on a new account (K-1201)", () => {
 });
 
 describe("a second bootstrap run on a migrated account (K-1205)", () => {
-  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(migratedRoutes, {
-    KITSHN_V3_RECONCILE: "0",
-  });
+  const { run, calls, metadata, plain, secretPuts, bodies } = bootstrap(
+    migratedRoutes,
+    {
+      KITSHN_V3_RECONCILE: "0",
+    },
+    undefined,
+    undefined,
+    "111111111111",
+  );
 
   it("finishes", () => {
     expect(run.status, run.stderr).toBe(0);
+    expect(plain.get("KITSHN_VERSION")).toBe("test-version");
+    expect(plain.get("KITSHN_DAEMON_VERSION")).toBe("111111111111");
     expect(run.stdout).toContain('changed: gave "kitshn admin" the policy "kitshn machines"');
   });
 

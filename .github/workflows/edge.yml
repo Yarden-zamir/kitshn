@@ -1,8 +1,7 @@
 name: kitshn v3
 
-# Checks the TypeScript code of kitshn. On main, it publishes the v3 Worker bundle, daemons and CLI as edge-<sha12> and
-# the rolling release "edge" (K-1203), then deploys the Worker through packages/edge/public/install using the
-# `kitshn-edge` GitHub Environment.
+# On main, publish changed inputs as edge-<sha12> and the rolling release "edge" (K-1203).
+# Deploy the published Worker through packages/edge/public/install in the kitshn-edge environment.
 on:
   pull_request:
   merge_group:
@@ -146,7 +145,7 @@ jobs:
       - id: plan
         env:
           KITSHN_SHA: ${{ needs.source.outputs.sha }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.pr && github.token || '' }}
           COMPARE: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !inputs.force && !inputs.pr }}
         run: node scripts/release.ts plan
       - id: worker
@@ -567,9 +566,8 @@ jobs:
           artifact-ids: ${{ needs.build-release.outputs.release || 'missing' }}
           merge-multiple: true
           path: release
-      # K-617: one release per commit, edge-<version>, that nothing changes later, with SHA256SUMS. The
-      # Worker names its version; join, update and deploy download from that release only. The rolling
-      # "edge" release stays for the bootstrap of a new account.
+      # K-617: keep versioned releases immutable. Join and update can still need an older
+      # daemon tag. The rolling "edge" release bootstraps new accounts.
       - name: Publish edge-<version> and the rolling edge release, or pr-<n>-<version>
         shell: bash
         env:
@@ -703,11 +701,13 @@ jobs:
             sleep 5
           done
           # The Cloudflare edge serves the new Worker after a short lag, so poll up to 12 x 5 s.
+          daemon_version=$(tar -xOf kitshn-edge.tar.gz ./daemon-version)
           live=""
           for try in $(seq 1 12); do
             live="$(curl -fsS "https://$KITSHN_HOST/deploy/version" || true)"
-            echo "try $try: live $live (expected: $expected)"
-            if [ "$live" = "$expected" ]; then
+            daemon_live="$(curl -fsS "https://$KITSHN_HOST/join/version" || true)"
+            echo "try $try: Worker $live (expected $expected), daemon $daemon_live (expected $daemon_version)"
+            if [ "$live" = "$expected" ] && [ "$daemon_live" = "$daemon_version" ]; then
               break
             fi
             if [ "$try" != 12 ]; then
@@ -715,3 +715,4 @@ jobs:
             fi
           done
           test "$live" = "$expected"
+          test "$daemon_live" = "$daemon_version"

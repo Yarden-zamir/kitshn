@@ -718,6 +718,107 @@ test("the release collects exactly one verified daemon per platform with the oth
   });
 });
 
+test("a verified UI-only release reuses all five original downloads and rejects corruption", () => {
+  const build = edge.jobs["build-release"]!;
+  const reuse = build.steps.find((step) => step.name === "Reuse the original daemon downloads")!;
+  const collect = build.steps.find((step) => step.name === "Collect the release files")!;
+  expect(reuse.if).toBe("needs.plan.outputs.rebuild == 'false'");
+  sandbox(
+    `case "$*" in
+    "release download edge"*" -O -") cat "$FIXTURE/original/$5" ;;
+    "api "*"git/ref/tags/edge"*) echo "$OLD" ;;
+    "api "*"releases/tags/edge"*) cat "$FIXTURE/assets" ;;
+    "release download edge-${sha.slice(0, 12)} "*) cp -r "$FIXTURE/original" ../reused ;;
+    *) exit 1 ;;
+  esac`,
+    (dir) => {
+      const temp = join(dir, "temp");
+      const dist = join(dir, "packages/edge/dist");
+      const original = join(dir, "original");
+      const env = {
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        FIXTURE: dir,
+        OLD: sha,
+        KITSHN_SHA: other,
+        GITHUB_REPOSITORY: "fixtures/example",
+        GITHUB_OUTPUT: join(dir, "output"),
+        GITHUB_STEP_SUMMARY: join(dir, "summary"),
+        RUNNER_TEMP: temp,
+        REBUILD: "false",
+      };
+      writeFileSync(join(dir, "git"), '#!/bin/sh\necho "$KITSHN_SHA"\n', { mode: 0o755 });
+      mkdirSync(join(dist, "release-v3"), { recursive: true });
+      mkdirSync(join(temp, "worker"), { recursive: true });
+      for (const file of [
+        "kitshn/dist/kitshn.mjs",
+        "kitshn/dist/kitshn.tgz",
+        "edge/public/install",
+        "edge/public/install.ps1",
+      ]) {
+        const path = join(dir, "packages", file);
+        mkdirSync(join(path, ".."), { recursive: true });
+        writeFileSync(path, file);
+      }
+      bundle(original, "old");
+      const files = [...daemonFiles, "kitshn.tgz", "kitshn-install.sh", "kitshn-install.ps1"];
+      const prepare = shell(
+        original,
+        [
+          "-c",
+          'for f in "$@"; do echo "$f" | gzip > "$f"; done; sha256sum kitshn* release.json > SHA256SUMS',
+          "prepare",
+          ...files,
+        ],
+        {},
+      );
+      expect(prepare.status, prepare.output).toBe(0);
+      const assets = Object.fromEntries(
+        readFileSync(join(original, "SHA256SUMS"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => {
+            const [hash, name] = line.split("  ");
+            return [name, "sha256:" + hash];
+          }),
+      );
+      const plan = (worker = inputs.worker, compare = "true") => {
+        writeFileSync(join(dist, "inputs.json"), JSON.stringify({ ...inputs, worker }));
+        writeFileSync(env.GITHUB_OUTPUT, "");
+        const result = shell(dir, ["-c", 'node "$1" plan', "plan", join(root, "scripts/release.ts")], {
+          ...env,
+          COMPARE: compare,
+        });
+        expect(result.status, result.output).toBe(0);
+        return readFileSync(env.GITHUB_OUTPUT, "utf8");
+      };
+      // Missing asset metadata or a forced build never reuses a release.
+      writeFileSync(join(dir, "assets"), "{}");
+      expect(plan()).toContain("rebuild=true");
+      writeFileSync(join(dir, "assets"), JSON.stringify(assets));
+      expect(plan(inputs.worker, "false")).toContain("rebuild=true");
+      expect(plan()).toContain("release=false");
+      expect(plan("d".repeat(64))).toContain("release=true\nrebuild=false");
+      const stage = shell(
+        dir,
+        ["-c", "cp packages/edge/dist/{release.json,kitshn-v3-edge.tar.gz} temp/worker/"],
+        env,
+      );
+      expect(stage.status, stage.output).toBe(0);
+      const run = () => shell(dir, ["-c", reuse.run!], env);
+      const verified = run();
+      expect(verified.status, verified.output).toBe(0);
+      const assembled = shell(dir, ["-c", collect.run!], env);
+      expect(assembled.status, assembled.output).toBe(0);
+      for (const file of daemonFiles)
+        expect(readFileSync(join(temp, "release", file))).toEqual(readFileSync(join(original, file)));
+      rmSync(join(temp, "reused"), { recursive: true });
+      writeFileSync(join(original, daemonFiles[0]!), "tampered");
+      expect(run().status).not.toBe(0);
+    },
+  );
+});
+
 test("publication rejects other refs, a different revision and corrupt artifacts", () => {
   expect(publishStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
   sandbox(
@@ -791,7 +892,17 @@ function install(dir: string, env: Record<string, string> = {}) {
     test -z "$FAIL_INSTALL"
   `,
   );
-  writeFileSync(join(dir, "curl"), "#!/bin/bash\ntar -xOf installed ./version\n", { mode: 0o755 });
+  writeFileSync(
+    join(dir, "curl"),
+    `#!/bin/bash
+case "$2" in
+  */join/version) tar -xOf installed ./daemon-version ;;
+  */deploy/version) tar -xOf installed ./version ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
   writeFileSync(join(dir, "sleep"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   return shell(dir, ["-c", deployStep.run!], {
     ...deliveryEnv,
@@ -832,7 +943,7 @@ test("the rolling release and deployment use the verified immutable files even a
   for (const rolling of ["yes", "no"]) {
     sandbox(immutableTransport, (dir) => {
       bundle(join(dir, "release"), "rebuild");
-      bundle(join(dir, "original"), "original");
+      bundle(join(dir, "original"), "original", sha, other);
       mkdirSync(join(dir, "rolling"));
       const result = shell(dir, ["-c", publishStep.run!], {
         ...deliveryEnv,
