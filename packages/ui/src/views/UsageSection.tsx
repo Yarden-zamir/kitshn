@@ -99,14 +99,14 @@ function QuotaBar({ quota }: { readonly quota: UsageQuotaView }) {
     <li className={cx("usage-quota", quota.tier >= 90 ? "critical" : quota.tier >= 80 ? "warning" : null)}>
       <div className="usage-quota-head">
         <span className="usage-quota-label">{quota.label}</span>
+        {quota.used !== null && (
+          <Tag tone={tierTone(quota.tier)}>{`${quota.percent ?? 0}%`}</Tag>
+        )}
         <span className="mono usage-quota-num">
           {quota.used === null
             ? "not measured"
             : `${usageAmount(quota, quota.used)} / ${usageAmount(quota, quota.limit)}`}
         </span>
-        {quota.used !== null && (
-          <Tag tone={tierTone(quota.tier)}>{`${quota.percent ?? 0}%`}</Tag>
-        )}
       </div>
       <div
         className="usage-bar"

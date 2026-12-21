@@ -65,6 +65,7 @@
   font-weight: 700;
 }
 .usage-quota-num {
+  flex-basis: 100%;
   font-size: 0.76rem;
   color: var(--muted);
   overflow-wrap: anywhere;

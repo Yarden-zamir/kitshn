@@ -52,7 +52,8 @@ interface View {
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
  * `activity`: the Activity view with the failed backfill of riffle in the inspector, its recovery and who can fix it.
  * `activity-recovery`: its Needs attention lane. `releases`: the Releases view with riffle open, its drift and release
- * history. `health`: the Health view of the demo map.
+ * history. `health`: the Health view of the demo map. `usage`: its Free plan usage area with the top cards and
+ * operations open.
  */
 type Shot =
   | "fit"
@@ -115,7 +116,8 @@ type Shot =
   | "releases"
   | "inbox"
   | "site-release"
-  | "health";
+  | "health"
+  | "usage";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -164,6 +166,7 @@ const VIEW_SHOTS = [
   "releases",
   "site-release",
   "health",
+  "usage",
 ] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
   "lens-links",
@@ -622,6 +625,14 @@ async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
       .getByText(/critical|Nothing needs attention/)
       .first()
       .waitFor();
+    return;
+  }
+  if (shot === "usage") {
+    await nav.getByRole("button", { name: /^Health/ }).click();
+    const area = page.getByRole("region", { name: "Free plan usage", exact: true });
+    await area.getByRole("button", { name: "Top cards & operations today" }).click();
+    await area.getByRole("region", { name: "Top operations today" }).waitFor();
+    await area.locator(".usage-card").evaluate((element) => element.scrollIntoView({ block: "start" }));
     return;
   }
   if (shot === "releases") {
