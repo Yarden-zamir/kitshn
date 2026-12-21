@@ -255,6 +255,9 @@ describe("actions.configure", () => {
     const forged = { ...backup, grantedBy: "someone-else" };
     for (const cardId of [box.app, box.id])
       expect((await op("actions.configure", { cardId, actions: { backup: forged } })).ok).toBe(true);
+    expect((await op("actions.configure", { cardId: box.app, actions: { backup: forged } })).data).toEqual({
+      changeId: "0",
+    });
     const compose = { title: "Restart", level: "use", run: ["restart"], service: "web" } as const;
     expect((await op("actions.configure", { cardId: "act-shop", actions: { compose } })).ok).toBe(true);
     const owner = await ownerId();

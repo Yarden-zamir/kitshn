@@ -3940,6 +3940,7 @@ describe("live WebSocket", () => {
       { cardId: "vault", capability: "values_meta", config: { allowInPreviews: true } },
     ],
     ["card.set_data", { cardId: "app", name: "App" }],
+    ["actions.configure", { cardId: "vault", actions: null }],
   ] as const)("refreshes only the Ask audience when approving an equal edit with %s", async (name, input) => {
     const object = await seed();
     expect((await op(object, "ana", name, input)).body.ok).toBe(true);

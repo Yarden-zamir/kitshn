@@ -333,6 +333,7 @@ import type { PlaceRuntimeInfo } from "./placement.ts";
 import { discoveryScope, handleMcp, mcpCall, mcpTools } from "./mcp.ts";
 import {
   NO_ASK_HINT,
+  NO_CHANGE,
   unchanged,
   commit,
   pauseModeOf,
@@ -3271,9 +3272,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         config: accounts as unknown as JsonObject,
         grantedBy: memberId,
       });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `accounts.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3300,9 +3302,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         links: vaultId === null ? others : [...others, { relation: "uses", toCardId: vaultId, config: {} }],
       });
       setCapability(sql, writer, cardId, "proxy", { config: proxy as JsonObject, grantedBy: memberId });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(sql, writer, memberId, `proxy.configure ${cardId}`, Date.now(), null);
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3331,6 +3334,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           throw new PluginError("invalid", `Card ${cardId} has no repo.`);
         removeCapability(sql, writer, cardId, "repo");
       } else setCapability(sql, writer, cardId, "repo", { config: repo as JsonObject, grantedBy: null });
+      if (!writer.patch.length) return NO_CHANGE;
       return commit(
         sql,
         writer,
@@ -3340,7 +3344,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         null,
       );
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
@@ -3364,11 +3368,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } else
         setCapability(sql, writer, cardId, "actions", { config: actions as JsonObject, grantedBy: null });
       const now = Date.now();
-      const id = commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
+      const id = !writer.patch.length
+        ? NO_CHANGE
+        : commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
       syncSchedules(sql, loadGraph(sql), now);
       return id;
     });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    if (changeId !== NO_CHANGE) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
 
