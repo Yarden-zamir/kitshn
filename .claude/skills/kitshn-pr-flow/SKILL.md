@@ -13,7 +13,7 @@ description: Implement a kitshn v3 change in a worktree, publish it as a pull re
 4. For the UI, use the `kitshn-ui` skill and `gh-pr-images`. Look at every screenshot yourself before you publish it. Run `pnpm --filter @kitshn/ui build` too, because it checks the bundle.
 5. Update the docs, examples and generated files that the change makes wrong.
 6. When it is done, check that the remote head is your local commit, wait for CI and report: pull request, head, what works, what is not verified. Leave it as a draft.
-7. Answer each review finding with a fix and a test, or with a reason. Compare a failure that looks unrelated with `main`, and report it instead of rerunning it.
+7. Answer each review finding with a fix and a test, or with a reason. Compare a failure that looks unrelated with `main`. If the change did not cause it, it is a flake: report the test, the run and the time instead of rerunning it, so that the coordinator can [start an agent for it](../../../docs/v3/WORKFLOW.md#flaky-tests).
 
 ## Build constraints
 

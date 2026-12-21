@@ -11,7 +11,7 @@ One coordinator designs, reviews and merges. Implementers build. The best produc
 | Implement | Opus 5.6 or Astra 6.3 |
 | Quick review | Coordinator |
 | Full review | Coordinator, and Neon high side by side |
-| Fix a flaky test | Opus 5.6, in its own pull request |
+| Fix a flaky test | Opus 5.6, started as soon as someone sees the flake, in its own pull request |
 
 A model the user names wins over this table. Take the exact model id from `orchestrator_capabilities`, never from memory.
 
@@ -37,7 +37,7 @@ Test policy with the pure graph oracle, Worker routes in workerd with signed tok
 
 The coordinator chooses the depth.
 
-- **Full** for who can act, secrets, public exposure, data that cannot be restored, the reconciler and its alarms, and joining, installing or updating. Also for a diff that one reader cannot hold in mind.
+- **Full** for who can act, what a person reads before they approve, secrets, public exposure, data that cannot be restored, the reconciler and its alarms, and joining, installing or updating. Also for a diff that one reader cannot hold in mind.
 - **Quick** for the rest. It still covers the whole diff and the evidence.
 
 Reviewers get a fixed revision and try to break its most important promise. The coordinator merges all findings into one list. The implementer answers each with a fix and a test, or with a reason. This repeats until the coordinator approves. Ask Neon again only when a fix changed the risky part.
@@ -61,7 +61,12 @@ A change is breaking when somebody who updates must do something, or when someth
 
 ## Flaky tests
 
-A test that fails without a cause in the change is a defect in the test or in the product. Compare with `main`, then give it to an Opus 5.6 agent the same day. Do not rerun until it is green.
+Every flake gets an agent. A test that fails without a cause in the change is a defect in the test or in the product, and it blocks every other pull request too.
+
+1. Whoever sees it compares with `main` and tells the coordinator the test, the run and the time. Never rerun until it is green.
+2. The coordinator starts an Opus 5.6 agent for it at once, unless one already works on it. [The brief](../../.claude/skills/kitshn-coordinate/SKILL.md#briefs) says what the agent needs.
+3. The agent reproduces the failure, fixes the cause and looks for other tests with the same cause. A retry, a longer timeout or a skipped test is not a fix.
+4. The fix merges first. Then rerun the checks that the flake stopped.
 
 ## Watch
 

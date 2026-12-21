@@ -17,6 +17,7 @@ Values for `target` of `delegate_task`, read from `orchestrator_capabilities` on
 | Design review | `{"providerInstanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"low"}}` |
 | Implement | `{"providerInstanceId":"claudeAgent","model":"claude-opus-5-6","options":{"effort":"high"}}` |
 | Implement | `{"providerInstanceId":"codex","model":"gpt-6.3-astra","options":{"reasoningEffort":"high"}}` |
+| Fix a flake | `{"providerInstanceId":"claudeAgent","model":"claude-opus-5-6","options":{"effort":"medium"}}` |
 | Full review | `{"providerInstanceId":"antigravity","model":"gemini-4-neon","options":{"thought_level":"high"}}` |
 
 Set the effort each time, because a child without one inherits yours. Both implementers fit most work. Pick the one with more of its plan left.
@@ -28,6 +29,7 @@ A child sees only its brief. Give it the goal, the reason, the paths worth readi
 - **Design review:** the path of the design and of the repository, read only. "Raise a few points worth thinking about before this gets built: wrong problem, wrong premise, something important breaks, two designs collide, a bolder option. No nits. At most three points for each design, or 'fine as is'."
 - **Implement:** `isolation: "worktree"` and the design issue as the source of truth. Add what the issue cannot say: findings with `path:line`, neighbours who edit nearby files, the branch name. Say that a better way to the same outcome is welcome if the pull request explains it.
 - **Full review:** the fixed revision and its base, the promises that matter most, and the ways to break them: refusal, interruption, stale state, retry. Keep your own findings out, so that the second reading is independent. Ask for confirmed defects with a reproduction, apart from risks.
+- **Flake:** `isolation: "worktree"`, the test, the link of the run, the UTC time and what the log shows. Ask for a reproduction before the fix, for the other tests with the same cause, and for a table of what was found, fixed and left. Start it when you see the flake, not when the wave is done.
 
 Children run single test files and leave whole suites to CI. A machine with many agents otherwise spends its time on the same suites.
 
