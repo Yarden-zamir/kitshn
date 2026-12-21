@@ -96,10 +96,6 @@
 }
 
 /* --- Big Red Button ----------------------------------------------------------------------------------------- */
-.btn.big-red {
-  font-weight: 800;
-  letter-spacing: 0.02em;
-}
 .pause-banner {
   display: flex;
   flex-wrap: wrap;

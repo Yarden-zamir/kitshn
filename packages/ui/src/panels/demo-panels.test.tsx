@@ -518,14 +518,17 @@ describe("panel menu", () => {
     await userEvent.click(screen.getByRole("button", { name: "Menu" }));
     const items = within(screen.getByRole("menu", { name: "Panels" })).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
+      "Command palette⌘K",
+      "Who",
       // History stays: a viewer reads the jobs and Asks that they reach.
       "History",
-      "Backups",
       "Library",
+      "Backups",
       "Ports & repos",
       "Settings",
+      "Pause or lock down…",
     ]);
-    await userEvent.click(items[4]!);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     const panel = screen.getByRole("dialog", { name: "Settings" });
     await within(panel).findByRole("list", { name: "Feed" });
     expect(within(panel).queryByRole("group", { name: "Sign out everywhere" })).toBeNull();

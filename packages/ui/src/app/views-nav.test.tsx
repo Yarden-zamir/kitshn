@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UI_PREFS_KEY } from "../lib/prefs.ts";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import { App } from "./App.tsx";
+import { ViewNav } from "./ViewNav.tsx";
 
 beforeEach(() => {
   localStorage.clear();
@@ -18,6 +19,11 @@ const nav = () => screen.getByRole("navigation", { name: "Views" });
 const ready = () => screen.findByRole("region", { name: "Room Games" });
 
 describe("view nav", () => {
+  it("keeps the full counts in the accessible names when the badges reach 99+", () => {
+    render(<ViewNav current="map" onSelect={vi.fn()} inbox={100} health={1200} disabled={false} />);
+    for (const name of ["Inbox, 100 waiting", "Health, 1200 need attention"])
+      expect(within(within(nav()).getByRole("button", { name })).getByText("99+")).toBeTruthy();
+  });
   it("selects only visible exact card IDs without opening an inspector or calling an operation", async () => {
     window.history.replaceState(null, "", "/#card/riffle");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
