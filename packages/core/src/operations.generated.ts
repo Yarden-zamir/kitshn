@@ -1041,7 +1041,7 @@ export type AdapterOperations = {
     readonly output: { readonly checkRunId: number; readonly url: string };
   };
   readonly "identity.set": {
-    readonly input: { readonly enabled: boolean; readonly acceptOffline?: boolean };
+    readonly input: { readonly enabled: boolean; readonly acceptOffline?: globalThis.ReadonlyArray<string> };
     readonly output: {
       readonly state: "off" | "starting" | "on";
       readonly readyAt: number | null;
@@ -1057,6 +1057,7 @@ export type AdapterOperations = {
           | "old-machines"
           | "offline-machines";
         readonly message: string;
+        readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
       readonly suspendedWires: number;
     };
@@ -1078,6 +1079,7 @@ export type AdapterOperations = {
           | "old-machines"
           | "offline-machines";
         readonly message: string;
+        readonly machines?: globalThis.ReadonlyArray<string>;
       }>;
       readonly suspendedWires: number;
     };

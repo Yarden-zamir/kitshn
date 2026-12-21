@@ -720,10 +720,6 @@ export const ordinaryWire =
     const { requirements: _, ...scope } = row;
     return conditions === null ? [] : [{ ...scope, ...conditions }];
   };
-const ordinaryReader = (sql: SqlStorage) =>
-  ordinaryWire(
-    Number(sql.exec("SELECT default_age_ms FROM trust_settings WHERE id=1").one()["default_age_ms"]),
-  );
 
 /** Whether a Wire holds combined requirements, which only a reviewed identity change may edit. */
 export const isExtendedWire = (sql: SqlStorage, id: string): boolean =>

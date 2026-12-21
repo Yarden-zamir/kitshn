@@ -1,9 +1,9 @@
 // Turns combined approvals and trusted devices on or off (`identity.status`, `identity.set`), for an owner in Settings.
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { identityEnabled } from "../lib/identity-enabled.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Loaded, messageOf, useLoad, when } from "./load.tsx";
-import type { IdentityStatus, PanelsSource } from "./source.ts";
+import type { IdentityRead, IdentityStatus, PanelsSource } from "./source.ts";
 
 /** How often an open panel looks for the end of a start. */
 const POLL_MS = 5000;
@@ -27,8 +27,14 @@ export function IdentitySwitch({
   readonly marked?: boolean;
 }) {
   // Opening Settings must not ask for a passkey, so a status that needs one waits for a click.
-  const [confirmed, setConfirmed] = useState(false);
-  const read = useLoad(() => source.identity.status(confirmed));
+  const access = useRef<IdentityRead>("plain");
+  const read = useLoad(async () => {
+    const now = access.current;
+    if (now === "confirm") access.current = "confirmed";
+    const status = await source.identity.status(now);
+    if (status === null) access.current = "plain";
+    return status;
+  });
   const [step, setStep] = useState<Step>({ status: "idle" });
   const starting = read.state.status === "ready" && read.state.data?.state === "starting";
   const poll = useEffectEvent(read.reload);
@@ -38,7 +44,7 @@ export function IdentitySwitch({
     return () => clearInterval(timer);
   }, [starting]);
 
-  const set = async (enabled: boolean, acceptOffline = false) => {
+  const set = async (enabled: boolean, acceptOffline: readonly string[] = []) => {
     setStep({ status: "sending" });
     try {
       await source.identity.set(enabled, acceptOffline);
@@ -61,7 +67,7 @@ export function IdentitySwitch({
             <Button
               size="sm"
               onClick={() => {
-                setConfirmed(true);
+                access.current = "confirm";
                 read.reload();
               }}
             >
@@ -119,7 +125,7 @@ export function IdentitySwitch({
           )}
         </>
       );
-    const offline = blockers.some(({ code }) => code === OFFLINE);
+    const offline = blockers.find(({ code }) => code === OFFLINE)?.machines ?? [];
     const blocked = blockers.some(({ code }) => code !== OFFLINE);
     return (
       <>
@@ -142,7 +148,7 @@ export function IdentitySwitch({
             </p>
             <div className="ops-row">
               <Button size="sm" variant="primary" onClick={() => void set(true, offline)}>
-                {offline ? "Turn on without the offline machines" : "Yes, turn on"}
+                {offline.length > 0 ? "Turn on without the offline machines" : "Yes, turn on"}
               </Button>
               <Button size="sm" onClick={idle}>
                 Cancel

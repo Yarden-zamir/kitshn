@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { IDENTITY_SWITCH_KEY, PROJECTION_DRAIN_KEY } from "../src/v3/db/identity-migration.ts";
 import { changeIdentity, identitySnapshot } from "../src/v3/db/identity-store.ts";
 import {
+  deleteWire,
   getMeta,
   identityEnabled,
   putCard,
@@ -277,16 +278,51 @@ scenario("only an owner with a passkey starts it", async (f) => {
   expect((await f.status()).state).toBe("off");
 });
 
+scenario("a caller who loses control while Cloudflare answers starts nothing", async (f) => {
+  putWire(f.sql, { ...admin, id: "second", who: "sam" as MemberId });
+  const lose = (change: () => void) => {
+    f.live.onRead = () => {
+      f.live.onRead = () => {};
+      change();
+    };
+  };
+  lose(() => deleteWire(f.sql, "second"));
+  const start = () => f.op("identity.set", { enabled: true }, { person: "sam" });
+  expect(await start()).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
+  // Past the time that the last answer of Cloudflare is reused.
+  f.advance(60_000);
+  putWire(f.sql, { ...admin, id: "second", who: "sam" as MemberId, endsAt: Date.now() + 60_000 });
+  lose(() => f.advance(60_000));
+  expect(await start()).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect((await f.status()).state).toBe("off");
+  expect(f.history()).toEqual([]);
+});
+
 scenario("an old daemon and an unaccepted offline machine stop the start", async (f) => {
   putCard(f.sql, place("place-old"));
   putCard(f.sql, place("place-gone"));
   f.machines.set("place-old", false);
   expect(codes(await f.status())).toEqual(["old-machines", "offline-machines"]);
-  expect(await f.set(true, { acceptOffline: true })).toMatchObject({ ok: false, error: { code: "refused" } });
+  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
+    ok: false,
+    error: { code: "refused" },
+  });
   f.machines.set("place-old", true);
   expect(await f.set(true)).toMatchObject({ ok: false, error: { code: "refused" } });
   expect(getMeta(f.sql, PROJECTION_DRAIN_KEY)).toBeNull();
-  expect(await f.set(true, { acceptOffline: true })).toMatchObject({ ok: true, data: { state: "starting" } });
+  expect((await f.status()).blockers).toMatchObject([{ machines: ["place-gone"] }]);
+  // The consent names machines, so it does not cover one that drops later.
+  f.machines.set("place-old", null);
+  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
+    ok: false,
+    error: { code: "refused", message: expect.stringMatching(/place-old/) },
+  });
+  f.machines.set("place-old", true);
+  expect(await f.set(true, { acceptOffline: ["place-gone"] })).toMatchObject({
+    ok: true,
+    data: { state: "starting" },
+  });
 });
 
 scenario("the wait covers the leases that were sent while Cloudflare answered", async (f) => {
@@ -337,13 +373,13 @@ scenario(
       expect(await f.op("ask.answer", answer)).toMatchObject({ ok: true });
       return { ask, result: await call() };
     };
-    const on = await change({ enabled: true, acceptOffline: true });
+    const on = await change({ enabled: true, acceptOffline: ["place-gone"] });
     expect(on.ask.text).toBe(
-      "set combined approvals and trusted devices to true, even with offline machines",
+      "set combined approvals and trusted devices to true, even with the offline machines place-gone",
     );
     expect(on.ask.effects).toEqual([
       expect.stringMatching(/never go back to a release/),
-      expect.stringMatching(/offline machines may keep their current rules.*place-gone/),
+      expect.stringMatching(/may stay offline and keep their current rules.*place-gone/),
     ]);
     expect(on.result).toMatchObject({ ok: true, data: { state: "starting" } });
     const off = await change({ enabled: false });

@@ -36,4 +36,4 @@ kitshn op identity.set '{"enabled":true}'
 kitshn op identity.set '{"enabled":false}'
 ```
 
-Add `"acceptOffline":true` to start while machines are offline. After a start, read `identity.status` until `state` is `on`.
+To start while machines are offline, name each one: `"acceptOffline":["<machine card id>"]`. `identity.status` lists them. A machine that drops later needs its own consent. After a start, read `identity.status` until `state` is `on`.

@@ -11,7 +11,7 @@ import {
 import type { UsageSummary } from "@kitshn/core/usage";
 import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
-import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
+import { fetchWithAuthRedirect, OpTransportError, type PluginOpResult } from "../lib/op.ts";
 import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
@@ -189,9 +189,10 @@ export interface PanelsSource {
   readonly removePush: (id: string) => Promise<void>;
   readonly signOutAll: () => Promise<SignOutResult>;
   readonly identity: {
-    /** null: the viewer must confirm a passkey first. Only `confirm: true` may ask for it. */
-    readonly status: (confirm: boolean) => Promise<IdentityStatus | null>;
-    readonly set: (enabled: boolean, acceptOffline: boolean) => Promise<void>;
+    /** null: the viewer must confirm a passkey first. */
+    readonly status: (read: IdentityRead) => Promise<IdentityStatus | null>;
+    /** `acceptOffline`: the ids of the machines that may stay offline. */
+    readonly set: (enabled: boolean, acceptOffline: readonly string[]) => Promise<void>;
   };
   readonly waitingRuns: () => Promise<readonly WaitingRun[]>;
   /** Lets a blocked run through the preview gate and reruns it (`github.rerun_on_allow`). */
@@ -201,11 +202,18 @@ export interface PanelsSource {
   readonly stats: StatsSource;
 }
 
+/** `confirm` follows a click and may ask for the passkey. `confirmed` reuses that login and never asks again. */
+export type IdentityRead = "plain" | "confirm" | "confirmed";
+
 /** The switch of combined approvals and trusted devices (`identity.status`). */
 export interface IdentityStatus {
   readonly state: "off" | "starting" | "on";
   readonly readyAt: number | null;
-  readonly blockers: readonly { readonly code: string; readonly message: string }[];
+  readonly blockers: readonly {
+    readonly code: string;
+    readonly message: string;
+    readonly machines?: readonly string[];
+  }[];
   readonly suspendedWires: number;
 }
 
@@ -583,11 +591,22 @@ export const httpPanelsSource: PanelsSource = {
     return data as unknown as SignOutResult;
   },
   identity: {
-    async status(confirm) {
-      const result = confirm
-        ? await callPluginOpWithPasskey("identity.status", {}, null, { passkey: true })
-        : await callPluginOp("identity.status", {});
-      if (!confirm && !result.ok && "error" in result && result.error.code === "passkey") return null;
+    async status(read) {
+      let result: PluginOpResult;
+      try {
+        result =
+          read === "confirm"
+            ? await callPluginOpWithPasskey("identity.status", {}, null, { passkey: true })
+            : await callPluginOp("identity.status", {}, null, {
+                passkey: read === "confirmed",
+                silent: read === "confirmed",
+              });
+      } catch (error) {
+        if (read === "confirmed" && error instanceof OpTransportError && error.status === 401) return null;
+        throw error;
+      }
+      if (read !== "confirm" && !result.ok && "error" in result && result.error.code === "passkey")
+        return null;
       const data = pluginData(result);
       if (
         !isRecord(data) ||
@@ -596,12 +615,19 @@ export const httpPanelsSource: PanelsSource = {
         !num(data.suspendedWires)
       )
         throw new Error("identity.status: bad answer");
-      listOf(data, "blockers", "identity.status", { code: str, message: str });
+      listOf(data, "blockers", "identity.status", {
+        code: str,
+        message: str,
+        machines: (value) => value === undefined || (Array.isArray(value) && value.every(str)),
+      });
       return data as unknown as IdentityStatus;
     },
     async set(enabled, acceptOffline) {
       pluginData(
-        await callPluginOpWithPasskey("identity.set", enabled ? { enabled, acceptOffline } : { enabled }),
+        await callPluginOpWithPasskey(
+          "identity.set",
+          enabled && acceptOffline.length > 0 ? { enabled, acceptOffline } : { enabled },
+        ),
       );
     },
   },

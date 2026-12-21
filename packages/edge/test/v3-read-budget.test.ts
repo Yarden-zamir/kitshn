@@ -988,7 +988,8 @@ async function measure(state: DurableObjectState, n: number) {
     await Promise.all(graphWake.started);
     graphWake.mark("probeWake");
     expect(
-      graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null).kind,
+      (await graphWake.app.content({ kind: "host", hostname: "site0.example.com", pathname: "/" }, null))
+        .kind,
     ).toBe("objects");
     graphWake.mark("snapshotContent");
     return costs;

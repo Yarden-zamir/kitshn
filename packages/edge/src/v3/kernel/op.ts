@@ -1608,7 +1608,26 @@ async function runPlugin(
       if (used !== null) markUsed(sql, used.id as AskId, now);
       plugins.command?.dispatch(used?.id);
     });
+  const authorized = () => {
+    const current = loadGraph(sql);
+    const at = Date.now();
+    if (!used)
+      return (
+        evaluateRule(
+          current,
+          { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
+          at,
+        ).verdict === "run"
+      );
+    const stored = store.getAsk(sql, used.id);
+    return (
+      stored?.state === "approved" &&
+      !decodeSpec(stored.spec).revoked &&
+      reusable(current, used, call.requirements, at)
+    );
+  };
   const context: OpContext = {
+    authorized,
     ...(siteConfig
       ? {
           authorizeSiteCommit: (commit: () => string) => {
@@ -1636,26 +1655,10 @@ async function runPlugin(
       : {}),
     ...(verifiedFile
       ? {
-          canActivate: () => {
-            if (isPaused(sql)) return false;
-            const current = loadGraph(sql);
-            const at = Date.now();
-            if (reviewedFile(sql, current, call.requirements, at, hash) !== verifiedFile) return false;
-            if (!used)
-              return (
-                evaluateRule(
-                  current,
-                  { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
-                  at,
-                ).verdict === "run"
-              );
-            const stored = store.getAsk(sql, used.id);
-            return (
-              stored?.state === "approved" &&
-              !decodeSpec(stored.spec).revoked &&
-              reusable(current, used, call.requirements, at)
-            );
-          },
+          canActivate: () =>
+            !isPaused(sql) &&
+            reviewedFile(sql, loadGraph(sql), call.requirements, Date.now(), hash) === verifiedFile &&
+            authorized(),
         }
       : {}),
     caller: {

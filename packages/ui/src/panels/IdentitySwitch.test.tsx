@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IdentitySwitch } from "./IdentitySwitch.tsx";
-import type { IdentityStatus, PanelsSource } from "./source.ts";
+import type { IdentityRead, IdentityStatus, PanelsSource } from "./source.ts";
 
 afterEach(cleanup);
 
@@ -10,7 +10,7 @@ const off: IdentityStatus = { state: "off", readyAt: null, blockers: [], suspend
 
 function open(first: IdentityStatus, marked = false) {
   const server = { status: first };
-  const set = vi.fn(async (enabled: boolean, _acceptOffline: boolean) => {
+  const set = vi.fn(async (enabled: boolean, _acceptOffline: readonly string[]) => {
     server.status = enabled ? { ...off, state: "starting", readyAt: Date.now() + 125_000 } : off;
   });
   const reload = vi.fn();
@@ -28,10 +28,10 @@ describe("IdentitySwitch", () => {
     expect(set).not.toHaveBeenCalled();
     await userEvent.click(await button("Yes, turn on"));
     expect(await screen.findByText(/Turning on\./)).toBeTruthy();
-    expect(set).toHaveBeenCalledWith(true, false);
+    expect(set).toHaveBeenCalledWith(true, []);
     await userEvent.click(await button("Cancel"));
     expect(await button("Turn on…")).toBeTruthy();
-    expect(set).toHaveBeenLastCalledWith(false, false);
+    expect(set).toHaveBeenLastCalledWith(false, []);
   });
 
   it("names what stops the start and offers no way around it", async () => {
@@ -47,10 +47,13 @@ describe("IdentitySwitch", () => {
 
   it("asks for consent before it leaves offline machines on their old rules", async () => {
     const message = "These machines are offline: attic.";
-    const { set } = open({ ...off, blockers: [{ code: "offline-machines", message }] });
+    const { set } = open({
+      ...off,
+      blockers: [{ code: "offline-machines", message, machines: ["place-attic"] }],
+    });
     await userEvent.click(await button("Turn on…"));
     await userEvent.click(await button("Turn on without the offline machines"));
-    expect(set).toHaveBeenCalledWith(true, true);
+    expect(set).toHaveBeenCalledWith(true, ["place-attic"]);
   });
 
   it("asks an older page to reload once it is on", async () => {
@@ -66,19 +69,22 @@ describe("IdentitySwitch", () => {
     await userEvent.click(await button("Turn off…"));
     expect(screen.getByText(/give no access until you turn this on again/)).toBeTruthy();
     await userEvent.click(await button("Yes, turn off"));
-    expect(set).toHaveBeenCalledWith(false, false);
+    expect(set).toHaveBeenCalledWith(false, []);
     cleanup();
     open({ ...off, suspendedWires: 2 });
     expect(await screen.findByText("2 shares give no access while this is off.")).toBeTruthy();
   });
 
-  it("asks an owner whose share needs a passkey only after a click", async () => {
-    const status = vi.fn(async (confirm: boolean) => (confirm ? off : null));
-    const source = { identity: { status } } as unknown as PanelsSource;
-    render(<IdentitySwitch source={source} marked />);
+  it("reads without a prompt after the confirmation, and asks for a click when that login ends", async () => {
+    const blocked = { ...off, blockers: [{ code: "old-machines", message: "Update pi." }] };
+    const answers = [null, blocked, null, off];
+    const status = vi.fn(async (_read: IdentityRead) => answers.shift()!);
+    render(<IdentitySwitch source={{ identity: { status } } as unknown as PanelsSource} marked />);
+    await userEvent.click(await button("Confirm passkey"));
+    await userEvent.click(await button("Check again"));
     await userEvent.click(await button("Confirm passkey"));
     expect(await button("Turn on…")).toBeTruthy();
-    expect(status.mock.calls).toEqual([[false], [true]]);
+    expect(status.mock.calls.flat()).toEqual(["plain", "confirm", "confirmed", "confirm"]);
   });
 
   it("shows why a start was refused", async () => {
