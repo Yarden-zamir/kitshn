@@ -138,7 +138,13 @@ describe("gateway lease", () => {
     ];
     writeFileSync(file, JSON.stringify({ ...config, [stage]: pause }));
     let now = 0;
-    const gateway = configuredGateway(file, machine, "", () => now, () => null)!;
+    const gateway = configuredGateway(
+      file,
+      machine,
+      "",
+      () => now,
+      () => null,
+    )!;
     onTestFinished(() => gateway.stop());
     const first = gateway.apply(view(initial, true), initial);
     await until(() => existsSync(marker), stage + " to start");
