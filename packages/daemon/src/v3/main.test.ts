@@ -1125,8 +1125,8 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), io(Date.now() / 1000))).toBe(
       1,
     );
-    expect(m.err.at(-1)).toContain("your kitshn login to https://kit.example ended.");
-    expect(m.err.at(-1)).toContain("kitshn --as-machine op card.move");
+    expect(m.err.at(-1)).toContain("Run kitshn login --server https://kit.example");
+    expect(m.err.at(-1)).not.toContain("--as-machine");
   });
 
   it("never acts as the machine when KITSHN_ATTEST_FILE is empty or missing", async () => {

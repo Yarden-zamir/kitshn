@@ -43,7 +43,7 @@ import {
 
 const STATE = {
   places: [
-    { placeId: "place-1", name: "box" },
+    { placeId: "place-1", name: "box", os: "linux x64" },
     { placeId: "place-2", name: "Pi" },
   ],
   cards: [
@@ -285,16 +285,78 @@ describe("kitshn run", () => {
     expect(lines).toContain("kitshn: the command failed: spawn nope ENOENT");
   });
 
+  it.each([
+    ["run", "box"],
+    ["do", "web", "restart"],
+  ])("streams %s with a timeout", async (...words) => {
+    const machine = fakeMachine(echoJob(7));
+    const argv = [...words, "--timeout", "60", ...(words[0] === "do" ? ["--stdin"] : ["--", "cat"])];
+    expect(
+      await cli(argv, (call) => machine.grant(call), machine, {
+        input: () => chunks(Buffer.from("input")),
+      }),
+    ).toBe(7);
+    expect(Buffer.concat(stdout).toString()).toBe("input");
+    const input = machine.sessions[0]!.input;
+    expect(input).not.toHaveProperty("timeoutMs");
+    expect(input).not.toHaveProperty("wait");
+  });
+
+  it("closes a stalled Session at the timeout without resubmitting", async () => {
+    const machine = fakeMachine(() => ({}));
+    const argv = ["run", "box", "--timeout", "0.01", "--", "sleep", "60"];
+    expect(await cli(argv, (call) => machine.grant(call), machine)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain("timed out after 0.01 s");
+    expect(machine.sessions).toHaveLength(1);
+  });
+
   it.each(
     [
-      ["run", "box", "--timeout", "5", "--", "ls"],
+      ["run", "box", "--detach", "--timeout", "5", "--", "ls"],
       ["run", "box", "--json", "--detach", "--timeout", "5", "--", "ls"],
-      ["do", "web", "restart", "--timeout", "5"],
+      ["do", "web", "restart", "--detach", "--timeout", "5"],
     ].map((argv) => ({ argv })),
-  )("refuses --timeout without a JSON wait $argv", async ({ argv }) => {
+  )("refuses --timeout with --detach $argv", async ({ argv }) => {
     expect(await cli(argv, () => run(null), null)).toBe(EXIT.usage);
-    expect(lines.at(-1)).toContain("--timeout goes with --json");
+    expect(lines.at(-1)).toContain("Omit --detach to use --timeout");
     expect(server!.calls).toEqual([]);
+  });
+
+  it("suggests --sh only after the literal program cannot start, without retrying", async () => {
+    const machine = fakeMachine(() => ({
+      ready: (s) => s.send({ channel: "exit", stream: 0, code: null, signal: null, error: "spawn ENOENT" }),
+    }));
+    expect(await cli(["run", "box", "--", "a; b"], (c) => machine.grant(c), machine)).toBe(127);
+    expect(op("exec.run")?.input).toMatchObject({ argv: ["a; b"] });
+    expect(lines[0]).toContain("kitshn run box --sh 'a; b'");
+    expect(machine.sessions).toHaveLength(1);
+  });
+
+  it("keeps all arguments after -- literal even when one is --sh", async () => {
+    const argv = ["echo", "--sh", "a; b", "", "$HOME"];
+    expect(await cli(["run", "box", "--", ...argv], () => ask("a1"), null)).toBe(EXIT.asked);
+    expect(op("exec.run")?.input).toMatchObject({ argv });
+  });
+
+  it("quotes the failed program in the shell hint and keeps JSON stdout clear", async () => {
+    const argv = ["run", "box", "--json", "--env", "TOKEN=private", "--", "echo 'hi'; pwd"];
+    expect(await cli(argv, () => refuse("spawn ENOENT"), null)).toBe(EXIT.remote);
+    expect(lines).toEqual(["kitshn: For a shell command, use kitshn run box --sh 'echo '\\''hi'\\''; pwd'"]);
+    expect(stdout).toEqual([]);
+  });
+
+  it.each(["linux x64", "darwin arm64"])("binds the whole --sh line on %s", async (os) => {
+    state = { ...STATE, places: [{ ...STATE.places[0], os }] };
+    expect(await cli(["run", "box", "--sh", "a; b"], () => ask("a1"), null)).toBe(EXIT.asked);
+    expect(lines[0]).toContain("kitshn asks wait a1");
+    expect(op("exec.run")?.input).toMatchObject({ argv: ["/bin/sh", "-c", "--", "a; b"] });
+  });
+
+  it.each(["win32 x64", null])("refuses --sh before dispatch on %s", async (os) => {
+    state = { ...STATE, places: [{ ...STATE.places[0], os }] };
+    expect(await cli(["run", "box", "--sh", "a; b"], () => run(null), null)).toBe(EXIT.remote);
+    expect(lines[0]).toContain("--sh needs /bin/sh");
+    expect(op("exec.run")).toBeUndefined();
   });
 
   it("maps a signal to 128 and its number, as a shell does", () => {
@@ -980,7 +1042,7 @@ describe("kitshn logs --live", () => {
       login,
     });
     expect(code).not.toBe(EXIT.ok);
-    expect(lines.join("\n")).toContain("opening a Session needs KITSHN_TOKEN");
+    expect(lines.join("\n")).toContain("kitshn login --server " + server!.url);
     expect(op("compose.logs_live")).toBeUndefined();
   });
 
@@ -1463,7 +1525,7 @@ describe("kitshn login", () => {
     expect(await headers()).toEqual({ "cf-access-token": live });
     await expect(headers({ passkey: true })).rejects.toThrow("kitshn login --passkey");
     store.tokens.set(origin, { kitshn: jwt({ exp: 1 }), sessions: null, passkey: null });
-    await expect(headers()).rejects.toThrow("ended. Sign in again:\n  kitshn login");
+    await expect(headers()).rejects.toThrow("Run kitshn login --server https://kit.example.com");
   });
 });
 
@@ -1949,7 +2011,7 @@ describe("kitshn connection", () => {
       }),
     ).toBe(EXIT.failed);
     if (json) expect(JSON.parse(lines[0]!)).toMatchObject({ outcome: "login", attemptedAt: null });
-    else expect(lines.join(" ")).toContain("Sign in required");
+    else expect(lines.join(" ")).toContain("kitshn login --server " + server!.url);
     expect(server?.calls).toHaveLength(1);
   });
   it.each([530, 403, 204])("observes HTTP %s with no command or grant", async (status) => {

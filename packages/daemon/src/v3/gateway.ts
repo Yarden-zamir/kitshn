@@ -171,6 +171,7 @@ function relay(path: string, route: Route, now: () => number, local: Local) {
       return closed || now() >= route.until;
     },
     enable() {
+      renew(route.until);
       enabled = true;
     },
     listen: () =>
@@ -285,11 +286,7 @@ class Gateway {
         }
         if (!current()) return;
         await run(reload);
-        if (current())
-          gates.forEach((gate, i) => {
-            gate.renew(routes[i]!.until);
-            gate.enable();
-          });
+        if (current()) for (const gate of gates) gate.enable();
       })
       .catch((error) => {
         if (current()) this.#close();

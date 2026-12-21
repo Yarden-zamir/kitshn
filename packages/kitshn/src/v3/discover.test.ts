@@ -76,7 +76,14 @@ beforeEach(async () => {
           { id: "work", name: "Work" },
         ],
         places: [{ placeId: "box", name: "Kitchen" }],
-        cards: allowed ? [card, other] : [],
+        cards: allowed
+          ? [
+              card,
+              other,
+              { id: "box", name: "Kitchen", look: "place" },
+              { id: "edge", name: "Edge", look: "place" },
+            ]
+          : [],
       });
     return ask("synthetic");
   });
@@ -315,6 +322,25 @@ describe("scoped Action discovery", () => {
         });
     },
   );
+  it("uses only visible machines for ls, show and completion", async () => {
+    expect((await cli("ls", "--kind", "machine")).out).toEqual(["card  Kitchen (box)"]);
+    expect((await cli("show", "Kitchen", "--kind", "machine")).code).toBe(EXIT.ok);
+    expect((await cli("show", "edge", "--kind", "machine")).code).toBe(EXIT.failed);
+    expect((await tab("ls", "--kind", "machine", "")).out).toEqual([":", "Kitchen"]);
+  });
+  it.each([
+    ["member", "Private member", "member-test"],
+    ["room", "Home", "home"],
+  ])("shows a %s by name or by the full label from ls", async (kind, name, id) => {
+    const printed = name + " (" + id + ")";
+    const list = await cli("ls", "--kind", kind);
+    expect(list.out).toContain(kind + "  " + printed);
+    for (const label of [name, printed]) {
+      const show = await cli("show", label, "--json");
+      expect(JSON.parse(show.out[0]!)).toEqual({ kind, label: name, id });
+    }
+    expect((await cli("show", "Wrong (" + id + ")")).code).toBe(EXIT.failed);
+  });
   it("finds duplicate labels with context and describes only the explicit selection", async () => {
     const list = await cli("ls", "Shopping", "--json");
     expect(JSON.parse(list.out[0]!)).toMatchObject({
