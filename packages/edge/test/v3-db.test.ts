@@ -315,16 +315,31 @@ it("reuses the graph without retaining a rolled-back grant or skipping a cascade
     expect(loadGraph(sql)).toBe(committed);
   }));
 
+// A forwarding handle gives each wake a fresh SqlStorage identity, including for the migration checks.
+function wake(sql: SqlStorage, storage: DurableObjectStorage) {
+  const statements: string[] = [];
+  const handle = new Proxy(sql, {
+    get(target, key) {
+      if (key !== "exec") return Reflect.get(target, key, target);
+      return (statement: string, ...args: SqlStorageValue[]) => {
+        statements.push(statement);
+        return target.exec(statement, ...args);
+      };
+    },
+  });
+  const measured = trackSql(handle);
+  const version = migrateV3({ sql: measured.sql, transactionSync: storage.transactionSync.bind(storage) });
+  return { handle, version, statements, cost: measured.cost() };
+}
+
+function wokenGraph(sql: SqlStorage, storage: DurableObjectStorage) {
+  const tracked = trackSql(wake(sql, storage).handle);
+  return { graph: loadGraph(tracked.sql), rows: tracked.cost().rowsRead };
+}
+
 it("reads a woken graph from its stored snapshot only while the revision holds", () =>
   withDb((sql, storage) => {
-    // A forwarding handle has its own WeakMap identity, as a new SqlStorage after hibernation does.
-    const woken = () => {
-      const handle = new Proxy(sql, {
-        get: (target, key) => (key === "exec" ? target.exec.bind(target) : Reflect.get(target, key, target)),
-      });
-      const tracked = trackSql(handle);
-      return { graph: loadGraph(tracked.sql), rows: tracked.cost().rowsRead };
-    };
+    const woken = () => wokenGraph(sql, storage);
     putRoom(sql, room("team"));
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
     for (let i = 0; i < 40; i++) putCard(sql, card("card-" + i, "team"));
@@ -350,6 +365,69 @@ it("reads a woken graph from its stored snapshot only while the revision holds",
     expect([...woken().graph.wires.keys()]).toContain("committed");
   }));
 
+it("rebuilds snapshots with a different format, schema, or additions stamp", () =>
+  withDb((sql, storage) => {
+    putRoom(sql, room("team"));
+    loadGraph(sql);
+    const snapshot = getMeta(sql, "graph_snapshot")!;
+    const [header, body] = snapshot.split("\n");
+    const prefix = JSON.parse(header!) as string[];
+    expect(prefix).toEqual([
+      expect.any(String),
+      getMeta(sql, "v3_schema_version"),
+      getMeta(sql, "v3_additions"),
+      getMeta(sql, "graph_revision"),
+    ]);
+    for (const index of [0, 1, 2]) {
+      const changed = prefix.with(index, "other");
+      store.putMeta(sql, "graph_snapshot", JSON.stringify(changed) + "\n" + body);
+      expect(wokenGraph(sql, storage).rows).toBeGreaterThan(2);
+      expect(getMeta(sql, "graph_snapshot")).toBe(snapshot);
+    }
+    const before = loadGraph(sql);
+    migrateV3(storage, "activate-identity");
+    expect(loadGraph(sql)).not.toBe(before);
+    expect(getMeta(sql, "graph_snapshot")).not.toBe(snapshot);
+  }));
+
+it("runs the Worker's Wire and capability checks on snapshot hits", () =>
+  withDb((sql, storage) => {
+    migrateV3(storage, "activate-identity");
+    putRoom(sql, room("team"));
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
+    putCard(sql, card("calendar", "team"));
+    putWire(sql, wire("grant", { needsPasskey: true }));
+    loadGraph(sql);
+    expect(wokenGraph(sql, storage).rows).toBe(2);
+    const snapshot = getMeta(sql, "graph_snapshot")!;
+    for (const [from, to, error] of [
+      ['"level":"use"', '"level":"unsupported"', "unexpected value"],
+      ['"capability":"workload"', '"capability":"unknown"', "bad capability"],
+      ['"requirements_id":null', '"requirements_id":"grant"', "Extended Wire requires policy reader"],
+      [/"defaultAge":\d+/, '"defaultAge":0', "Changed verification default requires policy reader"],
+    ] as const) {
+      const changed = snapshot.replace(from, to);
+      expect(changed).not.toBe(snapshot);
+      store.putMeta(sql, "graph_snapshot", changed);
+      expect(() => wokenGraph(sql, storage)).toThrow(error);
+    }
+  }));
+
+it("serves fresh rows when SQLite refuses a snapshot write and retries on the next wake", () =>
+  withDb((sql, storage) => {
+    loadGraph(sql);
+    const stale = getMeta(sql, "graph_snapshot");
+    putRoom(sql, room("team"));
+    sql.exec(`CREATE TRIGGER full_snapshot BEFORE INSERT ON meta WHEN NEW.key='graph_snapshot'
+              BEGIN SELECT RAISE(ABORT,'SQLITE_FULL'); END`);
+    expect([...loadGraph(sql).rooms.keys()]).toContain("team");
+    expect(getMeta(sql, "graph_snapshot")).toBe(stale);
+    sql.exec("DROP TRIGGER full_snapshot");
+    expect([...wokenGraph(sql, storage).graph.rooms.keys()]).toContain("team");
+    expect(getMeta(sql, "graph_snapshot")).not.toBe(stale);
+    expect(wokenGraph(sql, storage).rows).toBe(2);
+  }));
+
 describe("private OAuth storage", () => {
   const hash = "a".repeat(64);
   const insertRequest = (sql: SqlStorage, id: string) => {
@@ -367,7 +445,7 @@ describe("private OAuth storage", () => {
     );
   };
   const seed = (sql: SqlStorage) => {
-    putMember(sql, leaf("ana"));
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
     putMember(sql, { id: "delegated", kind: "leaf", verifier: "oauth", externalId: "connection", body: {} });
     putRoom(sql, room("team"));
     putCard(sql, card("calendar", "team"));
@@ -494,13 +572,61 @@ describe("private OAuth storage", () => {
           NOW,
         );
       sql.exec("UPDATE oauth_auth_requests SET ask_id='private-ask'");
+      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
       const rows = stateRows(sql);
-      expect(JSON.stringify(rows)).not.toMatch(/private-state|delegated|private-ask|oauth_/);
+      expect(JSON.stringify(rows)).not.toMatch(
+        /private-state|delegated|private-ask|oauth_|graph_snapshot|graph_revision/,
+      );
       expect(rows.members.map((row) => row["id"])).toEqual(expect.arrayContaining(["ana", "group"]));
       expect(rows.wires.map((row) => row["id"])).toEqual(["ordinary"]);
       expect(rows.asks.map((row) => row["id"])).toEqual(["ordinary-ask"]);
       expect(getWire(sql, "delegated-read")).not.toBeNull();
     }));
+
+  it("cannot resurrect a delegated grant when restoring metadata last, fresh or in place", async () => {
+    function restore(sql: SqlStorage, storage: DurableObjectStorage, rows: store.StateRows) {
+      for (const table of [
+        "rooms",
+        "members",
+        "cards",
+        "card_capabilities",
+        "card_links",
+        "card_tags",
+        "member_edges",
+        "wires",
+      ] as const) {
+        for (const row of rows[table]) {
+          const columns = Object.keys(row);
+          sql.exec(
+            `INSERT OR IGNORE INTO "${table}" (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
+            ...Object.values(row),
+          );
+        }
+      }
+      for (const row of rows.meta)
+        sql.exec("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", row.key!, row.value!);
+      expect(sql.exec("SELECT id FROM members WHERE verifier='oauth'").toArray()).toHaveLength(0);
+      expect(getWire(sql, "delegated-read")).toBeNull();
+      for (const graph of [loadGraph(sql), wokenGraph(sql, storage).graph]) {
+        expect(
+          [...graph.members.values()].filter((m) => m.kind === "leaf" && m.verifier === "oauth"),
+        ).toHaveLength(0);
+        expect([...graph.wires.keys()]).toContain("ordinary");
+        expect([...graph.wires.keys()]).not.toContain("delegated-read");
+      }
+    }
+    const exported = await withDb((sql, storage) => {
+      seed(sql);
+      expect([...loadGraph(sql).wires.keys()]).toContain("delegated-read");
+      const rows = stateRows(sql);
+      sql.exec("DELETE FROM oauth_connections");
+      deleteMember(sql, "delegated");
+      expect(getMeta(sql, "graph_snapshot")).toContain("delegated-read");
+      restore(sql, storage, rows);
+      return rows;
+    });
+    await withDb((sql, storage) => restore(sql, storage, exported));
+  });
 
   it("preserves the audit row on Member removal and cascades grantor deletion to credentials", () =>
     withDb((sql) => {
@@ -520,6 +646,28 @@ describe("private OAuth storage", () => {
 });
 
 describe("migrateV3", () => {
+  it("wakes schemas 20 and 21 without catalog scans and repairs missing compatible additions", () =>
+    withDb((sql, storage) => {
+      store.putMeta(sql, "v3_schema_version", String(V3_SCHEMA_VERSION));
+      for (const version of [V3_SCHEMA_VERSION, IDENTITY_SCHEMA_VERSION]) {
+        if (version === IDENTITY_SCHEMA_VERSION) migrateV3(storage, "activate-identity");
+        const result = wake(sql, storage);
+        expect(result.version).toBe(version);
+        expect(
+          result.statements.filter((statement) => /sqlite_master|sqlite_schema/i.test(statement)),
+        ).toEqual([]);
+        expect(result.cost.rowsWritten).toBe(0);
+        expect(result.cost.rowsRead).toBeLessThanOrEqual(3);
+      }
+      sql.exec("DROP INDEX jobs_active");
+      sql.exec("DELETE FROM meta WHERE key='v3_additions'");
+      expect(wake(sql, storage).version).toBe(IDENTITY_SCHEMA_VERSION);
+      expect(sql.exec("SELECT 1 FROM sqlite_master WHERE name='jobs_active'").toArray()).toHaveLength(1);
+      expect(wake(sql, storage).cost.rowsWritten).toBe(0);
+      sql.exec("DROP TABLE request_prompts");
+      expect(() => wake(sql, storage)).toThrow("incomplete");
+    }));
+
   it("guards OAuth membership on an existing store without rewriting legacy leaves or raising the version", () =>
     withDb((sql, storage) => {
       sql.exec("DELETE FROM meta WHERE key='v3_additions'");

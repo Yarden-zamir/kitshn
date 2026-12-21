@@ -1073,8 +1073,8 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
   for (const key of ["publicSite", "publicFile", "contentAuth", "libraryAuth"])
     expect(costs[key]!.rowsWritten).toBe(0);
   expect(costs.wake!.rowsWritten).toBe(0);
-  expect(costs.coldContent!.rowsRead).toBeLessThanOrEqual(costs.content!.rowsRead + 4);
-  expect(costs.snapshotContent!.rowsRead).toBeLessThanOrEqual(costs.content!.rowsRead + 4);
+  expect(costs.coldContent!.rowsRead).toBeLessThanOrEqual(5);
+  expect(costs.snapshotContent!.rowsRead).toBeLessThanOrEqual(6);
   for (const key of ["coldSessionHealth", "coldLinkAudit"])
     expect(costs[key]!.rowsRead).toBeLessThanOrEqual(2);
   const refreshes = (machines * DAY) / POLICY_REFRESH_MS;

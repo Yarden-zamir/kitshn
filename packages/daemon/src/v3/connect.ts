@@ -866,7 +866,7 @@ export class Connection {
 
   /**
    * K-1610: the audit name of one call of the link proxy; never its body. No Worker records it yet (K-1108), and each
-   * frame wakes the hibernated Durable Object and spends its free-plan reads (budget/socket-quiet), so it stays local.
+   * frame wakes the hibernated Durable Object and spends its free-plan reads (budget/socket-quiet), so the daemon drops it.
    */
   linkAudit(_cardId: CardId, _name: string, _status: number) {}
 

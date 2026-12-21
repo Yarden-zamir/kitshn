@@ -39,6 +39,7 @@ import {
   TABLES,
   IDENTITY_SCHEMA_VERSION,
   V3_VERSION_KEY,
+  wakeGraphSchema,
   TARGET_KINDS,
   type TableName,
   type TargetKind,
@@ -330,46 +331,86 @@ export const cardsInRoom = (sql: SqlStorage, roomId: string): ReadonlyArray<Card
     .map((row) => loadCard(sql, row));
 
 /** Read each relation once. Joining independent collections multiplies the rows of a card. */
+function cardRows(sql: SqlStorage) {
+  return {
+    caps: sql
+      .exec<CapabilityRow & { card_id: string }>(
+        "SELECT * FROM card_capabilities ORDER BY card_id, capability",
+      )
+      .toArray(),
+    links: sql
+      .exec<LinkRow & { from_card_id: string }>(
+        "SELECT * FROM card_links ORDER BY from_card_id, relation, to_card_id",
+      )
+      .toArray(),
+    tags: sql.exec<TagRow & { card_id: string }>("SELECT * FROM card_tags ORDER BY card_id, tag").toArray(),
+    cards: sql.exec<CardRow>("SELECT * FROM cards ORDER BY id").toArray(),
+  };
+}
+
+function mapCards(rows: ReturnType<typeof cardRows>): readonly Card[] {
+  const caps = Map.groupBy(rows.caps, (row) => row.card_id);
+  const links = Map.groupBy(rows.links, (row) => row.from_card_id);
+  const tags = Map.groupBy(rows.tags, (row) => row.card_id);
+  return rows.cards.map((row) =>
+    card(row, caps.get(row.id) ?? [], links.get(row.id) ?? [], tags.get(row.id) ?? []),
+  );
+}
+
 export function listCards(sql: SqlStorage): readonly Card[] {
-  const caps = Map.groupBy(
-    sql.exec<CapabilityRow & { card_id: string }>(
-      "SELECT * FROM card_capabilities ORDER BY card_id, capability",
-    ),
-    (row) => row.card_id,
-  );
-  const links = Map.groupBy(
-    sql.exec<LinkRow & { from_card_id: string }>(
-      "SELECT * FROM card_links ORDER BY from_card_id, relation, to_card_id",
-    ),
-    (row) => row.from_card_id,
-  );
-  const tags = Map.groupBy(
-    sql.exec<TagRow & { card_id: string }>("SELECT * FROM card_tags ORDER BY card_id, tag"),
-    (row) => row.card_id,
-  );
+  return mapCards(cardRows(sql));
+}
+
+function graphBaseRows(sql: SqlStorage) {
+  return {
+    members: sql.exec<MemberRow>("SELECT * FROM members ORDER BY id").toArray(),
+    edges: sql
+      .exec<{ set_id: string; member_id: string }>(
+        "SELECT set_id, member_id FROM member_edges ORDER BY set_id, member_id",
+      )
+      .toArray(),
+    rooms: sql.exec<RoomRow>("SELECT * FROM rooms ORDER BY id").toArray(),
+    ...cardRows(sql),
+  };
+}
+
+function graphBase(rows: ReturnType<typeof graphBaseRows>) {
+  return {
+    members: rows.members.map(member),
+    edges: Map.groupBy(rows.edges, (row) => row.set_id),
+    rooms: rows.rooms.map(room),
+    cards: mapCards(rows),
+  };
+}
+
+export const GRAPH_SNAPSHOT_KEY = "graph_snapshot";
+
+export function readGraphSnapshot(sql: SqlStorage, revision: string) {
+  const wake = wakeGraphSchema(sql, revision);
+  if (wake) return { ...wake, stored: getMeta(sql, GRAPH_SNAPSHOT_KEY) };
   return sql
-    .exec<CardRow>("SELECT * FROM cards ORDER BY id")
-    .toArray()
-    .map((row) => card(row, caps.get(row.id) ?? [], links.get(row.id) ?? [], tags.get(row.id) ?? []));
+    .exec<{ version: string | null; additions: string | null; stored: string | null }>(
+      `SELECT (SELECT value FROM meta WHERE key=?) AS version,
+            (SELECT value FROM meta WHERE key='v3_additions') AS additions,
+            (SELECT value FROM meta WHERE key=?) AS stored`,
+      V3_VERSION_KEY,
+      GRAPH_SNAPSHOT_KEY,
+    )
+    .one();
 }
 
-function graphBase(sql: SqlStorage) {
-  const members = sql.exec<MemberRow>("SELECT * FROM members ORDER BY id").toArray().map(member);
-  const edges = Map.groupBy(
-    sql.exec<{ set_id: string; member_id: string }>(
-      "SELECT set_id, member_id FROM member_edges ORDER BY set_id, member_id",
-    ),
-    (row) => row.set_id,
-  );
-  return { members, edges, rooms: listRooms(sql), cards: listCards(sql) };
+export function rawGraphRows(sql: SqlStorage) {
+  const wires = sql.exec<WireRow>("SELECT * FROM wires ORDER BY target_kind DESC, target_id, id").toArray();
+  // graph_trust rotates the revision when the inherited verification window changes.
+  const defaultAge = wires.some((row) => "requirements_id" in row && row.needs_passkey === 1)
+    ? verificationAge(sql)
+    : null;
+  return { ...graphBaseRows(sql), wires, defaultAge };
 }
 
-export function graphRows(sql: SqlStorage) {
-  const wires = sql
-    .exec<WireRow>("SELECT * FROM wires ORDER BY target_kind DESC, target_id, id")
-    .toArray()
-    .map(legacyReader(sql));
-  return { ...graphBase(sql), wires };
+export function graphRows(rows: ReturnType<typeof rawGraphRows>) {
+  const wires = rows.wires.map(legacyReader(() => rows.defaultAge));
+  return { ...graphBase(rows), wires };
 }
 
 /** The cards that link to `cardId`, with the relation. */
@@ -633,15 +674,17 @@ function wire(row: WireRow): Wire {
 }
 
 // A reader without the live verification policy cannot enforce a changed inherited window.
-function legacyReader(sql: SqlStorage) {
+function verificationAge(sql: SqlStorage) {
+  return sql.exec<{ default_age_ms: number }>("SELECT default_age_ms FROM trust_settings WHERE id=1").one()
+    .default_age_ms;
+}
+
+function legacyReader(defaultAge: () => number | null) {
   let checked = false;
   return (row: WireRow) => {
     const value = wire(row);
     if (!checked && "requirements_id" in row && value.needsPasskey) {
-      if (
-        sql.exec("SELECT default_age_ms FROM trust_settings WHERE id=1").one().default_age_ms !==
-        INITIAL_VERIFICATION_AGE_MS
-      )
+      if (defaultAge() !== INITIAL_VERIFICATION_AGE_MS)
         throw new Error("Changed verification default requires policy reader");
       checked = true;
     }
@@ -685,7 +728,7 @@ export function policyGraphRows(sql: SqlStorage) {
     });
   const revision = getMeta(sql, "graph_revision");
   if (!revision) throw new Error("Missing graph revision");
-  return { ...graphBase(sql), wires, revision };
+  return { ...graphBase(graphBaseRows(sql)), wires, revision };
 }
 
 export const putWire = (sql: SqlStorage, value: Wire): void => {
@@ -710,7 +753,7 @@ export const putWire = (sql: SqlStorage, value: Wire): void => {
 
 export const getWire = (sql: SqlStorage, id: string): Wire | null => {
   const row = first(sql.exec<WireRow>("SELECT * FROM wires WHERE id = ?", id).toArray());
-  return row === null ? null : legacyReader(sql)(row);
+  return row === null ? null : legacyReader(() => verificationAge(sql))(row);
 };
 
 export const wiresOn = (sql: SqlStorage, targetKind: TargetKind, targetId: string): ReadonlyArray<Wire> =>
@@ -721,7 +764,7 @@ export const wiresOn = (sql: SqlStorage, targetKind: TargetKind, targetId: strin
       targetId,
     )
     .toArray()
-    .map(legacyReader(sql));
+    .map(legacyReader(() => verificationAge(sql)));
 
 export const deleteWire = (sql: SqlStorage, id: string): void => {
   getWire(sql, id); // Refuse legacy deletion of extended Wires.
@@ -743,7 +786,7 @@ export const expiredWires = (sql: SqlStorage, now: number): ReadonlyArray<Wire> 
   sql
     .exec<WireRow>("SELECT * FROM wires WHERE ends_at IS NOT NULL AND ends_at <= ? ORDER BY ends_at, id", now)
     .toArray()
-    .map(legacyReader(sql));
+    .map(legacyReader(() => verificationAge(sql)));
 
 // ── ui_layout (never read by security) ────────────────────────────────────────
 
@@ -1428,7 +1471,7 @@ const excluded: ReadonlySet<string> = new Set(EXPORT_EXCLUDED);
 // An ordinary restore must not recreate a delegated identity (OAuth or proxy token) or its grants, even after
 // its connection disappears. Keep unrelated sets (NULL verifier) and ordinary Wires.
 const exportFilter: Partial<Record<ExportedTable, string>> = {
-  meta: `WHERE key NOT IN ('${PROJECTION_DRAIN_KEY}','${SHARING_SYNC_KEY}')`,
+  meta: `WHERE key NOT IN ('${PROJECTION_DRAIN_KEY}','${SHARING_SYNC_KEY}','${GRAPH_SNAPSHOT_KEY}','graph_revision')`,
   members: "WHERE verifier IS NULL OR verifier NOT IN ('oauth', 'proxy_token')",
   wires: `WHERE who NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token'))
     AND (asks IS NULL OR asks NOT IN (SELECT id FROM members WHERE verifier IN ('oauth', 'proxy_token')))`,

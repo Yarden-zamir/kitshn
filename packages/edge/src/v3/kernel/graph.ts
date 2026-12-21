@@ -173,33 +173,36 @@ export function loadGraph(sql: SqlStorage): Graph {
   return graph;
 }
 
-// budget/graph-snapshot: hibernation drops the in-memory graph, and each wake would read every graph row again
-// (about 900 rows on a five-machine map). The rows are kept as one `meta` value under the revision they were read
-// at, so a wake reads 2 rows. graph_revision rotates in the same transaction as any graph change, including writes
-// of an older Worker, so a stored snapshot is only ever used for the exact rows it was built from.
-export const GRAPH_SNAPSHOT_KEY = "graph_snapshot";
-// SQLite in Durable Objects caps a value at 2 MB. A larger map falls back to reading the rows.
+// budget/graph-snapshot: a wake reads the revision and one value instead of every graph row.
+// Persist SQL inputs so the running Worker's mappers always enforce their own policy checks.
+const SNAPSHOT_FORMAT = "raw-1";
+// Stay below the 8 MB Durable Object SQLite value limit even for multibyte text.
 const SNAPSHOT_MAX_CHARS = 1_000_000;
-type GraphRows = ReturnType<typeof store.graphRows>;
+type RawGraphRows = ReturnType<typeof store.rawGraphRows>;
 
-export function graphRowsAt(sql: SqlStorage, revision: string | null): GraphRows {
-  if (revision === null) return store.graphRows(sql);
-  const stored = store.getMeta(sql, GRAPH_SNAPSHOT_KEY);
-  const prefix = `${revision}\n`;
+function graphRowsAt(sql: SqlStorage, revision: string | null) {
+  if (revision === null) return store.graphRows(store.rawGraphRows(sql));
+  const { version, additions, stored } = store.readGraphSnapshot(sql, revision);
+  const prefix = JSON.stringify([SNAPSHOT_FORMAT, version, additions, revision]) + "\n";
   if (stored?.startsWith(prefix)) {
+    let raw: RawGraphRows | undefined;
     try {
-      const { edges, ...rest } = JSON.parse(stored.slice(prefix.length)) as Omit<GraphRows, "edges"> & {
-        edges: [string, GraphRows["edges"] extends Map<string, infer V> ? V : never][];
-      };
-      return { ...rest, edges: new Map(edges) };
+      raw = JSON.parse(stored.slice(prefix.length)) as RawGraphRows;
     } catch {
-      // An unreadable snapshot is rebuilt from the rows below.
+      // Rebuild unreadable JSON. Mapper refusals below must propagate.
+    }
+    if (raw) return store.graphRows(raw);
+  }
+  const raw = store.rawGraphRows(sql);
+  const rows = store.graphRows(raw);
+  const snapshot = prefix + JSON.stringify(raw);
+  if (snapshot.length <= SNAPSHOT_MAX_CHARS) {
+    try {
+      store.putMeta(sql, store.GRAPH_SNAPSHOT_KEY, snapshot);
+    } catch {
+      // Storage can be full while reads still work. The next wake can rebuild the snapshot.
     }
   }
-  const rows = store.graphRows(sql);
-  const body = JSON.stringify({ ...rows, edges: [...rows.edges] });
-  if (prefix.length + body.length <= SNAPSHOT_MAX_CHARS)
-    store.putMeta(sql, GRAPH_SNAPSHOT_KEY, prefix + body);
   return rows;
 }
 
