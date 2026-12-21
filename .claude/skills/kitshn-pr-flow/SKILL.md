@@ -5,14 +5,14 @@ description: Check, publish and integrate an authorized kitshn v3 change.
 
 # Deliver kitshn
 
-Follow [the workflow](../../../docs/v3/WORKFLOW.md). The task defines permission to commit, publish and merge.
+Follow [the workflow](../../../docs/v3/WORKFLOW.md). Implementation includes publication unless the user restricts it. Merging requires separate authorization. A request to merge includes pushing any unpublished commits and opening or updating the PR first.
 
-1. Check ownership and local edits. Use conventional commits without tool credits. Keep plans in T3.
-2. Check the affected behavior and correct affected documentation. Use the UI skill and capture real visual changes on desktop and mobile in both themes.
-3. Run the full check on the integration candidate. For UI work run `pnpm --filter @kitshn/ui build` too.
-4. When authorized, open a draft. Start its description with 🤖, explain the outcome and evidence, and include `### Decisions` with reasons for material choices. Use the image skill for screenshots.
+1. Follow [Publish while you work](../../../docs/v3/WORKFLOW.md#publish-while-you-work) from the first edit. Use conventional commits without tool credits.
+2. Push the first useful commit from the task worktree and open or update the draft immediately. Start its description with 🤖. Explain the outcome, remaining work and evidence. Include `### Decisions` with reasons for material choices.
+3. Push and refresh the PR as implementation proceeds. For visual changes use the UI skill and `gh-pr-images` to show the current desktop and mobile states in both themes. Verify the images and links in the published body. Preserve other authors' edits.
+4. Correct affected documentation. Run the full check on the integration candidate. For UI work run `pnpm --filter @kitshn/ui build` too. Record outcomes against the tested revision.
 5. Review the immutable candidate. Resolve findings and verify the integrated tree. If inputs change, repeat affected checks.
-6. Only the coordinator or an explicitly authorized owner marks ready and queues. Verify the expected revision and actual queue or merge state. A failed query gives no confirmation. The coordinator watches pending checks with T3.
+6. Only the coordinator or an explicitly authorized owner marks ready and queues. Before marking ready and again before queueing, verify that the remote branch and PR head both match the reviewed local commit. If they differ, reconcile the changes and repeat the affected checks and review. Verify the actual queue or merge state afterward. A failed query gives no confirmation. The coordinator watches pending checks with T3.
 7. After merge, check the deployed revision and the affected path. Report unverified boundaries.
 
 Compare suspected unrelated failures with the base. Keep live consumer drift separate from required local contracts. If a queue entry conflicts with an earlier entry, inspect the combined tree before changing the candidate.
