@@ -15,6 +15,7 @@ import { RUNNING_SERVICE, PLACEMENT_JOBS } from "../src/v3/db/schema.ts";
 import * as store from "../src/v3/db/store.ts";
 import { card } from "../src/v3/db/testkit.ts";
 import { ConnectBridge, DAEMON_TAG, placeTag } from "../src/v3/kernel/connect.ts";
+import { saveRecipe } from "../src/v3/kernel/recipes.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { MachinePolicy } from "../../daemon/src/v3/policy.ts";
 import { decodeWorkerMessage } from "../../daemon/src/v3/protocol.ts";
@@ -800,7 +801,7 @@ async function measure(state: DurableObjectState, n: number) {
       now += POLICY_REFRESH_MS;
       return message({ type: "policy-refresh", revision: revision(), ...data });
     };
-    return { app, mark, started, ack, refresh };
+    return { app, mark, started, ack, refresh, cost: measured.cost };
   }
   try {
     const warm = start();
@@ -851,6 +852,38 @@ async function measure(state: DurableObjectState, n: number) {
     };
     expect(await request("api/state")).toHaveProperty("recipeCards");
     cold.mark("map");
+    // All fifty apps validate the same row for production and previews. Measure the complete DO request.
+    const cardIds = Array.from({ length: 50 }, (_, i) => "app" + i);
+    saveRecipe(original, "42", "example/apps", {
+      at: now,
+      source: { commit: "batch", sha256: "a".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "example", name: "apps", slug: "apps" },
+      },
+      apps: Object.fromEntries(
+        cardIds.map((id) => [id, { env: { LIMIT: { kind: "value", type: "int", from: "vault" } } }]),
+      ),
+      cards: Object.fromEntries(cardIds.map((id) => [id, id])),
+    });
+    store.putValue(db, { cardId: "vault", key: "LIMIT", value: "12", encrypted: false });
+    const before = cold.cost();
+    const checks = await request("api/stores/checks", { cardIds });
+    expect(checks).toHaveLength(50);
+    expect(checks).toEqual(
+      cardIds.map((cardId) =>
+        expect.objectContaining({
+          cardId,
+          keys: [expect.objectContaining({ status: "valid", previewStatus: "preview-off" })],
+        }),
+      ),
+    );
+    cold.mark("checks");
+    expect(cold.cost().statements - before.statements).toBeLessThan(20);
+    expect(costs.checks!.rowsRead).toBeLessThan(160);
+    expect(costs.checks!.rowsWritten).toBe(0);
+
     expect(await request("api/history")).toHaveProperty("items");
     cold.mark("history");
     alarms.mockClear();
@@ -1063,6 +1096,7 @@ it("keeps an aged five-machine installation under the daily SQLite budget", asyn
     publicSite: 10000,
     contentAuth: 1000,
     map: 500,
+    checks: 500,
     history: 100,
     stateRead: 100,
     noop100: 10,

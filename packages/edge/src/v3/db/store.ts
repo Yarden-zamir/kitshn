@@ -1193,6 +1193,15 @@ export const getValue = (sql: SqlStorage, cardId: string, key: string): StoreVal
     : { cardId: row.card_id, key: row.key, value: row.value, encrypted: bool(row.encrypted) };
 };
 
+/** Both kinds and their preview overrides. Validation needs the stored bytes as well as key presence. */
+export function* valuesForCards(sql: SqlStorage, cardIds: readonly string[]): Iterable<StoreValue> {
+  for (const row of sql.exec<ValueRow>(
+    'SELECT * FROM "values" WHERE card_id IN (SELECT value FROM json_each(?))',
+    JSON.stringify(cardIds),
+  ))
+    yield { cardId: row.card_id, key: row.key, value: row.value, encrypted: bool(row.encrypted) };
+}
+
 export const valueKeys = (sql: SqlStorage, cardId: string): ReadonlyArray<string> =>
   sql
     .exec<{ key: string }>(`SELECT key FROM "values" WHERE card_id = ? ORDER BY key`, cardId)

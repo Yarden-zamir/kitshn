@@ -21,6 +21,7 @@ import {
   valueReadOp,
   type CardId,
   type Graph,
+  type MemberId,
   type Level,
   type Target,
 } from "@kitshn/core";
@@ -32,7 +33,14 @@ import {
   EnvSchema,
   type EnvBindings as EnvBindingsType,
 } from "../../../../kitshn/src/v3/env.ts";
-import { checkAppEnv, envValues, storeConsumers, type StoreView } from "../shared/store-env.ts";
+import {
+  checkAppEnv,
+  envStoreIds,
+  type EnvCheckInput,
+  envValues,
+  storeConsumers,
+  type StoreView,
+} from "../shared/store-env.ts";
 import type { StoreValue } from "../db/store.ts";
 import {
   CardIdSchema,
@@ -151,6 +159,8 @@ export interface StoresConfig {
   readonly onEnvChange?: (
     change: { readonly storeId: CardId } | { readonly appCardId: CardId },
   ) => Promise<void>;
+  /** Invalidate map checks after either a production or a preview write. */
+  readonly onValuesChanged?: () => void;
   /**
    * A production value of one key was set or deleted: the kernel retests the key and refreshes its alerts. `change`:
    * whether the key came or went (not an overwrite). `cause`: the delivery of an `op` handler behind the write (K-2106).
@@ -197,7 +207,9 @@ const runsFor =
     ).verdict === "run";
 
 /** The values of the cards in plain text, and the view of them that the env resolver reads (`StoreView`). */
-function valueAccess(config: StoresConfig) {
+function valueAccess(
+  config: Pick<StoresConfig, "masterKey" | "cards" | "apps"> & { rows: Pick<ValueRows, "get" | "keys"> },
+) {
   const { cards, rows } = config;
   let cryptoKey: Promise<CryptoKey> | null = null;
   const keyOnce = () => (cryptoKey ??= storeKey(config.masterKey));
@@ -431,6 +443,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           throw new PluginError("not-found", `${input.cardId} has no key ${input.key} to override.`);
         const value = secret ? await seal(await keyOnce(), input.cardId, rowKey, input.value) : input.value;
         rows.put({ cardId: input.cardId, key: rowKey, value, encrypted: secret });
+        config.onValuesChanged?.();
         if (!input.preview) {
           await config.onEnvChange?.({ storeId: input.cardId });
           config.onKeyWritten?.({
@@ -466,8 +479,9 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
             `${input.key} of ${input.cardId} is a ${held ? "secret" : "plain value"}.`,
           );
         rows.delete(input.cardId, overrideKey(input.key));
+        if (!input.preview) rows.delete(input.cardId, input.key);
+        config.onValuesChanged?.();
         if (!input.preview) {
-          rows.delete(input.cardId, input.key);
           await config.onEnvChange?.({ storeId: input.cardId });
           config.onKeyWritten?.({
             storeId: input.cardId,
@@ -688,6 +702,53 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
   };
 
   return [secrets, values, ...(config.apps === undefined ? [] : [envPlugin(config, config.apps, access)])];
+}
+
+/** Map reads use exactly the single-card rule, with no Ask or verification evidence. */
+export function passiveEnvInputs(
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+  cardIds: Iterable<CardId>,
+  input: (card: import("@kitshn/core").Card) => EnvCheckInput | null,
+) {
+  const runs = runsFor(graph, { memberId: viewer, passkey: false }, now);
+  const apps: EnvCheckInput[] = [];
+  for (const id of new Set(cardIds)) {
+    const card = graph.cards.get(id);
+    if (!card || viewer === EVERYONE_MEMBER_ID || !runs(cardTarget(id), "view", "stores.check")) continue;
+    const app = input(card);
+    if (app) apps.push(app);
+  }
+  return apps;
+}
+
+export async function checkStoredEnvs(
+  graph: Graph,
+  viewer: MemberId,
+  now: number,
+  apps: readonly EnvCheckInput[],
+  masterKey: string,
+  read: (ids: readonly string[]) => Iterable<StoreValue>,
+) {
+  const ids = new Set(apps.flatMap((app) => [...envStoreIds(app)]));
+  const rows = new Map<string, Map<string, StoreValue>>();
+  if (ids.size)
+    for (const row of read([...ids])) {
+      let keys = rows.get(row.cardId);
+      if (!keys) rows.set(row.cardId, (keys = new Map()));
+      keys.set(row.key, row);
+    }
+  const runs = runsFor(graph, { memberId: viewer, passkey: false }, now);
+  const view = valueAccess({
+    masterKey,
+    cards: { get: (id) => graph.cards.get(id) ?? null },
+    rows: {
+      get: (id, key) => rows.get(id)?.get(key) ?? null,
+      keys: (id) => [...(rows.get(id)?.keys() ?? [])],
+    },
+  }).view(runs);
+  return Promise.all(apps.map((app) => checkAppEnv(app, view)));
 }
 
 /** The env ops of app cards (K-808). */

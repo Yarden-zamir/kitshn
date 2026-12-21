@@ -234,6 +234,30 @@ export interface EnvCheckInput {
   } | null;
 }
 
+/** Sources the resolver can consult before and after a preview swap. */
+export function envStoreIds({
+  cardId,
+  env,
+  bindings,
+  previewSwap,
+}: Pick<EnvCheckInput, "cardId" | "env" | "bindings" | "previewSwap">) {
+  const ids = new Set<string>();
+  const add = (id: string) => {
+    ids.add(id);
+    if (Object.hasOwn(previewSwap, id) && previewSwap[id] != null) ids.add(previewSwap[id]);
+  };
+  for (const [key, spec] of Object.entries(env)) {
+    if (spec.kind === "literal") continue;
+    const named = spec.from ?? bindings.aliases?.[key]?.storeId;
+    if (named !== undefined) add(named);
+    else {
+      for (const id of bindings.stores ?? []) add(id);
+      if (!bindings.noConvention) add(conventionStore(cardId, spec.kind));
+    }
+  }
+  return ids;
+}
+
 /** Every key of an app in both modes, as `stores.check` answers it. */
 export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Promise<AppEnvCheck> {
   const keys: KeyCheck[] = [];

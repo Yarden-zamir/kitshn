@@ -512,7 +512,7 @@ async function stateRecipes(object: string, who: Identity) {
     testEnv,
   );
   expect(response.status).toBe(200);
-  return (await response.json()) as { recipeNeeds: unknown; recipeCards?: string[] };
+  return (await response.json()) as { recipeNeeds: unknown; recipeCards?: string[]; storesRevision: string };
 }
 
 describe("stored compiled recipes (K-803)", () => {
@@ -525,6 +525,81 @@ describe("stored compiled recipes (K-803)", () => {
     },
     apps: { app: { compose: { file: "compose.yml", hostname: "shop.example.com" } } },
     cards: { app: "web" },
+  });
+
+  it("checks stored envs in one passive map read and omits inaccessible, conditional and missing apps", async () => {
+    const object = await seed();
+    const cardIds = ["web", "private-app", "protected", "approval", "missing", "web"];
+    await inDb(object, (sql) => {
+      for (const id of ["private-app", "protected", "approval"]) {
+        putCard(sql, card(id, { roomId: "team", capabilities: { workload: { driver: "compose" } } }));
+        putWire(sql, wire("deploy-" + id, { targetKind: "card", targetId: id, who: "repo:acme/shop" }));
+        if (id !== "private-app")
+          putWire(
+            sql,
+            wire("bob-" + id, {
+              targetKind: "card",
+              targetId: id,
+              who: "bob",
+              level: "view",
+              needsPasskey: id === "protected",
+              asks: id === "approval" ? "approvers" : null,
+            }),
+          );
+      }
+    });
+    const base = snapshot("batch");
+    const apps = Object.fromEntries(
+      cardIds.slice(0, 4).map((id) => [
+        id,
+        {
+          compose: { file: "compose.yml", hostname: id + ".example.com" },
+          env: id === "web" ? ENV : { PRIVATE_KEY: { kind: "secret", from: "shared" } },
+        },
+      ]),
+    );
+    await data(object, shop, "deploy.recipe_save", {
+      ...base,
+      apps,
+      cards: Object.fromEntries(Object.keys(apps).map((id) => [id, id])),
+    });
+    await data(object, ana, "stores.set_bindings", { cardId: "web", bindings: BINDINGS });
+    const batch = async (who: Identity) => {
+      const response = await worker.fetch(
+        new Request("https://kit.example.com/api/stores/checks", {
+          method: "POST",
+          body: JSON.stringify({ cardIds }),
+          headers: {
+            "content-type": "application/json",
+            [TEST_OBJECT_HEADER]: object,
+            [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }),
+          },
+        }),
+        testEnv,
+      );
+      expect(response.status).toBe(200);
+      return await response.json();
+    };
+    const individual = () =>
+      Promise.all(Object.keys(apps).map((cardId) => data(object, ana, "stores.check", { cardId })));
+    expect(await batch(ana)).toEqual(await individual());
+    expect(await batch(bob)).toEqual([await data(object, bob, "stores.check", { cardId: "web" })]);
+    expect(await batch(eve)).toEqual([]);
+    const revision = async () => (await stateRecipes(object, ana)).storesRevision;
+    const before = await revision();
+    await data(object, ana, "secrets.set", {
+      cardId: "web-secrets",
+      key: "PREV",
+      value: "test-override",
+      preview: true,
+    });
+    const after = await revision();
+    expect(after).not.toBe(before);
+    await data(object, ana, "values.delete", { cardId: "vals", key: "MAX", preview: false });
+    expect(await revision()).not.toBe(after);
+    const checks = await batch(ana);
+    expect(checks).toEqual(await individual());
+    for (const value of [...SECRETS, "test-override"]) expect(JSON.stringify(checks)).not.toContain(value);
   });
 
   it.each([true, false])(
